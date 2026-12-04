@@ -325,13 +325,15 @@ test('a project with no package.json gets a private one holding the toolkit, and
     assert.match(run.stdout, /node_modules\/ is not in \.gitignore: add it before you commit\./);
     assert.equal(installer.calls.length, 1);
 
-    const q = project({ '.cursor/rules/a.mdc': 'x\n', '.gitignore': 'node_modules\n' });
-    try {
-      const ignored = await init(q, []);
-      assert.equal(ignored.code, 0, ignored.stderr);
-      assert.doesNotMatch(ignored.stdout, /gitignore/);
-    } finally {
-      q.cleanup();
+    for (const pattern of ['node_modules', 'node_modules/', '/node_modules/']) {
+      const q = project({ '.cursor/rules/a.mdc': 'x\n', '.gitignore': `${pattern}\n` });
+      try {
+        const ignored = await init(q, []);
+        assert.equal(ignored.code, 0, ignored.stderr);
+        assert.doesNotMatch(ignored.stdout, /gitignore/, `.gitignore holds ${pattern}`);
+      } finally {
+        q.cleanup();
+      }
     }
   } finally {
     p.cleanup();
