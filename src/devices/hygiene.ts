@@ -106,6 +106,7 @@ interface Step<T> {
   name: HygieneStepName;
   wanted: string;
   read(): Promise<T | undefined>;
+  readBeforeApply?(): Promise<T | undefined>;
   matches(value: T | undefined): boolean;
   format(value: T | undefined): string;
   apply(): Promise<void>;
@@ -164,10 +165,16 @@ function steps(tools: SimTools, udid: string, options: HygieneOptions): Step<unk
 
   let locationSetAt = tools.now();
   let sets = 0;
+  let reporting = true;
+  const readFresh = () => readLocation(tools, udid, options.locationLookbackMs);
   const locationStep: Step<Coordinate> = {
     name: 'location',
     wanted: formatCoordinate(location),
-    read: () => readLocation(tools, udid, options.locationLookbackMs),
+    read: readFresh,
+    async readBeforeApply() {
+      reporting = (await readLocation(tools, udid, LOCATION_HEARD_MS)) !== undefined;
+      return reporting ? readFresh() : undefined;
+    },
     matches: value => sameCoordinate(value, location),
     format: value => (value ? formatCoordinate(value) : 'nothing'),
     async apply() {
@@ -182,6 +189,8 @@ function steps(tools: SimTools, udid: string, options: HygieneOptions): Step<unk
           await tools.sleep(pollMs);
           got = await tools.readLocation(udid, locationSetAt);
           if (sameCoordinate(got, location)) return got;
+          if (got !== undefined) reporting = true;
+          if (!reporting) return undefined;
         }
         if (sets >= setAttempts) return got;
         sets += 1;
@@ -189,7 +198,7 @@ function steps(tools: SimTools, udid: string, options: HygieneOptions): Step<unk
       }
     },
     tries: () =>
-      `after setting it ${String(sets)} time${sets === 1 ? '' : 's'} over ${String(Math.round((tools.now().getTime() - locationSetAt.getTime()) / 1000))} s`,
+      `after setting it ${String(sets)} time${sets === 1 ? '' : 's'} over ${String(Math.round((tools.now().getTime() - locationSetAt.getTime()) / 1000))} s${reporting ? '' : `, or in the ${formatWindow(LOCATION_HEARD_MS)} before`}`,
     unheard: LOCATION_UNHEARD,
   };
 
@@ -267,7 +276,7 @@ export async function applyHygiene(tools: SimTools, udid: string, options: Hygie
   for (const step of steps(tools, udid, options)) {
     let before = 'unread';
     try {
-      const current = await step.read();
+      const current = await (step.readBeforeApply ? step.readBeforeApply() : step.read());
       before = step.format(current);
       if (step.matches(current)) {
         reports.push({ step: step.name, wanted: step.wanted, before, after: before, changed: false, ok: true });

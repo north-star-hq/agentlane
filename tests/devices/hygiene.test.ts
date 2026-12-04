@@ -11,7 +11,7 @@ import {
   STATUS_BAR_PIN_FIELDS,
   type HygieneReport,
 } from '../../src/devices/index.ts';
-import { FakeSim, UDID } from './fake.ts';
+import { CLOCK, FakeSim, UDID } from './fake.ts';
 
 const TEL_AVIV = { latitude: 32.07, longitude: 34.78 };
 
@@ -98,15 +98,92 @@ test('only the steps that drifted are re-applied', async () => {
   );
 });
 
-test('the location read-back polls until locationd reports the new fix', async () => {
+function locationCalls(sim: FakeSim) {
+  return {
+    sets: sim.calls.filter(call => call.startsWith('setLocation')).length,
+    reads: sim.calls.filter(call => call.startsWith('readLocation')).length,
+    sleeps: sim.calls.filter(call => call.startsWith('sleep')).length,
+  };
+}
+
+function heardLately(device: ReturnType<FakeSim['addDevice']>, sim: FakeSim, agoMs: number) {
+  device.location = { coordinate: TEL_AVIV, visibleAt: 0, heardAt: sim.now().getTime() - agoMs };
+}
+
+test('while locationd is silent, the location is set once and read back once, then counts as set but unconfirmed', async () => {
   const sim = new FakeSim();
-  sim.addDevice();
+  const device = sim.addDevice();
+  sim.locationdSilent = true;
+
+  const report = await applyHygiene(sim, UDID);
+
+  const location = step(report, 'location');
+  assert.deepEqual([location.changed, location.ok, location.before, location.after], [true, true, 'nothing', 'nothing']);
+  assert.equal(
+    location.unconfirmed,
+    'nothing read back after setting it 1 time over 1 s, or in the 5 min before; locationd reports a location only while an app is receiving one',
+  );
+  assert.equal(location.tries, undefined);
+  assert.deepEqual(device.location?.coordinate, DEFAULT_FIXTURE_LOCATION);
+  assert.deepEqual(locationCalls(sim), { sets: 1, reads: 2, sleeps: 1 });
+  assert.equal(
+    sim.calls.find(call => call.startsWith('readLocation')),
+    `readLocation ${UDID} ${new Date(CLOCK.getTime() - 300_000).toISOString()}`,
+  );
+});
+
+test('while locationd is reporting, the read-back returns at the first read of the new fix', async () => {
+  const sim = new FakeSim();
+  const device = sim.addDevice();
+  device.location = { coordinate: TEL_AVIV, visibleAt: 0 };
+
+  const report = await applyHygiene(sim, UDID);
+
+  const location = step(report, 'location');
+  assert.deepEqual(
+    [location.changed, location.ok, location.before, location.after, location.unconfirmed],
+    [true, true, '32.07,34.78', '37.3349,-122.009', undefined],
+  );
+  assert.deepEqual(locationCalls(sim), { sets: 1, reads: 3, sleeps: 1 });
+});
+
+test('a location locationd delivered minutes ago keeps the read-back polling until the new fix is reported', async () => {
+  const sim = new FakeSim();
+  const device = sim.addDevice();
+  heardLately(device, sim, 120_000);
   sim.locationLagMs = 2500;
 
-  const report = await applyHygiene(sim, UDID, { locationPollMs: 1000 });
+  const report = await applyHygiene(sim, UDID);
 
   assert.equal(step(report, 'location').ok, true);
-  assert.equal(sim.calls.filter(call => call === 'sleep 1000').length, 3);
+  assert.equal(step(report, 'location').after, '37.3349,-122.009');
+  assert.deepEqual(locationCalls(sim), { sets: 1, reads: 2 + 3, sleeps: 3 });
+});
+
+test('a new fix that lags behind a silent locationd is set but left unconfirmed after one read', async () => {
+  const sim = new FakeSim();
+  const device = sim.addDevice();
+  sim.locationLagMs = 2500;
+
+  const report = await applyHygiene(sim, UDID);
+
+  assert.equal(step(report, 'location').ok, true);
+  assert.match(step(report, 'location').unconfirmed ?? '', /^nothing read back after setting it 1 time over 1 s/);
+  assert.deepEqual(device.location?.coordinate, DEFAULT_FIXTURE_LOCATION);
+  assert.deepEqual(locationCalls(sim), { sets: 1, reads: 2, sleeps: 1 });
+});
+
+test('a location locationd starts reporting during the read-back gets every read and set', async () => {
+  const sim = new FakeSim();
+  const device = sim.addDevice();
+  device.location = { coordinate: TEL_AVIV, visibleAt: CLOCK.getTime() + 500 };
+  sim.faults.add('location');
+
+  const error = await applyHygiene(sim, UDID).catch((caught: unknown) => caught);
+
+  assert.ok(error instanceof HygieneError);
+  assert.match(error.message, /location reads back 32\.07,34\.78, not 37\.3349,-122\.009 after setting it 3 times over 24 s/);
+  assert.deepEqual(locationCalls(sim), { sets: 3, reads: 1 + 24, sleeps: 24 });
 });
 
 test('a status bar override that does not read back fails loudly and the other steps still run', async () => {
@@ -126,9 +203,10 @@ test('a status bar override that does not read back fails loudly and the other s
   assert.equal(device.location?.coordinate.latitude, DEFAULT_FIXTURE_LOCATION.latitude);
 });
 
-test('a location set the simulator drops reads back nothing a few times, is set again, and takes', async () => {
+test('a location set the simulator drops while locationd is reporting reads back nothing a few times, is set again, and takes', async () => {
   const sim = new FakeSim();
   const device = sim.addDevice();
+  heardLately(device, sim, 60_000);
   sim.lostLocationSets = 2;
 
   const report = await applyHygiene(sim, UDID);
@@ -136,13 +214,13 @@ test('a location set the simulator drops reads back nothing a few times, is set 
   assert.equal(step(report, 'location').ok, true);
   assert.equal(step(report, 'location').after, '37.3349,-122.009');
   assert.deepEqual(device.location?.coordinate, DEFAULT_FIXTURE_LOCATION);
-  assert.equal(sim.calls.filter(call => call.startsWith('setLocation')).length, 3);
-  assert.equal(sim.calls.filter(call => call.startsWith('readLocation')).length, 1 + 8 + 8 + 1);
+  assert.deepEqual(locationCalls(sim), { sets: 3, reads: 2 + 8 + 8 + 1, sleeps: 8 + 8 + 1 });
 });
 
-test('a location locationd never reports is set every time it may be, then counts as set but unconfirmed, with no real waiting', async () => {
+test('a location locationd stops reporting after it was heard is set every time it may be, then counts as set but unconfirmed, with no real waiting', async () => {
   const sim = new FakeSim();
-  sim.addDevice();
+  const device = sim.addDevice();
+  heardLately(device, sim, 60_000);
   sim.faults.add('location');
 
   const report = await applyHygiene(sim, UDID, {
@@ -158,8 +236,7 @@ test('a location locationd never reports is set every time it may be, then count
     location.unconfirmed,
     'nothing read back after setting it 2 times over 2 s; locationd reports a location only while an app is receiving one',
   );
-  assert.equal(sim.calls.filter(call => call.startsWith('setLocation')).length, 2);
-  assert.equal(sim.calls.filter(call => call === 'sleep 250').length, 8);
+  assert.deepEqual(locationCalls(sim), { sets: 2, reads: 2 + 8, sleeps: 8 });
   assert.equal(step(report, 'keyboard').ok, true);
 });
 
@@ -175,6 +252,7 @@ test('a location read back at another coordinate fails once every set is spent, 
   assert.ok(error instanceof HygieneError);
   assert.match(error.message, /location reads back 32\.07,34\.78, not 37\.3349,-122\.009 after setting it 3 times over 2 s/);
   assert.equal(step(error.report, 'location').unconfirmed, undefined);
+  assert.deepEqual(locationCalls(sim), { sets: 3, reads: 2 + 6, sleeps: 6 });
 });
 
 test('keyboard and appearance writes that do not take are reported per step', async () => {
@@ -277,6 +355,10 @@ test('checkHygiene reports each setting without changing any', async () => {
     ],
   );
   assert.deepEqual(sim.mutations(), []);
+  assert.deepEqual(
+    sim.calls.filter(call => call.startsWith('readLocation')),
+    [`readLocation ${UDID} ${new Date(CLOCK.getTime() - 300_000).toISOString()}`],
+  );
 
   await applyHygiene(sim, UDID, { location: TEL_AVIV });
   const after = await checkHygiene(sim, UDID, { location: TEL_AVIV });
