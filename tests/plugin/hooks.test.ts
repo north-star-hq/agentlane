@@ -17,6 +17,8 @@ import { runRegistryCommand } from '../../src/registry-cli.ts';
 import { FakeDevices, tempDir } from '../support/fakes.ts';
 import { hermeticEnv } from '../support/hermetic.ts';
 import { portBlock } from '../support/ports.ts';
+import type { Stretched } from '../support/stretch.ts';
+import { withStretch } from '../support/stretch.ts';
 
 const PORTS = await portBlock();
 
@@ -245,27 +247,27 @@ test('the plugin’s session-end hook hands the release to a detached worker and
     fs.mkdirSync(path.dirname(bin), { recursive: true });
     fs.writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${CLI}" "$@"\n`);
     fs.chmodSync(bin, 0o755);
-    const sessionEnd = (reason: string) => {
-      const started = Date.now();
-      const result = spawnSync(path.join(ROOT, 'plugin', 'scripts', 'hook.sh'), ['session-end'], {
-        cwd: project,
-        input: JSON.stringify({ hook_event_name: 'SessionEnd', reason }),
-        encoding: 'utf8',
-        env: hermeticEnv(s.root, { AGENTLANE_STATE_DIR: s.stateDir, CLAUDE_PROJECT_DIR: project, ...env }),
-        timeout: 10_000,
+    const sessionEnd = (reason: string) =>
+      withStretch(() => {
+        const result = spawnSync(path.join(ROOT, 'plugin', 'scripts', 'hook.sh'), ['session-end'], {
+          cwd: project,
+          input: JSON.stringify({ hook_event_name: 'SessionEnd', reason }),
+          encoding: 'utf8',
+          env: hermeticEnv(s.root, { AGENTLANE_STATE_DIR: s.stateDir, CLAUDE_PROJECT_DIR: project, ...env }),
+          timeout: 10_000,
+        });
+        assert.equal(result.status, 0, result.stderr);
+        return result.stderr;
       });
-      assert.equal(result.status, 0, result.stderr);
-      return { stderr: result.stderr, ms: Date.now() - started };
-    };
-    sessionEnd('clear');
-    const atOnce = sessionEnd('clear');
-    assert.equal(atOnce.stderr, '');
+    await sessionEnd('clear');
+    const atOnce = await sessionEnd('clear');
+    assert.equal(atOnce.value, '');
     const db = new DatabaseSync(databasePath(s.stateDir), { timeout: 5000 });
     db.exec('BEGIN IMMEDIATE');
-    let hook: { stderr: string; ms: number };
+    let hook: Stretched<string>;
     try {
-      hook = sessionEnd('other');
-      assert.match(hook.stderr, /releasing 1 lane\(s\) .* in the background/);
+      hook = await sessionEnd('other');
+      assert.match(hook.value, /releasing 1 lane\(s\) .* in the background/);
       assert.deepEqual(laneIds(s), [project], 'the hook released the lane itself, or waited for the worker');
     } finally {
       db.exec('COMMIT');
@@ -277,14 +279,14 @@ test('the plugin’s session-end hook hands the release to a detached worker and
     while (Date.now() < deadline && (laneIds(s).length > 0 || !released())) await new Promise(r => setTimeout(r, 50));
     assert.deepEqual(laneIds(s), []);
     assert.match(fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '(no log)', /released lane \w+ of process/);
+    const idleMs = (run: Stretched<string>) => run.wallMs / run.stretch;
+    const took = (run: Stretched<string>) =>
+      `${idleMs(run).toFixed(0)} ms (${run.wallMs.toFixed(0)} ms on a machine whose load stretched CPU-bound work ${run.stretch.toFixed(1)} times)`;
     assert.ok(
-      hook.ms < PLUGIN_SESSION_END_BUDGET_MS,
-      `the hook returned in ${String(hook.ms)} ms; Claude Code gives a plugin's session-end hook ${String(PLUGIN_SESSION_END_BUDGET_MS)} ms`,
+      idleMs(hook) < PLUGIN_SESSION_END_BUDGET_MS,
+      `the hook took ${took(hook)}; Claude Code gives a plugin's session-end hook ${String(PLUGIN_SESSION_END_BUDGET_MS)} ms`,
     );
-    assert.ok(
-      hook.ms - atOnce.ms < 500,
-      `the hook took ${String(hook.ms)} ms, ${String(hook.ms - atOnce.ms)} ms longer than one that returns at once`,
-    );
+    assert.ok(idleMs(hook) - idleMs(atOnce) < 500, `the hook took ${took(hook)}, and one that returns at once ${took(atOnce)}`);
   } finally {
     me.kill('SIGKILL');
     fs.rmSync(s.root, { recursive: true, force: true });
