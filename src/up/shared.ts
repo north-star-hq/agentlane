@@ -72,6 +72,8 @@ export interface SharedStarted {
 export interface SharedStopped {
   repository: string;
   name: string;
+  /** The other repositories whose records of the same server the stop covered. */
+  sameServer: string[];
   outcome: 'stopped' | 'failed';
   /** Since when nothing had needed it. */
   unneededSince: number;
@@ -384,18 +386,28 @@ export async function startSharedForTeardown(
  * failed stop leaves it recorded as running with the problem, for a later sweep to try again. The command of a start or
  * stop whose process died is waited for while its shell runs, and its process group ended once that shell runs past its
  * timeout. What the shell leaves running once it exits is the server, which only a stop ends.
+ *
+ * Records of the same server in other repositories stop with it, once: the stop runs the commands of the first of them
+ * whose folder is still there. It logs why it leaves each one it looked at.
  */
 export async function stopUnneededShared(deps: SharedRunDeps, registry: Registry): Promise<SharedStopped[]> {
   const stopped: SharedStopped[] = [];
+  const covered = new Set<string>();
+  const id = (key: SharedKey) => JSON.stringify([key.repository, key.name]);
   for (const key of registry.sharedStopCandidates()) {
+    if (covered.has(id(key))) continue;
     let claim = registry.beginSharedStop(key);
     if (claim.kind === 'left' && claim.orphan?.overdue) {
       deps.log?.(`shared service ${key.name}: ending pid ${String(claim.orphan.shell.pid)}: ${claim.reason}, past its timeout`);
       killGroup(claim.orphan.shell.pid, deps.signal);
       claim = registry.beginSharedStop(key);
     }
-    if (claim.kind === 'left') continue;
-    const { commands } = claim;
+    if (claim.kind === 'left') {
+      deps.log?.(`left shared service ${key.name} of ${key.repository} as it is: ${claim.reason}`);
+      continue;
+    }
+    for (const other of claim.others) covered.add(id(other.key));
+    const commands = [claim.commands, ...claim.others.map(o => o.commands)].find(c => isDirectory(c.cwd)) ?? claim.commands;
     let place: Place | null = null;
     let how: string | null = null;
     try {
@@ -404,7 +416,13 @@ export async function stopUnneededShared(deps: SharedRunDeps, registry: Registry
     } catch (error) {
       how = error instanceof HookFailed ? `stop ${describeExit(error.run)}` : `stop could not run (${message(error)})`;
     }
-    const done = { ...key, unneededSince: claim.unneededSince, moved: place?.moved ?? false, took: claim.took };
+    const done = {
+      ...key,
+      sameServer: claim.others.map(o => o.key.repository),
+      unneededSince: claim.unneededSince,
+      moved: place?.moved ?? false,
+      took: claim.took,
+    };
     if (how === null) {
       registry.finishSharedStop(key);
       stopped.push({ ...done, outcome: 'stopped', problem: null });

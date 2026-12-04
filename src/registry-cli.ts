@@ -341,22 +341,35 @@ function laneCount(ids: readonly string[]): string {
 }
 
 function idleShared(s: SharedServiceStatus, now: number): string {
-  if (s.holding.length > 0)
-    return `held by ${s.holding.map(h => `resource ${h.resource} of lane ${h.lane}`).join(', ')}; it stops ${formatAge(SHARED_IDLE_MS)} after they let go`;
+  const holding = [
+    ...s.holding.map(h => `resource ${h.resource} of lane ${h.lane}`),
+    ...s.sameServer.flatMap(p => p.holding.map(h => `resource ${h.resource} of lane ${h.lane} in ${p.repository}`)),
+  ];
+  if (holding.length > 0) return `held by ${holding.join(', ')}; it stops ${formatAge(SHARED_IDLE_MS)} after they let go`;
   if (s.stopsAt === null) return `it stops ${formatAge(SHARED_IDLE_MS)} after a sweep finds nothing needs it`;
   if (s.stopsAt <= now) return 'the next sweep stops it';
   return `stops ${formatTime(s.stopsAt)} (in ${formatAge(s.stopsAt - now)})`;
 }
 
+/** The lanes that need the server, this repository's and those of the repositories that record the same server; '' for none. */
+function sharedUsers(s: SharedServiceStatus): string {
+  const parts = [
+    ...(s.lanes.length > 0 ? [laneCount(s.lanes)] : []),
+    ...s.sameServer.filter(p => p.lanes.length > 0).map(p => `${laneCount(p.lanes)} in ${p.repository}`),
+  ];
+  return parts.join(', and ');
+}
+
 function sharedHead(s: SharedServiceStatus, now: number): string {
   const by = s.by === null ? '' : ` by pid ${String(s.by)}`;
+  const users = sharedUsers(s);
   switch (s.state) {
     case 'running':
-      return s.lanes.length > 0 ? `running, used by ${laneCount(s.lanes)}` : `running, used by no lane; ${idleShared(s, now)}`;
+      return users ? `running, used by ${users}` : `running, used by no lane; ${idleShared(s, now)}`;
     case 'stopped':
-      return s.lanes.length > 0 ? `stopped, needed by ${laneCount(s.lanes)}; ${CLI} up starts it` : 'stopped';
+      return users ? `stopped, needed by ${users}; ${CLI} up starts it` : 'stopped';
     default:
-      return `${s.state}${by}${s.lanes.length > 0 ? `, used by ${laneCount(s.lanes)}` : ''}`;
+      return `${s.state}${by}${users ? `, used by ${users}` : ''}`;
   }
 }
 
@@ -370,6 +383,9 @@ function sharedLines(s: SharedServiceStatus, report: StatusReport): string[] {
   const lines = [
     `shared service ${s.name}: ${sharedHead(s, report.now)}`,
     `      repository   ${path.basename(s.repository)}  (${s.repository})   ${s.state} since ${formatTime(s.since)}`,
+    ...s.sameServer.map(
+      p => `      same server  ${path.basename(p.repository)}  (${p.repository}), which records it with the same stop command`,
+    ),
   ];
   if (s.problem !== null) {
     lines.push(sharedProblem(s), `      log          ${sharedLog(report.stateDir, s)}`);

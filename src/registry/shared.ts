@@ -92,6 +92,8 @@ export type SharedStopClaim =
       kind: 'claimed';
       key: SharedKey;
       commands: SharedCommands;
+      /** The other records of the same server, which the claim holds too, with the commands each recorded. */
+      others: { key: SharedKey; commands: SharedCommands }[];
       unneededSince: number;
       took: { state: SharedState; pid: number } | null;
     }
@@ -101,6 +103,17 @@ export type SharedStopClaim =
 export interface SharedTeardownNeed {
   lane: string;
   resource: string;
+}
+
+/**
+ * Another repository's record of the same server: a shared service of the same name whose stop command, and whose
+ * variables that choose the server, match. Its lanes and teardowns keep the server up as this repository's do.
+ */
+export interface SharedPeer {
+  repository: string;
+  /** Its active lanes that need it, by id. */
+  lanes: string[];
+  holding: SharedTeardownNeed[];
 }
 
 export interface SharedServiceStatus {
@@ -114,12 +127,17 @@ export interface SharedServiceStatus {
   lanes: string[];
   /** The resource rows that need it and are held: by a create or teardown running now, or by one whose process died. */
   holding: SharedTeardownNeed[];
-  /** Since when nothing has needed it, as recorded at the transition that left none; null while something does. */
+  /** The other repositories' records of the same server, whose lanes and teardowns keep it up too. */
+  sameServer: SharedPeer[];
+  /**
+   * Since when nothing has needed the server, in this repository or one in `sameServer`, as recorded at the transition
+   * that left none; null while something does.
+   */
   unneededSince: number | null;
   /**
    * When the sweep stops it unless something needs it again first; null while an active lane needs it or a resource
-   * row that needs it was taken lately, while it is not running, and before a sweep has marked one that nothing needed
-   * when it was first seen.
+   * row that needs it was taken lately, here or in a repository in `sameServer`, while it is not running, and before a
+   * sweep has marked one that nothing needed when it was first seen.
    */
   stopsAt: number | null;
   /** The pid starting or stopping it; null otherwise. */
@@ -147,7 +165,7 @@ const ACTIVE_NEEDERS = `SELECT n.claim_id AS id FROM shared_needs n JOIN claims 
   LEFT JOIN parks p ON p.claim_id = c.id
   WHERE c.project_root = ? AND n.name = ? AND ${ACTIVE_PARK}`;
 
-const HELD_ROWS = `SELECT r.seq, r.claim_id, r.name, r.holder_pid, r.holder_start FROM resources r
+const HELD_ROWS = `SELECT r.seq, r.claim_id, r.name, r.repository, r.holder_pid, r.holder_start FROM resources r
   WHERE r.holder_pid IS NOT NULL AND r.repository = ? AND EXISTS (SELECT 1 FROM json_each(r.needs) j WHERE j.value = ?)`;
 
 /**
@@ -195,6 +213,91 @@ function commandOf(row: Row): ProcessIdentity | null {
 
 function readRow(db: DatabaseSync, key: SharedKey): Row | undefined {
   return db.prepare('SELECT * FROM shared_services WHERE repository = ? AND name = ?').get(key.repository, key.name);
+}
+
+function keyOf(row: Row): SharedKey {
+  return { repository: text(row, 'repository'), name: text(row, 'name') };
+}
+
+function stateOf(row: Row): SharedState {
+  return text(row, 'state') as SharedState;
+}
+
+/**
+ * What two records of a shared service of one name must share to be one server: the stop command, and the variables
+ * recorded from the start's environment that choose the daemon, context and project it reaches. PATH only finds the
+ * programs, and differs between checkouts that put their own `node_modules/.bin` on it.
+ */
+function serverOf(commands: Pick<SharedCommands, 'stop' | 'env'>): string {
+  const chosen = Object.entries(commands.env)
+    .filter(([variable]) => variable !== 'PATH')
+    .sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0));
+  return JSON.stringify([commands.stop, chosen]);
+}
+
+/**
+ * The records of the server shared service `key` is, when its commands are `commands`: its own record first, when it
+ * has one, then every other repository's record of a service of its name that is the same server.
+ */
+function membersOf(db: DatabaseSync, key: SharedKey, commands: SharedCommands): Row[] {
+  const server = serverOf(commands);
+  const rows = db.prepare('SELECT * FROM shared_services WHERE name = ? ORDER BY repository').all(key.name);
+  const own = rows.filter(r => text(r, 'repository') === key.repository);
+  const others = rows.filter(r => text(r, 'repository') !== key.repository && serverOf(commandsOf(r)) === server);
+  return [...own, ...others];
+}
+
+/** An active lane that needs a shared service, with the repository its record of the service is under. */
+interface Needer {
+  lane: string;
+  repository: string;
+}
+
+function neededBy(db: DatabaseSync, members: readonly Row[]): Needer[] {
+  return members.flatMap(row => {
+    const key = keyOf(row);
+    return activeNeeders(db, key).map(lane => ({ lane, repository: key.repository }));
+  });
+}
+
+function where(key: SharedKey, repository: string): string {
+  return repository === key.repository ? '' : ` in ${repository}`;
+}
+
+function describeNeeders(key: SharedKey, needers: readonly Needer[]): string {
+  const here = needers.filter(n => n.repository === key.repository).map(n => n.lane);
+  const parts = here.length > 0 ? [`lanes ${here.join(', ')}`] : [];
+  for (const repository of new Set(needers.map(n => n.repository))) {
+    if (repository === key.repository) continue;
+    const lanes = needers.filter(n => n.repository === repository).map(n => n.lane);
+    parts.push(`${lanes.length === 1 ? 'lane' : 'lanes'} ${lanes.join(', ')} in ${repository}`);
+  }
+  const verb = here.length === 0 && needers.length === 1 ? 'needs' : 'need';
+  const why = here.length < needers.length ? ' (the same server: same name and stop command)' : '';
+  return `${parts.join(' and ')} ${verb} it${why}`;
+}
+
+/**
+ * Since when nothing has needed the server whose records are `members`: the latest moment any of them was marked
+ * unneeded; null while one that is not stopped was never marked.
+ */
+function unneededSinceOf(members: readonly Row[]): number | null {
+  let latest: number | null = null;
+  for (const row of members) {
+    const since = optInt(row, 'unneeded_since');
+    if (since === null) {
+      if (stateOf(row) !== 'stopped') return null;
+    } else latest = Math.max(latest ?? since, since);
+  }
+  return latest;
+}
+
+function lastAttemptOf(members: readonly Row[]): number | null {
+  const attempts = members.flatMap(row => {
+    const at = optInt(row, 'last_attempt_at');
+    return at === null ? [] : [at];
+  });
+  return attempts.length === 0 ? null : Math.max(...attempts);
 }
 
 /**
@@ -317,11 +420,53 @@ export function markNeedsUnneeded(db: DatabaseSync, needs: readonly SharedKey[],
 }
 
 /**
+ * Writes `key`'s record as `state` with `commands`, held by `holder` when it is starting: a new record, or the one it
+ * has. The command of a holder before it is forgotten.
+ */
+function writeOwn(
+  db: DatabaseSync,
+  key: SharedKey,
+  exists: boolean,
+  state: 'starting' | 'running',
+  commands: SharedCommands,
+  holder: ProcessIdentity | null,
+  now: number,
+): void {
+  const fields = [
+    now,
+    commands.start,
+    commands.stop,
+    commands.ready,
+    commands.cwd,
+    commands.timeoutMs,
+    JSON.stringify(commands.env),
+    holder?.pid ?? null,
+    holder?.start ?? null,
+  ];
+  if (!exists) {
+    db.prepare(
+      `INSERT INTO shared_services (repository, name, state, since, start, stop, ready, cwd, timeout_ms, env, holder_pid, holder_start)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(key.repository, key.name, state, ...fields);
+    return;
+  }
+  db.prepare(
+    `UPDATE shared_services SET state = ?, since = ?, start = ?, stop = ?, ready = ?, cwd = ?, timeout_ms = ?, env = ?,
+       holder_pid = ?, holder_start = ?, command_pid = NULL, command_start = NULL WHERE repository = ? AND name = ?`,
+  ).run(state, ...fields, key.repository, key.name);
+}
+
+/**
  * Takes the start of a shared service for `need`, or says why not: `running` when it is recorded as running with no
  * problem (unless `foundDown`, when the caller found it not answering), `busy` while a live process starts or stops it,
  * or while the shell of the command of one that died still runs. A start or stop whose holder the snapshot proves gone,
  * and whose command's shell it proves exited, is taken over. The commands recorded are `spec`, or for a teardown, those of its last start.
  * Either way it no longer counts as unneeded.
+ *
+ * Another repository's record of the same server counts as this one's: a start or stop it holds makes this one wait,
+ * and a record with none that is stopped joins one recorded as running. The start holds every record of the server,
+ * and marks one no active lane of its repository needs as unneeded from now unless it was already, so the stop counts
+ * from the last lane in any of them.
  */
 export function beginStart(
   db: DatabaseSync,
@@ -336,58 +481,54 @@ export function beginStart(
   const key = { repository: need.repository, name };
   const row = readRow(db, key);
   if (need.kind === 'lane') db.prepare('INSERT OR IGNORE INTO shared_needs (claim_id, name) VALUES (?, ?)').run(need.lane, name);
-  if (!row) {
-    if (!spec) return { kind: 'unknown', key };
-    db.prepare(
-      `INSERT INTO shared_services (repository, name, state, since, start, stop, ready, cwd, timeout_ms, env, holder_pid, holder_start)
-       VALUES (?, ?, 'starting', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      key.repository,
-      name,
-      now,
-      spec.start,
-      spec.stop,
-      spec.ready,
-      spec.cwd,
-      spec.timeoutMs,
-      JSON.stringify(spec.env),
-      me.pid,
-      me.start,
-    );
-    return { kind: 'claimed', key, commands: spec, took: null };
-  }
-  db.prepare('UPDATE shared_services SET unneeded_since = NULL WHERE repository = ? AND name = ?').run(key.repository, name);
-  const state = text(row, 'state') as SharedState;
-  const holder = holderOf(row);
+  const commands = spec ?? (row ? commandsOf(row) : null);
+  if (!commands) return { kind: 'unknown', key };
+  if (row)
+    db.prepare('UPDATE shared_services SET unneeded_since = NULL WHERE repository = ? AND name = ?').run(key.repository, name);
+  const members = membersOf(db, key, commands);
   let took: { state: SharedState; pid: number } | null = null;
-  if (state === 'running' && optText(row, 'problem') === null && !foundDown) {
-    return { kind: 'running', key, commands: commandsOf(row) };
-  }
-  if ((state === 'starting' || state === 'stopping') && holder) {
-    const busy = { kind: 'busy', key, state, holder, since: int(row, 'since'), timeoutMs: int(row, 'timeout_ms') } as const;
+  for (const member of members) {
+    const state = stateOf(member);
+    const holder = holderOf(member);
+    if ((state !== 'starting' && state !== 'stopping') || !holder) continue;
+    const busy = { kind: 'busy', key, state, holder, since: int(member, 'since'), timeoutMs: int(member, 'timeout_ms') } as const;
     if (!provenGone(holder, holders)) return { ...busy, orphan: null };
-    const orphan = orphanOf(row, holders);
+    const orphan = orphanOf(member, holders);
     if (orphan) return { ...busy, orphan };
-    took = { state, pid: holder.pid };
+    took ??= { state, pid: holder.pid };
   }
-  const commands = spec ?? commandsOf(row);
-  db.prepare(
-    `UPDATE shared_services SET state = 'starting', since = ?, start = ?, stop = ?, ready = ?, cwd = ?, timeout_ms = ?, env = ?,
-       holder_pid = ?, holder_start = ?, command_pid = NULL, command_start = NULL WHERE repository = ? AND name = ?`,
-  ).run(
-    now,
-    commands.start,
-    commands.stop,
-    commands.ready,
-    commands.cwd,
-    commands.timeoutMs,
-    JSON.stringify(commands.env),
-    me.pid,
-    me.start,
-    key.repository,
-    name,
+  const answers = (r: Row) => stateOf(r) === 'running' && optText(r, 'problem') === null;
+  if (!foundDown && took === null) {
+    if (row && answers(row)) return { kind: 'running', key, commands: commandsOf(row) };
+    if ((!row || stateOf(row) === 'stopped') && members.some(answers)) {
+      writeOwn(db, key, row !== undefined, 'running', commands, null, now);
+      return { kind: 'running', key, commands };
+    }
+  }
+  writeOwn(db, key, row !== undefined, 'starting', commands, me, now);
+  const hold = db.prepare(
+    `UPDATE shared_services SET state = 'starting', since = ?, holder_pid = ?, holder_start = ?, command_pid = NULL,
+       command_start = NULL, unneeded_since = ? WHERE repository = ? AND name = ?`,
   );
+  for (const member of members) {
+    const other = keyOf(member);
+    if (other.repository === key.repository) continue;
+    const idle = activeNeeders(db, other).length === 0;
+    const unneededSince = optInt(member, 'unneeded_since') ?? (idle ? now : null);
+    hold.run(now, me.pid, me.start, unneededSince, other.repository, name);
+  }
   return { kind: 'claimed', key, commands, took };
+}
+
+/**
+ * The records a start or stop of shared service `name` that `me` holds covers: its own and those of the same server in
+ * other repositories. A process holds the start or stop of one server of a name at a time.
+ */
+const HELD_BY = 'name = ? AND holder_pid = ? AND holder_start = ?';
+
+function holds(db: DatabaseSync, key: SharedKey, state: SharedState, me: ProcessIdentity): boolean {
+  const row = readRow(db, key);
+  return row !== undefined && stateOf(row) === state && sameHolder(row, me);
 }
 
 /**
@@ -395,33 +536,36 @@ export function beginStart(
  * own, so a process taking over once `me` has died waits for that command. False when `me` no longer holds it.
  */
 export function noteCommand(db: DatabaseSync, key: SharedKey, shell: ProcessIdentity, me: ProcessIdentity): boolean {
-  const noted = db
-    .prepare(
-      `UPDATE shared_services SET command_pid = ?, command_start = ?
-         WHERE repository = ? AND name = ? AND holder_pid = ? AND holder_start = ?`,
-    )
-    .run(shell.pid, shell.start, key.repository, key.name, me.pid, me.start);
-  return noted.changes > 0;
+  const row = readRow(db, key);
+  if (!row || !sameHolder(row, me)) return false;
+  db.prepare(`UPDATE shared_services SET command_pid = ?, command_start = ? WHERE ${HELD_BY}`).run(
+    shell.pid,
+    shell.start,
+    key.name,
+    me.pid,
+    me.start,
+  );
+  return true;
 }
 
 /** Forgets the command `me` recorded, once it has ended. */
 export function endCommand(db: DatabaseSync, key: SharedKey, me: ProcessIdentity): void {
-  db.prepare(
-    `UPDATE shared_services SET command_pid = NULL, command_start = NULL
-       WHERE repository = ? AND name = ? AND holder_pid = ? AND holder_start = ?`,
-  ).run(key.repository, key.name, me.pid, me.start);
+  db.prepare(`UPDATE shared_services SET command_pid = NULL, command_start = NULL WHERE ${HELD_BY}`).run(
+    key.name,
+    me.pid,
+    me.start,
+  );
 }
 
 const LET_GO = 'holder_pid = NULL, holder_start = NULL, command_pid = NULL, command_start = NULL';
 
 /** Records the start `me` holds as done: the shared service runs. False when `me` no longer holds it. */
 export function finishStart(db: DatabaseSync, key: SharedKey, me: ProcessIdentity, now: number): boolean {
-  const row = readRow(db, key);
-  if (!row || text(row, 'state') !== 'starting' || !sameHolder(row, me)) return false;
+  if (!holds(db, key, 'starting', me)) return false;
   db.prepare(
     `UPDATE shared_services SET state = 'running', since = ?, ${LET_GO}, problem = NULL,
-       attempts = 0, last_attempt_at = NULL WHERE repository = ? AND name = ?`,
-  ).run(now, key.repository, key.name);
+       attempts = 0, last_attempt_at = NULL WHERE state = 'starting' AND ${HELD_BY}`,
+  ).run(now, key.name, me.pid, me.start);
   return true;
 }
 
@@ -430,11 +574,10 @@ export function finishStart(db: DatabaseSync, key: SharedKey, me: ProcessIdentit
  * as running, with the problem: the sweep stops it once nothing needs it, and a lane's next start runs its start again.
  */
 export function failStart(db: DatabaseSync, key: SharedKey, problem: string, me: ProcessIdentity, now: number): void {
-  const row = readRow(db, key);
-  if (!row || text(row, 'state') !== 'starting' || !sameHolder(row, me)) return;
+  if (!holds(db, key, 'starting', me)) return;
   db.prepare(
-    `UPDATE shared_services SET state = 'running', since = ?, ${LET_GO}, problem = ? WHERE repository = ? AND name = ?`,
-  ).run(now, problem, key.repository, key.name);
+    `UPDATE shared_services SET state = 'running', since = ?, ${LET_GO}, problem = ? WHERE state = 'starting' AND ${HELD_BY}`,
+  ).run(now, problem, key.name, me.pid, me.start);
 }
 
 export interface StopWindows {
@@ -449,6 +592,9 @@ export interface StopWindows {
  * snapshot doesn't prove gone. It must have been unneeded since `windows.idleSince`; one nothing needs that was never
  * marked is marked now. A start or stop whose holder the snapshot proves gone is taken over once its command's shell
  * has exited; until then it is left, with that command.
+ *
+ * The other repositories' records of the same server count as this one's: their holders, lanes and resource rows keep
+ * it up, and it is unneeded since the latest of their marks. The stop holds every record of the server.
  */
 export function beginStop(
   db: DatabaseSync,
@@ -460,68 +606,80 @@ export function beginStop(
 ): SharedStopClaim {
   const row = readRow(db, key);
   if (!row) return { kind: 'left', key, reason: 'it is not recorded' };
-  const state = text(row, 'state') as SharedState;
+  const state = stateOf(row);
   if (state === 'stopped') return { kind: 'left', key, reason: 'it is stopped' };
-  const holder = holderOf(row);
+  const members = membersOf(db, key, commandsOf(row));
   let took: { state: SharedState; pid: number } | null = null;
-  if (holder) {
-    if (!provenGone(holder, holders)) return { kind: 'left', key, reason: `pid ${String(holder.pid)} is ${state} it` };
-    took = { state, pid: holder.pid };
+  const deadHeld: Row[] = [];
+  for (const member of members) {
+    const holder = holderOf(member);
+    if (!holder) continue;
+    const doing = stateOf(member);
+    if (!provenGone(holder, holders)) {
+      return { kind: 'left', key, reason: `pid ${String(holder.pid)} is ${doing} it${where(key, text(member, 'repository'))}` };
+    }
+    took ??= { state: doing, pid: holder.pid };
+    deadHeld.push(member);
   }
-  const lanes = activeNeeders(db, key);
-  if (lanes.length > 0) return { kind: 'left', key, reason: `lanes ${lanes.join(', ')} need it` };
-  const held = heldRows(db, key).find(r => {
-    const h = holderOf(r);
-    return h !== null && !provenGone(h, holders);
-  });
+  const lanes = neededBy(db, members);
+  if (lanes.length > 0) return { kind: 'left', key, reason: describeNeeders(key, lanes) };
+  const held = members
+    .flatMap(member => heldRows(db, keyOf(member)))
+    .find(r => {
+      const h = holderOf(r);
+      return h !== null && !provenGone(h, holders);
+    });
   if (held) {
+    const lane = `lane ${text(held, 'claim_id')}${where(key, text(held, 'repository'))}`;
     return {
       kind: 'left',
       key,
-      reason: `resource ${text(held, 'name')} of lane ${text(held, 'claim_id')}, which needs it, is being created or torn down`,
+      reason: `resource ${text(held, 'name')} of ${lane}, which needs it, is being created or torn down`,
     };
   }
-  const lastAttempt = optInt(row, 'last_attempt_at');
+  const lastAttempt = lastAttemptOf(members);
   if (state === 'running' && lastAttempt !== null && lastAttempt > windows.retrySince) {
     return { kind: 'left', key, reason: 'its last stop failed lately' };
   }
-  const unneededSince = optInt(row, 'unneeded_since');
+  const unneededSince = unneededSinceOf(members);
   if (unneededSince === null) {
-    db.prepare('UPDATE shared_services SET unneeded_since = ? WHERE repository = ? AND name = ?').run(
-      now,
-      key.repository,
-      key.name,
+    const mark = db.prepare(
+      "UPDATE shared_services SET unneeded_since = ? WHERE repository = ? AND name = ? AND unneeded_since IS NULL AND state != 'stopped'",
     );
+    for (const member of members) mark.run(now, text(member, 'repository'), key.name);
     return { kind: 'left', key, reason: 'nothing needs it from now' };
   }
   if (unneededSince > windows.idleSince) return { kind: 'left', key, reason: 'it was needed lately' };
-  const orphan = holder ? orphanOf(row, holders) : null;
-  if (holder && orphan) return { kind: 'left', key, reason: describeOrphan(state, holder, orphan), orphan };
-  db.prepare(
+  for (const member of deadHeld) {
+    const holder = holderOf(member);
+    const orphan = orphanOf(member, holders);
+    if (holder && orphan) return { kind: 'left', key, reason: describeOrphan(stateOf(member), holder, orphan), orphan };
+  }
+  const hold = db.prepare(
     `UPDATE shared_services SET state = 'stopping', since = ?, holder_pid = ?, holder_start = ?, command_pid = NULL,
        command_start = NULL WHERE repository = ? AND name = ?`,
-  ).run(now, me.pid, me.start, key.repository, key.name);
-  return { kind: 'claimed', key, commands: commandsOf(row), unneededSince, took };
+  );
+  for (const member of members) hold.run(now, me.pid, me.start, text(member, 'repository'), key.name);
+  const others = members.slice(1).map(member => ({ key: keyOf(member), commands: commandsOf(member) }));
+  return { kind: 'claimed', key, commands: commandsOf(row), others, unneededSince, took };
 }
 
-/** Records the stop `me` holds as done. */
+/** Records the stop `me` holds as done, for every record of the server it holds. */
 export function finishStop(db: DatabaseSync, key: SharedKey, me: ProcessIdentity, now: number): void {
-  const row = readRow(db, key);
-  if (!row || text(row, 'state') !== 'stopping' || !sameHolder(row, me)) return;
+  if (!holds(db, key, 'stopping', me)) return;
   db.prepare(
     `UPDATE shared_services SET state = 'stopped', since = ?, ${LET_GO}, problem = NULL,
-       attempts = 0, last_attempt_at = NULL, unneeded_since = NULL WHERE repository = ? AND name = ?`,
-  ).run(now, key.repository, key.name);
+       attempts = 0, last_attempt_at = NULL, unneeded_since = NULL WHERE state = 'stopping' AND ${HELD_BY}`,
+  ).run(now, key.name, me.pid, me.start);
 }
 
 /** Records the stop `me` holds as failed: the shared service is still running, with the problem, until a later sweep's stop. */
 export function failStop(db: DatabaseSync, key: SharedKey, problem: string, me: ProcessIdentity, now: number): void {
-  const row = readRow(db, key);
-  if (!row || text(row, 'state') !== 'stopping' || !sameHolder(row, me)) return;
+  if (!holds(db, key, 'stopping', me)) return;
   db.prepare(
     `UPDATE shared_services SET state = 'running', since = ?, ${LET_GO}, problem = ?,
-       attempts = attempts + 1, last_attempt_at = ? WHERE repository = ? AND name = ?`,
-  ).run(now, problem, now, key.repository, key.name);
+       attempts = attempts + 1, last_attempt_at = ? WHERE state = 'stopping' AND ${HELD_BY}`,
+  ).run(now, problem, now, key.name, me.pid, me.start);
 }
 
 const UNNEEDED = `NOT EXISTS (SELECT 1 FROM shared_needs n JOIN claims c ON c.id = n.claim_id
@@ -530,10 +688,11 @@ const UNNEEDED = `NOT EXISTS (SELECT 1 FROM shared_needs n JOIN claims c ON c.id
   AND NOT EXISTS (${RECENT_HOLD})`;
 
 /**
- * The shared services the sweep may have to stop or mark, by one read: those no active lane needs, unmarked or
- * unneeded since `windows.idleSince`, that are running with no stop failed after `windows.retrySince`, or that a start
- * or stop has held for longer than `sharedHoldMs`. A held resource row counts as needing its services while it was
- * taken lately; an older one is left to the stop's claim, which asks `ps` whether its holder lives.
+ * The shared services the sweep may have to stop or mark, by one read: those no active lane of their repository needs,
+ * unmarked or unneeded since `windows.idleSince`, that are running with no stop failed after `windows.retrySince`, or
+ * that a start or stop has held for longer than `sharedHoldMs`. A held resource row counts as needing its services
+ * while it was taken lately; an older one is left to the stop's claim, which asks `ps` whether its holder lives. The
+ * sweep looks at each, and says why it leaves one another repository's record of the same server keeps up.
  */
 export function stopCandidates(db: DatabaseSync, now: number, windows: StopWindows): SharedKey[] {
   return db
@@ -557,19 +716,42 @@ function heldLately(db: DatabaseSync, key: SharedKey, now: number): boolean {
   );
 }
 
+/**
+ * Whether the sweep has a shared service to stop or mark, by one read: a stop candidate no lane or resource row of
+ * another repository's record of the same server needs, whose server was unmarked or unneeded since
+ * `windows.idleSince` in each of them.
+ */
+export function stopsDue(db: DatabaseSync, now: number, windows: StopWindows): boolean {
+  return stopCandidates(db, now, windows).some(key => {
+    const row = readRow(db, key);
+    if (!row) return false;
+    const members = membersOf(db, key, commandsOf(row));
+    if (neededBy(db, members).length > 0 || members.some(m => heldLately(db, keyOf(m), now))) return false;
+    const since = unneededSinceOf(members);
+    return since === null || since <= windows.idleSince;
+  });
+}
+
+function holdingOf(db: DatabaseSync, key: SharedKey): SharedTeardownNeed[] {
+  return heldRows(db, key).map(r => ({ lane: text(r, 'claim_id'), resource: text(r, 'name') }));
+}
+
 /** Every shared service with what needs it, and when the sweep stops it as of `now`. */
 export function readShared(db: DatabaseSync, now: number): SharedServiceStatus[] {
   return db
     .prepare('SELECT * FROM shared_services ORDER BY repository, name')
     .all()
     .map(row => {
-      const key = { repository: text(row, 'repository'), name: text(row, 'name') };
-      const state = text(row, 'state') as SharedState;
-      const lanes = activeNeeders(db, key);
-      const holding = heldRows(db, key).map(r => ({ lane: text(r, 'claim_id'), resource: text(r, 'name') }));
-      const unneededSince = optInt(row, 'unneeded_since');
-      const lastAttempt = optInt(row, 'last_attempt_at');
-      const idle = state === 'running' && lanes.length === 0 && !heldLately(db, key, now);
+      const key = keyOf(row);
+      const state = stateOf(row);
+      const members = membersOf(db, key, commandsOf(row));
+      const sameServer = members.slice(1).map(member => {
+        const other = keyOf(member);
+        return { repository: other.repository, lanes: activeNeeders(db, other), holding: holdingOf(db, other) };
+      });
+      const unneededSince = unneededSinceOf(members);
+      const lastAttempt = lastAttemptOf(members);
+      const idle = state === 'running' && neededBy(db, members).length === 0 && !members.some(m => heldLately(db, keyOf(m), now));
       const stopsAt =
         idle && unneededSince !== null
           ? Math.max(unneededSince + SHARED_IDLE_MS, lastAttempt === null ? 0 : lastAttempt + SHARED_STOP_RETRY_MS)
@@ -578,8 +760,9 @@ export function readShared(db: DatabaseSync, now: number): SharedServiceStatus[]
         ...key,
         state,
         since: int(row, 'since'),
-        lanes,
-        holding,
+        lanes: activeNeeders(db, key),
+        holding: holdingOf(db, key),
+        sameServer,
         unneededSince,
         stopsAt,
         by: optInt(row, 'holder_pid'),

@@ -77,6 +77,7 @@ import {
   SHARED_STOP_RETRY_MS,
   sharedHoldersBeforeLock,
   stopCandidates,
+  stopsDue,
 } from './shared.ts';
 import { readsAsIs, readStatus } from './status.ts';
 import type { Row } from './store.ts';
@@ -2642,10 +2643,19 @@ export class Registry {
     });
   }
 
-  /** The shared services a sweep may have to stop or mark, by one read of the registry; no process starts. */
+  /**
+   * The shared services a sweep looks at to stop or mark, by one read of the registry; no process starts. It includes
+   * those another repository's record of the same server keeps up, so the sweep can say why it leaves them.
+   */
   sharedStopCandidates(): SharedKey[] {
     const now = this.clock.now();
     return stopCandidates(this.store.db, now, { idleSince: now - SHARED_IDLE_MS, retrySince: now - SHARED_STOP_RETRY_MS });
+  }
+
+  /** Whether a sweep has a shared service to stop or mark, by one read of the registry; no process starts. */
+  sharedStopsDue(): boolean {
+    const now = this.clock.now();
+    return stopsDue(this.store.db, now, { idleSince: now - SHARED_IDLE_MS, retrySince: now - SHARED_STOP_RETRY_MS });
   }
 
   /** Takes the stop of a shared service nothing has needed for SHARED_IDLE_MS, or says why it is left; see `beginStop`. */
