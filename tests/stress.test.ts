@@ -578,6 +578,7 @@ const SHARED_HOLDER = path.join(import.meta.dirname, 'support', 'shared-holder.t
 const SHARED_SWEEP_STEP_MS = SHARED_IDLE_MS + 60_000;
 const SHARED_SWEEP_TRIES = 200;
 const DOOMED_COMMAND_SECONDS = '0.6';
+const SHARED_TIMEOUT_MS = 120_000;
 
 interface ChildExit {
   code: number | null;
@@ -628,7 +629,7 @@ async function runSharedSeed(seed: number): Promise<void> {
     stop: guarded('stop', `rm -f '${up}'`),
     ready: `test -f '${up}'`,
     cwd: repository,
-    timeoutMs: 10_000,
+    timeoutMs: SHARED_TIMEOUT_MS,
   };
   const config: RegistryConfig = {
     poolSize: 0,

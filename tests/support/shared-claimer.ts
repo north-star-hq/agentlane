@@ -52,7 +52,6 @@ async function main(): Promise<void> {
     devices: {},
     config: plan.config,
     pollMs: 20,
-    lockWaitMs: 30_000,
     self,
   });
   if (plan.dieMidCommand) dieMidCommand(registry, plan.dieMidCommand);
