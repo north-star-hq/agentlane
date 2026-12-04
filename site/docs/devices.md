@@ -32,7 +32,7 @@ By default, an iOS lane gets the newest installed iOS runtime and the newest iPh
 }
 ```
 
-`runtime` takes a simulator runtime, or an Android system image as a package id or an API level. Without `strict`, a full pool hands the lane a free device of another type rather than deleting one to make the type you asked for. Set `strict` when your flows tap by point or were measured on one model, because on another screen the points land elsewhere. From the command line, `claim` takes the same choices:
+`runtime` takes a simulator runtime, or an Android system image as a package id or an API level. Without `strict`, the type and runtime are a preference. A full pool hands the lane the free device nearest to what you asked for: the same type on another runtime first, then another type on the same runtime, then any free device. That can be another model altogether, such as an iPad for a lane that asked for an iPhone, and `up` says which device it took and why. With `strict`, a full pool deletes one free device of another type and creates yours in its place, so that lane's `up` pays for creating and booting a device, and it waits when no device is free. Set `strict` when your flows tap by point or were measured on one model, because on another screen the points land elsewhere. From the command line, `claim` takes the same choices:
 
 ```sh
 npx agentlane claim --platform android --device-type pixel_8 --strict --boot

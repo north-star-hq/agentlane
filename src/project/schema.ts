@@ -53,7 +53,7 @@ const device = {
       type: 'boolean',
       default: false,
       description:
-        'Take only a device of exactly this type and runtime. Without it, when the shared pool is full, a lane takes a free device of another type rather than deleting one to make this type.',
+        'Take only a device of exactly this type and runtime. Without it, when the shared pool is full, a lane takes the free device nearest to this one, which can be another model altogether, such as a tablet for a phone. With it, a full pool deletes one free device of another type and creates this one, and the lane waits when no device is free.',
     },
   },
 } as const;
