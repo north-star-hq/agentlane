@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import type { ProcessIdentity, ProcessTable } from '../processes.ts';
 import { startMs } from '../processes.ts';
 import { isProven, judgeProcess } from './owner.ts';
@@ -520,15 +520,24 @@ export function beginStart(
   return { kind: 'claimed', key, commands, took };
 }
 
-/**
- * The records a start or stop of shared service `name` that `me` holds covers: its own and those of the same server in
- * other repositories. A process holds the start or stop of one server of a name at a time.
- */
-const HELD_BY = 'name = ? AND holder_pid = ? AND holder_start = ?';
-
 function holds(db: DatabaseSync, key: SharedKey, state: SharedState, me: ProcessIdentity): boolean {
   const row = readRow(db, key);
   return row !== undefined && stateOf(row) === state && sameHolder(row, me);
+}
+
+/**
+ * Sets `set` on each record of the server whose start or stop `me` holds through `key`'s record: that record, and the
+ * same server's records in other repositories that `me` holds with it. Nothing when `me` doesn't hold `key`'s record.
+ */
+function updateHeld(db: DatabaseSync, key: SharedKey, me: ProcessIdentity, set: string, ...values: SQLInputValue[]): void {
+  const row = readRow(db, key);
+  if (!row || !sameHolder(row, me)) return;
+  const update = db.prepare(
+    `UPDATE shared_services SET ${set} WHERE repository = ? AND name = ? AND holder_pid = ? AND holder_start = ?`,
+  );
+  for (const member of membersOf(db, key, commandsOf(row))) {
+    if (sameHolder(member, me)) update.run(...values, text(member, 'repository'), key.name, me.pid, me.start);
+  }
 }
 
 /**
@@ -538,23 +547,13 @@ function holds(db: DatabaseSync, key: SharedKey, state: SharedState, me: Process
 export function noteCommand(db: DatabaseSync, key: SharedKey, shell: ProcessIdentity, me: ProcessIdentity): boolean {
   const row = readRow(db, key);
   if (!row || !sameHolder(row, me)) return false;
-  db.prepare(`UPDATE shared_services SET command_pid = ?, command_start = ? WHERE ${HELD_BY}`).run(
-    shell.pid,
-    shell.start,
-    key.name,
-    me.pid,
-    me.start,
-  );
+  updateHeld(db, key, me, 'command_pid = ?, command_start = ?', shell.pid, shell.start);
   return true;
 }
 
 /** Forgets the command `me` recorded, once it has ended. */
 export function endCommand(db: DatabaseSync, key: SharedKey, me: ProcessIdentity): void {
-  db.prepare(`UPDATE shared_services SET command_pid = NULL, command_start = NULL WHERE ${HELD_BY}`).run(
-    key.name,
-    me.pid,
-    me.start,
-  );
+  updateHeld(db, key, me, 'command_pid = NULL, command_start = NULL');
 }
 
 const LET_GO = 'holder_pid = NULL, holder_start = NULL, command_pid = NULL, command_start = NULL';
@@ -562,10 +561,7 @@ const LET_GO = 'holder_pid = NULL, holder_start = NULL, command_pid = NULL, comm
 /** Records the start `me` holds as done: the shared service runs. False when `me` no longer holds it. */
 export function finishStart(db: DatabaseSync, key: SharedKey, me: ProcessIdentity, now: number): boolean {
   if (!holds(db, key, 'starting', me)) return false;
-  db.prepare(
-    `UPDATE shared_services SET state = 'running', since = ?, ${LET_GO}, problem = NULL,
-       attempts = 0, last_attempt_at = NULL WHERE state = 'starting' AND ${HELD_BY}`,
-  ).run(now, key.name, me.pid, me.start);
+  updateHeld(db, key, me, `state = 'running', since = ?, ${LET_GO}, problem = NULL, attempts = 0, last_attempt_at = NULL`, now);
   return true;
 }
 
@@ -575,9 +571,7 @@ export function finishStart(db: DatabaseSync, key: SharedKey, me: ProcessIdentit
  */
 export function failStart(db: DatabaseSync, key: SharedKey, problem: string, me: ProcessIdentity, now: number): void {
   if (!holds(db, key, 'starting', me)) return;
-  db.prepare(
-    `UPDATE shared_services SET state = 'running', since = ?, ${LET_GO}, problem = ? WHERE state = 'starting' AND ${HELD_BY}`,
-  ).run(now, problem, key.name, me.pid, me.start);
+  updateHeld(db, key, me, `state = 'running', since = ?, ${LET_GO}, problem = ?`, now, problem);
 }
 
 export interface StopWindows {
@@ -667,19 +661,27 @@ export function beginStop(
 /** Records the stop `me` holds as done, for every record of the server it holds. */
 export function finishStop(db: DatabaseSync, key: SharedKey, me: ProcessIdentity, now: number): void {
   if (!holds(db, key, 'stopping', me)) return;
-  db.prepare(
-    `UPDATE shared_services SET state = 'stopped', since = ?, ${LET_GO}, problem = NULL,
-       attempts = 0, last_attempt_at = NULL, unneeded_since = NULL WHERE state = 'stopping' AND ${HELD_BY}`,
-  ).run(now, key.name, me.pid, me.start);
+  updateHeld(
+    db,
+    key,
+    me,
+    `state = 'stopped', since = ?, ${LET_GO}, problem = NULL, attempts = 0, last_attempt_at = NULL, unneeded_since = NULL`,
+    now,
+  );
 }
 
 /** Records the stop `me` holds as failed: the shared service is still running, with the problem, until a later sweep's stop. */
 export function failStop(db: DatabaseSync, key: SharedKey, problem: string, me: ProcessIdentity, now: number): void {
   if (!holds(db, key, 'stopping', me)) return;
-  db.prepare(
-    `UPDATE shared_services SET state = 'running', since = ?, ${LET_GO}, problem = ?,
-       attempts = attempts + 1, last_attempt_at = ? WHERE state = 'stopping' AND ${HELD_BY}`,
-  ).run(now, problem, now, key.name, me.pid, me.start);
+  updateHeld(
+    db,
+    key,
+    me,
+    `state = 'running', since = ?, ${LET_GO}, problem = ?, attempts = attempts + 1, last_attempt_at = ?`,
+    now,
+    problem,
+    now,
+  );
 }
 
 const UNNEEDED = `NOT EXISTS (SELECT 1 FROM shared_needs n JOIN claims c ON c.id = n.claim_id
