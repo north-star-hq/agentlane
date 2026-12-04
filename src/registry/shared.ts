@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import type { ProcessIdentity, ProcessTable } from '../processes.ts';
 import { startMs } from '../processes.ts';
@@ -111,6 +112,8 @@ export interface SharedTeardownNeed {
  */
 export interface SharedPeer {
   repository: string;
+  /** Its repository's folder no longer exists, as when a scratch clone was deleted. */
+  folderGone: boolean;
   /** Its active lanes that need it, by id. */
   lanes: string[];
   holding: SharedTeardownNeed[];
@@ -118,6 +121,8 @@ export interface SharedPeer {
 
 export interface SharedServiceStatus {
   repository: string;
+  /** Its repository's folder no longer exists, as when a scratch clone was deleted. */
+  folderGone: boolean;
   name: string;
   /** `running` also after a start that failed, which may have left the server partly up; `problem` says so. */
   state: SharedState;
@@ -738,6 +743,14 @@ function holdingOf(db: DatabaseSync, key: SharedKey): SharedTeardownNeed[] {
   return heldRows(db, key).map(r => ({ lane: text(r, 'claim_id'), resource: text(r, 'name') }));
 }
 
+function folderGone(dir: string): boolean {
+  try {
+    return !fs.statSync(dir).isDirectory();
+  } catch {
+    return true;
+  }
+}
+
 /** Every shared service with what needs it, and when the sweep stops it as of `now`. */
 export function readShared(db: DatabaseSync, now: number): SharedServiceStatus[] {
   return db
@@ -749,7 +762,12 @@ export function readShared(db: DatabaseSync, now: number): SharedServiceStatus[]
       const members = membersOf(db, key, commandsOf(row));
       const sameServer = members.slice(1).map(member => {
         const other = keyOf(member);
-        return { repository: other.repository, lanes: activeNeeders(db, other), holding: holdingOf(db, other) };
+        return {
+          repository: other.repository,
+          folderGone: folderGone(other.repository),
+          lanes: activeNeeders(db, other),
+          holding: holdingOf(db, other),
+        };
       });
       const unneededSince = unneededSinceOf(members);
       const lastAttempt = lastAttemptOf(members);
@@ -760,6 +778,7 @@ export function readShared(db: DatabaseSync, now: number): SharedServiceStatus[]
           : null;
       return {
         ...key,
+        folderGone: folderGone(key.repository),
         state,
         since: int(row, 'since'),
         lanes: activeNeeders(db, key),

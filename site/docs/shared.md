@@ -129,7 +129,7 @@ shared service postgres: running, used by no lane; stops 2026-11-21 14:35:00 (in
       repository   shop  (~/code/shop)   running since 2026-11-21 13:02:11
 ```
 
-A server another repository shares has a `same server` line naming it, and its lanes count as the server's users. A stop or start that failed shows its problem and log. `lanes --json` has the same in a top-level `shared` array, and `reap` exits 1 when a stop fails. `doctor` has a `shared <name>` line for each shared service the lane needs, which runs its `ready`.
+A server another repository shares has a `same server` line naming it, and its lanes count as the server's users. Records left by clones whose folders are deleted share one line that counts them, unless a lane or resource of theirs still needs the server. A stop or start that failed shows its problem and log. `lanes --json` has the same in a top-level `shared` array, and `reap` exits 1 when a stop fails. `doctor` has a `shared <name>` line for each shared service the lane needs, which runs its `ready`.
 
 ## Fields
 

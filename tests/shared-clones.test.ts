@@ -151,9 +151,9 @@ test('a second checkout whose lanes are done leaves the server running while a l
     const clone = recordOf(w, repoB);
     assert.deepEqual(
       [clone.state, clone.lanes, clone.sameServer, clone.unneededSince, clone.stopsAt],
-      ['running', [], [{ repository: repoA, lanes: [a.id], holding: [] }], null, null],
+      ['running', [], [{ repository: repoA, folderGone: false, lanes: [a.id], holding: [] }], null, null],
     );
-    assert.deepEqual(recordOf(w, repoA).sameServer, [{ repository: repoB, lanes: [], holding: [] }]);
+    assert.deepEqual(recordOf(w, repoA).sameServer, [{ repository: repoB, folderGone: false, lanes: [], holding: [] }]);
     const text = statusText(w);
     assert.match(text, new RegExp(`shared service db: running, used by 1 lane \\(${a.id}\\) in ${repoA}\\n.*\\(${repoB}\\)`));
     assert.ok(text.includes(`same server  a-repo  (${repoA}), which records it with the same stop command`), text);
@@ -260,9 +260,14 @@ test('a teardown in the clone that needs the server holds off a stop the first c
       `resource appdb of lane ${b.id} in ${repoB}, which needs it, is being created or torn down`,
     );
     assert.deepEqual(recordOf(w, repoA).sameServer, [
-      { repository: repoB, lanes: [], holding: [{ lane: b.id, resource: 'appdb' }] },
+      { repository: repoB, folderGone: false, lanes: [], holding: [{ lane: b.id, resource: 'appdb' }] },
     ]);
     assert.match(statusText(w), new RegExp(`held by resource appdb of lane ${b.id} in ${repoB}; it stops 5m after they let go`));
+    fs.rmSync(repoB, { recursive: true, force: true });
+    assert.ok(
+      statusText(w).includes(`same server  b-repo  (${repoB}), which records it with the same stop command`),
+      'a clone whose folder is gone is still named while a resource of its lane holds the server',
+    );
 
     reaper.finishTeardown(b.id, 'appdb');
     const doneAt = w.clock.now();
@@ -411,6 +416,81 @@ test("the stop of a server whose first checkout's folder is gone runs in the fol
       [[repoA, 'stopped', false]],
     );
     assert.deepEqual(s.lines(), ['start', `stop ${fs.realpathSync(repoB)}`]);
+  } finally {
+    w.close();
+  }
+});
+
+/** The shared-service part of `status`, which follows the lanes. */
+function sharedSection(text: string): string[] {
+  const at = text.indexOf('\nshared service ');
+  const [section] = text.slice(at + 1).split('\n\n');
+  return at < 0 || section === undefined ? [] : section.split('\n');
+}
+
+test('ten deleted scratch clones that recorded the server add one line to status and none to the sweep, which names the lane and checkout that keep it up', async () => {
+  const w = world();
+  const s = server();
+  try {
+    const [repoA, repoB] = [w.folder('a-repo'), w.folder('b-repo')];
+    const a = await lane(w, 'a', repoA);
+    const b = await lane(w, 'b', repoB);
+    await startSharedForLane(deps(w), w.registry(), refOf(a), [s.spec(repoA)]);
+    await startSharedForLane(deps(w), w.registry(), refOf(b), [s.spec(repoB)]);
+    const scratch = Array.from({ length: 10 }, (_, i) => w.folder(`scratch-${String(i)}`));
+    for (const [i, repo] of scratch.entries()) {
+      const l = await lane(w, `s${String(i)}`, repo);
+      await startSharedForLane(deps(w), w.registry(), refOf(l), [s.spec(repo)]);
+      w.registry().release(refOf(l), l.owner);
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+    assert.deepEqual(s.lines(), ['start'], 'the scratch clones joined the running server');
+    assert.ok(parkNow(w.registry(), refOf(b)));
+
+    const head = `shared service db: running, used by 1 lane (${a.id})`;
+    const same = (repo: string) =>
+      `      same server  ${path.basename(repo)}  (${repo}), which records it with the same stop command`;
+    const gone = '      same server  10 more records, in folders that no longer exist';
+    const section = sharedSection(statusText(w));
+    assert.deepEqual(
+      section.filter(l => !l.startsWith('      repository ')),
+      [head, same(repoB), gone, `${head} in ${repoA}`, same(repoA), gone],
+      section.join('\n'),
+    );
+    assert.equal(section.length, 8, section.join('\n'));
+    assert.ok(!scratch.some(repo => section.some(l => l.includes(repo))), 'no line names a deleted clone');
+
+    const json = recordOf(w, repoA).sameServer;
+    assert.deepEqual(json[0], { repository: repoB, folderGone: false, lanes: [], holding: [] });
+    assert.deepEqual(
+      json.slice(1).map(p => [p.repository, p.folderGone]),
+      scratch.map(repo => [repo, true]),
+      'lanes --json still lists every record, and says which folders are gone',
+    );
+
+    await w.clock.advance(SHARED_IDLE_MS * 2);
+    const said: string[] = [];
+    assert.deepEqual(await sweep(w, said), []);
+    assert.deepEqual(said, [
+      `left shared service db of ${repoB} and 10 records in folders that no longer exist as it is: lane ${a.id} in ${repoA} needs it (the same server: same name and stop command)`,
+    ]);
+
+    assert.ok(parkNow(w.registry(), refOf(a)));
+    const lastDone = w.clock.now();
+    await w.clock.advance(SHARED_IDLE_MS);
+    const stopped: string[] = [];
+    assert.deepEqual(await sweep(w, stopped), ['a stopped']);
+    assert.deepEqual(stopped, [
+      `stopped shared service db of ${repoA} and ${repoB} and 10 records in folders that no longer exist: nothing has needed it since ${formatTime(lastDone)}`,
+    ]);
+    assert.deepEqual(s.lines(), ['start', 'stop']);
+
+    for (const repo of [repoA, repoB]) fs.rmSync(repo, { recursive: true, force: true });
+    assert.deepEqual(
+      sharedSection(statusText(w)).filter(l => !l.startsWith('      repository ')),
+      ['shared service db: stopped', '      same server  11 more records, in folders that no longer exist'],
+      'with every folder gone, the server prints once, under the first record',
+    );
   } finally {
     w.close();
   }

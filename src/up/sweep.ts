@@ -33,7 +33,7 @@ import { attemptId, deadHolder, PARK_RETRY_MS, parkLane } from './park.ts';
 import { tearDownLane } from './release.ts';
 import { FailedStarts, tearDownEndedResources } from './resources.ts';
 import type { SharedStopped } from './shared.ts';
-import { stopUnneededShared } from './shared.ts';
+import { describeRecords, stopUnneededShared } from './shared.ts';
 
 export const SWEEP_COMMAND = 'sweep';
 
@@ -486,7 +486,7 @@ export async function runSweep(deps: SweepDeps): Promise<SweepReport> {
       say(`shared services: PROBLEM: stopping them stopped partway: ${messageOf(error)}`);
     }
     for (const stop of report.shared) {
-      const which = `shared service ${stop.name} of ${[stop.repository, ...stop.sameServer].join(' and ')}`;
+      const which = `shared service ${stop.name} of ${describeRecords([stop.repository, ...stop.sameServer])}`;
       if (stop.outcome === 'stopped') {
         say(`stopped ${which}: nothing has needed it since ${formatTime(stop.unneededSince)}`);
       } else {

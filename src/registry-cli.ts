@@ -379,13 +379,42 @@ function sharedProblem(s: SharedServiceStatus): string {
   return `      stop failed  ${String(s.attempts)} time${s.attempts === 1 ? '' : 's'}: ${s.problem ?? ''}; ${retry}`;
 }
 
+type SharedRecord = Pick<SharedServiceStatus, 'repository' | 'folderGone' | 'lanes' | 'holding'>;
+
+function inUse(r: SharedRecord): boolean {
+  return !r.folderGone || r.lanes.length > 0 || r.holding.length > 0;
+}
+
+/**
+ * The repositories whose records of the server get a block of their own: those whose folder exists or that have a lane
+ * or a held resource that needs it, or the first of them when none does.
+ */
+function shownRecords(s: SharedServiceStatus): Set<string> {
+  const records: SharedRecord[] = [s, ...s.sameServer];
+  const used = records.filter(inUse);
+  const shown = used.length > 0 ? used : [records.reduce((a, b) => (b.repository < a.repository ? b : a))];
+  return new Set(shown.map(r => r.repository));
+}
+
+function goneRecords(count: number): string {
+  return count === 1
+    ? '1 more record, in a folder that no longer exists'
+    : `${String(count)} more records, in folders that no longer exist`;
+}
+
 function sharedLines(s: SharedServiceStatus, report: StatusReport): string[] {
+  const shown = shownRecords(s);
+  if (!shown.has(s.repository)) return [];
+  const gone = s.sameServer.filter(p => !shown.has(p.repository)).length;
   const lines = [
     `shared service ${s.name}: ${sharedHead(s, report.now)}`,
     `      repository   ${path.basename(s.repository)}  (${s.repository})   ${s.state} since ${formatTime(s.since)}`,
-    ...s.sameServer.map(
-      p => `      same server  ${path.basename(p.repository)}  (${p.repository}), which records it with the same stop command`,
-    ),
+    ...s.sameServer
+      .filter(p => shown.has(p.repository))
+      .map(
+        p => `      same server  ${path.basename(p.repository)}  (${p.repository}), which records it with the same stop command`,
+      ),
+    ...(gone > 0 ? [`      same server  ${goneRecords(gone)}`] : []),
   ];
   if (s.problem !== null) {
     lines.push(sharedProblem(s), `      log          ${sharedLog(report.stateDir, s)}`);
@@ -416,7 +445,8 @@ export function renderStatus(report: StatusReport, sessionName: SessionNames = (
     lines.push(`lanes (${String(report.lanes.length)}):`);
     for (const c of report.lanes) lines.push(...laneLines(c, sessionName, report.now));
   }
-  if (report.shared.length > 0) lines.push('', ...report.shared.flatMap(s => sharedLines(s, report)));
+  const shared = report.shared.flatMap(s => sharedLines(s, report));
+  if (shared.length > 0) lines.push('', ...shared);
   if (report.queue.length > 0) {
     lines.push('', 'queue:');
     for (const q of report.queue)
