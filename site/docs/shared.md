@@ -99,7 +99,13 @@ agentlane stops a shared service and never removes one. Its container, its volum
 
 ## One per repository
 
-There is one of each shared service per repository, used by the lanes of all its worktrees. agentlane tells repositories apart by their git folder, so two worktrees of one repository share the server, and two repositories each get their own, even when both name it `postgres`. A container's name, its volume and its port belong to the whole machine, though, so give each repository's server names and a port of its own.
+There is one of each shared service per repository, used by the lanes of all its worktrees. agentlane tells repositories apart by their git folder, so two worktrees of one repository share the server.
+
+A second `git clone` of the repository has a git folder of its own, and the same `agentlane.json`, so it names the same container and port. Clones of one repository share the server too. agentlane counts two repositories' shared services as one server when they have the same name and the same `stop` command, run with the same `DOCKER_HOST`, `DOCKER_CONTEXT` and the other variables that pick a container tool's daemon and project. The server stops 5 minutes after the last lane in any of them is done with it, and a start in one waits for a stop or start another runs. `status` lists it under each repository, with the lanes of the others.
+
+Two repositories whose services have different `stop` commands get a server each, even when both name it `postgres`, and each stops when its own lanes are done. A container's name, its volume and its port belong to the whole machine, though, so give each repository's server names and a port of its own.
+
+Write `stop` so it reaches the server from any folder, since the stop runs in the folder of whichever clone recorded it. Docker Compose names a project after its folder unless told otherwise, so give it one: `docker compose -p shop down`.
 
 ## Tests that need only the data
 
@@ -123,7 +129,7 @@ shared service postgres: running, used by no lane; stops 2026-11-21 14:35:00 (in
       repository   shop  (~/code/shop)   running since 2026-11-21 13:02:11
 ```
 
-A stop or start that failed shows its problem and log. `lanes --json` has the same in a top-level `shared` array, and `reap` exits 1 when a stop fails. `doctor` has a `shared <name>` line for each shared service the lane needs, which runs its `ready`.
+A server another repository shares has a `same server` line naming it, and its lanes count as the server's users. A stop or start that failed shows its problem and log. `lanes --json` has the same in a top-level `shared` array, and `reap` exits 1 when a stop fails. `doctor` has a `shared <name>` line for each shared service the lane needs, which runs its `ready`.
 
 ## Fields
 
