@@ -61,7 +61,7 @@ When you leave the app running for the user to look at, rather than sending them
 
 ## Device controls
 
-Settings that aren't taps live in the CLI, on the same claimed device: `node_modules/.bin/agentlane device location <lat>,<lon> | clear`, `device permission grant|revoke|reset <service> [<bundle id>]`, `device appearance light|dark`, `device push <bundle id> <payload.json | ->`, `device clipboard set <text> | get` and `device open <url>`. On an emulator, `location clear`, `push` and `clipboard` have no adb equivalent and refuse with the reason; `permission` takes the package name and grants the Android permissions behind the service that the app declares.
+Settings that aren't taps live in the CLI, on the same claimed device: `node_modules/.bin/agentlane device location <lat>,<lon> | clear`, `device permission grant|revoke|reset <service> [<bundle id>]`, `device appearance light|dark`, `device push <bundle id> <payload.json | ->`, `device clipboard set <text> | get` and `device open <url>`. `device reset-app` gives the app a clean start on a simulator in seconds: it reinstalls the build, resets the simulator's keychain (every app's items), restarts SpringBoard and launches the app as `up` does. Run it before a test that needs a fresh app, never beside a flow: it refuses while `run` or the MCP run tool has one going, and can't see a `maestro test` under `exec`. On an emulator, `location clear`, `push` and `clipboard` have no adb equivalent and refuse with the reason; `permission` takes the package name and grants the Android permissions behind the service that the app declares.
 
 ## Other sessions' devices and browsers
 
