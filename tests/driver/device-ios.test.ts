@@ -228,6 +228,38 @@ test('a SpringBoard that never says it can launch apps fails reset-app at the bo
   assert.equal(w.sim.get(udid).apps.get(BUNDLE)?.running, false);
 });
 
+test('a build that cannot be copied fails reset-app before it touches the simulator', async t => {
+  const { w, lane, udid } = await upLane(t);
+  fs.rmSync(w.sim.get(udid).apps.get(BUNDLE)?.container ?? '', { recursive: true, force: true });
+  const mutationsFrom = w.sim.mutations().length;
+  const c = cli(w);
+  assert.equal(await c.device('reset-app'), 1);
+  assert.match(
+    c.err.join(''),
+    /^agentlane: reset-app failed copying the installed build: .*ENOENT.*\. nothing on the simulator changed; make room in /,
+  );
+  assert.deepEqual(w.sim.mutations().slice(mutationsFrom), []);
+  assert.deepEqual(scratchLeft(w, lane), []);
+});
+
+test('when the build fails to go back in, reset-app keeps the copy it took and says how to put it back', async t => {
+  const { w, lane, udid } = await upLane(t);
+  w.sim.failing.set('installApp', new Error('simctl install exited 1: no space'));
+  const c = cli(w);
+  assert.equal(await c.device('reset-app'), 1);
+  const said =
+    /reset-app failed installing its build again: simctl install exited 1: no space\. the build is kept in (\S+\/Fake\.app): 'xcrun simctl install (\S+) \1' puts it back, then node_modules\/\.bin\/agentlane up launches it/.exec(
+      c.err.join(''),
+    );
+  assert.ok(said, c.err.join(''));
+  assert.equal(said[2], udid);
+  assert.equal(w.sim.get(udid).apps.has(BUNDLE), false);
+  assert.equal(scratchLeft(w, lane).length, 1);
+  w.sim.failing.delete('installApp');
+  await w.sim.installApp(udid, said[1] ?? '');
+  assert.equal(w.sim.get(udid).apps.has(BUNDLE), true);
+});
+
 test('reset-app says so when launchd killed SpringBoard instead of letting it exit on SIGTERM', async t => {
   const { w } = await upLane(t);
   w.sim.springBoardExitSignal = 'SIGKILL';

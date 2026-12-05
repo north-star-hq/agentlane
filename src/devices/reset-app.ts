@@ -114,19 +114,20 @@ export async function resetApp(tools: SimTools, options: ResetAppOptions): Promi
   fs.mkdirSync(options.scratch, { recursive: true });
   const copies = fs.mkdtempSync(path.join(options.scratch, 'reset-app-'));
   const build = path.join(copies, path.basename(container));
-  let removed = false;
+  let removing = false;
   let installed = false;
   try {
-    fs.cpSync(container, build, { recursive: true, mode: fs.constants.COPYFILE_FICLONE, verbatimSymlinks: true });
+    await step(
+      'copying the installed build',
+      () => fs.promises.cp(container, build, { recursive: true, mode: fs.constants.COPYFILE_FICLONE, verbatimSymlinks: true }),
+      `nothing on the simulator changed; make room in ${options.scratch}, then run ${RESET_AGAIN} again`,
+    );
     const stopWaitMs = options.stopWaitMs ?? APP_STOP_WAIT_MS;
     await stopApp(tools, udid, bundleId, stopWaitMs);
-    await step('removing the app', () => tools.uninstallApp(udid, bundleId), `${UP} installs it again`);
-    removed = true;
-    await step(
-      'installing its build again',
-      () => tools.installApp(udid, build),
-      `the build is kept in ${build}: 'xcrun simctl install ${udid} ${build}' puts it back, then ${UP} launches it`,
-    );
+    const putBack = `the build is kept in ${build}: 'xcrun simctl install ${udid} ${build}' puts it back, then ${UP} launches it`;
+    removing = true;
+    await step('removing the app', () => tools.uninstallApp(udid, bundleId), putBack);
+    await step('installing its build again', () => tools.installApp(udid, build), putBack);
     installed = true;
     const relaunch = `${UP} launches the app and sets the location again`;
     await step("resetting the simulator's keychain", () => tools.resetKeychain(udid), relaunch);
@@ -147,6 +148,6 @@ export async function resetApp(tools: SimTools, options: ResetAppOptions): Promi
       ms: tools.now().getTime() - started,
     };
   } finally {
-    if (!removed || installed) fs.rmSync(copies, { recursive: true, force: true });
+    if (!removing || installed) fs.rmSync(copies, { recursive: true, force: true });
   }
 }
