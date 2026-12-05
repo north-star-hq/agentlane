@@ -50,7 +50,7 @@ import { formatAge, shellQuote } from '../registry/format.ts';
 import { resolveOwner } from '../registry/owner.ts';
 import { stateDir } from '../registry/paths.ts';
 import { UsageError } from '../registry/refusal.ts';
-import { Registry } from '../registry/registry.ts';
+import { describeWait, Registry } from '../registry/registry.ts';
 import { keepTouching, recordCall } from '../registry/touch.ts';
 import type { Lane, LaneRef, LaneOutcome } from '../registry/types.ts';
 import { resolveFolder } from '../registry-cli.ts';
@@ -712,6 +712,9 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
     clock: deps.clock,
     ...(deps.pollMs !== undefined ? { pollMs: deps.pollMs } : {}),
     ...(deps.passBy ? { sweepSoon: deps.passBy } : {}),
+    onWait: wait => {
+      deps.log(`${TOOL} up: ${describeWait(wait)}`);
+    },
   });
   let woken: WakeHandle | null = null;
   const entry: LaneEntry = { stateDir: state, processes: deps.processes, clock: deps.clock };

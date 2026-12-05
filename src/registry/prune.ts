@@ -129,7 +129,8 @@ const DOING = new Map([
   ['delete', 'deleting it'],
 ]);
 
-function leaseHolder(work: string, pid: number): string {
+function leaseHolder(work: string, pid: number, lane: string | null): string {
+  if (work === 'borrow') return `a run that borrowed it for lane ${lane ?? 'unknown'} (pid ${String(pid)})`;
   return `a process ${DOING.get(work) ?? 'working on it'} (pid ${String(pid)})`;
 }
 
@@ -191,10 +192,17 @@ export function listPrunable(store: Store | null, dir: string, backends: Backend
       }
     }
   }
-  for (const { name, platform, id, work, holder } of leases) {
+  for (const { name, platform, id, work, holder, lane } of leases) {
     recorded.add(`${platform} ${name}`);
     recorded.add(`${platform} ${id}`);
-    listing.kept.push({ name, platform, id, laneId: null, registry: dir, reason: `held by ${leaseHolder(work, holder.pid)}` });
+    listing.kept.push({
+      name,
+      platform,
+      id,
+      laneId: null,
+      registry: dir,
+      reason: `held by ${leaseHolder(work, holder.pid, lane)}`,
+    });
   }
   for (const [platform, devices] of listed) {
     if (devices instanceof Error) continue;
@@ -321,10 +329,10 @@ interface Recorded {
 }
 
 const RECORDS_OF = `
-  SELECT claim_id AS lane, NULL AS work, NULL AS pid, CASE WHEN claim_id IS NULL THEN 2 ELSE 0 END AS rank
+  SELECT claim_id AS lane, NULL AS work, NULL AS pid, NULL AS borrowed_for, CASE WHEN claim_id IS NULL THEN 2 ELSE 0 END AS rank
     FROM devices WHERE name IN (?, ?) OR device_id IN (?, ?)
   UNION ALL
-  SELECT NULL, work, holder_pid, 1 FROM device_leases WHERE name IN (?, ?) OR device_id IN (?, ?)
+  SELECT NULL, work, holder_pid, lane, 1 FROM device_leases WHERE name IN (?, ?) OR device_id IN (?, ?)
   ORDER BY rank LIMIT 1`;
 
 function recordOf(store: Store, name: string, id: string): Recorded | null {
@@ -332,7 +340,10 @@ function recordOf(store: Store, name: string, id: string): Recorded | null {
   if (!row) return null;
   const work = optText(row, 'work');
   const pid = optInt(row, 'pid');
-  return { laneId: optText(row, 'lane'), holder: work === null || pid === null ? null : leaseHolder(work, pid) };
+  return {
+    laneId: optText(row, 'lane'),
+    holder: work === null || pid === null ? null : leaseHolder(work, pid, optText(row, 'borrowed_for')),
+  };
 }
 
 const FOLDER_COLUMNS = [

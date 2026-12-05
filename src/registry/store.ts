@@ -143,6 +143,7 @@ const ADDED_TABLES = [
 const ADDED_COLUMNS: readonly { table: string; column: string; sql: string }[] = [
   { table: 'resources', column: 'repository', sql: 'ALTER TABLE resources ADD COLUMN repository TEXT' },
   { table: 'resources', column: 'needs', sql: "ALTER TABLE resources ADD COLUMN needs TEXT NOT NULL DEFAULT '[]'" },
+  { table: 'device_leases', column: 'lane', sql: 'ALTER TABLE device_leases ADD COLUMN lane TEXT' },
 ];
 
 const SCHEMA = `
