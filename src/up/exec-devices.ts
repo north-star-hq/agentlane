@@ -1,8 +1,10 @@
 import os from 'node:os';
 import { applyHygiene, type HygieneOptions } from '../devices/hygiene.ts';
+import { ensureSchemeApproval, type SchemeApprovalReport } from '../devices/launch.ts';
 import type { SimTools } from '../devices/tools.ts';
-import { DEVICES_ENV } from '../hooks/env.ts';
+import { DEVICES_ENV, LOAN_ENV } from '../hooks/env.ts';
 import { CLI, TOOL } from '../name.ts';
+import { identityOf } from '../processes.ts';
 import type { ProjectPlatform } from '../project/config.ts';
 import { findProjectConfig, loadProjectConfig } from '../project/config.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
@@ -10,6 +12,8 @@ import { Refusal, UsageError } from '../registry/refusal.ts';
 import { Registry } from '../registry/registry.ts';
 import type { ClaimedDevice, Lane } from '../registry/types.ts';
 import type { EnvDeps } from './deps.ts';
+import { laneDir } from './lane-files.ts';
+import { endLoan, liveLoan, loansDir, newLoanId, writeLoan, type Loan } from './loans.ts';
 import { bootDevice } from './up.ts';
 
 /** `--devices`'s value: the simulators the command wants, the lane's own included. */
@@ -87,10 +91,50 @@ export type Lending =
       kind: 'lent';
       /** The UDIDs the command gets, the lane's own first. */
       ids: string[];
-      /** Gives back every simulator still lent, saying nothing on stderr when `quiet`. Never throws. */
+      /** The id of the loan of the borrowed ones, recorded for the lane's maestro; null when none was borrowed. */
+      loan: string | null;
+      /**
+       * Ends the loan and gives back every simulator still lent, saying nothing on stderr when `quiet`. Never throws.
+       * Until it is called, SIGINT, SIGTERM and SIGHUP leave exec running.
+       */
       giveBack: (quiet: boolean) => void;
     }
   | { kind: 'stopped'; code: number };
+
+/** What `up` would prepare on the lane's own simulator and `exec --devices` prepares on each borrowed one. */
+export interface DeviceSetup {
+  hygiene: HygieneOptions;
+  /** The app's URL scheme to approve before boot, and the app it opens; null when the config names no scheme. */
+  approval: { scheme: string; bundleId: string } | null;
+}
+
+const HELD_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+
+interface SignalHold {
+  /** The first of SIGINT, SIGTERM and SIGHUP exec got since the hold began; null when none. */
+  by: () => NodeJS.Signals | null;
+  release: () => void;
+}
+
+/** Keeps SIGINT, SIGTERM and SIGHUP from ending exec while it holds borrowed simulators, and notes the first. */
+function holdSignals(): SignalHold {
+  let by: NodeJS.Signals | null = null;
+  const note = (signal: NodeJS.Signals) => {
+    by ??= signal;
+  };
+  for (const signal of HELD_SIGNALS) process.on(signal, note);
+  return {
+    by: () => by,
+    release: () => {
+      for (const signal of HELD_SIGNALS) process.off(signal, note);
+    },
+  };
+}
+
+/** Resolves once a signal that came during synchronous work has reached its handlers. */
+async function signalsDelivered(): Promise<void> {
+  for (let turn = 0; turn < 2; turn++) await new Promise(resolve => setImmediate(resolve));
+}
 
 interface Borrowed {
   devices: ClaimedDevice[];
@@ -128,15 +172,25 @@ function firstLine(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).split('\n')[0] ?? '';
 }
 
-/** Boots each device and applies the hygiene; the reason each one is unfit, or null for one ready. */
-async function prepare(sim: SimTools, devices: readonly ClaimedDevice[], hygiene: HygieneOptions): Promise<(string | null)[]> {
+/**
+ * Approves the app's scheme on each device, boots it and applies the hygiene; the reason each one is unfit, or null for
+ * one ready.
+ */
+async function prepare(sim: SimTools, devices: readonly ClaimedDevice[], setup: DeviceSetup): Promise<(string | null)[]> {
+  const { approval, hygiene } = setup;
   // The keyboard step's `defaults write ... DevicePreferences -dict-add` reads the Simulator app's whole DevicePreferences
   // from the host's defaults and writes it back with one device's entry added, so two at once can drop each other's.
   let hygieneTurn: Promise<unknown> = Promise.resolve();
   const settled = await Promise.allSettled(
     devices.map(async device => {
+      let approved: SchemeApprovalReport | null;
       try {
-        await bootDevice(sim, device.id, false);
+        approved = approval ? await ensureSchemeApproval(sim, { udid: device.id, ...approval }) : null;
+      } catch (error) {
+        throw new Error(`${device.name}: ${firstLine(error)}`, { cause: error });
+      }
+      try {
+        await bootDevice(sim, device.id, approved?.needsReboot ?? false);
       } catch (error) {
         throw new Error(`${device.name} did not boot (${firstLine(error)})`, { cause: error });
       }
@@ -167,17 +221,13 @@ function describe(asked: number, kept: readonly ClaimedDevice[], reasons: readon
 
 /**
  * For `exec --devices`: borrows up to `asked - 1` more simulators of the lane's own type and runtime from the pool in
- * one pass that never waits, boots each and applies the lane's hygiene, and says on stderr how many the command has
- * and why not more. A simulator that does not boot, or whose hygiene does not take, goes back at once. Stopped by
- * SIGINT or SIGTERM while it prepares them, it gives every one back and returns the code to exit with.
+ * one pass that never waits, approves the app's scheme on each, boots it and applies the lane's hygiene, and says on
+ * stderr how many the command has and why not more. A simulator that does not boot, or whose setup does not take,
+ * goes back at once. Stopped by SIGINT, SIGTERM or SIGHUP while it borrows or prepares them, it gives every one back
+ * and returns the code to exit with. The loan of the ones it keeps is recorded in the lane's loans folder until
+ * `giveBack`.
  */
-export async function lendDevices(
-  deps: EnvDeps,
-  state: string,
-  lane: Lane,
-  asked: number,
-  hygiene: HygieneOptions,
-): Promise<Lending> {
+export async function lendDevices(deps: EnvDeps, state: string, lane: Lane, asked: number, setup: DeviceSetup): Promise<Lending> {
   if (lane.device?.platform !== 'ios') throw new Error(`lane ${lane.id} holds no iOS simulator to lend beside`);
   const say = (line: string) => {
     deps.log(`${TOOL} exec: ${line}`);
@@ -202,55 +252,93 @@ export async function lendDevices(
     if (!quiet) for (const note of notes) say(note);
   };
   const own = lane.device;
-  const lent = (kept: readonly ClaimedDevice[], all: readonly ClaimedDevice[]): Lending => ({
-    kind: 'lent',
-    ids: [own.id, ...kept.map(d => d.id)],
-    giveBack: quiet => {
-      if (all.length > 0) giveBack(all, quiet);
-    },
-  });
+  const nothingLent: Lending = { kind: 'lent', ids: [own.id], loan: null, giveBack: () => undefined };
 
   if (asked === 1) {
     say(describe(asked, [], []));
-    return lent([], []);
+    return nothingLent;
   }
   const sim = deps.sim;
   if (!sim) {
     say(describe(asked, [], ['this machine has no iOS simulator tools']));
-    return lent([], []);
+    return nothingLent;
   }
-  const borrowed = borrowFor(deps, state, lane, asked - 1);
-  for (const note of borrowed.notes) say(note);
-  const all = borrowed.devices;
-  if (all.length === 0) {
-    say(describe(asked, [], borrowed.reasons));
-    return lent([], []);
-  }
-
-  const stopping: { by: NodeJS.Signals | null } = { by: null };
-  const stop = (signal: NodeJS.Signals) => {
-    stopping.by ??= signal;
-  };
-  process.on('SIGINT', stop);
-  process.on('SIGTERM', stop);
-  let unfit: (string | null)[];
+  const hold = holdSignals();
+  let held = false;
   try {
-    unfit = await prepare(sim, all, hygiene);
-  } catch (error) {
-    giveBack(all, false);
-    throw error;
+    const stopped = (signal: NodeJS.Signals, doing: string, gaveBack: boolean): Lending => {
+      if (signal !== 'SIGHUP') {
+        say(`stopped by ${signal} while it ${doing}${gaveBack ? ', so it gave them back and' : ', and'} the command did not run`);
+      }
+      return { kind: 'stopped', code: 128 + os.constants.signals[signal] };
+    };
+    const borrowed = borrowFor(deps, state, lane, asked - 1);
+    for (const note of borrowed.notes) say(note);
+    const all = borrowed.devices;
+    await signalsDelivered();
+    const early = hold.by();
+    if (early !== null) {
+      if (all.length > 0) giveBack(all, early === 'SIGHUP');
+      return stopped(early, 'borrowed simulators', all.length > 0);
+    }
+    if (all.length === 0) {
+      say(describe(asked, [], borrowed.reasons));
+      return nothingLent;
+    }
+
+    let unfit: (string | null)[];
+    try {
+      unfit = await prepare(sim, all, setup);
+    } catch (error) {
+      giveBack(all, false);
+      throw error;
+    }
+    const failed = all.filter((_, i) => unfit[i] !== null);
+    if (failed.length > 0) giveBack(failed, false);
+    await signalsDelivered();
+    const late = hold.by();
+    if (late !== null) {
+      giveBack(all, late === 'SIGHUP');
+      return stopped(late, 'booted the borrowed simulators', true);
+    }
+    const kept = all.filter((_, i) => unfit[i] === null);
+    say(describe(asked, kept, [...borrowed.reasons, ...unfit.filter(r => r !== null)]));
+    if (kept.length === 0) return nothingLent;
+
+    const ids = [own.id, ...kept.map(d => d.id)];
+    const loans = loansDir(laneDir(state, lane.id));
+    const loan = newLoanId();
+    const holder = identityOf(deps.processes, process.pid);
+    try {
+      if (!holder) throw new Error("this process's start time can't be read");
+      writeLoan(loans, { id: loan, holder, devices: ids }, deps.system);
+    } catch (error) {
+      say(`could not record the loan for the lane's maestro (${firstLine(error)}), so it refuses the borrowed simulators`);
+    }
+    held = true;
+    return {
+      kind: 'lent',
+      ids,
+      loan,
+      giveBack: quiet => {
+        try {
+          endLoan(loans, loan);
+        } catch {
+          if (!quiet) say(`could not end the loan ${loan} in ${loans}; the lane's maestro takes it as ended once this exec has`);
+        }
+        giveBack(all, quiet);
+        hold.release();
+      },
+    };
   } finally {
-    process.off('SIGINT', stop);
-    process.off('SIGTERM', stop);
+    if (!held) hold.release();
   }
-  if (stopping.by !== null) {
-    giveBack(all, false);
-    say(`stopped by ${stopping.by} while it booted the borrowed simulators, so it gave them back and the command did not run`);
-    return { kind: 'stopped', code: 128 + os.constants.signals[stopping.by] };
-  }
-  const failed = all.filter((_, i) => unfit[i] !== null);
-  if (failed.length > 0) giveBack(failed, false);
-  const kept = all.filter((_, i) => unfit[i] === null);
-  say(describe(asked, kept, [...borrowed.reasons, ...unfit.filter(r => r !== null)]));
-  return lent(kept, all);
+}
+
+/** The loan a command under an outer `exec --devices` on this lane runs with, while it is live; null otherwise. */
+export function inheritedLoan(deps: EnvDeps, state: string, lane: Lane): Loan | null {
+  const id = deps.env[LOAN_ENV];
+  if (id === undefined || lane.device?.platform !== 'ios') return null;
+  const loan = liveLoan(loansDir(laneDir(state, lane.id)), id, deps.system);
+  return loan?.devices[0] === lane.device.id ? loan : null;
 }

@@ -2,16 +2,19 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import { identityOf, systemProcesses, type ProcessIdentity } from '../../src/processes.ts';
 import { loadProjectConfig } from '../../src/project/config.ts';
 import { shellQuote } from '../../src/registry/format.ts';
 import type { Lane } from '../../src/registry/types.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
+import { realServiceSystem } from '../../src/services/system.ts';
 import { laneDir } from '../../src/up/lane-files.ts';
+import { endLoan, writeLoan } from '../../src/up/loans.ts';
 import { driverVariables, maestroShim } from '../../src/up/maestro-env.ts';
 import { up } from '../../src/up/up.ts';
 import { tempDir } from '../support/fakes.ts';
-import { CONFIG, OPTIONS, world } from '../support/up-world.ts';
+import { CONFIG, OPTIONS, until, world } from '../support/up-world.ts';
 
 interface Ran {
   status: number | null;
@@ -39,7 +42,11 @@ function run(command: string, args: readonly string[], env: NodeJS.ProcessEnv, c
 
 const lines = (file: string): string[] => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n') : []);
 
-function laneMaestro(device = 'emulator-5554', env: NodeJS.ProcessEnv = process.env) {
+function laneMaestro(
+  device = 'emulator-5554',
+  env: NodeJS.ProcessEnv = process.env,
+  loans = path.join(tempDir('loans'), 'loans'),
+) {
   const dir = tempDir('lane-maestro');
   const log = path.join(dir, 'calls.log');
   const fake = path.join(dir, 'fake-maestro');
@@ -53,6 +60,7 @@ function laneMaestro(device = 'emulator-5554', env: NodeJS.ProcessEnv = process.
       laneId: 'abcd1234',
       evidence: path.join(dir, 'evidence'),
       runs: path.join(dir, 'runs'),
+      loans,
     }),
     { mode: 0o755 },
   );
@@ -77,8 +85,35 @@ test("maestro test's output folder goes after the test subcommand, found past ro
   );
 });
 
-test("under exec --devices, maestro takes --udid or --device naming a simulator AGENTLANE_DEVICES lists after the lane's own, and refuses any other", async () => {
-  const lent = laneMaestro('OWN-UDID', { ...process.env, AGENTLANE_DEVICES: 'OWN-UDID,LENT-1,LENT-2' });
+/** A process that runs until the test ends, to hold a loan. */
+async function holder(t: TestContext): Promise<{ identity: ProcessIdentity; end: () => Promise<void> }> {
+  const child = spawn('sleep', ['60'], { stdio: 'ignore' });
+  const ended = new Promise<void>(resolve => {
+    child.once('exit', () => {
+      resolve();
+    });
+  });
+  t.after(() => child.kill('SIGKILL'));
+  let identity: ProcessIdentity | undefined;
+  await until(() => (identity = identityOf(systemProcesses, child.pid ?? -1)) !== undefined);
+  assert.ok(identity);
+  return {
+    identity,
+    end: async () => {
+      child.kill('SIGKILL');
+      await ended;
+    },
+  };
+}
+
+const LOAN = '0123456789abcdef';
+const LIST = 'OWN-UDID,LENT-1,LENT-2';
+
+test("under exec --devices, maestro takes --udid or --device naming a simulator of the command's live loan, and refuses any other", async t => {
+  const loans = path.join(tempDir('loans'), 'loans');
+  const { identity } = await holder(t);
+  writeLoan(loans, { id: LOAN, holder: identity, devices: LIST.split(',') }, realServiceSystem);
+  const lent = laneMaestro('OWN-UDID', { ...process.env, AGENTLANE_DEVICES: LIST, AGENTLANE_LOAN: LOAN }, loans);
   for (const args of [['--udid', 'LENT-1'], ['--device=LENT-2'], ['--udid', 'OWN-UDID']]) {
     const ran = await lent(...args, '--version');
     assert.equal(ran.status, 0, ran.stderr);
@@ -90,16 +125,57 @@ test("under exec --devices, maestro takes --udid or --device naming a simulator 
     assert.deepEqual(ran.calls, [], `${named}: Maestro ran`);
     assert.equal(
       ran.stderr.trim(),
-      `agentlane: this maestro drives lane abcd1234's simulators in AGENTLANE_DEVICES, OWN-UDID,LENT-1,LENT-2, not ${named}. Name one of them with --udid, or drop --udid/--device for the lane's own.`,
+      `agentlane: this maestro drives lane abcd1234's simulators in AGENTLANE_DEVICES, ${LIST}, not ${named}. Name one of them with --udid, or drop --udid/--device for the lane's own.`,
     );
   }
   assert.deepEqual((await lent('--version')).calls, ['maestro --udid OWN-UDID --version'], "with none named, the lane's own");
 
-  for (const env of [{ AGENTLANE_DEVICES: 'OTHER-UDID,OWN-UDID,LENT-1' }, { AGENTLANE_DEVICES: 'OWN-UDID' }, {}]) {
-    const ran = await laneMaestro('OWN-UDID', { ...process.env, ...env })('--udid', 'LENT-1', '--version');
+  for (const env of [
+    { AGENTLANE_DEVICES: 'OTHER-UDID,OWN-UDID,LENT-1', AGENTLANE_LOAN: LOAN },
+    { AGENTLANE_DEVICES: 'OWN-UDID' },
+    {},
+  ]) {
+    const ran = await laneMaestro('OWN-UDID', { ...process.env, ...env }, path.join(tempDir('loans'), 'loans'))(
+      '--udid',
+      'LENT-1',
+      '--version',
+    );
     assert.equal(ran.status, 2, JSON.stringify(env));
     assert.match(ran.stderr, /this maestro drives lane abcd1234's device OWN-UDID, not LENT-1\./, JSON.stringify(env));
   }
+});
+
+test('maestro refuses a simulator its inherited AGENTLANE_DEVICES lists once the loan has ended, or when no live loan of the lane names it', async t => {
+  const loans = path.join(tempDir('loans'), 'loans');
+  const run = await holder(t);
+  writeLoan(loans, { id: LOAN, holder: run.identity, devices: LIST.split(',') }, realServiceSystem);
+  const inherited = { ...process.env, AGENTLANE_DEVICES: LIST };
+  const ended =
+    "agentlane: LENT-1 was lent to the run on lane abcd1234 that started this command, and that run has given it back. This maestro drives lane abcd1234's device OWN-UDID now; drop --udid/--device.";
+  const refused = async (env: NodeJS.ProcessEnv, why: string) => {
+    const ran = await laneMaestro('OWN-UDID', env, loans)('--udid', 'LENT-1', '--version');
+    assert.equal(ran.status, 2, why);
+    assert.deepEqual(ran.calls, [], `${why}: Maestro ran`);
+    assert.equal(ran.stderr.trim(), ended, why);
+  };
+  await refused(inherited, 'the list alone, with no loan');
+  await refused({ ...inherited, AGENTLANE_LOAN: 'fedcba9876543210' }, 'a loan the lane has no file for');
+  await refused({ ...inherited, AGENTLANE_LOAN: `../${path.basename(loans)}/${LOAN}` }, 'a loan id that is a path');
+
+  const recycled = path.join(loans, 'aaaaaaaaaaaaaaaa');
+  fs.writeFileSync(recycled, `${String(run.identity.pid)}\nThu Jan 1 00:00:00 2026\n${LIST}\n`);
+  await refused({ ...inherited, AGENTLANE_LOAN: 'aaaaaaaaaaaaaaaa' }, "a loan whose holder's pid another process has now");
+
+  const live = { ...inherited, AGENTLANE_LOAN: LOAN };
+  assert.equal((await laneMaestro('OWN-UDID', live, loans)('--udid', 'LENT-1', '--version')).status, 0, 'the live loan');
+  await run.end();
+  await refused(live, 'a loan whose holder has ended');
+
+  const again = await holder(t);
+  writeLoan(loans, { id: LOAN, holder: again.identity, devices: LIST.split(',') }, realServiceSystem);
+  assert.equal((await laneMaestro('OWN-UDID', live, loans)('--udid', 'LENT-1', '--version')).status, 0, 'the loan again');
+  endLoan(loans, LOAN);
+  await refused(live, 'a loan given back');
 });
 
 test('maestro mcp is refused, because it takes its device from each tool call', async () => {

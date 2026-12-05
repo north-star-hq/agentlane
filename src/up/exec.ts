@@ -1,4 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import { Socket } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -7,7 +9,7 @@ import { keepFailureEvidence } from '../browser/evidence.ts';
 import { realBrowserTools } from '../browser/tools.ts';
 import { adbTools } from '../devices/adb.ts';
 import { describeRestored, restoreReverse } from '../devices/android.ts';
-import { DEVICES_ENV, laneEnvironment, webUrl } from '../hooks/env.ts';
+import { DEVICES_ENV, laneEnvironment, LOAN_ENV, webUrl } from '../hooks/env.ts';
 import { CLI, TOOL } from '../name.ts';
 import type { MobileConfig, ProjectConfig, ProjectPlatform } from '../project/config.ts';
 import { asMobile, findProjectConfig, loadLaneConfig } from '../project/config.ts';
@@ -24,7 +26,14 @@ import type { ServiceSystem } from '../services/system.ts';
 import { configPlatform, laneDir, readUpRecord } from './lane-files.ts';
 import type { EnvDeps } from './deps.ts';
 import { reversePorts } from './doctor.ts';
-import { lendDevices, refuseDevicesBefore, refuseDevicesOn } from './exec-devices.ts';
+import {
+  inheritedLoan,
+  lendDevices,
+  refuseDevicesBefore,
+  refuseDevicesOn,
+  type DeviceSetup,
+  type Lending,
+} from './exec-devices.ts';
 import { driverVariables } from './maestro-env.ts';
 import { throughDoor, type Door, type LaneSeat } from './exec-up.ts';
 import { enterLane } from './wake.ts';
@@ -43,6 +52,15 @@ function lenientConfig(
     log(`${TOOL} exec: only the lane's own variables are set, and maestro refuses to run, because ${problem}`);
     return { config: null, problem };
   }
+}
+
+/** The hygiene and the scheme approval `up` gives the lane's simulator, for the ones `exec --devices` borrows. */
+function deviceSetup(config: ProjectConfig | null): DeviceSetup {
+  const app = config && asMobile(config)?.app;
+  return {
+    hygiene: config?.hygiene ?? {},
+    approval: app?.platform === 'ios' && app.scheme ? { scheme: app.scheme, bundleId: app.bundleId } : null,
+  };
 }
 
 /**
@@ -96,7 +114,7 @@ function endedOrReplaced(recorded: ProcessInfo, now: Standing | undefined): bool
   return now === undefined || (now.start !== recorded.start && now.ppid !== recorded.ppid);
 }
 
-type Ending = { kind: 'exited'; code: number } | { kind: 'caller-gone' };
+type Ending = { kind: 'exited'; code: number; hungUp: boolean } | { kind: 'caller-gone' };
 
 export interface ExecOptions {
   /**
@@ -190,18 +208,22 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
     : null;
   if (browser) env = { ...env, ...browser.vars };
 
-  const lending = devices === undefined ? null : await lendDevices(deps, state, lane, devices, config?.hygiene ?? {});
-  if (lending?.kind === 'stopped') return lending.code;
-  if (lending) env = { ...env, [DEVICES_ENV]: lending.ids.join(',') };
   const stopTouching = keepTouching(site, ref, `exec: ${command}`, deps.heartbeatMs);
-  let callerGone = false;
-  let ending: Ending;
+  let lending: Lending | null = null;
+  let ending: Ending | null = null;
   try {
-    ending = await run(deps, caller, command, args, env);
-    callerGone = ending.kind === 'caller-gone';
+    if (devices !== undefined) {
+      lending = await lendDevices(deps, state, lane, devices, deviceSetup(config));
+      if (lending.kind === 'stopped') return lending.code;
+      env = { ...env, [DEVICES_ENV]: lending.ids.join(','), ...(lending.loan === null ? {} : { [LOAN_ENV]: lending.loan }) };
+    } else {
+      const outer = inheritedLoan(deps, state, lane);
+      if (outer) env = { ...env, [DEVICES_ENV]: outer.devices.join(','), [LOAN_ENV]: outer.id };
+    }
+    ending = await run(deps, caller, command, args, env, lending?.kind === 'lent' && lending.loan !== null);
   } finally {
     stopTouching();
-    lending?.giveBack(callerGone);
+    if (lending?.kind === 'lent') lending.giveBack(ending !== null && (ending.kind === 'caller-gone' || ending.hungUp));
   }
   if (ending.kind === 'caller-gone') return CALLER_GONE_EXIT;
   const { code } = ending;
@@ -219,45 +241,171 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   return code;
 }
 
-function run(deps: EnvDeps, caller: Caller, command: string, args: readonly string[], env: NodeJS.ProcessEnv): Promise<Ending> {
+function notFound(deps: EnvDeps, command: string): Ending {
+  deps.log(`${TOOL} exec: ${command}: command not found`);
+  return { kind: 'exited', code: 127, hungUp: false };
+}
+
+/** Whether `spawn` would find `command`, as a path from `cwd` or as a name on PATH. */
+function findsCommand(command: string, env: NodeJS.ProcessEnv, cwd: string): boolean {
+  const runnable = (file: string) => {
+    try {
+      fs.accessSync(file, fs.constants.X_OK);
+      return fs.statSync(file).isFile();
+    } catch {
+      return false;
+    }
+  };
+  if (command.includes('/')) return runnable(path.resolve(cwd, command));
+  return (env.PATH ?? '').split(path.delimiter).some(dir => dir !== '' && runnable(path.join(dir, command)));
+}
+
+/**
+ * Runs the command, under `exec --devices` with borrowed simulators in a session of its own (`apart`), which exec ends
+ * whole before it gives them back. In a session, SIGINT, SIGTERM and SIGHUP to exec go to every process of the command.
+ * Otherwise the command shares exec's process group, so a terminal's Ctrl-C reaches it directly, and SIGTERM to exec
+ * goes to the command.
+ */
+function run(
+  deps: EnvDeps,
+  caller: Caller,
+  command: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+  apart: boolean,
+): Promise<Ending> {
   if (caller.gone()) return Promise.resolve({ kind: 'caller-gone' });
+  if (apart && !findsCommand(command, env, deps.cwd)) return Promise.resolve(notFound(deps, command));
+  const graceMs = deps.stopGraceMs ?? STOP_GRACE_MS;
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd: deps.cwd, env, stdio: 'inherit' });
+    const child = apart
+      ? spawn('/bin/sh', ['-c', sessionScript(graceMs), 'sh', command, ...args], {
+          cwd: deps.cwd,
+          env,
+          stdio: ['inherit', 'inherit', 'inherit', 'pipe'],
+          detached: true,
+        })
+      : spawn(command, args, { cwd: deps.cwd, env, stdio: 'inherit' });
+    const session = apart ? sessionOf(deps.system, child) : null;
+    let hungUp = false;
     const forward = (signal: NodeJS.Signals) => {
-      child.kill(signal);
+      if (signal === 'SIGHUP') hungUp = true;
+      if (session) session.signal(signal);
+      else child.kill(signal);
     };
     const ignore = () => undefined;
-    process.on('SIGINT', ignore);
+    const onInterrupt = session ? forward : ignore;
+    process.on('SIGINT', onInterrupt);
     process.on('SIGTERM', forward);
+    if (session) process.on('SIGHUP', forward);
     let stopping: Promise<void> | null = null;
     const watch = setInterval(() => {
       if (!caller.gone()) return;
       clearInterval(watch);
-      stopping = stopTree(deps.system, child, deps.stopGraceMs ?? STOP_GRACE_MS);
+      stopping = stopTree(deps.system, child, graceMs);
     }, deps.callerPollMs ?? CALLER_POLL_MS);
     const done = () => {
       clearInterval(watch);
-      process.off('SIGINT', ignore);
+      process.off('SIGINT', onInterrupt);
       process.off('SIGTERM', forward);
+      process.off('SIGHUP', forward);
     };
     child.once('error', error => {
       done();
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        deps.log(`${TOOL} exec: ${command}: command not found`);
-        resolve({ kind: 'exited', code: 127 });
-      } else reject(error);
+      session?.close();
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') resolve(notFound(deps, command));
+      else reject(error);
     });
-    child.once('close', (code, signal) => {
+    child.once(session ? 'exit' : 'close', (code: number | null, signal: NodeJS.Signals | null) => {
       done();
-      if (stopping) {
-        stopping.then(() => {
-          resolve({ kind: 'caller-gone' });
-        }, reject);
+      const ended: Promise<Ending> = stopping
+        ? stopping.then(() => ({ kind: 'caller-gone' }))
+        : Promise.resolve({ kind: 'exited', code: code ?? 128 + (signal ? os.constants.signals[signal] : 0), hungUp });
+      if (!session) {
+        ended.then(resolve, reject);
         return;
       }
-      resolve({ kind: 'exited', code: code ?? 128 + (signal ? os.constants.signals[signal] : 0) });
+      ended
+        .then(async ending => {
+          const left = await session.stop(graceMs);
+          if (left.length > 0 && ending.kind === 'exited' && !ending.hungUp) {
+            deps.log(
+              `${TOOL} exec: stopped ${String(left.length)} process${left.length === 1 ? '' : 'es'} the command left running (pid ${left.join(', ')}) before giving back the borrowed simulators`,
+            );
+          }
+          return ending;
+        })
+        .then(resolve, reject);
     });
   });
+}
+
+/**
+ * The script that starts a command under `exec --devices` in its session: a watcher, reading fd 3, and the command,
+ * which `exec "$@"` runs as the session's leader without fd 3. The other end of fd 3 is exec's, so the watcher reads
+ * the end of it once exec has ended by any means, and then stops the session, as exec would have: SIGTERM, then after
+ * the grace SIGKILL. It ignores SIGINT, SIGHUP and SIGTERM, so a signal exec forwards to the session leaves it there.
+ * Its pid is the first line on fd 3.
+ */
+function sessionScript(graceMs: number): string {
+  const seconds = Math.max(1, Math.ceil(graceMs / 1000));
+  const watcher = `trap '' INT HUP TERM; read -r line <&3; kill -TERM 0; sleep ${String(seconds)}; kill -KILL 0`;
+  return `( ( ${watcher} ) </dev/null >/dev/null 2>&1 & echo "$!" >&3 ) 3<&3\nexec "$@" 3<&-`;
+}
+
+interface Session {
+  signal: (signal: NodeJS.Signals) => void;
+  /** Ends every process of the session, the watcher last; the pids, other than the watcher's, it found running. */
+  stop: (graceMs: number) => Promise<number[]>;
+  close: () => void;
+}
+
+const KILL_ROUNDS = 5;
+
+function sessionOf(system: ServiceSystem, child: ChildProcess): Session {
+  const pgid = child.pid ?? 0;
+  const leads = Number.isSafeInteger(pgid) && pgid > 1;
+  const end = child.stdio[3];
+  const socket = end instanceof Socket ? end : null;
+  let watcher: number | null = null;
+  let heard = '';
+  socket?.setEncoding('utf8');
+  socket?.on('data', (chunk: string) => {
+    heard += chunk;
+    const line = /^(\d+)\n/.exec(heard)?.[1];
+    if (watcher === null && line !== undefined && Number(line) > 1) watcher = Number(line);
+  });
+  socket?.on('error', () => undefined);
+  socket?.unref();
+  const members = () => (leads ? system.groupMembers(pgid) : []);
+  const close = () => {
+    socket?.destroy();
+  };
+  return {
+    signal: signal => {
+      if (leads) system.signalGroup(pgid, signal);
+    },
+    stop: async graceMs => {
+      const others = () => members()?.filter(pid => pid !== watcher);
+      const found = others() ?? [];
+      let left = found;
+      if (found.length > 0) {
+        if (leads) system.signalGroup(pgid, 'SIGTERM');
+        const deadline = Date.now() + graceMs;
+        while (left.length > 0 && Date.now() < deadline) {
+          await sleep(Math.min(STOP_CHECK_MS, Math.max(0, deadline - Date.now())));
+          left = others() ?? left;
+        }
+      }
+      for (let round = 0; round < KILL_ROUNDS && (members()?.length ?? 1) > 0; round++) {
+        if (leads) system.signalGroup(pgid, 'SIGKILL');
+        await sleep(STOP_CHECK_MS);
+      }
+      close();
+      return found;
+    },
+    close,
+  };
 }
 
 interface Tracked {

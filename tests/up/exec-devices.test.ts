@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -12,10 +12,15 @@ import { readRegistryStatus, Registry } from '../../src/registry/registry.ts';
 import type { Lane, LaneStatus, PoolDeviceStatus } from '../../src/registry/types.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import type { EnvDeps } from '../../src/up/deps.ts';
+import { systemClock } from '../../src/clock.ts';
+import { realServiceSystem } from '../../src/services/system.ts';
+import { laneDir } from '../../src/up/lane-files.ts';
+import { runSweep } from '../../src/up/sweep.ts';
 import { up } from '../../src/up/up.ts';
 import type { ExecRunPlan } from '../support/exec-runner.ts';
-import { FakeDevices } from '../support/fakes.ts';
+import { FakeDevices, tempDir } from '../support/fakes.ts';
 import { LinkedSim } from '../support/linked-sim.ts';
+import { pidsIn, signalGroupOf, signalProcess } from '../support/signals.ts';
 import { alive, CONFIG, OPTIONS, until, world, type World } from '../support/up-world.ts';
 
 const LIMIT = { timeout: 60_000 };
@@ -172,6 +177,11 @@ test(
     ]);
     allBack(w, lent);
     assert.equal(lanes(w)[0]?.device?.id, own, 'the lane still holds its own simulator');
+    assert.deepEqual(
+      w.lines.filter(line => LEFT_RUNNING.test(line)),
+      [],
+      'a command that left nothing running has nothing stopped',
+    );
   },
 );
 
@@ -411,22 +421,20 @@ function execApart(t: TestContext, w: World, args: string[], extra: Partial<Exec
     args,
     ...extra,
   };
-  const child = spawn(process.execPath, [RUNNER, JSON.stringify(plan)], {
+  const planFile = path.join(w.root, `plan-${String(Date.now())}-${String(Math.random()).slice(2)}.json`);
+  fs.writeFileSync(planFile, JSON.stringify(plan));
+  const child = spawn(process.execPath, [RUNNER, planFile], {
     env: process.env,
     detached: true,
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   let stderr = '';
   child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
-  const commandPid = path.join(w.project, 'command.pid');
   t.after(() => {
-    const command = fs.existsSync(commandPid) ? [Number(fs.readFileSync(commandPid, 'utf8'))] : [];
-    for (const pid of [-(child.pid ?? 0), ...command]) {
-      try {
-        process.kill(pid, 'SIGKILL');
-      } catch {
-        continue;
-      }
+    signalGroupOf(child.pid, 'SIGKILL');
+    for (const pid of [...pidsIn(path.join(w.project, 'command.pid')), ...pidsIn(path.join(w.project, 'worker.pids'))]) {
+      signalGroupOf(pid, 'SIGKILL');
+      signalProcess(pid, 'SIGKILL');
     }
   });
   const ended = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => {
@@ -464,7 +472,7 @@ for (const [signal, code, group] of [
         lent.map(id => [id, lane.id, run.child.pid]).sort(),
         'lent to the exec process, for the lane',
       );
-      process.kill(group ? -(run.child.pid ?? 0) : (run.child.pid ?? 0), signal);
+      assert.ok(group ? signalGroupOf(run.child.pid, signal) : signalProcess(run.child.pid, signal), 'exec is running');
       assert.deepEqual(await run.ended, { code, signal: null }, run.stderr());
       allBack(w, lent);
     },
@@ -492,44 +500,399 @@ test(
   },
 );
 
-test('when exec is killed by SIGKILL, the next claim takes back the simulators it borrowed, shut down', LIMIT, async t => {
-  const { w, lane } = await laneUp(t);
-  const run = execApart(t, w, ['--devices', '3', '--', ...RECORD_AND_SLEEP]);
-  const lent = await commandRunning(w, run);
-  assert.equal(lent.length, 2, run.stderr());
-  const execPid = run.child.pid ?? 0;
-  run.child.kill('SIGKILL');
-  process.kill(Number(w.read('command.pid')), 'SIGKILL');
-  await run.ended;
-  await until(() => borrowed(w).every(d => d.borrow?.holder === 'gone'));
+test(
+  'when exec is killed by SIGKILL, its command stops, and the next claim takes back the simulators it borrowed, shut down',
+  LIMIT,
+  async t => {
+    const { w, lane } = await laneUp(t);
+    const run = execApart(t, w, ['--devices', '3', '--', ...RECORD_AND_SLEEP]);
+    const lent = await commandRunning(w, run);
+    assert.equal(lent.length, 2, run.stderr());
+    const execPid = run.child.pid ?? 0;
+    run.child.kill('SIGKILL');
+    await run.ended;
+    const [command] = pidsIn(path.join(w.project, 'command.pid'));
+    await until(() => command !== undefined && !alive(command), 10_000).catch(() => assert.fail('the command outlived exec'));
+    await until(() => borrowed(w).every(d => d.borrow?.holder === 'gone'));
 
-  const registry = Registry.open({ dir: w.state, processes: systemProcesses, ports: tcpProbe, devices: w.deps().devices });
-  t.after(() => {
-    registry.close();
-  });
-  const holder = await sleeper(t);
-  const next = await registry.claim({
-    owner: { kind: 'process', process: holder, sessionId: null, threadId: null },
-    worktree: path.join(w.root, 'next'),
-    projectRoot: path.join(w.root, 'next'),
-    services: [],
-    device: { platform: 'ios' },
-    waitMs: 0,
-  });
+    const registry = Registry.open({ dir: w.state, processes: systemProcesses, ports: tcpProbe, devices: w.deps().devices });
+    t.after(() => {
+      registry.close();
+    });
+    const holder = await sleeper(t);
+    const next = await registry.claim({
+      owner: { kind: 'process', process: holder, sessionId: null, threadId: null },
+      worktree: path.join(w.root, 'next'),
+      projectRoot: path.join(w.root, 'next'),
+      services: [],
+      device: { platform: 'ios' },
+      waitMs: 0,
+    });
+    for (const id of lent) {
+      assert.ok(
+        next.notes.includes(
+          `took back pool simulator ${nameOf(w, id)} to shut it down: the run that borrowed it for lane ${lane.id} (pid ${String(execPid)}) ended without giving it back`,
+        ),
+        next.notes.join('\n'),
+      );
+    }
+    assert.deepEqual(borrowed(w), []);
+    const journal = fs.readFileSync(backendOf(w).journal, 'utf8').split('\n');
+    for (const id of lent) assert.ok(journal.includes(`shutdown ${id}`), id);
+    const left = lent.filter(id => id !== next.lane.device?.id);
+    allBack(w, left);
+  },
+);
+
+/** A shard as a test script runs one: it keeps running the lane's maestro on its simulator until it is stopped. */
+const SHARD = `#!/bin/sh
+echo $$ >> worker.pids
+if [ "$2" = stubborn ]; then trap '' TERM; fi
+printf '%s\n%s\n' "$AGENTLANE_DEVICES" "$AGENTLANE_LOAN" > "worker-$1.env"
+while :; do
+  maestro --udid "$1" test flow.yaml || echo "refused $1" >> refused.log
+  sleep 0.1
+done
+`;
+
+/** Starts one shard per simulator in AGENTLANE_DEVICES, the first with `first` as its second argument, as the devices page's script does. */
+function shards(first = ''): string {
+  return [
+    'echo $$ > command.pid',
+    'printf %s "$AGENTLANE_DEVICES" > devices.out',
+    'n=0',
+    'for udid in $(printf %s "$AGENTLANE_DEVICES" | tr , " "); do',
+    `  if [ "$n" = 0 ]; then ./scripts/shard.sh "$udid" '${first}' & else ./scripts/shard.sh "$udid" & fi`,
+    '  n=$((n + 1))',
+    'done',
+  ].join('\n');
+}
+
+interface Sharded {
+  w: World;
+  lane: Lane;
+  log: string;
+  env: NodeJS.ProcessEnv;
+}
+
+/** A lane up with a driver block, a maestro that logs each run, and the shard script. */
+async function shardedLane(t: TestContext): Promise<Sharded> {
+  const { w, lane } = await laneUp(t, { ...LEAN, driver: {} });
+  const log = path.join(w.root, 'maestro.log');
+  const fake = path.join(w.root, 'fake-maestro');
+  fs.writeFileSync(fake, `#!/bin/sh\nprintf 'maestro %s\\n' "$*" >> '${log}'\n`, { mode: 0o755 });
+  fs.mkdirSync(path.join(w.project, 'scripts'));
+  fs.writeFileSync(path.join(w.project, 'scripts', 'shard.sh'), SHARD, { mode: 0o755 });
+  return { w, lane, log, env: { ...w.deps().env, AGENTLANE_MAESTRO: fake } };
+}
+
+function linesOf(file: string): string[] {
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
+}
+
+/**
+ * After exec has ended: every shard had ended by then, no maestro ran since, and the lane's maestro, run with the
+ * environment a shard had, refuses each simulator exec gave back.
+ */
+async function nothingLeft(sharded: Sharded, lent: readonly string[]): Promise<void> {
+  const { w, lane, log } = sharded;
+  const workers = pidsIn(path.join(w.project, 'worker.pids'));
+  assert.equal(workers.length, lent.length + 1, 'one shard per simulator');
+  assert.deepEqual(
+    workers.filter(pid => alive(pid)),
+    [],
+    'every shard had ended when exec did',
+  );
+  const runs = linesOf(log).length;
+  await new Promise(resolve => setTimeout(resolve, 1000));
+  assert.equal(linesOf(log).length, runs, 'maestro ran after exec gave the simulators back');
+  const shim = path.join(laneDir(w.state, lane.id), 'bin', 'maestro');
   for (const id of lent) {
-    assert.ok(
-      next.notes.includes(
-        `took back pool simulator ${nameOf(w, id)} to shut it down: the run that borrowed it for lane ${lane.id} (pid ${String(execPid)}) ended without giving it back`,
+    const [devices = '', loan = ''] = fs.readFileSync(path.join(w.project, `worker-${id}.env`), 'utf8').split('\n');
+    assert.equal(devices.split(',').includes(id), true);
+    assert.match(loan, /^[0-9a-f]{16}$/);
+    const ran = spawnSync(shim, ['--udid', id, 'test', 'flow.yaml'], {
+      env: { PATH: process.env.PATH, AGENTLANE_DEVICES: devices, AGENTLANE_LOAN: loan },
+      encoding: 'utf8',
+    });
+    assert.equal(ran.status, 2, ran.stderr);
+    assert.match(
+      ran.stderr,
+      new RegExp(
+        `^agentlane: ${id} was lent to the run on lane ${lane.id} that started this command, and that run has given it back\\.`,
       ),
-      next.notes.join('\n'),
     );
   }
-  assert.deepEqual(borrowed(w), []);
-  const journal = fs.readFileSync(backendOf(w).journal, 'utf8').split('\n');
-  for (const id of lent) assert.ok(journal.includes(`shutdown ${id}`), id);
-  const left = lent.filter(id => id !== next.lane.device?.id);
-  allBack(w, left);
+  assert.equal(linesOf(log).length, runs, "the lane's maestro ran Maestro on a simulator given back");
+}
+
+const LEFT_RUNNING =
+  /^agentlane exec: stopped \d+ process(es)? the command left running \(pid [\d, ]+\) before giving back the borrowed simulators$/m;
+
+for (const [name, command, stop, code, extra] of [
+  [
+    'Ctrl-C to exec, whose shards ignore SIGINT as background jobs of sh do',
+    `trap 'exit 7' INT\n${shards()}\nwait`,
+    (run: Running) => signalGroupOf(run.child.pid, 'SIGINT'),
+    7,
+    {},
+  ],
+  [
+    'SIGTERM to exec alone, with a shard that ignores SIGTERM',
+    `${shards('stubborn')}\nwait`,
+    (run: Running) => signalProcess(run.child.pid, 'SIGTERM'),
+    143,
+    { stopGraceMs: 1000 },
+  ],
+  [
+    'the command exiting with its shards still running',
+    `${shards()}\nuntil [ "$(wc -l < worker.pids)" -ge "$n" ]; do sleep 0.05; done\nexit 4`,
+    null,
+    4,
+    {},
+  ],
+] as const) {
+  test(
+    `after ${name}, exec stops every shard before it gives the simulators back, and their maestro refuses them`,
+    LIMIT,
+    async t => {
+      const sharded = await shardedLane(t);
+      const { w, log } = sharded;
+      const run = execApart(t, w, ['--devices', '3', '--', 'sh', '-c', command], { env: sharded.env, ...extra });
+      const lent = await commandRunning(w, run);
+      assert.equal(lent.length, 2, run.stderr());
+      if (stop) {
+        await until(() => new Set(linesOf(log).map(l => l.split(' ')[2])).size === 3, 20_000).catch(() =>
+          assert.fail(`the shards never ran maestro on all three:\n${run.stderr()}`),
+        );
+        assert.ok(stop(run), 'exec is running');
+      }
+      assert.deepEqual(await run.ended, { code, signal: null }, run.stderr());
+      allBack(w, lent);
+      assert.match(run.stderr(), LEFT_RUNNING);
+      await nothingLeft(sharded, lent);
+    },
+  );
+}
+
+test(
+  'SIGHUP to exec, as when its terminal closes, gives back every borrowed simulator, shut down, before any sweep, and says nothing',
+  LIMIT,
+  async t => {
+    const { w } = await laneUp(t);
+    const run = execApart(t, w, ['--devices', '3', '--', ...RECORD_AND_SLEEP]);
+    const lent = await commandRunning(w, run);
+    assert.equal(lent.length, 2, run.stderr());
+    const said = run.stderr();
+    assert.ok(signalProcess(run.child.pid, 'SIGHUP'), 'exec is running');
+    assert.deepEqual(await run.ended, { code: 129, signal: null }, run.stderr());
+    allBack(w, lent);
+    assert.equal(run.stderr(), said, 'exec wrote nothing once its terminal was gone');
+  },
+);
+
+test(
+  'a second signal while exec gives the simulators back, or gives back one that did not boot, leaves it to finish',
+  LIMIT,
+  async t => {
+    const { w } = await laneUp(t);
+    const shuttingDown = path.join(w.root, 'shutting-down');
+    const again = (run: Running) => {
+      for (const signal of ['SIGINT', 'SIGHUP', 'SIGTERM'] as const) assert.ok(signalProcess(run.child.pid, signal), signal);
+    };
+
+    const run = execApart(t, w, ['--devices', '3', '--', ...RECORD_AND_SLEEP], { shutdownMs: 1500, shuttingDown });
+    const lent = await commandRunning(w, run);
+    assert.equal(lent.length, 2, run.stderr());
+    assert.ok(signalProcess(run.child.pid, 'SIGTERM'));
+    await until(() => fs.existsSync(shuttingDown), 20_000).catch(() => assert.fail(`no give-back:\n${run.stderr()}`));
+    again(run);
+    assert.deepEqual(await run.ended, { code: 143, signal: null }, run.stderr());
+    allBack(w, lent);
+
+    fs.rmSync(shuttingDown);
+    fs.rmSync(path.join(w.project, 'devices.out'));
+    const failing = execApart(t, w, ['--devices', '3', '--', ...RECORD_AND_SLEEP], {
+      failBoots: 1,
+      shutdownMs: 1500,
+      shuttingDown,
+    });
+    await until(() => fs.existsSync(shuttingDown), 20_000).catch(() =>
+      assert.fail(`no give-back of the one that did not boot:\n${failing.stderr()}`),
+    );
+    assert.ok(signalProcess(failing.child.pid, 'SIGTERM'));
+    assert.deepEqual(await failing.ended, { code: 143, signal: null }, failing.stderr());
+    assert.match(
+      failing.stderr(),
+      /^agentlane exec: stopped by SIGTERM while it booted the borrowed simulators, so it gave them back and the command did not run$/m,
+    );
+    assert.equal(fs.existsSync(path.join(w.project, 'devices.out')), false, 'the command ran');
+    allBack(w, lent);
+  },
+);
+
+test("a failed spawn's missing pid, or an empty pid file, signals nothing, so a teardown can't reach the test runner's own group", t => {
+  let reached = false;
+  const note = () => {
+    reached = true;
+  };
+  process.on('SIGCONT', note);
+  t.after(() => process.off('SIGCONT', note));
+  const never = spawn(path.join(tempDir('no-such'), 'no-such-command'), [], { detached: true, stdio: 'ignore' });
+  never.on('error', () => undefined);
+  assert.equal(never.pid, undefined);
+  const empty = path.join(tempDir('pids'), 'command.pid');
+  fs.writeFileSync(empty, '');
+  for (const pid of [never.pid, Number(''), 0, -1, 1, ...pidsIn(empty)]) {
+    assert.equal(signalGroupOf(pid, 'SIGCONT'), false, String(pid));
+    assert.equal(signalProcess(pid, 'SIGCONT'), false, String(pid));
+  }
+  assert.equal(reached, false, "a signal reached the test runner's group");
 });
+
+test(
+  'a sweep while exec prepares slow borrowed simulators finds the lane in use, and leaves it and its simulator up',
+  LIMIT,
+  async t => {
+    const { w, sim, deps, lane } = await laneUp(t);
+    const file = path.join(w.state, 'config.json');
+    fs.writeFileSync(file, JSON.stringify({ ...(JSON.parse(fs.readFileSync(file, 'utf8')) as object), parkMinutes: 0.02 }));
+    sim.bootMs = 3000;
+    let booting = false;
+    sim.booting = () => {
+      booting = true;
+    };
+    const running = exec(deps({ heartbeatMs: 100 }), ['--devices', '2', '--', ...record(0)]);
+    await until(() => booting, 20_000);
+    await new Promise(resolve => setTimeout(resolve, 1800));
+    const report = await runSweep({
+      dir: w.state,
+      env: w.deps().env,
+      processes: systemProcesses,
+      system: realServiceSystem,
+      clock: systemClock,
+      devices: w.deps().devices,
+      ports: tcpProbe,
+      sim,
+    });
+    assert.deepEqual(report.outcomes, [], JSON.stringify(report));
+    assert.equal(lanes(w).find(l => l.id === lane.id)?.park ?? null, null, 'the lane was parked');
+    const ran = await running;
+    assert.equal(ran.code, 0, w.lines.join('\n'));
+    const [own, lent] = deviceIds(w);
+    assert.equal(own, lane.device?.id);
+    assert.equal(lanes(w)[0]?.device?.id, own, 'the lane still holds its own simulator');
+    assert.ok(lent);
+    allBack(w, [lent]);
+  },
+);
+
+test(
+  'inside exec --devices, a plain exec on the same lane gives its command the outer loan, whose simulators its maestro drives while the loan lives, and borrows and gives back nothing',
+  LIMIT,
+  async t => {
+    const sharded = await shardedLane(t);
+    const { w, lane, log } = sharded;
+    const inner = [
+      `printf '%s\\n%s\\n' "$AGENTLANE_DEVICES" "$AGENTLANE_LOAN" > inner.env`,
+      'set -- $(printf %s "$AGENTLANE_DEVICES" | tr , " ")',
+      'maestro --udid "$2" test a.yaml; echo "lent $?" >> codes',
+      'maestro --udid "$3" test b.yaml; echo "other lent $?" >> codes',
+    ].join('\n');
+    const plan: ExecRunPlan = {
+      cwd: w.project,
+      devices: backendOf(w).dir,
+      avds: path.join(w.root, 'avds'),
+      args: ['--', 'sh', '-c', inner],
+      envAdded: { AGENTLANE_MAESTRO: sharded.env.AGENTLANE_MAESTRO ?? '' },
+    };
+    const planFile = path.join(w.root, 'inner-plan.json');
+    fs.writeFileSync(planFile, JSON.stringify(plan));
+    const outer = [
+      'printf %s "$AGENTLANE_DEVICES" > devices.out',
+      `'${process.execPath}' '${RUNNER}' '${planFile}' 2> inner.err; echo "inner $?" >> codes`,
+    ].join('\n');
+    const journal = () => fs.readFileSync(backendOf(w).journal, 'utf8').split('\n');
+    const before = journal().length;
+    const ran = await exec({ ...w.deps({ sim: new LinkedSim(backendOf(w)) }), env: sharded.env }, [
+      '--devices',
+      '3',
+      '--',
+      'sh',
+      '-c',
+      outer,
+    ]);
+    assert.equal(ran.code, 0, w.lines.join('\n'));
+    const ids = deviceIds(w);
+    const [, first, second] = ids;
+    assert.ok(first && second);
+    const [devices = '', loan = ''] = w.read('inner.env').split('\n');
+    assert.equal(devices, ids.join(','), "the inner command's AGENTLANE_DEVICES");
+    assert.match(loan, /^[0-9a-f]{16}$/);
+    assert.deepEqual(w.read('codes').trim().split('\n'), ['lent 0', 'other lent 0', 'inner 0'], w.read('inner.err'));
+    assert.deepEqual(
+      linesOf(log).map(l => l.split(' ')[2]),
+      [first, second],
+    );
+    assert.ok(!w.read('inner.err').includes(SUMMARY), `the inner exec lent:\n${w.read('inner.err')}`);
+    const made = journal().slice(before);
+    for (const id of [first, second]) {
+      assert.equal(made.filter(line => line === `shutdown ${id}`).length, 1, `${id} given back once:\n${made.join('\n')}`);
+    }
+    allBack(w, [first, second]);
+
+    const shim = path.join(laneDir(w.state, lane.id), 'bin', 'maestro');
+    const after = spawnSync(shim, ['--udid', first, 'test', 'a.yaml'], {
+      env: { PATH: process.env.PATH, AGENTLANE_DEVICES: devices, AGENTLANE_LOAN: loan },
+      encoding: 'utf8',
+    });
+    assert.equal(after.status, 2, 'the outer loan has ended');
+    assert.equal(linesOf(log).length, 2);
+
+    const late = path.join(w.project, 'late.env');
+    const ended = { ...sharded.env, AGENTLANE_DEVICES: devices, AGENTLANE_LOAN: loan };
+    assert.equal(
+      (
+        await exec({ ...w.deps(), env: ended }, [
+          '--',
+          'sh',
+          '-c',
+          `printf '%s|%s' "\${AGENTLANE_DEVICES-}" "\${AGENTLANE_LOAN-}" > '${late}'`,
+        ])
+      ).code,
+      0,
+    );
+    assert.equal(fs.readFileSync(late, 'utf8'), '|', 'an exec under a loan that has ended passes neither on');
+  },
+);
+
+test(
+  "each borrowed simulator gets the app's scheme approved before it boots, as the lane's own does, and none without a scheme",
+  LIMIT,
+  async t => {
+    const { w, sim, deps } = await laneUp(t);
+    const ran = await exec(deps(), ['--devices', '2', '--', ...record(0)]);
+    assert.equal(ran.code, 0, w.lines.join('\n'));
+    const [own, lent = ''] = deviceIds(w);
+    const on = (id: string) => sim.calls.filter(c => c.includes(`/Devices/${id}/`) || c.split(' ')[1] === id);
+    const approval = (id: string) =>
+      on(id).findIndex(c => c.startsWith('writePlistString ') && c.includes('fakeapp com.example.fake'));
+    for (const id of [own ?? '', lent]) assert.ok(approval(id) >= 0, `no approval on ${id}: ${on(id).join('\n')}`);
+    assert.ok(approval(lent) < on(lent).findIndex(c => c.startsWith('boot ')), 'approved after it booted');
+    allBack(w, [lent]);
+
+    const bare = await laneUp(t, { ...LEAN, app: { ...LEAN.app, scheme: undefined } });
+    const again = await exec(bare.deps(), ['--devices', '2', '--', ...record(0)]);
+    assert.equal(again.code, 0, bare.w.lines.join('\n'));
+    const [, other = ''] = deviceIds(bare.w);
+    assert.ok(other);
+    assert.deepEqual(
+      bare.sim.calls.filter(c => c.includes('Plist')),
+      [],
+      'a config with no scheme approves none',
+    );
+  },
+);
 
 test("with no lane, exec --devices 2 brings the lane up through up, then borrows beside the lane's simulator", LIMIT, async t => {
   const w = world(t);

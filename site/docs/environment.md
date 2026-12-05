@@ -32,6 +32,7 @@ A lane's commands never take a variable a resource exports from the caller's env
 | `AGENTLANE_STORAGE_STATE` | The `signin` hook, and `exec` on a browser lane | The file of the lane's saved login, in Playwright's storage-state format. |
 | `AGENTLANE_LAUNCH_ARGS`   | The `launch` hook               | The launch arguments that dial the lane's services, such as `-apiBaseUrl http://localhost:41201`. |
 | `AGENTLANE_DEVICES`       | `exec --devices`                | The UDIDs of the simulators the command has, separated by commas, the lane's own first: see [More simulators for one command](devices.md#more-simulators-for-one-command). |
+| `AGENTLANE_LOAN`          | `exec --devices`                | The id of the command's loan of borrowed simulators. The lane's `maestro` drives a borrowed simulator only while this loan lasts, and an `exec` the command runs on the same lane passes it on. |
 
 ## On a browser lane
 

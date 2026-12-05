@@ -22,6 +22,8 @@ export const WEB_URL_ENV = envName('WEB_URL');
 export const EVIDENCE_ENV = envName('EVIDENCE');
 /** For a command under `exec --devices`: the UDIDs of the simulators it has, the lane's own first, separated by commas. */
 export const DEVICES_ENV = envName('DEVICES');
+/** For a command under `exec --devices`: the id of the run's loan, which the lane's maestro checks is still live. */
+export const LOAN_ENV = envName('LOAN');
 /** Set for what an exec's bring-up runs: the process holding that bring-up's turn, as its lock file names it. */
 export const BRINGING_UP_ENV = envName('BRINGING_UP');
 

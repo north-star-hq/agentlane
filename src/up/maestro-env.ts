@@ -3,13 +3,14 @@ import path from 'node:path';
 import { RUNNER_TOKEN_ENV } from '../driver/maestro-child.ts';
 import { ensureMaestro, MAESTRO_OVERRIDE_ENV } from '../driver/install.ts';
 import { maestroRunsDir } from '../driver/maestro-runs.ts';
-import { DEVICES_ENV, evidenceDir } from '../hooks/env.ts';
+import { DEVICES_ENV, evidenceDir, LOAN_ENV } from '../hooks/env.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import type { ProjectConfig } from '../project/config.ts';
 import { UsageError } from '../registry/refusal.ts';
 import type { Lane } from '../registry/types.ts';
 import { shellQuote } from '../registry/format.ts';
 import type { EnvDeps } from './deps.ts';
+import { loansDir } from './loans.ts';
 
 /** Maestro's root options that take a value (`App` in maestro-cli), so the word after one is not the subcommand. */
 export const MAESTRO_VALUE_OPTIONS = ['-p', '--platform', '--host', '--port', '--driver-host-port', '--device', '--udid'];
@@ -22,13 +23,16 @@ export interface LaneMaestro {
   laneId: string;
   evidence: string;
   runs: string;
+  /** The lane's loans folder, where `exec --devices` records the simulators it lends a command while the loan lasts. */
+  loans: string;
 }
 
 /**
  * The lane's `maestro`: our build, bound to the lane's device, and under `exec --devices` to the simulators lent to the
- * command too, which AGENTLANE_DEVICES lists after the lane's own. `maestro mcp` takes its device from each tool call,
- * so it can't be bound, and is refused. Unless the caller names its own output folder, `maestro test` writes its output
- * into the lane's evidence folder, which outlives release: `<stamp>-maestro-test-<pid>` when the test passes and
+ * command too, for as long as the loan AGENTLANE_LOAN names is live: its file is in the lane's loans folder and the
+ * `exec` holding it still runs. `maestro mcp` takes its device from each tool call, so it can't be bound, and is
+ * refused. Unless the caller names its own output folder, `maestro test` writes its output into the lane's evidence
+ * folder, which outlives release: `<stamp>-maestro-test-<pid>` when the test passes and
  * `<stamp>-maestro-test-<pid>-failed` when it fails. Each run in it is linked into `runs`, where Maestro would have
  * written it, so tooling that reads Maestro's own folder finds it there too.
  */
@@ -40,6 +44,7 @@ maestro=${shellQuote(lane.maestro)}
 device=${shellQuote(lane.device)}
 evidence=${shellQuote(lane.evidence)}
 runs=${shellQuote(lane.runs)}
+loans=${shellQuote(lane.loans)}
 prev=''
 named=''
 output=''
@@ -64,17 +69,46 @@ for arg in "$@"; do
   esac
 done
 ours="$device"
-case "\${${DEVICES_ENV}:-}" in "$device",*) ours="$${DEVICES_ENV}" ;; esac
+loan="\${${LOAN_ENV}:-}"
+if [ -z "$named" ] || [ "$named" = "$device" ]; then loan=''; fi
+case "$loan" in
+  ''|*[!0-9a-f]*) ;;
+  *)
+    if [ -f "$loans/$loan" ] && { read -r holder; read -r since; read -r lent; } < "$loans/$loan"; then
+      case "$holder" in
+        ''|*[!0-9]*) ;;
+        *)
+          now=$(LC_ALL=C TZ=UTC ps -o stat=,lstart= -p "$holder" 2>/dev/null | tr -s ' ')
+          now="\${now# }"
+          now="\${now% }"
+          case "$now" in
+            ''|Z*) ;;
+            *) if [ "\${now#* }" = "$since" ]; then ours="$lent"; fi ;;
+          esac
+          ;;
+      esac
+    fi
+    ;;
+esac
 mine=''
 case "$named" in
   *,*) ;;
   *) case ",$ours," in *",$named,"*) mine=1 ;; esac ;;
 esac
 if [ -n "$named" ] && [ -z "$mine" ]; then
-  if [ "$ours" = "$device" ]; then
-    echo "${TOOL}: this maestro drives lane ${laneId}'s device $device, not $named. Drop --udid/--device, or run it from the worktree that holds $named." >&2
-  else
+  if [ "$ours" != "$device" ]; then
     echo "${TOOL}: this maestro drives lane ${laneId}'s simulators in ${DEVICES_ENV}, $ours, not $named. Name one of them with --udid, or drop --udid/--device for the lane's own." >&2
+    exit 2
+  fi
+  ended=''
+  case "$named" in
+    *,*) ;;
+    *) case "\${${DEVICES_ENV}:-}" in "$device",*) case ",$${DEVICES_ENV}," in *",$named,"*) ended=1 ;; esac ;; esac ;;
+  esac
+  if [ -n "$ended" ]; then
+    echo "${TOOL}: $named was lent to the run on lane ${laneId} that started this command, and that run has given it back. This maestro drives lane ${laneId}'s device $device now; drop --udid/--device." >&2
+  else
+    echo "${TOOL}: this maestro drives lane ${laneId}'s device $device, not $named. Drop --udid/--device, or run it from the worktree that holds $named." >&2
   fi
   exit 2
 fi
@@ -209,6 +243,7 @@ export async function driverVariables(
       laneId: lane.id,
       evidence: evidenceDir(laneDirPath),
       runs: maestroRunsDir(deps.env),
+      loans: loansDir(laneDirPath),
     }),
   );
   writeExecutable(path.join(bin, 'adb'), '#!/bin/sh\nexit 1\n');
