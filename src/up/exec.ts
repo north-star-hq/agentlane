@@ -7,7 +7,7 @@ import { keepFailureEvidence } from '../browser/evidence.ts';
 import { realBrowserTools } from '../browser/tools.ts';
 import { adbTools } from '../devices/adb.ts';
 import { describeRestored, restoreReverse } from '../devices/android.ts';
-import { laneEnvironment, webUrl } from '../hooks/env.ts';
+import { DEVICES_ENV, laneEnvironment, webUrl } from '../hooks/env.ts';
 import { CLI, TOOL } from '../name.ts';
 import type { MobileConfig, ProjectConfig, ProjectPlatform } from '../project/config.ts';
 import { asMobile, findProjectConfig, loadLaneConfig } from '../project/config.ts';
@@ -24,6 +24,7 @@ import type { ServiceSystem } from '../services/system.ts';
 import { configPlatform, laneDir, readUpRecord } from './lane-files.ts';
 import type { EnvDeps } from './deps.ts';
 import { reversePorts } from './doctor.ts';
+import { lendDevices, refuseDevicesBefore, refuseDevicesOn } from './exec-devices.ts';
 import { driverVariables } from './maestro-env.ts';
 import { throughDoor, type Door, type LaneSeat } from './exec-up.ts';
 import { enterLane } from './wake.ts';
@@ -103,6 +104,11 @@ export interface ExecOptions {
    * its platform. Without it, exec refuses a caller with no lane.
    */
   door?: Door;
+  /**
+   * The simulators the command wants, the lane's own included: exec borrows the rest from the pool for as long as the
+   * command runs, takes what it can get at once, and sets AGENTLANE_DEVICES. Refused on a lane with no iOS simulator.
+   */
+  devices?: number;
 }
 
 interface Held {
@@ -143,6 +149,8 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   const seat: LaneSeat = { state, owner, worktree: folder.worktree };
   let held = takeHeldLane(deps, seat);
   const door = options.door;
+  const { devices } = options;
+  if (devices !== undefined) refuseDevicesBefore(door?.platform, held?.lane ?? null, deps.cwd);
   if (door) {
     const result = await throughDoor(deps, seat, held?.lane ?? null, door);
     if (result.kind === 'exit') return result.code;
@@ -155,16 +163,14 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   const lane = await enterLane(entry, held.lane, held.park, upWaker(deps), line => {
     deps.log(`${TOOL} exec: ${line}`);
   });
+  const dir = laneDir(state, lane.id);
+  const record = readUpRecord(dir);
+  const platform = door?.platform ?? configPlatform(record, lane);
+  if (devices !== undefined) refuseDevicesOn(lane, platform);
   const site = { dir: state, processes: deps.processes, clock: deps.clock };
   const ref = { id: lane.id, token: lane.token };
   touchLane(site, ref, `exec: ${command}`);
-  const dir = laneDir(state, lane.id);
-  const record = readUpRecord(dir);
-  const { config, problem } = lenientConfig(
-    record?.config ?? findProjectConfig(deps.cwd),
-    door?.platform ?? configPlatform(record, lane),
-    deps.log,
-  );
+  const { config, problem } = lenientConfig(record?.config ?? findProjectConfig(deps.cwd), platform, deps.log);
   let env = laneEnvironment(deps.env, lane, config, dir, await driverVariables(deps, config, lane, dir, problem));
   await restoreDeviceNetwork(deps, config && asMobile(config), lane, dir);
   const browser = hasBrowser(lane)
@@ -184,12 +190,18 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
     : null;
   if (browser) env = { ...env, ...browser.vars };
 
+  const lending = devices === undefined ? null : await lendDevices(deps, state, lane, devices, config?.hygiene ?? {});
+  if (lending?.kind === 'stopped') return lending.code;
+  if (lending) env = { ...env, [DEVICES_ENV]: lending.ids.join(',') };
   const stopTouching = keepTouching(site, ref, `exec: ${command}`, deps.heartbeatMs);
+  let callerGone = false;
   let ending: Ending;
   try {
     ending = await run(deps, caller, command, args, env);
+    callerGone = ending.kind === 'caller-gone';
   } finally {
     stopTouching();
+    lending?.giveBack(callerGone);
   }
   if (ending.kind === 'caller-gone') return CALLER_GONE_EXIT;
   const { code } = ending;

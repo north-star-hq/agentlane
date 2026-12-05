@@ -42,6 +42,8 @@ export interface EnvDeps {
   callerPollMs?: number;
   /** How long `exec` gives the processes of a command whose caller is gone to end after SIGTERM before SIGKILL; STOP_GRACE_MS when absent. */
   stopGraceMs?: number;
+  /** How long `exec --devices` waits on a busy registry to borrow and give back simulators; the registry's own wait when absent. */
+  lockWaitMs?: number;
   selfPid?: number;
   onCancel?: (cancel: () => void) => () => void;
   /** Starts the sweep when it has work, as every command does at its start; a claim calls it when it finds work for it. */
