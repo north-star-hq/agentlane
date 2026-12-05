@@ -16,7 +16,7 @@ const NOT_A_COMMAND_TO_RUN = [
   /`\$\{TOOL\} init in /,
   /`\$\{TOOL\} init --check: /,
   /`\$\{TOOL\} up refused before any build/,
-  /another \$\{TOOL\} run\b/,
+  /another \$\{TOOL\} (run|exec)\b/,
   /PROBE_COMMAND = `echo \$\{TOOL\} doctor /,
   /run npx \$\{TOOL\} init\b/,
 ];
