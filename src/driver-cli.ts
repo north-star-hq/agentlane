@@ -14,6 +14,7 @@ import {
 } from './devices/controls.ts';
 import { DeviceStateError, requireBooted } from './devices/common.ts';
 import { resetApp } from './devices/reset-app.ts';
+import type { HookRun } from './hooks/run.ts';
 import type { SimTools } from './devices/tools.ts';
 import { createXcrunTools, DeviceCommandError } from './devices/xcrun.ts';
 import { hasBrowser } from './browser/lane-browser.ts';
@@ -77,6 +78,8 @@ export interface DriverCliDeps {
   wake?: LaneWaker;
   /** Launches the app on the lane's device as `up` does and says how; `device reset-app` refuses without it. */
   relaunch?: (lane: Lane, config: MobileConfig) => Promise<string>;
+  /** Runs the project's signin hook as `up` does after the launch; `device reset-app` needs it when there is one. */
+  signIn?: (lane: Lane, config: MobileConfig) => Promise<HookRun | null>;
   /** The sweep `mcp` runs every SWEEP_INTERVAL_MS, for every lane on the Mac; `wait` stands in for the timer. */
   sweep?: Omit<Every, 'ms'>;
 }
@@ -857,14 +860,14 @@ function iosAppConfig(stateDir: string, lane: Lane): MobileConfig {
 async function resetLaneApp(deps: DriverCliDeps, resolved: CallerLane, sim: SimTools, udid: string): Promise<string> {
   const { lane, stateDir } = resolved;
   await refuseWhileFlowsRun(resolved);
-  const relaunch = deps.relaunch;
-  if (!relaunch) {
+  const { relaunch, signIn } = deps;
+  const config = iosAppConfig(stateDir, lane);
+  if (!relaunch || (config.hooks.signin && !signIn)) {
     throw new DriverError(
-      "this agentlane process can't launch the lane's app, so it can't reset it",
+      "this agentlane process can't launch the lane's app and sign in, so it can't reset it",
       `run ${CLI} device reset-app from a shell`,
     );
   }
-  const config = iosAppConfig(stateDir, lane);
   const { bundleId } = config.app;
   const report = await resetApp(sim, {
     udid,
@@ -872,6 +875,14 @@ async function resetLaneApp(deps: DriverCliDeps, resolved: CallerLane, sim: SimT
     hygiene: config.hygiene,
     scratch: laneDir(stateDir, lane.id),
     launch: () => relaunch(lane, config),
+    ...(config.hooks.signin && signIn
+      ? {
+          signIn: async () => {
+            const run = await signIn(lane, config);
+            return run ? `ran the signin hook (log: ${run.log})` : 'no signin hook to run';
+          },
+        }
+      : {}),
   });
   const location = report.location.unconfirmed
     ? `set the location to ${report.location.wanted} again (unconfirmed: ${report.location.unconfirmed})`
@@ -889,6 +900,7 @@ async function resetLaneApp(deps: DriverCliDeps, resolved: CallerLane, sim: SimT
     ...killed,
     `  ${location}`,
     `  ${report.launched}`,
+    ...(report.signedIn === undefined ? [] : [`  ${report.signedIn}`]),
   ].join('\n');
 }
 

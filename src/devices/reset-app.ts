@@ -19,6 +19,8 @@ export interface ResetAppOptions {
   scratch: string;
   /** Launches the app the lane's way, and says how. */
   launch: () => Promise<string>;
+  /** Signs in to the launched app the lane's way, and says how; a lane without a way skips it. */
+  signIn?: () => Promise<string>;
   stopWaitMs?: number;
   readyWaitMs?: number;
 }
@@ -32,6 +34,7 @@ export interface ResetAppReport {
   exitSignal: string | undefined;
   location: HygieneStepReport;
   launched: string;
+  signedIn: string | undefined;
   ms: number;
 }
 
@@ -98,10 +101,20 @@ async function step<T>(doing: string, work: () => Promise<T>, fix: string): Prom
   }
 }
 
+async function signIn(work: () => Promise<string>, bundleId: string): Promise<string> {
+  try {
+    return await work();
+  } catch (error) {
+    throw new ResetAppError(
+      `${error instanceof Error ? error.message : String(error)}\nreset-app had given ${bundleId} a clean start and launched it, but it is not signed in: fix this, then run ${RESET_AGAIN} again`,
+    );
+  }
+}
+
 /**
  * Gives the app a clean start without erasing the simulator: stops it, removes it and installs the same build again,
- * resets the keychain, restarts SpringBoard and waits until it can launch apps, sets the location again and launches
- * the app with `launch`.
+ * resets the keychain, restarts SpringBoard and waits until it can launch apps, sets the location again, launches
+ * the app with `launch` and then signs in with `signIn`.
  */
 export async function resetApp(tools: SimTools, options: ResetAppOptions): Promise<ResetAppReport> {
   const { udid, bundleId } = options;
@@ -139,12 +152,14 @@ export async function resetApp(tools: SimTools, options: ResetAppOptions): Promi
     );
     const location = await step('setting the location again', () => setHygieneLocation(tools, udid, options.hygiene), relaunch);
     const launched = await step('launching the app', options.launch, `${UP} launches it`);
+    const signedIn = options.signIn && (await signIn(options.signIn, bundleId));
     return {
       build: path.basename(container),
       readyMs: restart.readyMs,
       exitSignal: restart.exitSignal,
       location,
       launched,
+      signedIn,
       ms: tools.now().getTime() - started,
     };
   } finally {

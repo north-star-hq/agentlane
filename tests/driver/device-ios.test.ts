@@ -13,7 +13,7 @@ import { Registry } from '../../src/registry/registry.ts';
 import type { Lane } from '../../src/registry/types.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import { laneDir } from '../../src/up/lane-files.ts';
-import { relaunchApp, up } from '../../src/up/up.ts';
+import { relaunchApp, signInApp, up } from '../../src/up/up.ts';
 import { until, writeFakeToolchain } from '../support/driver-world.ts';
 import { API, BUNDLE, CONFIG, METRO, OPTIONS, world, type World } from '../support/up-world.ts';
 
@@ -28,10 +28,12 @@ interface Lanes {
   udid: string;
 }
 
+const { signin: SIGNIN, ...HOOKS } = { ...CONFIG.hooks, build: DEBUG_BUILD };
+
 async function upLane(t: TestContext, config: Record<string, unknown> = {}): Promise<Lanes> {
   const w = world(t);
   w.sim.installsInto = path.join(w.root, 'simulator-apps');
-  w.write({ ...CONFIG, hooks: { ...CONFIG.hooks, build: DEBUG_BUILD }, ...config });
+  w.write({ ...CONFIG, hooks: HOOKS, ...config });
   const result = await up(w.deps(), OPTIONS);
   return { w, lane: result.lane, udid: result.lane.device?.id ?? '' };
 }
@@ -39,12 +41,15 @@ async function upLane(t: TestContext, config: Record<string, unknown> = {}): Pro
 interface Cli {
   out: string[];
   err: string[];
+  /** The simulator calls made before each sign-in began. */
+  signIns: number[];
   device(...args: string[]): Promise<number>;
 }
 
 function cli(w: World): Cli {
   const out: string[] = [];
   const err: string[] = [];
+  const signIns: number[] = [];
   const deps: DriverCliDeps = {
     env: w.deps().env,
     cwd: w.project,
@@ -55,8 +60,17 @@ function cli(w: World): Cli {
     processes: systemProcesses,
     sim: w.sim,
     relaunch: (lane, config) => relaunchApp(w.deps(), lane, config),
+    signIn: (lane, config) => {
+      signIns.push(w.sim.calls.length);
+      return signInApp(w.deps(), lane, config);
+    },
   };
-  return { out, err, device: (...args) => runDriverCommand('device', args, deps) };
+  return {
+    out,
+    err,
+    signIns,
+    device: (...args) => runDriverCommand('device', args, deps),
+  };
 }
 
 interface Check {
@@ -116,6 +130,7 @@ test("reset-app gives the app a clean start on the lane's own simulator, in orde
     `http://localhost:${String(API)}`,
   ]);
   assert.deepEqual(scratchLeft(w, lane), []);
+  assert.deepEqual(c.signIns, [], 'a project without a signin hook signed in');
 
   const after = await doctor(w);
   assert.deepEqual(failing(after), []);
@@ -167,7 +182,7 @@ test("reset-app on a bundler-pin lane writes back the pin and the dials removing
 test('reset-app on a lane whose launch hook starts the app runs the hook again, with the dial arguments, after the restart', async t => {
   const { w } = await upLane(t, {
     app: { ...CONFIG.app, launch: 'hook' },
-    hooks: { ...CONFIG.hooks, build: DEBUG_BUILD, launch: 'printf "%s" "$AGENTLANE_LAUNCH_ARGS" > launch-args.txt' },
+    hooks: { ...HOOKS, launch: 'printf "%s" "$AGENTLANE_LAUNCH_ARGS" > launch-args.txt' },
   });
   fs.rmSync(path.join(w.project, 'launch-args.txt'));
   const mutationsFrom = w.sim.mutations().length;
@@ -178,6 +193,51 @@ test('reset-app on a lane whose launch hook starts the app runs the hook again, 
   assert.deepEqual(names(w.sim.mutations().slice(mutationsFrom)), RESET_STEPS);
   assert.equal(w.read('launch-args.txt'), `-apiBaseUrl http://localhost:${String(API)}`);
   assert.match(c.out.join(''), /\n {2}the launch hook ran\n$/);
+});
+
+test("reset-app runs the project's signin hook after the launch, with the lane's environment, as up does", async t => {
+  const { w, lane, udid } = await upLane(t, { hooks: { ...HOOKS, signin: SIGNIN } });
+  const upEnvironment = w.read('signin.env');
+  assert.match(upEnvironment, new RegExp(`^AGENTLANE_DEVICE=${udid}$`, 'm'));
+  fs.rmSync(path.join(w.project, 'signin.env'));
+  const from = w.sim.calls.length;
+  const mutationsFrom = w.sim.mutations().length;
+
+  const c = cli(w);
+  assert.equal(await c.device('reset-app'), 0, c.err.join(''));
+
+  assert.deepEqual(names(w.sim.mutations().slice(mutationsFrom)), [...RESET_STEPS, 'terminate', 'launch']);
+  const launchedAt = w.sim.calls.findLastIndex(call => call.startsWith(`launch ${udid} `));
+  assert.equal(c.signIns.length, 1);
+  assert.ok(launchedAt >= from && launchedAt < (c.signIns[0] ?? -1), 'the signin hook ran before the launch');
+  assert.equal(w.read('signin.env'), upEnvironment);
+  assert.match(
+    c.out.join(''),
+    new RegExp(
+      `\\n {2}dev client launched with [^\\n]+\\n {2}ran the signin hook \\(log: ${escapeRegex(path.join(laneDir(w.state, lane.id), 'hooks', 'signin.log'))}\\)\\n$`,
+    ),
+  );
+});
+
+test('a signin hook that fails after the reset fails reset-app with what up says of it, the app launched from a clean start', async t => {
+  const { w, udid } = await upLane(t, { hooks: { ...HOOKS, signin: SIGNIN } });
+  const failing = 'echo the test account is locked >&2; exit 1';
+  w.write({ ...CONFIG, hooks: { ...HOOKS, signin: failing } });
+  w.sim.get(udid).keychain.add('com.example.fake: session');
+
+  const c = cli(w);
+  assert.equal(await c.device('reset-app'), 1);
+
+  assert.match(
+    c.err.join(''),
+    new RegExp(
+      `^agentlane: the signin hook exited 1: ${escapeRegex(failing)}\\n(?: {2}\\| .*\\n)* {2}\\| the test account is locked\\nfull log: \\S+/hooks/signin\\.log\\n` +
+        'reset-app had given com\\.example\\.fake a clean start and launched it, but it is not signed in: fix this, then run node_modules/\\.bin/agentlane device reset-app again\\n$',
+    ),
+  );
+  assert.deepEqual(c.out, []);
+  assert.equal(w.sim.get(udid).apps.get(BUNDLE)?.running, true);
+  assert.deepEqual([...w.sim.get(udid).keychain], []);
 });
 
 test('an app that will not stop fails reset-app before anything is removed or restarted, saying why', async t => {

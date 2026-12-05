@@ -28,7 +28,7 @@ import { UP_COMMANDS, UP_HELP, UP_USAGE, runUpCommand } from './up-cli.ts';
 import type { EnvDeps } from './up/deps.ts';
 import { systemToolchain } from './up/preflight.ts';
 import { passBy, runSweep, sweeper, SWEEP_COMMAND, sweepTick } from './up/sweep.ts';
-import { relaunchApp } from './up/up.ts';
+import { relaunchApp, signInApp } from './up/up.ts';
 import { upWaker } from './up/waker.ts';
 import { asksForHelp, helpOf, type UsageGroup } from './usage.ts';
 
@@ -193,6 +193,7 @@ async function main(args: string[]): Promise<number> {
       processes: systemProcesses,
       wake: upWaker(envDeps()),
       relaunch: (lane, config) => relaunchApp(envDeps(), lane, config),
+      signIn: (lane, config) => signInApp(envDeps(), lane, config),
       sweep: {
         run: () => {
           sweepTick({ dir: state }, devices, startSweep);
