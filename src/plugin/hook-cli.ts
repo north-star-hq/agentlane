@@ -96,6 +96,7 @@ function guardReply(raw: string, agent: Agent, deps: HookDeps): HookReply {
     self: owner ? ownerKey(owner) : null,
     cwd,
     lanes: report.lanes,
+    pool: report.pool,
     now: report.now,
     worktreeOf,
     sessionName: lane => claudeSessionName(lane.owner, deps.env),

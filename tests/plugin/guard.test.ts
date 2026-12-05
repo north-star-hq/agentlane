@@ -4,9 +4,9 @@ import path from 'node:path';
 import { test } from 'node:test';
 import type { Platform } from '../../src/devices/backend.ts';
 import type { GuardContext } from '../../src/plugin/guard.ts';
-import { guard } from '../../src/plugin/guard.ts';
+import { aimedOwnLanes, guard } from '../../src/plugin/guard.ts';
 import type { OwnerState } from '../../src/registry/owner.ts';
-import type { LaneStatus, DeviceState } from '../../src/registry/types.ts';
+import type { LaneStatus, DeviceState, PoolBorrow, PoolDeviceStatus, ProcessState } from '../../src/registry/types.ts';
 import { tempDir } from '../support/fakes.ts';
 
 const NOW = Date.UTC(2026, 9, 11, 12, 0, 0);
@@ -79,11 +79,12 @@ const mineAndroid = lane('ffff6666', SELF, '/w/mine', {
 
 const ALL = [otherIos, mineIos, siblingIos, deadIos, otherAndroid, mineAndroid];
 
-function context(lanes: readonly LaneStatus[] = ALL, cwd = '/w/mine'): GuardContext {
+function context(lanes: readonly LaneStatus[] = ALL, cwd = '/w/mine', pool: readonly PoolDeviceStatus[] = []): GuardContext {
   return {
     self: SELF,
     cwd,
     lanes,
+    pool,
     now: NOW,
     worktreeOf: dir => ['/w/mine', '/w/sibling', '/w/other'].find(w => dir === w || dir.startsWith(`${w}/`)) ?? null,
     sessionName: c => (c.id === otherIos.id ? 'fixing the map' : null),
@@ -316,6 +317,124 @@ test('guard: a session with no simulator of its own is told to claim one', () =>
 
 test('guard: the table covers at least 30 command forms', () => {
   assert.ok(ROWS.length >= 30, String(ROWS.length));
+});
+
+const LENT_MINE_UDID = 'F1B2C3D4-0000-4000-8000-00000000000F';
+const LENT_OTHER_UDID = 'A2B2C3D4-0000-4000-8000-0000000000A2';
+const MY_RUN = 4242;
+const THEIR_RUN = 4343;
+
+function poolSimulator(
+  id: string,
+  name: string,
+  lent: { lane: LaneStatus; pid: number; holder?: ProcessState } | null,
+  state: DeviceState = 'booted',
+): PoolDeviceStatus {
+  const borrow: PoolBorrow | null = lent
+    ? { lane: lent.lane.id, pid: lent.pid, since: NOW - 60_000, holder: lent.holder ?? 'running' }
+    : null;
+  return { name, platform: 'ios', id, deviceTypeName: 'iPhone 17', runtimeName: 'iOS 26.5', laneId: null, state, borrow };
+}
+
+const lentToMine = poolSimulator(LENT_MINE_UDID, 'agentlane-pool-ffffff', { lane: mineIos, pid: MY_RUN });
+const lentToOther = poolSimulator(LENT_OTHER_UDID, 'agentlane-pool-a2a2a2', { lane: otherIos, pid: THEIR_RUN });
+const LENT = [lentToMine, lentToOther];
+
+function lentGuard(command: string, pool: readonly PoolDeviceStatus[] = LENT, lanes = ALL, cwd = '/w/mine') {
+  return guard(command, {}, context(lanes, cwd, pool));
+}
+
+test("guard: a simulator lent to a run on this session's lane is its own while the run lasts, by UDID or name", () => {
+  for (const command of [
+    `xcrun simctl install ${LENT_MINE_UDID} App.app`,
+    `xcrun simctl io ${LENT_MINE_UDID.toLowerCase()} screenshot shot.png`,
+    'xcrun simctl boot agentlane-pool-ffffff',
+  ]) {
+    const verdict = lentGuard(command);
+    assert.equal(verdict.allow, true, verdict.allow ? '' : verdict.reason);
+  }
+  assert.deepEqual(
+    aimedOwnLanes(`xcrun simctl install ${LENT_MINE_UDID} App.app`, {}, context(ALL, '/w/mine', LENT)).map(l => l.id),
+    [mineIos.id],
+    'aiming at it is a call on the lane it was lent for',
+  );
+});
+
+test("guard: a simulator lent to a run on another session's lane is that lane's, and the block names the run", () => {
+  for (const command of [`xcrun simctl install ${LENT_OTHER_UDID} App.app`, 'xcrun simctl erase agentlane-pool-a2a2a2']) {
+    const verdict = lentGuard(command);
+    assert.equal(verdict.allow, false, command);
+    assert.match(
+      verdict.reason,
+      /^agentlane: blocked: `[^`]+` aims at simulator agentlane-pool-a2a2a2 \(A2B2C3D4-0000-4000-8000-0000000000A2\), which this session doesn't hold here\.\n/,
+    );
+    assert.ok(
+      verdict.reason.includes(`held by claude session aaaa1111 (pid 200) "fixing the map" in /w/other, since `) &&
+        verdict.reason.includes(
+          `; simulator agentlane-pool-a2a2a2 (${LENT_OTHER_UDID}), lent from the pool to a run (pid ${String(THEIR_RUN)}), lane ${otherIos.id}, last used `,
+        ),
+      verdict.reason,
+    );
+    assert.ok(
+      verdict.reason.includes(
+        `\n  wait for the run on lane ${otherIos.id} (pid ${String(THEIR_RUN)}) to end   (it gives agentlane-pool-a2a2a2 back to the pool)\n`,
+      ),
+      verdict.reason,
+    );
+    assert.ok(verdict.reason.includes(`aim at your own simulator: ${MINE_UDID}`), verdict.reason);
+    assert.ok(!verdict.reason.includes('release --lane'), 'releasing the lane would not give back what its run borrowed');
+  }
+});
+
+test("guard: the other session's agent is refused a simulator lent to this session's lane, and a sibling folder of this session is sent there", () => {
+  const theirs = guard(`xcrun simctl install ${LENT_MINE_UDID} App.app`, {}, { ...context(ALL, '/w/other', LENT), self: OTHER });
+  assert.equal(theirs.allow, false);
+  assert.ok(theirs.reason.includes(`lent from the pool to a run (pid ${String(MY_RUN)}), lane ${mineIos.id}`), theirs.reason);
+
+  const sibling = lentGuard(`xcrun simctl install ${LENT_MINE_UDID} App.app`, LENT, ALL, '/w/sibling');
+  assert.equal(sibling.allow, false);
+  assert.ok(sibling.reason.includes("cd /w/mine   (that lane is this session's, for that folder)"), sibling.reason);
+});
+
+test('guard: a simulator given back, or held by a run that ended without giving it back, is a free pool simulator again', () => {
+  const returned = [poolSimulator(LENT_OTHER_UDID, 'agentlane-pool-a2a2a2', null, 'shutdown')];
+  const dead = [poolSimulator(LENT_OTHER_UDID, 'agentlane-pool-a2a2a2', { lane: otherIos, pid: THEIR_RUN, holder: 'gone' })];
+  for (const pool of [returned, dead]) {
+    for (const command of [`xcrun simctl install ${LENT_OTHER_UDID} App.app`, 'xcrun simctl boot agentlane-pool-a2a2a2']) {
+      const verdict = lentGuard(command, pool);
+      assert.equal(verdict.allow, true, verdict.allow ? '' : verdict.reason);
+    }
+  }
+  const lentOnce = lentGuard(`xcrun simctl install ${LENT_MINE_UDID} App.app`, [], [otherIos, mineIos], '/w/other');
+  assert.equal(lentOnce.allow, true, 'with no borrow, nobody holds it');
+});
+
+test("guard: booted and all count another lane's lent simulators and leave out this lane's", () => {
+  const quiet = [{ ...otherIos, deviceState: 'shutdown' as const }, mineIos];
+  const booted = 'xcrun simctl launch booted com.example.app';
+  assert.equal(lentGuard(booted, [lentToMine], quiet).allow, true, "this lane's own lent simulator being booted is fine");
+  const blocked = lentGuard(booted, [lentToMine, lentToOther], quiet);
+  assert.equal(blocked.allow, false);
+  assert.ok(
+    blocked.reason.includes(`lent from the pool to a run (pid ${String(THEIR_RUN)}), lane ${otherIos.id}`),
+    blocked.reason,
+  );
+  const stopped = lentGuard(booted, [lentToMine, { ...lentToOther, state: 'shutdown' }], quiet);
+  assert.equal(stopped.allow, true, stopped.allow ? '' : stopped.reason);
+
+  assert.equal(lentGuard('xcrun simctl shutdown all', [lentToMine], [mineIos]).allow, true);
+  const all = lentGuard('xcrun simctl shutdown all', [lentToMine, lentToOther], [mineIos, otherIos]);
+  assert.equal(all.allow, false);
+  assert.equal(
+    all.reason.split('\n').filter(l => l.startsWith('  held by ')).length,
+    2,
+    "the other lane's own simulator and its lent one",
+  );
+  assert.equal(
+    all.reason.split('\n').filter(l => l.includes(`release --lane ${otherIos.id}`)).length,
+    1,
+    'each recovery line once',
+  );
 });
 
 function web(
