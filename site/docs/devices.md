@@ -80,10 +80,11 @@ On an emulator, `location clear`, `push` and `clipboard` have no adb equivalent 
 3. Resets the simulator's keychain. That deletes every app's keychain items on the simulator, not only yours.
 4. Restarts SpringBoard while the app is stopped, so SpringBoard gives the app a new scene, and waits until SpringBoard can launch apps again.
 5. Sets the location again, and launches the app as `up` does, with the bundler pin and dials `up` keeps in the app's preferences.
+6. Runs the project's `signin` hook, as `up` does after its launch, when the project has one.
 
-It prints what it did and how long it took. Afterwards `doctor` reads as it did before.
+It prints what it did and how long it took. Afterwards the app is as `up` leaves it, and `doctor` reads as it did before.
 
-`reset-app` refuses while the driver runs a flow from `agentlane run` or the MCP `run` tool, and names the flow. It can't see a flow started any other way, such as `agentlane exec -- maestro test`, so don't run it beside one: the app would be removed and SpringBoard restarted in the middle of that flow. On an emulator it refuses for now.
+`reset-app` refuses while the driver runs a flow from `agentlane run` or the MCP `run` tool, and names the flow. It can't see a test run or a flow started any other way, such as an XCUITest run under `agentlane exec -- xcodebuild test` or a flow under `agentlane exec -- maestro test`, so run it before those start, never beside them: the app would be removed and SpringBoard restarted in the middle of the run. On an emulator it refuses for now.
 
 ## Pruning the pool
 

@@ -134,8 +134,9 @@ export const DRIVER_HELP: UsageGroup<(typeof DRIVER_COMMANDS)[number]> = {
                device clipboard set <text> | get       (simulator only)
                device open <url>
                device reset-app                        (simulator only) a clean start for the app: reinstalls its
-                 build, resets the keychain, restarts SpringBoard and launches the app as up does. Refuses while
-                 the driver runs a flow; don't run it beside a flow started any other way.
+                 build, resets the keychain, restarts SpringBoard, then launches the app and runs the signin hook
+                 as up does. Refuses while the driver runs a flow; don't run it beside a test run or a flow
+                 started any other way.
 `,
     mcp: `  mcp        Serve look, run and screenshot over MCP on stdio (look and screenshot read a browser lane too).
 `,
