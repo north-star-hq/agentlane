@@ -332,6 +332,16 @@ function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
 }
 
+/** An error as one line a person can read: a refusal's summary and holders, or the message's lines joined. */
+function oneLine(error: unknown): string {
+  if (error instanceof Refusal) return [error.summary, ...error.holders.map(describeHolder)].join('; ');
+  return asError(error)
+    .message.split('\n')
+    .map(l => l.trim())
+    .filter(l => l !== '')
+    .join('; ');
+}
+
 function consolePortOf(serial: string | undefined): number | null {
   const port = /^emulator-(\d+)$/.exec(serial ?? '')?.[1];
   return port === undefined ? null : Number(port);
@@ -2322,6 +2332,7 @@ export class Registry {
       throw new UsageError(`cannot borrow ${String(count)} devices`, 'ask for a whole number of devices, 0 or more');
     }
     if (count === 0) return { devices: [], short: null, notes: [] };
+    this.nameActor(`lending pool devices to a run, on lane ${ref.id}`);
     const me = this.self();
     const keeper = this.keeper();
     const notes: string[] = [];
@@ -2368,7 +2379,7 @@ export class Registry {
         created.push({ kind: 'created', name, id: maker.create(name, spec) });
         notes.push(`created pool ${noun} ${name} (${spec.deviceTypeName}, ${spec.runtimeName}) to lend`);
       } catch (error) {
-        short = { limit: 'create-failed', reason: `could not create a ${noun}: ${asError(error).message}` };
+        short = { limit: 'create-failed', reason: `could not create a ${noun}: ${oneLine(error)}` };
         break;
       }
     }
@@ -2381,7 +2392,7 @@ export class Registry {
         devices: lent(plan.lent),
         short: {
           limit: 'create-failed',
-          reason: `could not record the ${noun}s it created: ${asError(error).message}; they go back to the pool as free devices`,
+          reason: `could not record the ${noun}s it created: ${oneLine(error)}; they go back to the pool as free devices`,
         },
         notes,
       };
@@ -2435,7 +2446,7 @@ export class Registry {
     };
     if (!backend) return nothing('no-tool', 'iOS simulators are unavailable on this machine');
     const listing = listings.get(platform);
-    if (listing instanceof Error) return nothing('unlisted', `could not list the simulators: ${listing.message}`);
+    if (listing instanceof Error) return nothing('unlisted', `could not list the simulators: ${oneLine(listing)}`);
     const listed = reconciled.listed;
     if (!listed) return nothing('unlisted', `lane ${ref.id}'s device changed while the pool was being listed`);
     const queued = db.prepare('SELECT * FROM queue ORDER BY ticket').all();
@@ -2537,6 +2548,7 @@ export class Registry {
    * names of the devices it gave back.
    */
   returnBorrowed(names?: readonly string[], notes: string[] = []): string[] {
+    this.nameActor('giving back borrowed pool devices');
     const me = this.self();
     const keeper = this.keeper();
     const pending = this.unstash(me);
@@ -2572,9 +2584,13 @@ export class Registry {
     return done.returned;
   }
 
+  /** Names this process in the lock holder record by what it does, unless a caller already named it. */
+  private nameActor(doing: string): void {
+    if (this.store.actor.who === UNIDENTIFIED) this.store.actor = { ...this.store.actor, who: `${TOOL} ${doing}` };
+  }
+
   touch(ref: LaneRef, action: string): Lane {
-    if (this.store.actor.who === UNIDENTIFIED)
-      this.store.actor = { ...this.store.actor, who: `${TOOL} ${action}, on lane ${ref.id}` };
+    this.nameActor(`${action}, on lane ${ref.id}`);
     return this.store.write(() => {
       this.step('touch:locked');
       this.requireLane(ref);

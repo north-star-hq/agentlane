@@ -909,6 +909,65 @@ test('a borrow whose create fails keeps what it lent, says why, and leaves no re
   }
 });
 
+test('a borrow that cannot record the simulators it created, the registry staying locked, says why in one line naming the holder', async () => {
+  const w = world({ poolSize: 4 });
+  let blocker: DatabaseSync | null = null;
+  try {
+    const a = await lane(w, 'a');
+    w.devices.during = call => {
+      if (call !== 'create' || blocker) return;
+      blocker = new DatabaseSync(databasePath(w.dir));
+      blocker.exec('BEGIN IMMEDIATE');
+    };
+    const got = w.registry({ self: w.procs.spawn('exec'), lockWaitMs: 50 }).borrow(refOf(a), 1);
+    w.devices.during = null;
+    assert.deepEqual(got.devices, []);
+    assert.equal(got.short?.limit, 'create-failed');
+    const reason = got.short.reason;
+    assert.ok(!reason.includes('\n'), reason);
+    assert.match(
+      reason,
+      new RegExp(
+        `^could not record the simulators it created: the registry in .* stayed locked for 0s; held by ${TOOL} lending pool devices to a run, on lane ${a.id}, pid \\d+ running .*; they go back to the pool as free devices$`,
+      ),
+    );
+  } finally {
+    (blocker as DatabaseSync | null)?.close();
+    w.close();
+  }
+});
+
+test('a process blocked behind a borrow or a return is told which one holds the registry', async () => {
+  const w = world({ poolSize: 4 });
+  try {
+    const a = await lane(w, 'a');
+    const run = w.procs.spawn('exec');
+    const holderSeenWhenBlocked = (): string => {
+      const blocker = new DatabaseSync(databasePath(w.dir));
+      blocker.exec('BEGIN IMMEDIATE');
+      try {
+        w.registry({ lockWaitMs: 50 }).touch(refOf(a), 'test');
+      } catch (error) {
+        assert.ok(error instanceof Refusal && error.code === 'registry-busy', String(error));
+        return error.holders[0]?.who ?? '';
+      } finally {
+        blocker.close();
+      }
+      assert.fail('the touch was not blocked');
+    };
+
+    assert.equal(w.registry({ self: run }).borrow(refOf(a), 1).devices.length, 1);
+    assert.match(
+      holderSeenWhenBlocked(),
+      new RegExp(`^${TOOL} lending pool devices to a run, on lane ${a.id}, pid \\d+ running `),
+    );
+    assert.equal(w.registry({ self: run }).returnBorrowed().length, 1);
+    assert.match(holderSeenWhenBlocked(), new RegExp(`^${TOOL} giving back borrowed pool devices, pid \\d+ running `));
+  } finally {
+    w.close();
+  }
+});
+
 test('a borrow lends nothing, and says why, to a lane with no device or an Android lane; asks for a whole number; and refuses an ended lane or a wrong token', async () => {
   const w = world();
   try {
