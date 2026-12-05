@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { readHolder, tryLock, unlock } from '../driver/lock.ts';
+import { liveHolder, readHolder, tryLock, unlock } from '../driver/lock.ts';
 import { BRINGING_UP_ENV } from '../hooks/env.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { findProjectConfig } from '../project/config.ts';
@@ -204,6 +204,11 @@ function concerns(last: Outcome, platform: ProjectPlatform | undefined): boolean
   return last.fresh || (platform !== undefined && last.platform === platform);
 }
 
+/** A bring-up meant for this call that has recorded no end: it is still running, or its process was killed first. */
+function unfinished(last: Outcome | null, platform: ProjectPlatform | undefined): last is Outcome {
+  return last !== null && last.end === null && concerns(last, platform);
+}
+
 function cutShort(last: Outcome): BringUpEnd {
   return {
     code: EXIT_FAILED,
@@ -225,10 +230,9 @@ async function inTurn(deps: EnvDeps, seat: LaneSeat, door: Door, underway: boole
   const turn = await takeTurn(deps, seat);
   try {
     const waited = underway || turn.waited;
-    const last = waited ? readOutcome(seat) : null;
-    if (last && concerns(last, door.platform)) {
+    const last = readOutcome(seat);
+    if (waited && last && concerns(last, door.platform)) {
       const end = last.end ?? cutShort(last);
-      if (last.end === null) writeOutcome(seat, { ...last, end });
       if (end.code !== null) {
         tell(deps, last, end.code, end.said);
         return { kind: 'exit', code: end.code };
@@ -236,12 +240,13 @@ async function inTurn(deps: EnvDeps, seat: LaneSeat, door: Door, underway: boole
     }
     const lane = laneNow(deps, seat);
     const platform = door.platform ?? null;
-    if (covers(seat, lane, door.platform)) {
+    const redo = !waited && unfinished(last, door.platform);
+    if (!redo && covers(seat, lane, door.platform)) {
       if (!waited) writeOutcome(seat, { by: turn.me, fresh: false, platform, end: { code: null, said: [] } });
       return { kind: 'enter', changed: true };
     }
     pruneOutcomes(seat);
-    const running: Outcome = { by: turn.me, fresh: lane === null, platform, end: null };
+    const running: Outcome = { by: turn.me, fresh: lane === null || (redo && last.fresh), platform, end: null };
     writeOutcome(seat, running);
     let end: BringUpEnd = { code: EXIT_FAILED, said: [] };
     try {
@@ -267,10 +272,9 @@ async function inTurn(deps: EnvDeps, seat: LaneSeat, door: Door, underway: boole
 export async function throughDoor(deps: EnvDeps, seat: LaneSeat, held: Lane | null, door: Door): Promise<DoorResult> {
   if (insideBringUp(deps, seat)) return { kind: 'enter', changed: false };
   const key = seatKey(seat);
-  const underway = bringing.has(key) || fs.existsSync(seatFile(seat, 'lock'));
+  const underway = bringing.has(key) || liveHolder(seatFile(seat, 'lock'), deps.processes) !== undefined;
   if (covers(seat, held, door.platform)) {
-    const last = underway ? readOutcome(seat) : null;
-    if (last?.end !== null || !last.fresh) return { kind: 'enter', changed: false };
+    if (!unfinished(readOutcome(seat), door.platform)) return { kind: 'enter', changed: false };
   } else if (held === null && findProjectConfig(deps.cwd) === null) {
     throw new NotClaimed(
       `${describeOwner(seat.owner)} holds no lane in ${seat.worktree}, and there is no ${CONFIG_FILE} in ${deps.cwd} or the folders above it to bring one up from`,

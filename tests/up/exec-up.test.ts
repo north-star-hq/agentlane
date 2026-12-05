@@ -8,6 +8,7 @@ import { readRegistryStatus } from '../../src/registry/registry.ts';
 import type { LaneStatus } from '../../src/registry/types.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import type { EnvDeps } from '../../src/up/deps.ts';
+import { laneDir } from '../../src/up/lane-files.ts';
 import { up } from '../../src/up/up.ts';
 import { tempDir, untilGate } from '../support/fakes.ts';
 import { CONFIG, OPTIONS, until, WEB, world, type World } from '../support/up-world.ts';
@@ -240,6 +241,38 @@ test(
     assert.ok(lane.browser, 'exec --platform web left the lane with no browser');
     assert.equal(lane.device, null);
     assert.equal(fs.readFileSync(trace, 'utf8').trim(), `create ${data.id}`, 'the lane got a second database');
+  },
+);
+
+test(
+  'after an exec adding a platform to a lane is killed, exec --platform for that platform finishes the up before its command runs',
+  LIMIT,
+  async t => {
+    const w = world(t);
+    const trace = path.join(w.root, 'resources.trace');
+    w.write(withWeb(w, withData(trace)));
+    assert.equal((await exec(w, ['--no-app', '--', 'true'])).code, 0, w.lines.join('\n'));
+    const data = only(w);
+
+    const turns = path.join(w.state, 'exec-up');
+    const [outcome] = fs.readdirSync(turns).filter(name => name.endsWith('.json'));
+    assert.ok(outcome, fs.readdirSync(turns).join(', '));
+    const killed = { pid: spawnSync('true').pid, start: 'gone' };
+    fs.writeFileSync(path.join(turns, outcome), JSON.stringify({ by: killed, fresh: false, platform: 'web', end: null }));
+    fs.writeFileSync(path.join(turns, outcome.replace(/\.json$/, '.lock')), JSON.stringify(killed));
+    const record = path.join(laneDir(w.state, data.id), 'up.json');
+    const claimed = JSON.parse(fs.readFileSync(record, 'utf8')) as Record<string, unknown>;
+    fs.writeFileSync(record, JSON.stringify({ ...claimed, platform: 'web', platforms: ['web'] }));
+
+    w.lines.length = 0;
+    const ran = await exec(w, ['--platform', 'web', '--', ...PRINT_PLATFORM]);
+    assert.equal(ran.code, 0, w.lines.join('\n'));
+    assert.doesNotMatch(w.lines.join('\n'), /this call waited on the up|ended before its up did/);
+    assert.ok(upSteps(w).includes('browser'), upSteps(w).join(', '));
+    assert.equal(w.read('platform.out'), `web http://localhost:${String(WEB)}/ file:db-${data.id}`);
+    const lane = only(w);
+    assert.equal(lane.id, data.id);
+    assert.ok(lane.browser, 'the killed up left the lane with no browser, and exec did not add one');
   },
 );
 
@@ -559,35 +592,47 @@ test(
   },
 );
 
+function gatedDataProject(): { project: string; state: string; gate: string } {
+  const root = fs.realpathSync(tempDir('exec-up'));
+  const project = path.join(root, 'repo');
+  const state = path.join(root, 'state');
+  fs.mkdirSync(project);
+  fs.mkdirSync(state);
+  assert.equal(spawnSync('git', ['init', '-q', project]).status, 0);
+  const gate = path.join(root, 'gate');
+  fs.writeFileSync(
+    path.join(project, 'agentlane.json'),
+    JSON.stringify({
+      web: {},
+      services: { site: { type: 'web', start: 'exit 1', ready: { kind: 'http', path: '/' } } },
+      resources: {
+        appdb: {
+          create: `${untilGate(gate)}; echo "DATABASE_URL=file:db-$AGENTLANE_LANE" >> "$AGENTLANE_EXPORTS"`,
+          exports: ['DATABASE_URL'],
+          teardown: 'true',
+        },
+      },
+    }),
+  );
+  return { project, state, gate };
+}
+
+const PRINT_DATA = ['--no-app', '--', 'sh', '-c', 'printf "%s" "$DATABASE_URL" > data.out'];
+
+async function startExec(project: string, state: string, command: string[]) {
+  const first = spawn(process.execPath, [CLI, 'exec', ...command], { cwd: project, env: cliEnv(state), stdio: 'ignore' });
+  const ended = new Promise(resolve => first.once('close', resolve));
+  await until(() => lanes({ state }).length === 1, 20_000);
+  return { first, ended };
+}
+
 test(
   'an agentlane exec waiting on a bring-up whose process is killed runs nothing and says to finish the bring-up with up',
   LIMIT,
   async () => {
-    const root = fs.realpathSync(tempDir('exec-up'));
-    const project = path.join(root, 'repo');
-    const state = path.join(root, 'state');
-    fs.mkdirSync(project);
-    fs.mkdirSync(state);
-    assert.equal(spawnSync('git', ['init', '-q', project]).status, 0);
-    const gate = path.join(root, 'gate');
-    fs.writeFileSync(
-      path.join(project, 'agentlane.json'),
-      JSON.stringify({
-        web: {},
-        services: { site: { type: 'web', start: 'exit 1', ready: { kind: 'http', path: '/' } } },
-        resources: {
-          appdb: {
-            create: `${untilGate(gate)}; echo "DATABASE_URL=file:db-$AGENTLANE_LANE" >> "$AGENTLANE_EXPORTS"`,
-            exports: ['DATABASE_URL'],
-            teardown: 'true',
-          },
-        },
-      }),
-    );
+    const { project, state, gate } = gatedDataProject();
     const command = ['--no-app', '--', 'touch', 'ran'];
-    const first = spawn(process.execPath, [CLI, 'exec', ...command], { cwd: project, env: cliEnv(state), stdio: 'ignore' });
-    const firstEnded = new Promise(resolve => first.once('close', resolve));
-    await until(() => lanes({ state }).length === 1, 20_000);
+    const { first, ended: firstEnded } = await startExec(project, state, command);
     const second = cliExec(project, state, command);
     await new Promise(resolve => setTimeout(resolve, 1000));
     first.kill('SIGKILL');
@@ -604,6 +649,69 @@ test(
         `which ended with exit 1, so the command did not run:\\nagentlane: pid ${String(first.pid)} ended before its up did, and the lane may be partly up\\nto fix: node_modules/\\.bin/agentlane up`,
       ),
     );
+
+    const next = await cliExec(project, state, PRINT_DATA);
+    assert.equal(next.code, 0, next.stderr);
+    assert.doesNotMatch(next.stderr, /this call waited on the up/);
+    assert.equal(fs.readFileSync(path.join(project, 'data.out'), 'utf8'), `file:db-${only({ state }).id}`);
+    const release = cliRun(project, state, ['release']);
+    assert.equal(release.status, 0, `${release.stdout}${release.stderr}`);
+  },
+);
+
+async function killedBringUp(signal: NodeJS.Signals): Promise<{ project: string; state: string }> {
+  const { project, state, gate } = gatedDataProject();
+  const { first, ended } = await startExec(project, state, ['--no-app', '--', 'touch', 'first-ran']);
+  await new Promise(resolve => setTimeout(resolve, 500));
+  first.kill(signal);
+  await ended;
+  fs.writeFileSync(gate, '');
+  assert.equal(fs.existsSync(path.join(project, 'first-ran')), false);
+  return { project, state };
+}
+
+function assertNoWaitClaimed(stderr: string): void {
+  assert.doesNotMatch(stderr, /this call waited on the up/);
+  assert.doesNotMatch(stderr, /ended before its up did/);
+  assert.doesNotMatch(stderr, /waiting for it/);
+}
+
+for (const signal of ['SIGINT', 'SIGKILL'] as const) {
+  test(
+    `after an agentlane exec is killed (${signal}) while it brings the lane up, the next exec alone finishes the bring-up and runs its command`,
+    LIMIT,
+    async () => {
+      const { project, state } = await killedBringUp(signal);
+      const next = await cliExec(project, state, PRINT_DATA);
+      assert.equal(next.code, 0, next.stderr);
+      assertNoWaitClaimed(next.stderr);
+      assert.match(next.stderr, /^agentlane up: resources: /m, 'the next exec ran its command without bringing the lane up');
+      const lane = only({ state });
+      assert.equal(fs.readFileSync(path.join(project, 'data.out'), 'utf8'), `file:db-${lane.id}`);
+
+      fs.rmSync(path.join(project, 'data.out'));
+      const after = await cliExec(project, state, PRINT_DATA);
+      assert.equal(after.code, 0, after.stderr);
+      assert.doesNotMatch(after.stderr, /^agentlane up: /m, 'a lane already up was brought up again');
+      assert.equal(fs.readFileSync(path.join(project, 'data.out'), 'utf8'), `file:db-${lane.id}`);
+      const release = cliRun(project, state, ['release']);
+      assert.equal(release.status, 0, `${release.stdout}${release.stderr}`);
+    },
+  );
+}
+
+test(
+  'after an agentlane exec is killed while it brings the lane up and up then finishes it, the next exec runs its command',
+  LIMIT,
+  async () => {
+    const { project, state } = await killedBringUp('SIGKILL');
+    const byHand = cliRun(project, state, ['up', '--no-app']);
+    assert.equal(byHand.status, 0, `${byHand.stdout}${byHand.stderr}`);
+    const next = await cliExec(project, state, PRINT_DATA);
+    assert.equal(next.code, 0, next.stderr);
+    assertNoWaitClaimed(next.stderr);
+    const lane = only({ state });
+    assert.equal(fs.readFileSync(path.join(project, 'data.out'), 'utf8'), `file:db-${lane.id}`);
     const release = cliRun(project, state, ['release']);
     assert.equal(release.status, 0, `${release.stdout}${release.stderr}`);
   },
