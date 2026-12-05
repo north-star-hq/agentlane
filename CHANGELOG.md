@@ -2,6 +2,13 @@
 
 Newest first.
 
+## Unreleased
+
+### Added
+
+- **`exec` brings up the lane when the folder has none.** `agentlane exec -- <command>` used to refuse with exit 3 until `up` or `claim` had run in the folder. A project's test script then had to rely on someone running `up` first, or it made a simulator of its own that the pool never saw. With an `agentlane.json` in the folder or above it, `exec` now brings the lane up as `up` does with its defaults, and runs the command once doctor passes. `up`'s steps and doctor go to stderr, so stdout carries only the command's output. When `up` fails or ends not ready, `exec` exits as `up` would and the command doesn't run. The lane stays up after the command. When one agent or session runs two `exec` calls at once in a folder with no lane, they bring up one lane, once. Both commands run in it, or neither does when that `up` fails, and the call that waited prints what `up` said. An `exec` run by that `up`'s own hooks or resources goes straight into the lane. When an `exec` is killed during its `up`, as by Ctrl-C or an agent's timeout, the next `exec` finishes that `up` before its command runs. With no config, `exec` still refuses with exit 3, and now says to run `claim` or write an `agentlane.json`.
+- **`exec` takes `--platform` and `--no-app` before `--`.** They mean what they mean for `up`. `exec --no-app -- pnpm test` brings up the project's data alone, with no simulator, browser or build, and `exec --platform web -- npx playwright test` brings up the web app. On a lane that is already up, `exec` runs the command in it as it is, and `--no-app` changes nothing there. On a lane not yet up for the platform, `exec --platform` first does what `up --platform` does there, such as adding the web app to a lane brought up with `--no-app`, and refuses with `up`'s message where `up` would. Any other option before the command is now a usage error (exit 2). `exec ls --help` and `exec -- ls --help` still hand `--help` to the command.
+
 ## 0.6.4
 
 A second clone of a repository no longer stops the database server the first checkout is using, and `init` stops warning about a `.gitignore` line that is already there.
