@@ -2,6 +2,24 @@
 
 Newest first.
 
+## Unreleased
+
+A second clone of a repository no longer stops the database server the first checkout is using, and `init` stops warning about a `.gitignore` line that is already there.
+
+### Fixed
+
+- **Clones of one repository share their shared server, and it stops only when no lane in any of them needs it.** agentlane keeps one record of a shared service per repository, and a second `git clone` is a repository of its own whose `agentlane.json` names the same container and port. When the clone's last lane was done, its record stopped the server 5 minutes later, while lanes in the first checkout were still using it. Two repositories' shared services now count as one server when they have the same name and the same `stop` command, run with the same `DOCKER_HOST`, `DOCKER_CONTEXT` and the other recorded variables that pick the daemon. The `PATH` each one had doesn't count. The server stops 5 minutes after the last lane in any of them is done with it, and its stop runs once. A start or stop in one checkout waits for one that another is running, and a clone's first `up` joins a server that is already running without starting it again. The sweep log says which lane, in which checkout, keeps a server up. `status` counts the other checkouts' lanes, and `lanes --json` lists them under `sameServer`. A record left by a clone whose folder has since been deleted gets no lines of its own: `status` and the sweep log count such records on one line, and `lanes --json` marks them with `folderGone`.
+- **Two different repositories need different `stop` commands.** Repositories whose `stop` commands differ still get a server each. Two that share a service name and a `stop` whose effect depends on the folder it runs in, such as `docker compose down` under Compose's default project name, now count as one server: the stop runs in one folder only, and the other project's containers keep running while `status` reads stopped. Name the project in the command (`docker compose -p shop down`) or name the container, as the docs' example does.
+- **`init` no longer warns that `node_modules/` is missing from a `.gitignore` that lists it as a folder.** `init` asked git about `node_modules` before the folder existed, and git matches a pattern ending in a slash only against a folder, so it answered no. `init` now asks about the folder.
+
+### Changed
+
+- **The docs say what a full pool does with and without `strict`.** Without it, a full pool hands a lane the nearest free device, which can be another model altogether, such as an iPad for a lane that asked for an iPhone. With it, a full pool deletes one free device of another type and creates the one asked for. The `strict` option's description and the devices page only implied both.
+
+### Sharing a Mac with 0.6.3 and older
+
+Each project installs its own agentlane, and all of them work on one registry. A sweep run by 0.6.3 or older still stops a clone's shared server by that clone's lanes alone, so the first fix above holds on a Mac only once every project on it, and every clone, runs this version.
+
 ## 0.6.3
 
 ### Changed

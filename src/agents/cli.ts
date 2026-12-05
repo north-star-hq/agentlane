@@ -142,8 +142,8 @@ interface PackageOutcome {
   failed: { command: string; dir: string; problem: string } | null;
 }
 
-function ignoredByGit(dir: string, name: string): boolean {
-  return spawnSync('git', ['-C', dir, 'check-ignore', '-q', name]).status === 0;
+function folderIgnoredByGit(dir: string, name: string): boolean {
+  return spawnSync('git', ['-C', dir, 'check-ignore', '-q', `${name}/`]).status === 0;
 }
 
 async function provideToolkit(
@@ -179,7 +179,7 @@ async function provideToolkit(
   } else {
     fs.writeFileSync(path.join(dir, 'package.json'), '{\n  "private": true\n}\n');
     notes.push(`Created ${manifest}, private, to hold ${TOOL} as a dev dependency.`);
-    if (!ignoredByGit(dir, 'node_modules')) notes.push('node_modules/ is not in .gitignore: add it before you commit.');
+    if (!folderIgnoredByGit(dir, 'node_modules')) notes.push('node_modules/ is not in .gitignore: add it before you commit.');
   }
   const result = await present({
     title: `Adding ${spec} with ${choice.manager}`,

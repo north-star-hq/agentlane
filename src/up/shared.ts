@@ -72,6 +72,8 @@ export interface SharedStarted {
 export interface SharedStopped {
   repository: string;
   name: string;
+  /** The other repositories whose records of the same server the stop covered. */
+  sameServer: string[];
   outcome: 'stopped' | 'failed';
   /** Since when nothing had needed it. */
   unneededSince: number;
@@ -116,6 +118,20 @@ function isDirectory(dir: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Names the repositories whose folders still exist, and counts the rest: those of scratch clones deleted since they
+ * recorded a shared service. Names the first when none exists.
+ */
+export function describeRecords(repositories: readonly string[]): string {
+  const there = repositories.filter(isDirectory);
+  const named = there.length > 0 ? there : repositories.slice(0, 1);
+  const gone = repositories.length - named.length;
+  if (gone === 0) return named.join(' and ');
+  const rest =
+    gone === 1 ? '1 record in a folder that no longer exists' : `${String(gone)} records in folders that no longer exist`;
+  return [...named, rest].join(' and ');
 }
 
 function quietly(action: () => void): void {
@@ -384,18 +400,32 @@ export async function startSharedForTeardown(
  * failed stop leaves it recorded as running with the problem, for a later sweep to try again. The command of a start or
  * stop whose process died is waited for while its shell runs, and its process group ended once that shell runs past its
  * timeout. What the shell leaves running once it exits is the server, which only a stop ends.
+ *
+ * Records of the same server in other repositories stop with it, once: the stop runs the commands of the first of them
+ * whose folder is still there. It logs why it leaves the ones it looked at, once for each reason.
  */
 export async function stopUnneededShared(deps: SharedRunDeps, registry: Registry): Promise<SharedStopped[]> {
   const stopped: SharedStopped[] = [];
+  const left = new Map<string, { name: string; reason: string; repositories: string[] }>();
+  const covered = new Set<string>();
+  const id = (key: SharedKey) => JSON.stringify([key.repository, key.name]);
   for (const key of registry.sharedStopCandidates()) {
+    if (covered.has(id(key))) continue;
     let claim = registry.beginSharedStop(key);
     if (claim.kind === 'left' && claim.orphan?.overdue) {
       deps.log?.(`shared service ${key.name}: ending pid ${String(claim.orphan.shell.pid)}: ${claim.reason}, past its timeout`);
       killGroup(claim.orphan.shell.pid, deps.signal);
       claim = registry.beginSharedStop(key);
     }
-    if (claim.kind === 'left') continue;
-    const { commands } = claim;
+    if (claim.kind === 'left') {
+      const why = JSON.stringify([key.name, claim.reason]);
+      const same = left.get(why);
+      if (same) same.repositories.push(key.repository);
+      else left.set(why, { name: key.name, reason: claim.reason, repositories: [key.repository] });
+      continue;
+    }
+    for (const other of claim.others) covered.add(id(other.key));
+    const commands = [claim.commands, ...claim.others.map(o => o.commands)].find(c => isDirectory(c.cwd)) ?? claim.commands;
     let place: Place | null = null;
     let how: string | null = null;
     try {
@@ -404,7 +434,13 @@ export async function stopUnneededShared(deps: SharedRunDeps, registry: Registry
     } catch (error) {
       how = error instanceof HookFailed ? `stop ${describeExit(error.run)}` : `stop could not run (${message(error)})`;
     }
-    const done = { ...key, unneededSince: claim.unneededSince, moved: place?.moved ?? false, took: claim.took };
+    const done = {
+      ...key,
+      sameServer: claim.others.map(o => o.key.repository),
+      unneededSince: claim.unneededSince,
+      moved: place?.moved ?? false,
+      took: claim.took,
+    };
     if (how === null) {
       registry.finishSharedStop(key);
       stopped.push({ ...done, outcome: 'stopped', problem: null });
@@ -418,6 +454,9 @@ export async function stopUnneededShared(deps: SharedRunDeps, registry: Registry
       outcome: 'failed',
       problem: `${how}${where}: ${commands.stop}\n${tail(log)}\nfull log: ${log}`,
     });
+  }
+  for (const l of left.values()) {
+    deps.log?.(`left shared service ${l.name} of ${describeRecords(l.repositories)} as it is: ${l.reason}`);
   }
   return stopped;
 }
