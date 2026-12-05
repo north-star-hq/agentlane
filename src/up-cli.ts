@@ -22,12 +22,14 @@ import { configPlatform, laneDir, readUpRecord } from './up/lane-files.ts';
 import type { EnvDeps } from './up/deps.ts';
 import { diagnose, renderDoctor } from './up/doctor.ts';
 import { execInLane } from './up/exec.ts';
+import { EXEC_OPTIONS, splitExecArgs } from './up/exec-args.ts';
+import { upForExec, type LaneSeat } from './up/exec-up.ts';
 import { Unmet } from './up/preflight.ts';
 import { ResourceFailed } from './up/resources.ts';
 import { restart } from './up/restart.ts';
 import { SharedServiceFailed } from './up/shared.ts';
 import { runSetup } from './up/setup.ts';
-import { up } from './up/up.ts';
+import { up, UP_WAIT_MS, type UpResult } from './up/up.ts';
 import { groupUsage, helpOf, type UsageGroup } from './usage.ts';
 
 export const UP_COMMANDS = ['up', 'restart', 'setup', 'exec', 'doctor', 'schema'] as const;
@@ -50,7 +52,7 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
                --no-setup            skip the setup hook (it already ran in this worktree)
                --no-cache            build without the build cache
                --refresh-cache       build, and replace the cached build
-               --timeout <seconds>   how long to queue for a simulator (default 600)
+               --timeout <seconds>   how long to queue for a simulator (default ${String(UP_WAIT_MS / 1000)})
                --worktree <dir>      the folder to bring up (default: this one)
                --json                print the result as JSON instead of exports
 `,
@@ -68,6 +70,17 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
                --worktree <dir>      the folder to set up (default: this one)
 `,
     exec: `  exec       Run one command with this lane's environment: ${TOOL} exec -- <command> [args...]
+             With no lane here, exec brings one up first, as up does with its defaults, and runs the
+             command once doctor passes; up's steps and doctor go to stderr, so stdout is the
+             command's own. When up fails, exec exits as up would and runs nothing. The lane stays
+             up after the command. Two calls at once in one folder bring up one lane, and both run in it.
+               --platform <name>     ios, android or web: the lane exec brings up is for that platform,
+                                     as up --platform; on a lane already up for it, the command gets
+                                     that platform's variables
+               --no-app              with no lane here, bring up the project's data alone, as
+                                     up --no-app, for a command that needs only its resources (tests,
+                                     say): no device, browser or build. A lane already up here runs
+                                     the command as it is, its resources included
              With a driver block, 'maestro' there is the toolkit's build on this lane's device,
              with JDK 17 and the lane's runner token: ${TOOL} exec -- maestro test <flow.yaml>
              Without one, or with an invalid config or no running device, 'maestro' says why and
@@ -111,6 +124,11 @@ function parsePlatform(raw: string | undefined): ProjectPlatform | undefined {
   const known = PROJECT_PLATFORMS.find(p => p === raw);
   if (known) return known;
   throw new UsageError(`--platform ${raw} is not a platform`, `pass --platform with one of ${PROJECT_PLATFORMS.join(', ')}`);
+}
+
+function excludedByNoApp(given: readonly (readonly [string, boolean])[]): void {
+  const clash = given.find(([, on]) => on)?.[0];
+  if (clash) throw new UsageError(`--no-app and ${clash} are exclusive`, 'pass one of them');
 }
 
 function report(error: unknown, command: string, deps: EnvDeps): number {
@@ -167,34 +185,55 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
   });
   const platform = parsePlatform(values.platform);
   if (values['no-app']) {
-    const given: [string, boolean][] = [
+    excludedByNoApp([
       ['--platform', platform !== undefined],
       ['--no-cache', values['no-cache']],
       ['--refresh-cache', values['refresh-cache']],
       ['--timeout', values.timeout !== undefined],
-    ];
-    const clash = given.find(([, on]) => on)?.[0];
-    if (clash) throw new UsageError(`--no-app and ${clash} are exclusive`, 'pass one of them');
+    ]);
   }
   const result = await up(deps, {
     platform,
     app: !values['no-app'],
     setup: !values['no-setup'],
     cacheMode: cacheMode(values['no-cache'], values['refresh-cache']),
-    waitMs: parseSeconds(values.timeout ?? '600', '--timeout'),
+    waitMs: values.timeout === undefined ? UP_WAIT_MS : parseSeconds(values.timeout, '--timeout'),
     worktree: values.worktree,
   });
   if (values.json) {
     stdout(`${JSON.stringify({ ...result, lane: { ...result.lane, token: undefined } }, null, 2)}\n`);
   } else {
-    deps.log(renderDoctor(result.doctor).trimEnd());
-    deps.log(
-      `${TOOL} up: ${result.doctor.ok ? 'ready' : 'NOT ready'} in ${(result.totalMs / 1000).toFixed(1)} s; logs in ${result.logs}`,
-    );
-    if (result.url !== null) deps.log(`${TOOL} up: the web app is at ${result.url}`);
+    logUpResult(result, deps);
     for (const [key, value] of Object.entries(result.env)) stdout(`export ${key}=${shellQuote(value)}\n`);
   }
   return result.doctor.ok ? 0 : EXIT_FAILED;
+}
+
+function logUpResult(result: UpResult, deps: EnvDeps): void {
+  deps.log(renderDoctor(result.doctor).trimEnd());
+  deps.log(
+    `${TOOL} up: ${result.doctor.ok ? 'ready' : 'NOT ready'} in ${(result.totalMs / 1000).toFixed(1)} s; logs in ${result.logs}`,
+  );
+  if (result.url !== null) deps.log(`${TOOL} up: the web app is at ${result.url}`);
+}
+
+async function runExec(args: string[], deps: EnvDeps): Promise<number> {
+  const { own, command } = splitExecArgs(args);
+  const { values } = parseArgs({ args: own, strict: true, options: EXEC_OPTIONS });
+  const platform = parsePlatform(values.platform);
+  if (values['no-app']) excludedByNoApp([['--platform', platform !== undefined]]);
+  const bringUp = async (seat: LaneSeat): Promise<number | null> => {
+    let result: UpResult | null;
+    try {
+      result = await upForExec(deps, seat, { platform, app: !values['no-app'] });
+    } catch (error) {
+      return report(error, 'up', deps);
+    }
+    if (result === null) return null;
+    logUpResult(result, deps);
+    return result.doctor.ok ? null : EXIT_FAILED;
+  };
+  return execInLane(deps, command, { platform, bringUp });
 }
 
 async function runRestart(args: string[], deps: EnvDeps, stdout: (text: string) => void): Promise<number> {
@@ -275,10 +314,8 @@ export async function runUpCommand(
         const result = await runSetup(deps, values.worktree);
         return result.code === 0 ? 0 : EXIT_FAILED;
       }
-      case 'exec': {
-        const rest = args[0] === '--' ? args.slice(1) : args;
-        return await execInLane(deps, rest);
-      }
+      case 'exec':
+        return await runExec(args, deps);
       case 'schema':
         parseArgs({ args, strict: true, options: {} });
         stdout(schemaText());

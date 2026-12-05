@@ -1,4 +1,5 @@
 import { TOOL } from './name.ts';
+import { splitExecArgs } from './up/exec-args.ts';
 
 export interface UsageGroup<C extends string> {
   title: string;
@@ -22,6 +23,6 @@ const HELP_FLAGS = new Set(['--help', '-h']);
 
 export function asksForHelp(command: string, args: readonly string[]): boolean {
   const end = args.indexOf('--');
-  const own = command === 'exec' ? args.slice(0, 1) : end === -1 ? args : args.slice(0, end);
+  const own = command === 'exec' ? splitExecArgs(args).own : end === -1 ? args : args.slice(0, end);
   return own.some(arg => HELP_FLAGS.has(arg));
 }

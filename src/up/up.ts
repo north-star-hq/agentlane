@@ -82,6 +82,9 @@ import { createResources, tearDownEndedResources } from './resources.ts';
 import { startSharedForLane, type SharedStarted } from './shared.ts';
 import { settleWake, takeLane, type LaneEntry, type WakeHandle } from './wake.ts';
 
+/** How long `up` queues for a pool device when not told otherwise. */
+export const UP_WAIT_MS = 600_000;
+
 export interface UpOptions {
   setup: boolean;
   cacheMode: CacheMode;

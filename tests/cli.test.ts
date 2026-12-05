@@ -122,8 +122,8 @@ test("--help after other options still prints the command's usage", () => {
   assert.match(result.stdout, /^Usage: agentlane up\n/);
 });
 
-test("an unknown option still exits 2 with that command's usage, for every command but exec", () => {
-  for (const command of listedCommands().filter(c => c !== 'exec')) {
+test("an unknown option still exits 2 with that command's usage, for every command", () => {
+  for (const command of listedCommands()) {
     const result = cli([command, '--no-such-option']);
     assert.equal(result.code, 2, `${command}: ${result.stderr}`);
     assert.equal(result.stdout, '', command);
@@ -135,10 +135,23 @@ test("an unknown option still exits 2 with that command's usage, for every comma
 });
 
 test('exec hands --help after its command to that command, not to exec', () => {
-  const result = cli(['exec', 'ls', '--help']);
-  assert.equal(result.code, 3, result.stderr);
-  assert.equal(result.stdout, '');
-  assert.match(result.stderr, /holds no lane/);
+  for (const args of [
+    ['ls', '--help'],
+    ['--', 'ls', '--help'],
+    ['--no-app', '--', 'ls', '-h'],
+  ]) {
+    const result = cli(['exec', ...args]);
+    assert.equal(result.code, 3, `${args.join(' ')}: ${result.stderr}`);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /holds no lane/);
+  }
+});
+
+test("--help among exec's own options prints exec's usage", () => {
+  const result = cli(['exec', '--platform', 'web', '--help', '--', 'ls']);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /^Usage: agentlane exec\n/);
+  assert.match(result.stdout, /--no-app/);
 });
 
 test('schema prints the JSON Schema the package ships', () => {
@@ -191,11 +204,15 @@ test('up with no config anywhere above exits 2 and says how to get the schema', 
   assert.match(result.stderr, /no agentlane\.json in .* or the folders above it[\s\S]*node_modules\/\.bin\/agentlane schema/);
 });
 
-test('exec without a lane refuses with exit 3 and names the command that claims', () => {
+test('exec without a lane in a folder with no config refuses with exit 3, naming claim and the config to write', () => {
   const dir = tempDir('cli-exec');
   const result = cli(['exec', '--', 'env'], { ...registryEnv(), AGENTLANE_OWNER_PID: String(process.pid) }, dir);
   assert.equal(result.code, 3, result.stderr);
-  assert.match(result.stderr, /holds no lane in .*\nto recover: node_modules\/\.bin\/agentlane up/);
+  assert.equal(result.stdout, '');
+  assert.match(
+    result.stderr,
+    /holds no lane in .*, and there is no agentlane\.json in .* or the folders above it to bring one up from\nto recover: node_modules\/\.bin\/agentlane claim {3}\(a lane with no config\), or write agentlane\.json/,
+  );
 });
 
 test('status works on a Mac with no registry yet and creates nothing', () => {

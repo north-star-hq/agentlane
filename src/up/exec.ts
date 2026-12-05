@@ -21,10 +21,11 @@ import { resolveFolder } from '../registry-cli.ts';
 import type { LanePark } from '../registry/parks.ts';
 import type { Lane } from '../registry/types.ts';
 import type { ServiceSystem } from '../services/system.ts';
-import { configPlatform, laneDir, readUpRecord } from './lane-files.ts';
+import { configPlatform, laneDir, readUpRecord, upPlatforms, type UpRecord } from './lane-files.ts';
 import type { EnvDeps } from './deps.ts';
 import { reversePorts } from './doctor.ts';
 import { driverVariables } from './maestro-env.ts';
+import { waitForBringUp, type LaneSeat } from './exec-up.ts';
 import { enterLane } from './wake.ts';
 import { upWaker } from './waker.ts';
 
@@ -96,38 +97,79 @@ function endedOrReplaced(recorded: ProcessInfo, now: Standing | undefined): bool
 
 type Ending = { kind: 'exited'; code: number } | { kind: 'caller-gone' };
 
+export interface ExecOptions {
+  /** The platform whose config the command gets, in place of the one `up` ran for last; the lane must be up for it. */
+  platform?: ProjectPlatform | undefined;
+  /**
+   * Brings up a lane for a caller that holds none. Returns null to run the command in the lane then, or the code exec
+   * ends with, the command unrun. Without it, exec refuses a caller with no lane.
+   */
+  bringUp?: (seat: LaneSeat) => Promise<number | null>;
+}
+
+interface Held {
+  lane: Lane;
+  park: LanePark | null;
+}
+
+function takeHeldLane(deps: EnvDeps, seat: LaneSeat): Held | null {
+  const registry = Registry.open({
+    dir: seat.state,
+    processes: deps.processes,
+    ports: deps.ports,
+    devices: deps.devices,
+    clock: deps.clock,
+  });
+  try {
+    const lane = registry.takeBack(seat.owner, seat.worktree);
+    if (!lane) return null;
+    recordCall(seat.state, { id: lane.id, token: lane.token }, deps.clock.now());
+    return { lane, park: registry.parkOf(lane.id) };
+  } finally {
+    registry.close();
+  }
+}
+
+function refuseOtherPlatform(lane: Lane, record: UpRecord | null, platform: ProjectPlatform): void {
+  if (!record) return;
+  const platforms = upPlatforms(record);
+  if (platforms.includes(platform)) return;
+  const brought = platforms.length > 0 ? `for ${platforms.join(', ')}` : "with the project's data alone";
+  throw new UsageError(
+    `this folder's lane ${lane.id} was brought up ${brought}, and exec --platform ${platform} asks for ${platform}`,
+    `${CLI} up --platform ${platform} here brings it up for ${platform} too, then run exec again; or run exec without --platform`,
+  );
+}
+
 /**
  * Runs a command with the lane's environment and returns its exit code. When the process that started exec, or any
  * process above it, goes away while the command runs, exec ends the command and every process below it, and returns
  * 129 as a hung-up command would.
  */
-export async function execInLane(deps: EnvDeps, argv: readonly string[]): Promise<number> {
+export async function execInLane(deps: EnvDeps, argv: readonly string[], options: ExecOptions = {}): Promise<number> {
   const [command, ...args] = argv;
   if (command === undefined) throw new UsageError('exec needs a command', `${CLI} exec -- <command> [args...]`);
   const caller = callerOf(deps);
   const folder = resolveFolder(deps.cwd);
   const owner = resolveOwner(deps.env, deps.processes, deps.selfPid);
   const state = stateDir(deps.env);
-  const registry = Registry.open({
-    dir: state,
-    processes: deps.processes,
-    ports: deps.ports,
-    devices: deps.devices,
-    clock: deps.clock,
-  });
-  let lane: Lane | null;
-  let park: LanePark | null;
-  try {
-    lane = registry.takeBack(owner, folder.worktree);
-    if (!lane) {
-      throw new NotClaimed(`${describeOwner(owner)} holds no lane in ${folder.worktree}`, `${CLI} up   (or ${CLI} claim)`);
-    }
-    recordCall(state, { id: lane.id, token: lane.token }, deps.clock.now());
-    park = registry.parkOf(lane.id);
-  } finally {
-    registry.close();
+  const seat: LaneSeat = { state, owner, worktree: folder.worktree };
+  let held = takeHeldLane(deps, seat);
+  if (held === null && options.bringUp) {
+    const code = await options.bringUp(seat);
+    if (code !== null) return code;
+    held = takeHeldLane(deps, seat);
+  } else if (held !== null && (await waitForBringUp(deps, seat))) {
+    held = takeHeldLane(deps, seat);
   }
-  lane = await enterLane({ stateDir: state, processes: deps.processes, clock: deps.clock }, lane, park, upWaker(deps), line => {
+  if (!held) {
+    throw new NotClaimed(`${describeOwner(owner)} holds no lane in ${folder.worktree}`, `${CLI} up   (or ${CLI} claim)`);
+  }
+  if (options.platform !== undefined) {
+    refuseOtherPlatform(held.lane, readUpRecord(laneDir(state, held.lane.id)), options.platform);
+  }
+  const entry = { stateDir: state, processes: deps.processes, clock: deps.clock };
+  const lane = await enterLane(entry, held.lane, held.park, upWaker(deps), line => {
     deps.log(`${TOOL} exec: ${line}`);
   });
   const site = { dir: state, processes: deps.processes, clock: deps.clock };
@@ -137,7 +179,7 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[]): Promis
   const record = readUpRecord(dir);
   const { config, problem } = lenientConfig(
     record?.config ?? findProjectConfig(deps.cwd),
-    configPlatform(record, lane),
+    options.platform ?? configPlatform(record, lane),
     deps.log,
   );
   let env = laneEnvironment(deps.env, lane, config, dir, await driverVariables(deps, config, lane, dir, problem));
