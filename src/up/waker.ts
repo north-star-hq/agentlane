@@ -1,5 +1,6 @@
+import { TOOL } from '../name.ts';
 import { stateDir } from '../registry/paths.ts';
-import { Registry } from '../registry/registry.ts';
+import { describeWait, Registry } from '../registry/registry.ts';
 import type { EnvDeps } from './deps.ts';
 import { laneDir, readUpRecord, upPlatforms, wakeFolder } from './lane-files.ts';
 import { up, type UpOptions } from './up.ts';
@@ -34,6 +35,9 @@ export function upWaker(deps: EnvDeps): LaneWaker {
       devices: deps.devices,
       clock: deps.clock,
       ...(deps.pollMs !== undefined ? { pollMs: deps.pollMs } : {}),
+      onWait: wait => {
+        deps.log(`${TOOL}: ${describeWait(wait)}`);
+      },
     });
     try {
       await registry.claim({

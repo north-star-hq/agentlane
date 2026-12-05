@@ -7,13 +7,15 @@ import { test } from 'node:test';
 import { browserPaths } from '../../src/browser/paths.ts';
 import { lookAtBrowser } from '../../src/browser/screen.ts';
 import { systemClock } from '../../src/clock.ts';
+import { TOOL } from '../../src/name.ts';
 import { identityOf, systemProcesses, type ProcessIdentity } from '../../src/processes.ts';
 import type { Owner } from '../../src/registry/owner.ts';
+import { resolveOwner } from '../../src/registry/owner.ts';
 import { databasePath } from '../../src/registry/paths.ts';
 import { tcpProbe } from '../../src/registry/ports.ts';
 import { readRegistryStatus, Registry } from '../../src/registry/registry.ts';
 import type { Lane, LaneStatus } from '../../src/registry/types.ts';
-import { runRegistryCommand, type CliDeps } from '../../src/registry-cli.ts';
+import { resolveFolder, runRegistryCommand, type CliDeps } from '../../src/registry-cli.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import type { EnvDeps } from '../../src/up/deps.ts';
@@ -244,6 +246,104 @@ test('a wake with the pool full waits for a device, as up does, and the call goe
     other.stop();
   }
 });
+
+/** Fills the pool's last slot with a simulator a run borrows for `lane`, as `exec --devices` will. */
+async function borrowLastSlot(
+  w: World,
+  lane: Lane,
+): Promise<{ registry: Registry; run: ProcessIdentity; lent: string; id: string; stop: () => void }> {
+  const runner = await otherOwner();
+  const run = runner.owner.process;
+  assert.ok(run);
+  const registry = Registry.open({
+    dir: w.state,
+    processes: systemProcesses,
+    ports: tcpProbe,
+    devices: w.deps().devices,
+    self: run,
+  });
+  const [lent] = registry.borrow({ id: lane.id, token: lane.token }, 1).devices;
+  assert.ok(lent, 'the run borrowed the last slot in the pool');
+  return {
+    registry,
+    run,
+    lent: lent.name,
+    id: lent.id,
+    stop: () => {
+      registry.close();
+      runner.stop();
+    },
+  };
+}
+
+function waitLines(w: World, prefix: string): string[] {
+  return w.lines.filter(l => l.startsWith(`${prefix}: waiting for a pool simulator: `));
+}
+
+for (const kind of ['up', 'claim'] as const) {
+  const which = kind === 'up' ? 'a lane up brought up wakes through up' : 'a lane up never brought up wakes through a claim';
+  test(`a wake waiting on simulators a run borrowed says so as it starts to wait, naming the run, and goes on once the run gives one back: ${which}`, async t => {
+    const w = deviceWorld(t);
+    const file = path.join(w.state, 'config.json');
+    fs.writeFileSync(file, JSON.stringify({ ...(JSON.parse(fs.readFileSync(file, 'utf8')) as object), poolSize: 2 }));
+    const registry = registryOf(w);
+    const other = await otherOwner();
+    let borrowing: Awaited<ReturnType<typeof borrowLastSlot>> | null = null;
+    try {
+      const deps = w.deps();
+      const folder = resolveFolder(w.project);
+      const first =
+        kind === 'up'
+          ? (await up(deps, OPTIONS)).lane
+          : (
+              await registry.claim({
+                owner: resolveOwner(deps.env, deps.processes),
+                worktree: folder.worktree,
+                projectRoot: folder.projectRoot,
+                services: [],
+                device: { platform: 'ios' },
+                waitMs: 0,
+              })
+            ).lane;
+      await parked(w, first);
+      const taken = await registry.claim({
+        owner: other.owner,
+        worktree: w.root,
+        projectRoot: w.root,
+        services: [],
+        device: { platform: 'ios' },
+        waitMs: 0,
+      });
+      assert.equal(taken.lane.device?.id, first.device?.id);
+      borrowing = await borrowLastSlot(w, taken.lane);
+
+      let done = false;
+      const call = execInLane(w.deps({ pollMs: 50 }), ['true']).finally(() => {
+        done = true;
+      });
+      const prefix = kind === 'up' ? `${TOOL} up` : TOOL;
+      await until(() => waitLines(w, prefix).length > 0 || done, 30_000);
+      assert.equal(done, false, `the call ended before it waited:\n${w.lines.join('\n')}`);
+      const [line = ''] = waitLines(w, prefix);
+      assert.ok(
+        line.includes(
+          `\n  held by a run borrowing 1 simulator for lane ${taken.lane.id} (pid ${String(borrowing.run.pid)}) in ${w.root}, since `,
+        ) && line.includes(`; ${borrowing.lent}; given back when its run ends`),
+        line,
+      );
+
+      assert.deepEqual(borrowing.registry.returnBorrowed(), [borrowing.lent]);
+      assert.equal(await call, 0, w.lines.join('\n'));
+      assert.equal(waitLines(w, prefix).length, 1, 'one line while what it waits on stays the same');
+      assert.equal(laneOf(w, first.id).park, null);
+      assert.equal(laneOf(w, first.id).device?.id, borrowing.id, 'the wake got the simulator the run gave back');
+    } finally {
+      registry.close();
+      borrowing?.stop();
+      other.stop();
+    }
+  });
+}
 
 test('a wake that gets no device within its wait fails the call, leaves the lane parked with the failure, and the next call brings it back', async t => {
   const w = deviceWorld(t);
