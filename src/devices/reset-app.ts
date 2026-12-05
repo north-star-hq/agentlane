@@ -1,0 +1,152 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { CLI } from '../name.ts';
+import { DeviceStateError, requireBooted } from './common.ts';
+import { setHygieneLocation, type HygieneOptions, type HygieneStepReport } from './hygiene.ts';
+import type { SimTools } from './tools.ts';
+import { SPRINGBOARD_READY_LINE } from './xcrun.ts';
+
+export const APP_STOP_WAIT_MS = 10_000;
+export const SPRINGBOARD_READY_WAIT_MS = 20_000;
+const STOP_POLL_MS = 100;
+const READY_POLL_MS = 500;
+
+export interface ResetAppOptions {
+  udid: string;
+  bundleId: string;
+  hygiene: HygieneOptions;
+  /** The folder that holds a copy of the installed build while the app is removed. */
+  scratch: string;
+  /** Launches the app the lane's way, and says how. */
+  launch: () => Promise<string>;
+  stopWaitMs?: number;
+  readyWaitMs?: number;
+}
+
+export interface ResetAppReport {
+  /** The installed bundle's folder name, which went back in. */
+  build: string;
+  /** From SpringBoard's SIGTERM until it could launch apps. */
+  readyMs: number;
+  /** The signal the SpringBoard before ended by, as the next one logged it. */
+  exitSignal: string | undefined;
+  location: HygieneStepReport;
+  launched: string;
+  ms: number;
+}
+
+export class ResetAppError extends DeviceStateError {
+  override name = 'ResetAppError';
+}
+
+const RESET_AGAIN = `${CLI} device reset-app`;
+const UP = `${CLI} up`;
+
+function seconds(ms: number): string {
+  return `${(ms / 1000).toFixed(1)} s`;
+}
+
+async function stopApp(tools: SimTools, udid: string, bundleId: string, waitMs: number): Promise<void> {
+  const from = tools.now().getTime();
+  await tools.terminate(udid, bundleId);
+  while (await tools.appRunning(udid, bundleId)) {
+    if (tools.now().getTime() - from >= waitMs) {
+      // A SpringBoard restarted while the app runs goes on handing the app the scene it had, so the app restores the
+      // state it saved before (iOS 26.5).
+      throw new ResetAppError(
+        `${bundleId} was still running on ${udid} ${seconds(waitMs)} after it was told to stop, so reset-app did not restart SpringBoard: a restart with the app running keeps the app's old scene`,
+        `A debugger attached to the app keeps it running: detach it, then run ${RESET_AGAIN} again`,
+      );
+    }
+    await tools.sleep(STOP_POLL_MS);
+  }
+}
+
+async function restartSpringBoard(
+  tools: SimTools,
+  udid: string,
+  waitMs: number,
+): Promise<{ readyMs: number; exitSignal: string | undefined }> {
+  const killedAt = tools.now();
+  await tools.restartSpringBoard(udid);
+  for (;;) {
+    await tools.sleep(READY_POLL_MS);
+    const events = await tools.readSpringBoardEvents(udid, killedAt);
+    const ready = events.find(e => e.kind === 'ready');
+    if (ready) {
+      const exited = events.find(e => e.kind === 'exited');
+      return {
+        readyMs: ready.at.getTime() - killedAt.getTime(),
+        exitSignal: exited?.kind === 'exited' ? exited.signal : undefined,
+      };
+    }
+    if (tools.now().getTime() - killedAt.getTime() >= waitMs) {
+      throw new ResetAppError(
+        `SpringBoard on ${udid} did not log "${SPRINGBOARD_READY_LINE}" within ${seconds(waitMs)} of its restart, so reset-app left the location as it was and did not launch the app`,
+        `${UP} launches the app and sets the location once SpringBoard is back`,
+      );
+    }
+  }
+}
+
+async function step<T>(doing: string, work: () => Promise<T>, fix: string): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof ResetAppError) throw error;
+    throw new ResetAppError(`reset-app failed ${doing}: ${error instanceof Error ? error.message : String(error)}`, fix);
+  }
+}
+
+/**
+ * Gives the app a clean start without erasing the simulator: stops it, removes it and installs the same build again,
+ * resets the keychain, restarts SpringBoard and waits until it can launch apps, sets the location again and launches
+ * the app with `launch`.
+ */
+export async function resetApp(tools: SimTools, options: ResetAppOptions): Promise<ResetAppReport> {
+  const { udid, bundleId } = options;
+  const started = tools.now().getTime();
+  await requireBooted(tools, udid);
+  const container = await tools.appContainer(udid, bundleId);
+  if (container === undefined) {
+    throw new ResetAppError(`${bundleId} is not installed on ${udid}, so there is no build to put back`, `${UP} installs it`);
+  }
+  fs.mkdirSync(options.scratch, { recursive: true });
+  const copies = fs.mkdtempSync(path.join(options.scratch, 'reset-app-'));
+  const build = path.join(copies, path.basename(container));
+  let removed = false;
+  let installed = false;
+  try {
+    fs.cpSync(container, build, { recursive: true, mode: fs.constants.COPYFILE_FICLONE, verbatimSymlinks: true });
+    const stopWaitMs = options.stopWaitMs ?? APP_STOP_WAIT_MS;
+    await stopApp(tools, udid, bundleId, stopWaitMs);
+    await step('removing the app', () => tools.uninstallApp(udid, bundleId), `${UP} installs it again`);
+    removed = true;
+    await step(
+      'installing its build again',
+      () => tools.installApp(udid, build),
+      `the build is kept in ${build}: 'xcrun simctl install ${udid} ${build}' puts it back, then ${UP} launches it`,
+    );
+    installed = true;
+    const relaunch = `${UP} launches the app and sets the location again`;
+    await step("resetting the simulator's keychain", () => tools.resetKeychain(udid), relaunch);
+    if (await tools.appRunning(udid, bundleId)) await stopApp(tools, udid, bundleId, stopWaitMs);
+    const restart = await step(
+      'restarting SpringBoard',
+      () => restartSpringBoard(tools, udid, options.readyWaitMs ?? SPRINGBOARD_READY_WAIT_MS),
+      relaunch,
+    );
+    const location = await step('setting the location again', () => setHygieneLocation(tools, udid, options.hygiene), relaunch);
+    const launched = await step('launching the app', options.launch, `${UP} launches it`);
+    return {
+      build: path.basename(container),
+      readyMs: restart.readyMs,
+      exitSignal: restart.exitSignal,
+      location,
+      launched,
+      ms: tools.now().getTime() - started,
+    };
+  } finally {
+    if (!removed || installed) fs.rmSync(copies, { recursive: true, force: true });
+  }
+}

@@ -7,7 +7,7 @@ import { identityOf, systemProcesses, type ProcessIdentity, type ProcessTable } 
 import { NotClaimed } from '../registry/refusal.ts';
 import type { Platform } from '../devices/backend.ts';
 import type { Lane } from '../registry/types.ts';
-import type { EngineConfig, EngineRequest, EngineResponse } from './engine.ts';
+import type { EngineConfig, EngineRequest, EngineResponse, RunningFlow } from './engine.ts';
 import { DriverError } from './errors.ts';
 import { isAlive, tail } from './exec.ts';
 import { describeIdle, readDriverSettings, takeIdleStop, type IdleStop } from './idle.ts';
@@ -63,6 +63,7 @@ const CONTROL_TIMEOUT_MS: Record<Exclude<EngineRequest['op'], DeviceOp>, number>
   status: 30_000,
   stop: 30_000,
   record: 30_000,
+  flows: 10_000,
 };
 const firstIosRead = longestIosCallMs('inspect_screen', { retry: true });
 const DEVICE_TIMEOUT_MS: Record<Platform, Record<DeviceOp, number>> = {
@@ -268,7 +269,7 @@ async function startEngine(target: EngineTarget, paths: EnginePaths): Promise<vo
   );
 }
 
-export type ToolRequest = Exclude<EngineRequest, { op: 'ping' | 'status' | 'stop' }>;
+export type ToolRequest = Exclude<EngineRequest, { op: 'ping' | 'status' | 'stop' | 'flows' }>;
 
 function refuseWhileReleasing(target: EngineTarget, paths: EnginePaths): void {
   const releaser = liveHolder(paths.releasing, target.processes ?? systemProcesses);
@@ -344,6 +345,27 @@ export async function prewarmEngine(target: EngineTarget): Promise<EngineRespons
 /** Asks a running engine about itself; undefined when none runs. */
 export async function engineStatus(stateDir: string, lane: Lane): Promise<EngineResponse | undefined> {
   return send(enginePaths(stateDir, lane.id), { op: 'status', lane: refOf(lane) }, CONTROL_TIMEOUT_MS.status);
+}
+
+/**
+ * The runs the lane's engine is running or has queued, without starting an engine; none when no engine runs. An
+ * engine that is stopping is waited out, since its stop ends the runs it had.
+ */
+export async function engineFlows(stateDir: string, lane: Lane): Promise<RunningFlow[]> {
+  const paths = enginePaths(stateDir, lane.id);
+  const answer = await send(paths, { op: 'flows', lane: refOf(lane) }, CONTROL_TIMEOUT_MS.flows);
+  if (!answer) return [];
+  if (answer.stopping !== undefined) {
+    await untilUnlocked(paths, STOP_WAIT_MS);
+    return [];
+  }
+  if (!answer.ok || !answer.flows) {
+    throw new DriverError(
+      `the driver didn't say which flows it is running: ${answer.error ?? 'its answer has no flows'}`,
+      `${CLI} driver stop, then call again`,
+    );
+  }
+  return answer.flows;
 }
 
 function exited(engine: ProcessIdentity, processes: ProcessTable): boolean {

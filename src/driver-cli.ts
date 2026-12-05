@@ -13,6 +13,7 @@ import {
   type ControlTools,
 } from './devices/controls.ts';
 import { DeviceStateError, requireBooted } from './devices/common.ts';
+import { resetApp } from './devices/reset-app.ts';
 import type { SimTools } from './devices/tools.ts';
 import { createXcrunTools, DeviceCommandError } from './devices/xcrun.ts';
 import { hasBrowser } from './browser/lane-browser.ts';
@@ -37,7 +38,7 @@ import {
 } from './evidence/evidence.ts';
 import { sizeOf, type EvidenceTarget } from './evidence/files.ts';
 import { resolveCallerLane, type Caller, type CallerLane } from './driver/caller.ts';
-import { callEngine, engineStatus, stopEngine, type EngineTarget } from './driver/client.ts';
+import { callEngine, engineFlows, engineStatus, stopEngine, type EngineTarget } from './driver/client.ts';
 import type { EngineResponse } from './driver/engine.ts';
 import { DriverError } from './driver/errors.ts';
 import type { Crop } from './driver/images.ts';
@@ -49,8 +50,12 @@ import { serveMcp, type Every } from './mcp/server.ts';
 import { createToolHandler, TOOLS } from './mcp/tools.ts';
 import { CLI, TOOL } from './name.ts';
 import type { ProcessTable } from './processes.ts';
+import { asMobile, loadLaneConfig, ProjectConfigError, type MobileConfig } from './project/config.ts';
+import { formatTime } from './registry/format.ts';
 import { NotClaimed, Refusal, UsageError } from './registry/refusal.ts';
 import { touchLane } from './registry/touch.ts';
+import type { Lane } from './registry/types.ts';
+import { laneDir, readUpRecord, upPlatforms } from './up/lane-files.ts';
 import { SWEEP_INTERVAL_MS } from './up/sweep.ts';
 import { enterLane, type LaneWaker } from './up/wake.ts';
 import { groupUsage, helpOf, type UsageGroup } from './usage.ts';
@@ -70,6 +75,8 @@ export interface DriverCliDeps {
   evidence?: EvidenceSystem;
   /** Brings a parked lane back before a call on it runs; without it, a call on a parked lane is refused. */
   wake?: LaneWaker;
+  /** Launches the app on the lane's device as `up` does and says how; `device reset-app` refuses without it. */
+  relaunch?: (lane: Lane, config: MobileConfig) => Promise<string>;
   /** The sweep `mcp` runs every SWEEP_INTERVAL_MS, for every lane on the Mac; `wait` stands in for the timer. */
   sweep?: Omit<Every, 'ms'>;
 }
@@ -123,6 +130,9 @@ export const DRIVER_HELP: UsageGroup<(typeof DRIVER_COMMANDS)[number]> = {
                device push <bundle id> <payload.json | ->   (simulator only)
                device clipboard set <text> | get       (simulator only)
                device open <url>
+               device reset-app                        (simulator only) a clean start for the app: reinstalls its
+                 build, resets the keychain, restarts SpringBoard and launches the app as up does. Refuses while
+                 the driver runs a flow; don't run it beside a flow started any other way.
 `,
     mcp: `  mcp        Serve look, run and screenshot over MCP on stdio (look and screenshot read a browser lane too).
 `,
@@ -686,6 +696,12 @@ async function device(args: string[], deps: DriverCliDeps): Promise<number> {
   touch(deps, resolved, control === undefined ? 'device' : `device ${control}`);
   const claimed = resolved.lane.device;
   if (claimed?.platform === 'android') {
+    if (control === 'reset-app') {
+      throw new UsageError(
+        'device reset-app is iOS-only for now: it gives the app a clean start on a simulator',
+        `on an emulator, ${CLI} run --app-id <package> --yaml '- clearState' clears the app's data, and ${CLI} up launches it again`,
+      );
+    }
     if (!claimed.serial)
       throw new DriverError(
         `the lane's emulator ${claimed.name} is not running`,
@@ -795,11 +811,85 @@ async function device(args: string[], deps: DriverCliDeps): Promise<number> {
       said = `Opened ${url}.`;
       break;
     }
+    case 'reset-app': {
+      if (rest.length > 0) notAControl(positionals, `${CLI} device reset-app`);
+      said = await resetLaneApp(deps, resolved, sim, udid);
+      break;
+    }
     default:
-      notAControl(positionals, `${CLI} device location|permission|appearance|push|clipboard|open ...`);
+      notAControl(positionals, `${CLI} device location|permission|appearance|push|clipboard|open|reset-app ...`);
   }
   deps.stdout(`${said}\n`);
   return 0;
+}
+
+async function refuseWhileFlowsRun(resolved: CallerLane): Promise<void> {
+  const { lane } = resolved;
+  const flows = await engineFlows(resolved.stateDir, lane);
+  if (flows.length === 0) return;
+  throw new Refusal(
+    'lane-busy',
+    `lane ${lane.id}'s driver is running ${flows.length === 1 ? 'a flow' : `${String(flows.length)} flows`}, and reset-app would stop the app and restart SpringBoard under it`,
+    flows.map(f => ({ who: `the lane's driver, running ${f.flow}`, folder: lane.worktree, since: formatTime(f.since) })),
+    [
+      `${CLI} device reset-app   (again, once the flow has ended)`,
+      `${CLI} driver stop   (ends the flow now; the next look or run starts the driver again)`,
+    ],
+  );
+}
+
+function iosAppConfig(stateDir: string, lane: Lane): MobileConfig {
+  const record = readUpRecord(laneDir(stateDir, lane.id));
+  if (!record || !upPlatforms(record).includes('ios')) {
+    throw new DriverError(
+      `up has not brought lane ${lane.id} up for iOS, so it has no app that reset-app could put back`,
+      `${CLI} up   (it installs and launches the app; reset-app starts it clean after that)`,
+    );
+  }
+  if (!fs.existsSync(record.config)) {
+    throw new DriverError(`${record.config}, which up read for lane ${lane.id}, is gone`, `${CLI} up`);
+  }
+  const config = asMobile(loadLaneConfig(record.config, 'ios'));
+  if (config?.platform !== 'ios') throw new DriverError(`${record.config} no longer declares an iOS app`, `${CLI} up`);
+  return config;
+}
+
+async function resetLaneApp(deps: DriverCliDeps, resolved: CallerLane, sim: SimTools, udid: string): Promise<string> {
+  const { lane, stateDir } = resolved;
+  await refuseWhileFlowsRun(resolved);
+  const relaunch = deps.relaunch;
+  if (!relaunch) {
+    throw new DriverError(
+      "this agentlane process can't launch the lane's app, so it can't reset it",
+      `run ${CLI} device reset-app from a shell`,
+    );
+  }
+  const config = iosAppConfig(stateDir, lane);
+  const { bundleId } = config.app;
+  const report = await resetApp(sim, {
+    udid,
+    bundleId,
+    hygiene: config.hygiene,
+    scratch: laneDir(stateDir, lane.id),
+    launch: () => relaunch(lane, config),
+  });
+  const location = report.location.unconfirmed
+    ? `set the location to ${report.location.wanted} again (unconfirmed: ${report.location.unconfirmed})`
+    : `set the location to ${report.location.wanted} again`;
+  const killed =
+    report.exitSignal !== undefined && report.exitSignal !== 'SIGTERM'
+      ? [
+          `  SpringBoard ended by ${report.exitSignal}, not SIGTERM, which ends every app on the simulator: the driver's next call starts Maestro's runner again`,
+        ]
+      : [];
+  return [
+    `Reset ${bundleId} on ${lane.device?.name ?? udid} in ${(report.ms / 1000).toFixed(1)} s:`,
+    `  stopped it, removed it and installed its build (${report.build}) again; reset the simulator's keychain`,
+    `  restarted SpringBoard, which could launch apps ${(report.readyMs / 1000).toFixed(1)} s later`,
+    ...killed,
+    `  ${location}`,
+    `  ${report.launched}`,
+  ].join('\n');
 }
 
 function parseLocation(where: string | undefined): { latitude: number; longitude: number } | undefined {
@@ -953,7 +1043,7 @@ export async function runDriverCommand(command: string, args: string[], deps: Dr
       deps.stderr(`${TOOL} ${command}: ${error.message}\n\n${helpOf(DRIVER_HELP, command) ?? DRIVER_USAGE}`);
       return EXIT_USAGE;
     }
-    if (error instanceof UsageError) {
+    if (error instanceof UsageError || error instanceof ProjectConfigError) {
       deps.stderr(`${TOOL}: ${error.message}\n`);
       return EXIT_USAGE;
     }
