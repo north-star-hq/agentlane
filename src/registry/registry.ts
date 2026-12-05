@@ -148,21 +148,31 @@ export interface RegistryOptions {
    * the queue for a device, which such a park may free.
    */
   sweepSoon?: () => void;
-  /** Called when a claim begins to wait for a pool device, and again whenever the holders it waits on change. */
+  /**
+   * Called when a claim that will wait for a pool device begins to, and again whenever what it waits on changes; a
+   * claim that gives up at once, with no time left to wait, is not called.
+   */
   onWait?: (wait: PoolWait) => void;
 }
 
 /** What a claim waiting for a pool device waits on: who holds the pool, and the pool's counts. */
 export interface PoolWait {
   platform: Platform;
+  /** The lanes queued ahead of the claim, when they take every device that is free or can be made; 0 when none is. */
+  queuedAhead: number;
   holders: readonly Holder[];
   pool: string;
 }
 
 /** The lines a claim prints when it begins to wait for a pool device. */
 export function describeWait(wait: PoolWait): string {
+  const ahead = wait.queuedAhead;
+  const why =
+    ahead > 0
+      ? `${String(ahead)} ${ahead === 1 ? 'lane' : 'lanes'} queued ahead of this one ${ahead === 1 ? 'goes' : 'go'} first`
+      : 'none is free and none can be made';
   return [
-    `waiting for a pool ${NOUN[wait.platform]}: none is free and none can be made (${wait.pool})`,
+    `waiting for a pool ${NOUN[wait.platform]}: ${why} (${wait.pool})`,
     ...wait.holders.map(h => `  ${describeHolder(h)}`),
   ].join('\n');
 }
@@ -669,13 +679,13 @@ export class Registry {
           return { lane: result.lane, created: result.created, ...progress };
         }
         this.step('claim:waiting');
-        const holders = result.holders.map(h => `${h.who}\0${h.folder}`).join('\n');
-        if (holders !== waitingOn) {
-          waitingOn = holders;
-          this.onWait({ platform: result.platform, holders: result.holders, pool: result.pool });
-        }
         const left = deadline - this.clock.now();
         if (left <= 0) throw this.poolBusy(result, request);
+        const waitingFor = [String(result.queuedAhead), ...result.holders.map(h => `${h.who}\0${h.folder}`)].join('\n');
+        if (waitingFor !== waitingOn) {
+          waitingOn = waitingFor;
+          this.onWait({ platform: result.platform, queuedAhead: result.queuedAhead, holders: result.holders, pool: result.pool });
+        }
         this.sweepSoon();
         await this.clock.sleep(Math.min(this.pollMs, left));
       }
@@ -1607,11 +1617,11 @@ export class Registry {
     const room = Math.max(0, poolCap(this.config, platform) - others);
     const spareMemory = this.config.memoryBudgetMb - this.memoryInUse(pool, isMine);
     const fits = Math.floor(spareMemory / DEVICE_MEMORY_MB[platform]);
-    const wait = (): Wait => {
+    const wait = (queuedAhead: number): Wait => {
       this.dropReservation(me);
-      return { kind: 'wait', platform, holders: this.poolHolders(now, ticket), pool: this.poolSummary(pool) };
+      return { kind: 'wait', platform, queuedAhead, holders: this.poolHolders(now, ticket), pool: this.poolSummary(pool) };
     };
-    if (ahead > 0 && Math.min(free.length + room, fits) <= ahead) return wait();
+    if (ahead > 0 && Math.min(free.length + room, fits) <= ahead) return wait(ahead);
     if (fits > 0) {
       const matches = (r: Row) => text(r, 'device_type') === spec.deviceType && text(r, 'runtime') === spec.runtime;
       const match = free.find(r => matches(r) && text(r, 'name') === prefer) ?? free.find(matches);
@@ -1642,7 +1652,7 @@ export class Registry {
         if (retire) return this.reserve(spec, backend, listed, me, now, mine, retire);
       }
     }
-    return wait();
+    return wait(0);
   }
 
   private reserve(

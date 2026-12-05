@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import type { DeviceSpec } from '../../src/devices/backend.ts';
 import type { ProcessIdentity } from '../../src/processes.ts';
 import { MINUTE_MS } from '../../src/registry/config.ts';
+import { describeOwner } from '../../src/registry/owner.ts';
 import { OWNER_CHECK_MS, RETURN_WINDOW_MS } from '../../src/registry/owner-checks.ts';
 import { databasePath } from '../../src/registry/paths.ts';
 import { Refusal, UsageError } from '../../src/registry/refusal.ts';
@@ -101,6 +102,46 @@ function sweepDeps(w: World): SweepDeps {
     config: w.config,
     self: w.procs.spawn(),
   };
+}
+
+interface ClaimCommand {
+  said: string[];
+  exit: { code: number | null };
+}
+
+/** Starts `agentlane claim --timeout <seconds>` for a new lane in `folder`, with the world's pool size in config.json. */
+function claimCommand(w: World, folder: string, seconds: number): ClaimCommand {
+  fs.mkdirSync(w.dir, { recursive: true });
+  fs.writeFileSync(configPath(w.dir), JSON.stringify({ poolSize: w.config.poolSize }));
+  const shell = w.procs.spawn('zsh');
+  w.procs.recycle(process.pid);
+  const run: ClaimCommand = { said: [], exit: { code: null } };
+  void runRegistryCommand('claim', ['--timeout', String(seconds), '--worktree', w.folder(folder)], {
+    env: {
+      AGENTLANE_STATE_DIR: w.dir,
+      AGENTLANE_OWNER_PID: String(shell.pid),
+      PATH: process.env.PATH,
+      HOME: tempDir('borrow-cli-home'),
+    },
+    cwd: w.folder(folder),
+    stdout: () => undefined,
+    stderr: text => run.said.push(text),
+    processes: w.procs,
+    ports: w.probe,
+    devices: { ios: w.devices },
+    clock: w.clock,
+  }).then(code => (run.exit.code = code));
+  return run;
+}
+
+/** Moves the clock on until the claim command exits, and returns its exit code and what it printed. */
+async function exited(w: World, run: ClaimCommand): Promise<{ code: number | null; said: string }> {
+  for (let i = 0; i < 100 && run.exit.code === null; i++) await w.clock.advance(500);
+  return { code: run.exit.code, said: run.said.join('') };
+}
+
+function waitLines(said: string): string[] {
+  return said.split('\n').filter(l => l.startsWith(`${TOOL}: waiting for a pool `));
 }
 
 test("a borrow lends free simulators of the lane's exact type and runtime first, then creates them while the pool has room, and never more than asked", async () => {
@@ -359,38 +400,14 @@ test('a lane that claims after a borrow took the spares waits, its wait line and
 test(`${TOOL} claim prints one wait line naming the run that borrowed the spares, and its pool-busy refusal names it too`, async () => {
   const w = world({ poolSize: 2 });
   try {
-    fs.mkdirSync(w.dir, { recursive: true });
-    fs.writeFileSync(configPath(w.dir), JSON.stringify({ poolSize: 2 }));
     const a = await lane(w, 'a');
     const { run, registry } = runOn(w);
     const [lent] = registry.borrow(refOf(a), 1).devices;
     assert.ok(lent);
-    const shell = w.procs.spawn('zsh');
-    w.procs.recycle(process.pid);
-    const err: string[] = [];
-    const claiming = runRegistryCommand('claim', ['--timeout', '2', '--worktree', w.folder('b')], {
-      env: {
-        AGENTLANE_STATE_DIR: w.dir,
-        AGENTLANE_OWNER_PID: String(shell.pid),
-        PATH: process.env.PATH,
-        HOME: tempDir('borrow-cli-home'),
-      },
-      cwd: w.folder('b'),
-      stdout: () => undefined,
-      stderr: text => err.push(text),
-      processes: w.procs,
-      ports: w.probe,
-      devices: { ios: w.devices },
-      clock: w.clock,
-    });
-    const exit: { code: number | null } = { code: null };
-    void claiming.then(c => (exit.code = c));
-    for (let i = 0; i < 100 && exit.code === null; i++) await w.clock.advance(500);
-    assert.equal(exit.code, 3, err.join(''));
-    const said = err.join('');
+    const { code, said } = await exited(w, claimCommand(w, 'b', 2));
+    assert.equal(code, 3, said);
     const holder = `held by a run borrowing 1 simulator for lane ${a.id} (pid ${String(run.pid)}) in ${a.worktree}, since `;
-    const waits = said.split('\n').filter(l => l.startsWith(`${TOOL}: waiting for a pool simulator: `));
-    assert.equal(waits.length, 1, said);
+    assert.equal(waitLines(said).length, 1, said);
     assert.match(
       said,
       new RegExp(
@@ -401,6 +418,69 @@ test(`${TOOL} claim prints one wait line naming the run that borrowed the spares
     assert.ok(said.includes(`\n  ${holder}`) && said.includes(`; ${lent.name}; given back when its run ends\n`), said);
     assert.match(said, /no pool simulator is free and none can be reclaimed/);
     assert.equal(said.split(holder).length - 1, 2, 'the wait line and the refusal each name the run once');
+  } finally {
+    w.close();
+  }
+});
+
+test(`${TOOL} claim --timeout 0 on a full pool says nothing of waiting: its refusal alone names the holders, once`, async () => {
+  for (const spare of ['claimed', 'borrowed'] as const) {
+    const w = world({ poolSize: spare === 'claimed' ? 1 : 2 });
+    try {
+      const a = await lane(w, 'a');
+      const run = spare === 'borrowed' ? runOn(w) : null;
+      if (run) assert.equal(run.registry.borrow(refOf(a), 1).devices.length, 1);
+      const { code, said } = await exited(w, claimCommand(w, 'b', 0));
+      assert.equal(code, 3, said);
+      assert.deepEqual(waitLines(said), [], `${spare}: a claim that does not wait says nothing of waiting\n${said}`);
+      assert.match(said, /no pool simulator is free and none can be reclaimed \(.*\); did not wait \(--timeout 0\)/);
+      const holders = [`held by process ${String(a.owner.process?.pid)} in ${a.worktree}, since `];
+      if (run)
+        holders.push(
+          `held by a run borrowing 1 simulator for lane ${a.id} (pid ${String(run.run.pid)}) in ${a.worktree}, since `,
+        );
+      for (const holder of holders) assert.equal(said.split(holder).length - 1, 1, `${spare}: ${holder}\n${said}`);
+    } finally {
+      w.close();
+    }
+  }
+});
+
+test(`${TOOL} claim waiting only behind a lane queued ahead of it says so, then says when none is free and none can be made`, async () => {
+  const w = world({ poolSize: 2 });
+  try {
+    await lane(w, 'a');
+    const bOwner = w.procs.owner();
+    const b = (await w.registry().claim(w.request(bOwner, w.folder('b')))).lane;
+    const waiting = waitForStep('claim:waiting');
+    const cOwner = w.procs.owner();
+    const c = w.registry({ onStep: waiting.onStep }).claim(w.request(cOwner, w.folder('c'), { waitMs: 60_000 }));
+    await waiting.reached;
+    w.registry().release(refOf(b), bOwner);
+
+    const d = claimCommand(w, 'd', 2);
+    for (let i = 0; i < 100 && waitLines(d.said.join('')).length === 0; i++) await new Promise(resolve => setImmediate(resolve));
+    const first = d.said.join('');
+    assert.match(
+      first,
+      new RegExp(
+        `^${TOOL}: waiting for a pool simulator: 1 lane queued ahead of this one goes first \\(1 of 2 simulators claimed`,
+        'm',
+      ),
+    );
+    assert.ok(first.includes(`\n  held by ${describeOwner(cOwner)}, queued ahead of you in ${w.folder('c')}, since `), first);
+
+    const { code, said } = await exited(w, d);
+    assert.equal((await c).lane.device?.id, b.device?.id, 'the lane queued ahead gets the free simulator');
+    assert.equal(code, 3, said);
+    assert.deepEqual(
+      waitLines(said).map(l => l.replace(/ \(.*$/, '')),
+      [
+        `${TOOL}: waiting for a pool simulator: 1 lane queued ahead of this one goes first`,
+        `${TOOL}: waiting for a pool simulator: none is free and none can be made`,
+      ],
+      said,
+    );
   } finally {
     w.close();
   }
