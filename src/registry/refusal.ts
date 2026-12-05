@@ -19,11 +19,13 @@ export interface Holder {
   detail?: string;
 }
 
+export function describeHolder(h: Holder): string {
+  return `held by ${h.who} in ${h.folder}, since ${h.since}${h.detail ? `; ${h.detail}` : ''}`;
+}
+
 function formatRefusal(summary: string, holders: readonly Holder[], recovery: readonly string[]): string {
   const lines = [summary];
-  for (const h of holders) {
-    lines.push(`  held by ${h.who} in ${h.folder}, since ${h.since}${h.detail ? `; ${h.detail}` : ''}`);
-  }
+  for (const h of holders) lines.push(`  ${describeHolder(h)}`);
   lines.push('to recover:');
   for (const r of recovery) lines.push(`  ${r}`);
   return lines.join('\n');

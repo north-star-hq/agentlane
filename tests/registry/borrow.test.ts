@@ -1,0 +1,659 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import type { DeviceSpec } from '../../src/devices/backend.ts';
+import type { ProcessIdentity } from '../../src/processes.ts';
+import { MINUTE_MS } from '../../src/registry/config.ts';
+import { OWNER_CHECK_MS, RETURN_WINDOW_MS } from '../../src/registry/owner-checks.ts';
+import { databasePath } from '../../src/registry/paths.ts';
+import { Refusal, UsageError } from '../../src/registry/refusal.ts';
+import type { PoolWait, Registry } from '../../src/registry/registry.ts';
+import { describeWait } from '../../src/registry/registry.ts';
+import { SCHEMA_VERSION } from '../../src/registry/store.ts';
+import type { DeviceRequest, Lane, LaneRef, PoolDeviceStatus } from '../../src/registry/types.ts';
+import { renderStatus } from '../../src/registry-cli.ts';
+import { realServiceSystem } from '../../src/services/system.ts';
+import { runSweep, type SweepDeps } from '../../src/up/sweep.ts';
+import { tempDir } from '../support/fakes.ts';
+import { readRegistry } from '../support/registry-read.ts';
+import type { World } from '../support/world.ts';
+import { parkNow, waitForStep, world } from '../support/world.ts';
+
+const FIXTURES = path.join(import.meta.dirname, '..', 'fixtures');
+
+function refOf(lane: Lane): LaneRef {
+  return { id: lane.id, token: lane.token };
+}
+
+async function lane(w: World, folder: string, device: Partial<DeviceRequest> = {}): Promise<Lane> {
+  const owner = w.procs.owner();
+  const out = await w.registry().claim(w.request(owner, w.folder(folder), { device: { platform: 'ios', ...device } }));
+  return out.lane;
+}
+
+/** Leaves a free pool simulator of each of `kinds` behind: each is made for a lane that is then released. */
+async function freeSimulators(w: World, kinds: readonly { deviceType?: string; runtime?: string }[]): Promise<string[]> {
+  const owner = w.procs.owner();
+  const made: string[] = [];
+  for (const [i, kind] of kinds.entries()) {
+    const out = await w
+      .registry()
+      .claim(w.request(owner, w.folder(`free-${String(i)}`), { device: { platform: 'ios', ...kind } }));
+    made.push(out.lane.device?.id ?? '');
+  }
+  w.registry().releaseOwn(owner, null);
+  return made;
+}
+
+/** A run's registry: every borrow and return it makes is recorded against `run`. */
+function runOn(w: World): { run: ProcessIdentity; registry: Registry } {
+  const run = w.procs.spawn('exec');
+  return { run, registry: w.registry({ self: run }) };
+}
+
+/** The pool's borrowed devices, by id. */
+function borrowed(w: World): PoolDeviceStatus[] {
+  return w
+    .registry()
+    .status()
+    .pool.filter(d => d.borrow !== null)
+    .sort((a, b) => (a.id ?? '').localeCompare(b.id ?? ''));
+}
+
+function byId<T extends { id: string | null }>(devices: readonly T[]): T[] {
+  return [...devices].sort((a, b) => (a.id ?? '').localeCompare(b.id ?? ''));
+}
+
+function specOf(l: Lane): Pick<DeviceSpec, 'deviceTypeName' | 'runtimeName'> {
+  return { deviceTypeName: l.device?.deviceTypeName ?? '', runtimeName: l.device?.runtimeName ?? '' };
+}
+
+function deviceCalls(w: World, verb: string): string[] {
+  return w.devices.calls.filter(c => c.startsWith(`${verb} `));
+}
+
+function leases(w: World): { work: string; lane: string | null }[] {
+  return readRegistry(w.dir, db =>
+    db
+      .prepare('SELECT work, lane FROM device_leases ORDER BY since, reservation')
+      .all()
+      .map(r => ({ work: String(r.work), lane: r.lane === null ? null : String(r.lane) })),
+  );
+}
+
+function queueLength(w: World): number {
+  return readRegistry(w.dir, db => Number(db.prepare('SELECT COUNT(*) AS n FROM queue').get()?.n));
+}
+
+function sweepDeps(w: World): SweepDeps {
+  return {
+    dir: w.dir,
+    env: { PATH: process.env.PATH, HOME: tempDir('borrow-home') },
+    processes: w.procs,
+    system: realServiceSystem,
+    clock: w.clock,
+    devices: { ios: w.devices, android: w.emulators },
+    ports: w.probe,
+    config: w.config,
+    self: w.procs.spawn(),
+  };
+}
+
+test("a borrow lends free simulators of the lane's exact type and runtime first, then creates them while the pool has room, and never more than asked", async () => {
+  const w = world({ poolSize: 6 });
+  try {
+    const a = await lane(w, 'a');
+    const [matchOne = '', matchTwo = '', pro, older] = await freeSimulators(w, [
+      {},
+      {},
+      { deviceType: 'iPhone 17 Pro' },
+      { deviceType: 'iPhone 17', runtime: 'iOS 26.1' },
+    ]);
+    const { registry } = runOn(w);
+    const created = deviceCalls(w, 'create').length;
+
+    const one = registry.borrow(refOf(a), 1);
+    assert.equal(one.devices.length, 1);
+    assert.equal(one.short, null);
+    assert.ok([matchOne, matchTwo].includes(one.devices[0]?.id ?? ''), 'a free matching simulator, not a new one');
+    assert.equal(deviceCalls(w, 'create').length, created);
+
+    const more = registry.borrow(refOf(a), 3);
+    assert.equal(more.devices.length, 2, 'the other free match, and one new simulator for the one slot left');
+    assert.deepEqual(more.short?.limit, 'pool-full');
+    assert.match(
+      more.short.reason,
+      /^no other iPhone 17, iOS 26\.5 simulator is free, and the pool has no room for another: 6 of at most 6 simulators$/,
+    );
+    const ids = [...one.devices, ...more.devices].map(d => d.id);
+    assert.ok(ids.includes(matchOne) && ids.includes(matchTwo));
+    assert.equal(deviceCalls(w, 'create').length, created + 1);
+    for (const d of [...one.devices, ...more.devices]) {
+      assert.deepEqual({ deviceTypeName: d.deviceTypeName, runtimeName: d.runtimeName }, specOf(a));
+      assert.equal(d.deviceType, a.device?.deviceType);
+      assert.equal(d.runtime, a.device?.runtime);
+    }
+    assert.deepEqual(deviceCalls(w, 'delete'), []);
+    const pool = w.registry().status().pool;
+    for (const id of [pro, older])
+      assert.deepEqual(
+        pool.filter(d => d.id === id).map(d => [d.laneId, d.borrow]),
+        [[null, null]],
+      );
+    assert.deepEqual(
+      borrowed(w)
+        .map(d => d.id)
+        .sort(),
+      [...ids].sort(),
+    );
+    assert.deepEqual(leases(w), [
+      { work: 'borrow', lane: a.id },
+      { work: 'borrow', lane: a.id },
+      { work: 'borrow', lane: a.id },
+    ]);
+  } finally {
+    w.close();
+  }
+});
+
+test('with the pool full a borrow returns at once with none and why, takes no queue ticket, and waits for nothing', async () => {
+  const w = world({ poolSize: 2 });
+  try {
+    const a = await lane(w, 'a');
+    await lane(w, 'b');
+    const started = w.clock.now();
+    const got = runOn(w).registry.borrow(refOf(a), 2);
+    assert.deepEqual(got.devices, []);
+    assert.equal(got.short?.limit, 'pool-full');
+    assert.equal(queueLength(w), 0);
+    assert.equal(w.clock.sleeping, 0);
+    assert.equal(w.clock.now(), started);
+    assert.deepEqual(leases(w), []);
+  } finally {
+    w.close();
+  }
+});
+
+test('a borrow lends nothing while a lane is queued for a device, even with a matching simulator free, and that lane gets it', async () => {
+  const w = world({ poolSize: 2 });
+  try {
+    const a = await lane(w, 'a');
+    const bOwner = w.procs.owner();
+    const b = await w.registry().claim(w.request(bOwner, w.folder('b')));
+    const waiting = waitForStep('claim:waiting');
+    const cOwner = w.procs.owner();
+    const claim = w.registry({ onStep: waiting.onStep }).claim(w.request(cOwner, w.folder('c'), { waitMs: 60_000 }));
+    await waiting.reached;
+    w.registry().release(refOf(b.lane), bOwner);
+
+    const got = runOn(w).registry.borrow(refOf(a), 1);
+    assert.deepEqual(got.devices, []);
+    assert.equal(got.short?.limit, 'queued');
+    assert.match(got.short.reason, new RegExp(`^a lane is queued for a device: .* in ${w.folder('c')} \\(pid \\d+\\)$`));
+    assert.equal(queueLength(w), 1, "the queued lane's ticket stays, and the borrow added none");
+
+    await w.clock.advance(500);
+    const c = await claim;
+    assert.equal(c.lane.device?.id, b.lane.device?.id);
+  } finally {
+    w.close();
+  }
+});
+
+test('a ticket left by a waiter that died does not hold a borrow back', async () => {
+  const w = world({ poolSize: 2 });
+  try {
+    const a = await lane(w, 'a');
+    const bOwner = w.procs.owner();
+    const b = await w.registry().claim(w.request(bOwner, w.folder('b')));
+    const waiting = waitForStep('claim:waiting');
+    const waiter = w.procs.spawn();
+    void w
+      .registry({ self: waiter, onStep: waiting.onStep })
+      .claim(w.request(w.procs.owner(), w.folder('c'), { waitMs: 60_000 }))
+      .catch(() => undefined);
+    await waiting.reached;
+    w.registry().release(refOf(b.lane), bOwner);
+    w.procs.kill(waiter.pid);
+
+    const got = runOn(w).registry.borrow(refOf(a), 1);
+    assert.deepEqual(
+      got.devices.map(d => d.id),
+      [b.lane.device?.id],
+    );
+    assert.equal(got.short, null);
+    assert.equal(queueLength(w), 0);
+  } finally {
+    w.close();
+  }
+});
+
+test('a borrow never lends a simulator of another type or runtime and never deletes one to make room, though the lane is not strict', async () => {
+  const w = world({ poolSize: 3 });
+  try {
+    const a = await lane(w, 'a', { strict: false });
+    const free = await freeSimulators(w, [{ deviceType: 'iPhone 17 Pro' }, { deviceType: 'iPhone 17', runtime: 'iOS 26.1' }]);
+    const before = [...w.devices.calls];
+    const got = runOn(w).registry.borrow(refOf(a), 2);
+    assert.deepEqual(got.devices, []);
+    assert.equal(got.short?.limit, 'pool-full');
+    assert.deepEqual(w.devices.calls, before, 'no create, delete or shutdown');
+    assert.deepEqual(
+      w
+        .registry()
+        .status()
+        .pool.filter(d => free.includes(d.id ?? ''))
+        .map(d => [d.laneId, d.borrow]),
+      [
+        [null, null],
+        [null, null],
+      ],
+    );
+  } finally {
+    w.close();
+  }
+});
+
+test("lending and creating simulators to lend count against the memory budget as a lane's claim does", async () => {
+  const w = world({ poolSize: 5, memoryBudgetMb: 12_000 });
+  try {
+    const a = await lane(w, 'a');
+    const { registry } = runOn(w);
+    const got = registry.borrow(refOf(a), 4);
+    assert.equal(got.devices.length, 2, 'room for four, memory for two');
+    assert.equal(got.short?.limit, 'memory-budget');
+    assert.equal(got.short.reason, 'the memory budget allows no more simulators: 12 GB of 12 GB in use');
+    await assert.rejects(
+      w.registry().claim(w.request(w.procs.owner(), w.folder('b'))),
+      (error: unknown) =>
+        error instanceof Refusal &&
+        error.code === 'pool-busy' &&
+        error.summary.includes('1 of 3 simulators claimed, 2 borrowed (at most 5)') &&
+        error.summary.includes('12 GB of the 12 GB memory budget in use'),
+    );
+    assert.equal(registry.returnBorrowed([got.devices[0]?.name ?? '']).length, 1);
+    const b = await w.registry().claim(w.request(w.procs.owner(), w.folder('b')));
+    assert.equal(b.lane.device?.id, got.devices[0]?.id);
+  } finally {
+    w.close();
+  }
+
+  const v = world({ poolSize: 5, memoryBudgetMb: 8000 });
+  try {
+    const made = await freeSimulators(v, [{}, {}]);
+    const a = await lane(v, 'a');
+    const got = runOn(v).registry.borrow(refOf(a), 2);
+    assert.deepEqual(
+      got.devices.map(d => d.id),
+      made.filter(id => id !== a.device?.id),
+      'a free simulator lent counts against the budget too: only one fits',
+    );
+    assert.equal(got.short?.limit, 'memory-budget');
+  } finally {
+    v.close();
+  }
+});
+
+test('a lane that claims after a borrow took the spares waits, its wait line and pool-busy refusal name the borrowing run, and it gets a simulator once the run gives one back', async () => {
+  const w = world({ poolSize: 2 });
+  try {
+    const a = await lane(w, 'a');
+    const { run, registry } = runOn(w);
+    const got = registry.borrow(refOf(a), 1);
+    const [lent] = got.devices;
+    assert.ok(lent);
+    w.devices.setBooted(lent.id, true);
+    const named = {
+      who: `a run borrowing 1 simulator for lane ${a.id} (pid ${String(run.pid)})`,
+      folder: a.worktree,
+      detail: `${lent.name}; given back when its run ends`,
+    };
+
+    await assert.rejects(w.registry().claim(w.request(w.procs.owner(), w.folder('b'))), (error: unknown) => {
+      assert.ok(error instanceof Refusal);
+      assert.equal(error.code, 'pool-busy');
+      assert.match(error.summary, /1 of 2 simulators claimed, 1 borrowed \(at most 2\)/);
+      assert.deepEqual(
+        error.holders.filter(h => h.who.startsWith('a run')).map(h => ({ who: h.who, folder: h.folder, detail: h.detail })),
+        [named],
+      );
+      return true;
+    });
+
+    const waits: PoolWait[] = [];
+    const waiting = waitForStep('claim:waiting');
+    const claim = w
+      .registry({ onStep: waiting.onStep, onWait: wait => waits.push(wait) })
+      .claim(w.request(w.procs.owner(), w.folder('c'), { waitMs: 60_000 }));
+    await waiting.reached;
+    await w.clock.advance(500);
+    await w.clock.advance(500);
+    assert.equal(waits.length, 1, 'one line while the holders stay the same');
+    const [wait] = waits;
+    assert.ok(wait);
+    assert.deepEqual(
+      wait.holders.filter(h => h.who.startsWith('a run')).map(h => ({ who: h.who, folder: h.folder, detail: h.detail })),
+      [named],
+    );
+    const line = describeWait(wait);
+    assert.match(
+      line,
+      /^waiting for a pool simulator: none is free and none can be made \(1 of 2 simulators claimed, 1 borrowed/,
+    );
+    assert.ok(line.includes(`\n  held by ${named.who} in ${named.folder}, since `) && line.includes(`; ${named.detail}`), line);
+
+    assert.deepEqual(registry.returnBorrowed(), [lent.name]);
+    await w.clock.advance(500);
+    const c = await claim;
+    assert.equal(c.lane.device?.id, lent.id);
+    assert.equal(w.devices.all().find(d => d.id === lent.id)?.booted, false);
+  } finally {
+    w.close();
+  }
+});
+
+test('a return shuts each borrowed simulator down and puts it back free; returning one by name leaves the rest, and a second return does nothing', async () => {
+  const w = world();
+  try {
+    const a = await lane(w, 'a');
+    const { registry } = runOn(w);
+    const got = registry.borrow(refOf(a), 2);
+    const [first, second] = byId(got.devices);
+    assert.ok(first && second);
+    for (const d of got.devices) w.devices.setBooted(d.id, true);
+    assert.deepEqual(
+      borrowed(w).map(d => [d.id, d.state, d.borrow?.lane, d.borrow?.holder]),
+      [
+        [first.id, 'booted', a.id, 'running'],
+        [second.id, 'booted', a.id, 'running'],
+      ],
+    );
+
+    const notes: string[] = [];
+    assert.deepEqual(registry.returnBorrowed([first.name], notes), [first.name]);
+    assert.deepEqual(notes, []);
+    assert.deepEqual(deviceCalls(w, 'shutdown'), [`shutdown ${first.id}`]);
+    const pool = () =>
+      byId(
+        w
+          .registry()
+          .status()
+          .pool.filter(d => d.id === first.id || d.id === second.id),
+      ).map(d => [d.name, d.laneId, d.borrow === null ? 'free' : 'borrowed', d.state]);
+    assert.deepEqual(pool(), [
+      [first.name, null, 'free', 'shutdown'],
+      [second.name, null, 'borrowed', 'booted'],
+    ]);
+    assert.deepEqual(registry.returnBorrowed([first.name]), [], 'given back already');
+
+    assert.deepEqual(registry.returnBorrowed(), [second.name]);
+    assert.deepEqual(registry.returnBorrowed(), []);
+    assert.deepEqual(deviceCalls(w, 'shutdown'), [`shutdown ${first.id}`, `shutdown ${second.id}`]);
+    assert.deepEqual(pool(), [
+      [first.name, null, 'free', 'shutdown'],
+      [second.name, null, 'free', 'shutdown'],
+    ]);
+    assert.deepEqual(leases(w), []);
+    assert.deepEqual(deviceCalls(w, 'delete'), []);
+    const b = await lane(w, 'b');
+    assert.ok([first.id, second.id].includes(b.device?.id ?? ''));
+  } finally {
+    w.close();
+  }
+});
+
+test("only the borrowing process gives its simulators back: another process's return leaves them lent", async () => {
+  const w = world();
+  try {
+    const a = await lane(w, 'a');
+    const got = runOn(w).registry.borrow(refOf(a), 1);
+    assert.deepEqual(runOn(w).registry.returnBorrowed(), []);
+    assert.deepEqual(
+      borrowed(w).map(d => d.id),
+      got.devices.map(d => d.id),
+    );
+  } finally {
+    w.close();
+  }
+});
+
+test('a run that dies without giving back has its simulators taken back by the next claim or release: shut down, not deleted', async () => {
+  for (const next of ['claim', 'release'] as const) {
+    const w = world({ poolSize: 4 });
+    try {
+      const aOwner = w.procs.owner();
+      const a = (await w.registry().claim(w.request(aOwner, w.folder('a')))).lane;
+      const { run, registry } = runOn(w);
+      const got = registry.borrow(refOf(a), 3);
+      assert.equal(got.devices.length, 3);
+      const [up, alsoUp, down] = got.devices;
+      assert.ok(up && alsoUp && down);
+      w.devices.setBooted(up.id, true);
+      w.devices.setBooted(alsoUp.id, true);
+      w.procs.kill(run.pid);
+      assert.deepEqual(
+        borrowed(w).map(d => d.borrow?.holder),
+        ['gone', 'gone', 'gone'],
+      );
+
+      const notes: string[] = [];
+      const ended = `the run that borrowed it for lane ${a.id} (pid ${String(run.pid)}) ended without giving it back`;
+      if (next === 'claim') {
+        const b = await w.registry().claim(w.request(w.procs.owner(), w.folder('b')));
+        notes.push(...b.notes);
+        assert.ok(
+          got.devices.some(d => d.id === b.lane.device?.id),
+          'the new lane got a simulator taken back',
+        );
+      } else {
+        w.registry().release(refOf(a), aOwner, notes);
+      }
+      for (const d of [up, alsoUp])
+        assert.ok(notes.includes(`took back pool simulator ${d.name} to shut it down: ${ended}`), notes.join('\n'));
+      assert.ok(notes.includes(`returned pool simulator ${down.name} to the pool: ${ended}`), notes.join('\n'));
+      assert.deepEqual(
+        deviceCalls(w, 'shutdown')
+          .filter(c => got.devices.some(d => c.endsWith(d.id)))
+          .sort(),
+        [`shutdown ${up.id}`, `shutdown ${alsoUp.id}`].sort(),
+      );
+      assert.deepEqual(deviceCalls(w, 'delete'), []);
+      for (const d of got.devices) assert.equal(w.devices.all().find(x => x.id === d.id)?.booted, false);
+      assert.deepEqual(borrowed(w), []);
+      assert.deepEqual(leases(w), []);
+    } finally {
+      w.close();
+    }
+  }
+});
+
+test('a dead run whose borrowed simulator no longer exists is forgotten', async () => {
+  const w = world();
+  try {
+    const a = await lane(w, 'a');
+    const { run, registry } = runOn(w);
+    const [gone] = registry.borrow(refOf(a), 1).devices;
+    assert.ok(gone);
+    w.devices.delete(gone.id);
+    w.procs.kill(run.pid);
+    const b = await w.registry().claim(w.request(w.procs.owner(), w.folder('b')));
+    assert.ok(
+      b.notes.includes(
+        `forgot pool simulator ${gone.name}: it no longer exists, and the run that borrowed it for lane ${a.id} (pid ${String(run.pid)}) has ended`,
+      ),
+      b.notes.join('\n'),
+    );
+    assert.deepEqual(leases(w), []);
+  } finally {
+    w.close();
+  }
+});
+
+test("a live run keeps its borrowed simulators through the sweep's park and reap of another lane, other claims, the park of its own lane and the end of its own lane", async () => {
+  const w = world({ poolSize: 6 });
+  try {
+    const aOwner = w.procs.owner();
+    const a = (await w.registry().claim(w.request(aOwner, w.folder('a')))).lane;
+    const dOwner = w.procs.owner();
+    await w.registry().claim(w.request(dOwner, fs.realpathSync(w.folder('d'))));
+    const { registry } = runOn(w);
+    const got = registry.borrow(refOf(a), 2);
+    const ids = got.devices.map(d => d.id).sort();
+    for (const id of ids) w.devices.setBooted(id, true);
+    const kept = (when: string) => {
+      assert.deepEqual(
+        borrowed(w).map(d => [d.id, d.borrow?.lane, d.state]),
+        ids.map(id => [id, a.id, 'booted']),
+        when,
+      );
+      assert.deepEqual(
+        w.devices.calls.filter(c => ids.some(id => c.includes(id)) && !c.startsWith('create')),
+        [],
+        when,
+      );
+    };
+
+    w.procs.kill(dOwner.process?.pid ?? 0);
+    await w.clock.advance(OWNER_CHECK_MS);
+    const found = await runSweep(sweepDeps(w));
+    assert.equal(found.found.length, 1);
+    assert.equal(found.outcomes[0]?.kind, 'parked');
+    kept('after the sweep parked a lane whose owner died');
+    await w.clock.advance(RETURN_WINDOW_MS + MINUTE_MS);
+    const reaped = await runSweep(sweepDeps(w));
+    assert.equal(reaped.reaps[0]?.kind, 'ended');
+    kept('after the sweep ended that lane');
+
+    await lane(w, 'e');
+    kept('after another lane claimed');
+    assert.ok(parkNow(w.registry(), refOf(a)));
+    assert.equal(
+      w
+        .registry()
+        .status()
+        .lanes.find(l => l.id === a.id)?.device,
+      null,
+    );
+    kept('after its own lane was parked');
+    w.registry().release(refOf(a), aOwner);
+    kept('after its own lane ended');
+    assert.match(
+      renderStatus(w.registry().status()),
+      new RegExp(
+        `\n  ${got.devices[0]?.name ?? ''}  iPhone 17, iOS 26\\.5  ${got.devices[0]?.id ?? ''}  borrowed for lane ${a.id} \\(ended\\) by pid \\d+  booted\n`,
+      ),
+    );
+
+    assert.equal(registry.returnBorrowed().length, 2);
+    assert.deepEqual(borrowed(w), []);
+    for (const id of ids) assert.equal(w.devices.all().find(d => d.id === id)?.booted, false);
+  } finally {
+    w.close();
+  }
+});
+
+test("the borrowing process's own claims, cancels and settles leave its borrowed simulators lent", async () => {
+  const w = world();
+  try {
+    const a = await lane(w, 'a');
+    const { registry } = runOn(w);
+    const ids = registry
+      .borrow(refOf(a), 2)
+      .devices.map(d => d.id)
+      .sort();
+    await registry.claim(w.request(w.procs.owner(), w.folder('own')));
+    assert.equal(registry.cancelPending(), null);
+    registry.settleOwn();
+    assert.deepEqual(
+      borrowed(w).map(d => d.id),
+      ids,
+    );
+    assert.deepEqual(deviceCalls(w, 'shutdown'), []);
+  } finally {
+    w.close();
+  }
+});
+
+test('a borrow whose create fails keeps what it lent, says why, and leaves no reservation behind', async () => {
+  const w = world();
+  try {
+    const a = await lane(w, 'a');
+    const [spare] = await freeSimulators(w, [{}]);
+    w.devices.failCreate = true;
+    const got = runOn(w).registry.borrow(refOf(a), 3);
+    assert.deepEqual(
+      got.devices.map(d => d.id),
+      [spare],
+    );
+    assert.deepEqual(got.short, { limit: 'create-failed', reason: 'could not create a simulator: create failed (fake)' });
+    assert.ok(
+      w
+        .registry()
+        .status()
+        .pool.every(d => d.state !== 'creating'),
+    );
+    assert.equal(
+      readRegistry(w.dir, db => Number(db.prepare('SELECT COUNT(*) AS n FROM devices WHERE device_id IS NULL').get()?.n)),
+      1,
+      'only the stand-in for the lent simulator',
+    );
+  } finally {
+    w.close();
+  }
+});
+
+test('a borrow lends nothing, and says why, to a lane with no device or an Android lane; asks for a whole number; and refuses an ended lane or a wrong token', async () => {
+  const w = world();
+  try {
+    const none = (await w.registry().claim(w.request(w.procs.owner(), w.folder('web'), { device: null }))).lane;
+    const android = await w.registry().claim(w.request(w.procs.owner(), w.folder('droid'), { device: { platform: 'android' } }));
+    const { registry } = runOn(w);
+    assert.equal(registry.borrow(refOf(none), 2).short?.limit, 'no-device');
+    const droid = registry.borrow(refOf(android.lane), 2);
+    assert.deepEqual(droid.devices, []);
+    assert.equal(droid.short?.limit, 'unsupported');
+    assert.deepEqual(registry.borrow(refOf(none), 0), { devices: [], short: null, notes: [] });
+    for (const count of [-1, 1.5]) assert.throws(() => registry.borrow(refOf(none), count), UsageError);
+    assert.throws(() => registry.borrow({ id: none.id, token: 'not-its-token' }, 1), { code: 'token-mismatch' });
+    w.registry().releaseOwn(none.owner, null);
+    assert.throws(() => registry.borrow(refOf(none), 1), { code: 'lane-gone' });
+    assert.deepEqual(leases(w), []);
+  } finally {
+    w.close();
+  }
+});
+
+test('borrowing keeps the registry at format 1, and registries 0.5.1 and 0.1.3 wrote open, gain the lane column, and lend', async () => {
+  for (const fixture of ['registry-0.5.1.sql', 'registry-0.1.3.sql']) {
+    const w = world();
+    try {
+      fs.mkdirSync(w.dir, { recursive: true });
+      const old = new DatabaseSync(databasePath(w.dir));
+      old.exec(fs.readFileSync(path.join(FIXTURES, fixture), 'utf8'));
+      old.exec('PRAGMA user_version = 1');
+      old.close();
+
+      const a = await lane(w, 'a');
+      const { registry } = runOn(w);
+      const got = registry.borrow(refOf(a), 1);
+      assert.equal(got.devices.length, 1, fixture);
+      assert.deepEqual(leases(w), [{ work: 'borrow', lane: a.id }], fixture);
+      assert.deepEqual(registry.returnBorrowed(), [got.devices[0]?.name], fixture);
+      readRegistry(w.dir, db => {
+        assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, SCHEMA_VERSION, fixture);
+        assert.equal(SCHEMA_VERSION, 1);
+        assert.ok(
+          db
+            .prepare("SELECT name FROM pragma_table_info('device_leases')")
+            .all()
+            .some(r => r.name === 'lane'),
+          fixture,
+        );
+      });
+    } finally {
+      w.close();
+    }
+  }
+});

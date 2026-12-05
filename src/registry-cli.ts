@@ -35,7 +35,7 @@ import {
 } from './registry/prune.ts';
 import { NotClaimed, Refusal, UsageError } from './registry/refusal.ts';
 import type { Kept } from './registry/registry.ts';
-import { readRegistryStatus, Registry } from './registry/registry.ts';
+import { describeWait, readRegistryStatus, Registry } from './registry/registry.ts';
 import type { LaneHold } from './registry/holds.ts';
 import { DEFAULT_HOLD_MS, parseHoldTime } from './registry/holds.ts';
 import { recordCall } from './registry/touch.ts';
@@ -49,6 +49,7 @@ import type {
   LaneStatus,
   EndedLane,
   ParkStatus,
+  PoolDeviceStatus,
   ServiceRequest,
   StatusReport,
 } from './registry/types.ts';
@@ -426,8 +427,18 @@ function poolLine(report: StatusReport): string {
   const { config } = report;
   const count = (platform: Platform) => report.pool.filter(d => d.platform === platform).length;
   const claimed = report.lanes.flatMap(c => (c.device ? [c.device.platform] : []));
-  const used = claimed.reduce((sum, platform) => sum + DEVICE_MEMORY_MB[platform], 0);
-  return `${String(count('ios'))} of ${String(config.poolSize)} simulators, ${String(count('android'))} of ${String(config.emulatorPoolSize)} emulators; claimed devices use ${String(used / 1000)} of ${String(config.memoryBudgetMb / 1000)} GB`;
+  const borrowed = report.pool.flatMap(d => (d.borrow ? [d.platform] : []));
+  const used = [...claimed, ...borrowed].reduce((sum, platform) => sum + DEVICE_MEMORY_MB[platform], 0);
+  const users = borrowed.length > 0 ? 'claimed and borrowed devices' : 'claimed devices';
+  return `${String(count('ios'))} of ${String(config.poolSize)} simulators, ${String(count('android'))} of ${String(config.emulatorPoolSize)} emulators; ${users} use ${String(used / 1000)} of ${String(config.memoryBudgetMb / 1000)} GB`;
+}
+
+function poolHolder(d: PoolDeviceStatus, report: StatusReport): string {
+  if (d.laneId) return `lane ${d.laneId}`;
+  if (!d.borrow) return 'free';
+  const lane = report.lanes.some(c => c.id === d.borrow?.lane) ? d.borrow.lane : `${d.borrow.lane} (ended)`;
+  const gone = d.borrow.holder === 'gone' ? ', which has ended: the next claim or release takes it back' : '';
+  return `borrowed for lane ${lane} by pid ${String(d.borrow.pid)}${gone}`;
 }
 
 export function renderStatus(report: StatusReport, sessionName: SessionNames = () => null): string {
@@ -457,9 +468,7 @@ export function renderStatus(report: StatusReport, sessionName: SessionNames = (
   if (report.pool.length > 0) {
     lines.push('', 'pool devices:');
     for (const d of report.pool) {
-      lines.push(
-        `  ${d.name}  ${d.deviceTypeName}, ${d.runtimeName}  ${d.id ?? ''}  ${d.laneId ? `lane ${d.laneId}` : 'free'}  ${d.state}`,
-      );
+      lines.push(`  ${d.name}  ${d.deviceTypeName}, ${d.runtimeName}  ${d.id ?? ''}  ${poolHolder(d, report)}  ${d.state}`);
     }
   }
   if (report.teardowns.length > 0) {
@@ -518,6 +527,9 @@ function open(deps: CliDeps): Registry {
     ...(deps.clock ? { clock: deps.clock } : {}),
     ...(deps.pollMs !== undefined ? { pollMs: deps.pollMs } : {}),
     ...(deps.passBy ? { sweepSoon: deps.passBy } : {}),
+    onWait: wait => {
+      deps.stderr(`${TOOL}: ${describeWait(wait)}\n`);
+    },
   });
 }
 

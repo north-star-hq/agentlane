@@ -227,6 +227,17 @@ export interface LaneGone {
   by: number | null;
 }
 
+/** A pool device lent to a run on a lane, beside the lane's own device. */
+export interface PoolBorrow {
+  /** The lane it was lent for, which may have ended since. */
+  lane: string;
+  /** The process that borrowed it; it gives the device back when its run ends. */
+  pid: number;
+  since: number;
+  /** gone once that process has ended without giving it back: the next claim or release on this Mac takes it back. */
+  holder: ProcessState;
+}
+
 export interface PoolDeviceStatus {
   name: string;
   platform: Platform;
@@ -235,6 +246,26 @@ export interface PoolDeviceStatus {
   runtimeName: string;
   laneId: string | null;
   state: DeviceState | 'creating';
+  /** Null unless the device is lent to a run. */
+  borrow: PoolBorrow | null;
+}
+
+/** Why a borrow lent fewer devices than it was asked for. */
+export type BorrowLimit =
+  'no-device' | 'unsupported' | 'no-tool' | 'unlisted' | 'queued' | 'pool-full' | 'memory-budget' | 'create-failed';
+
+export interface BorrowShort {
+  limit: BorrowLimit;
+  /** A line a person can read, such as "a lane is queued for a device: ...". */
+  reason: string;
+}
+
+export interface Borrowing {
+  /** The devices lent, each of the lane's device type and runtime: free pool devices first, then new ones. */
+  devices: ClaimedDevice[];
+  /** Why fewer devices than asked were lent; null when all were. */
+  short: BorrowShort | null;
+  notes: string[];
 }
 
 export interface QueueEntry {
