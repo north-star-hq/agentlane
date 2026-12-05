@@ -13,7 +13,9 @@ import type { PoolWait, Registry } from '../../src/registry/registry.ts';
 import { describeWait } from '../../src/registry/registry.ts';
 import { SCHEMA_VERSION } from '../../src/registry/store.ts';
 import type { DeviceRequest, Lane, LaneRef, PoolDeviceStatus } from '../../src/registry/types.ts';
-import { renderStatus } from '../../src/registry-cli.ts';
+import { renderStatus, runRegistryCommand } from '../../src/registry-cli.ts';
+import { TOOL } from '../../src/name.ts';
+import { configPath } from '../../src/registry/paths.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
 import { runSweep, type SweepDeps } from '../../src/up/sweep.ts';
 import { tempDir } from '../support/fakes.ts';
@@ -349,6 +351,56 @@ test('a lane that claims after a borrow took the spares waits, its wait line and
     const c = await claim;
     assert.equal(c.lane.device?.id, lent.id);
     assert.equal(w.devices.all().find(d => d.id === lent.id)?.booted, false);
+  } finally {
+    w.close();
+  }
+});
+
+test(`${TOOL} claim prints one wait line naming the run that borrowed the spares, and its pool-busy refusal names it too`, async () => {
+  const w = world({ poolSize: 2 });
+  try {
+    fs.mkdirSync(w.dir, { recursive: true });
+    fs.writeFileSync(configPath(w.dir), JSON.stringify({ poolSize: 2 }));
+    const a = await lane(w, 'a');
+    const { run, registry } = runOn(w);
+    const [lent] = registry.borrow(refOf(a), 1).devices;
+    assert.ok(lent);
+    const shell = w.procs.spawn('zsh');
+    w.procs.recycle(process.pid);
+    const err: string[] = [];
+    const claiming = runRegistryCommand('claim', ['--timeout', '2', '--worktree', w.folder('b')], {
+      env: {
+        AGENTLANE_STATE_DIR: w.dir,
+        AGENTLANE_OWNER_PID: String(shell.pid),
+        PATH: process.env.PATH,
+        HOME: tempDir('borrow-cli-home'),
+      },
+      cwd: w.folder('b'),
+      stdout: () => undefined,
+      stderr: text => err.push(text),
+      processes: w.procs,
+      ports: w.probe,
+      devices: { ios: w.devices },
+      clock: w.clock,
+    });
+    const exit: { code: number | null } = { code: null };
+    void claiming.then(c => (exit.code = c));
+    for (let i = 0; i < 100 && exit.code === null; i++) await w.clock.advance(500);
+    assert.equal(exit.code, 3, err.join(''));
+    const said = err.join('');
+    const holder = `held by a run borrowing 1 simulator for lane ${a.id} (pid ${String(run.pid)}) in ${a.worktree}, since `;
+    const waits = said.split('\n').filter(l => l.startsWith(`${TOOL}: waiting for a pool simulator: `));
+    assert.equal(waits.length, 1, said);
+    assert.match(
+      said,
+      new RegExp(
+        `^${TOOL}: waiting for a pool simulator: none is free and none can be made \\(1 of 2 simulators claimed, 1 borrowed`,
+        'm',
+      ),
+    );
+    assert.ok(said.includes(`\n  ${holder}`) && said.includes(`; ${lent.name}; given back when its run ends\n`), said);
+    assert.match(said, /no pool simulator is free and none can be reclaimed/);
+    assert.equal(said.split(holder).length - 1, 2, 'the wait line and the refusal each name the run once');
   } finally {
     w.close();
   }

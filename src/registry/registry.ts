@@ -87,6 +87,7 @@ import type {
   Lane,
   BorrowLimit,
   Borrowing,
+  BorrowShort,
   ClaimedDevice,
   ClaimedPort,
   LaneOutcome,
@@ -222,7 +223,7 @@ interface BorrowPlan {
   lent: DeviceLease[];
   /** The devices to create and then lend, each already reserved under its name. */
   making: { backend: DeviceBackend; spec: DeviceSpec; names: string[] } | null;
-  short: { limit: BorrowLimit; reason: string } | null;
+  short: BorrowShort | null;
 }
 
 type AttemptResult =
@@ -2270,7 +2271,8 @@ export class Registry {
    * lane's claim would. One pass that never waits: fewer devices, or none, is a normal outcome, and `short` says why.
    * It lends nothing while a lane is queued for a device, and never takes a device of another type or deletes one.
    * Each device stays this process's, whatever happens to the lane, until `returnBorrowed` gives it back or, once this
-   * process is proven dead, the next claim or release on the Mac shuts it down and puts it back in the pool.
+   * process is proven dead, the next claim or release on the Mac shuts it down and puts it back in the pool. Throws a
+   * Refusal when the lane has ended or `ref` has the wrong token, and a UsageError for a count that is not a whole number.
    */
   borrow(ref: LaneRef, count: number): Borrowing {
     if (!Number.isInteger(count) || count < 0) {
@@ -2412,7 +2414,7 @@ export class Registry {
     const making = names.length > 0 ? { backend, spec, names } : null;
     if (lend + make >= count) return { lent, making, short: null };
     const noun = NOUN[platform];
-    const short: BorrowPlan['short'] =
+    const short: BorrowShort =
       fits < free.length + room
         ? {
             limit: 'memory-budget',
