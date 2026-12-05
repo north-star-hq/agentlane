@@ -486,6 +486,27 @@ test(`${TOOL} claim waiting only behind a lane queued ahead of it says so, then 
   }
 });
 
+test(`${TOOL} claim behind a queued lane on a full pool says none is free and none can be made, not that the queue goes first`, async () => {
+  const w = world({ poolSize: 1 });
+  try {
+    await lane(w, 'a');
+    const waiting = waitForStep('claim:waiting');
+    const b = w.registry({ onStep: waiting.onStep }).claim(w.request(w.procs.owner(), w.folder('b'), { waitMs: 60_000 }));
+    b.catch(() => undefined);
+    await waiting.reached;
+
+    const { code, said } = await exited(w, claimCommand(w, 'c', 2));
+    assert.equal(code, 3, said);
+    assert.deepEqual(
+      waitLines(said).map(l => l.replace(/ \(.*$/, '')),
+      [`${TOOL}: waiting for a pool simulator: none is free and none can be made`],
+      said,
+    );
+  } finally {
+    w.close();
+  }
+});
+
 test('a return shuts each borrowed simulator down and puts it back free; returning one by name leaves the rest, and a second return does nothing', async () => {
   const w = world();
   try {

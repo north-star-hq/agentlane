@@ -1630,7 +1630,8 @@ export class Registry {
       this.dropReservation(me);
       return { kind: 'wait', platform, queuedAhead, holders: this.poolHolders(now, ticket), pool: this.poolSummary(pool) };
     };
-    if (ahead > 0 && Math.min(free.length + room, fits) <= ahead) return wait(ahead);
+    const obtainable = Math.min(free.length + room, fits);
+    if (ahead > 0 && obtainable <= ahead) return wait(obtainable > 0 ? ahead : 0);
     if (fits > 0) {
       const matches = (r: Row) => text(r, 'device_type') === spec.deviceType && text(r, 'runtime') === spec.runtime;
       const match = free.find(r => matches(r) && text(r, 'name') === prefer) ?? free.find(matches);
