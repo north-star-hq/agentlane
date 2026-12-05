@@ -7,6 +7,7 @@ import type { RegistryConfig } from '../../src/registry/config.ts';
 import type { Owner } from '../../src/registry/owner.ts';
 import type { Step } from '../../src/registry/registry.ts';
 import { Registry } from '../../src/registry/registry.ts';
+import type { LaneRef } from '../../src/registry/types.ts';
 import type { SlowCall } from './fakes.ts';
 import { FakeDevices, FakeProbe, tempDir } from './fakes.ts';
 
@@ -23,7 +24,10 @@ export type StressOp =
   | { kind: 'touch' }
   | { kind: 'park' }
   | { kind: 'release' }
-  | { kind: 'pause'; ms: number };
+  | { kind: 'pause'; ms: number }
+  | { kind: 'borrow'; lane: LaneRef; count: number }
+  | { kind: 'return' }
+  | { kind: 'barrier'; dir: string };
 
 export interface SlowDevices {
   ms: Readonly<Record<SlowCall, number>>;
@@ -56,6 +60,15 @@ export const EXIT_DEVICE_MISSING = 8;
 export const EXIT_OVER_BUDGET = 9;
 export const EXIT_HELD_IN_FLIGHT = 10;
 export const EXIT_GATE_NEVER_OPENED = 11;
+
+/** The file a claimer at `barrier` writes once it waits there, and the one that lets every claimer there go on. */
+export function barrierReady(dir: string, pid: number): string {
+  return path.join(dir, `${String(pid)}.ready`);
+}
+
+export function barrierOpen(dir: string): string {
+  return path.join(dir, 'go');
+}
 
 export function gateEntered(gate: DeviceGate, call: SlowCall): string {
   return path.join(gate.dir, `${call}.entered`);
