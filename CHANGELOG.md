@@ -2,7 +2,7 @@
 
 Newest first.
 
-## Unreleased
+## 0.6.4
 
 A second clone of a repository no longer stops the database server the first checkout is using, and `init` stops warning about a `.gitignore` line that is already there.
 
