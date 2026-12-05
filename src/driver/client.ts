@@ -13,7 +13,7 @@ import { isAlive, tail } from './exec.ts';
 import { describeIdle, readDriverSettings, takeIdleStop, type IdleStop } from './idle.ts';
 import { ensureMaestro, findJdk17, MAESTRO_OVERRIDE_ENV, type InstallOptions } from './install.ts';
 import { liveHolder, lockHolder, tryLock } from './lock.ts';
-import { enginePaths, ensurePrivateDir, type EnginePaths } from './paths.ts';
+import { engineProtocol, enginePaths, ensurePrivateDir, type EnginePaths } from './paths.ts';
 import { longestIosCallMs, warmCallMs } from './supervisor.ts';
 
 export const ENGINE_MAIN = path.join(import.meta.dirname, `engine-main${path.extname(import.meta.filename)}`);
@@ -347,12 +347,20 @@ export async function engineStatus(stateDir: string, lane: Lane): Promise<Engine
   return send(enginePaths(stateDir, lane.id), { op: 'status', lane: refOf(lane) }, CONTROL_TIMEOUT_MS.status);
 }
 
+const FLOWS_PROTOCOL = 1;
+
 /**
  * The runs the lane's engine is running or has queued, without starting an engine; none when no engine runs. An
  * engine that is stopping is waited out, since its stop ends the runs it had.
  */
 export async function engineFlows(stateDir: string, lane: Lane): Promise<RunningFlow[]> {
   const paths = enginePaths(stateDir, lane.id);
+  if (liveHolder(paths.lock, systemProcesses) && (engineProtocol(paths.lock) ?? FLOWS_PROTOCOL) < FLOWS_PROTOCOL) {
+    throw new DriverError(
+      `lane ${lane.id}'s driver predates reset-app: an older agentlane started it, and it can't say whether it is running a flow`,
+      `${CLI} driver stop   (it ends any flow the driver is running; the next look or run starts a current driver), then call again`,
+    );
+  }
   const answer = await send(paths, { op: 'flows', lane: refOf(lane) }, CONTROL_TIMEOUT_MS.flows);
   if (!answer) return [];
   if (answer.stopping !== undefined) {

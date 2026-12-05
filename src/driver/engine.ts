@@ -15,7 +15,7 @@ import { messageOf } from './errors.ts';
 import { IdleWatch, writeIdleStop, describeIdle } from './idle.ts';
 import { sipsImages, type ImageTools } from './images.ts';
 import { liveHolder, tryLock, unlock } from './lock.ts';
-import { enginePaths, ensurePrivateDir, type EnginePaths } from './paths.ts';
+import { ENGINE_PROTOCOL, enginePaths, ensurePrivateDir, type EngineLock, type EnginePaths } from './paths.ts';
 import type { ProcessRow } from './runner.ts';
 import { DriverSession, type LookArgs, type OpResult, type RecordArgs, type RunArgs, type ScreenshotArgs } from './session.ts';
 import { SessionFailure, Supervisor, type SupervisorStatus } from './supervisor.ts';
@@ -162,7 +162,8 @@ export async function runEngine(config: EngineConfig, deps: EngineDeps = {}): Pr
   ensurePrivateDir(path.dirname(paths.socket));
   const me: ProcessIdentity | undefined = identityOf(processes, process.pid);
   if (!me) return `ps could not read this engine's start time (pid ${String(process.pid)})`;
-  if (!tryLock(paths.lock, me, processes).acquired) return 'another engine holds the lock';
+  const lock: EngineLock = { ...me, protocol: ENGINE_PROTOCOL };
+  if (!tryLock(paths.lock, lock, processes).acquired) return 'another engine holds the lock';
   const releaser = liveHolder(paths.releasing, processes);
   if (releaser) {
     unlock(paths.lock, me);

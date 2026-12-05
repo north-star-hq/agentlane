@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { callEngine, engineFlows, engineStatus, stopEngine } from '../../src/driver/client.ts';
 import { messageOf } from '../../src/driver/errors.ts';
-import { enginePaths } from '../../src/driver/paths.ts';
+import { ENGINE_PROTOCOL, engineProtocol, enginePaths } from '../../src/driver/paths.ts';
 import { lockHolder } from '../../src/driver/lock.ts';
 import { RECORDED_STEPS_LIMIT } from '../../src/driver/session.ts';
 import { laneEvidence } from '../../src/evidence/evidence.ts';
@@ -614,6 +614,7 @@ test(
       const warm = await callEngine(world.target(), { op: 'look', args: {} });
       assert.equal(warm.ok, true, warm.error);
       assert.deepEqual(await engineFlows(world.stateDir, world.lane), [], 'the engine is idle');
+      assert.equal(engineProtocol(enginePaths(world.stateDir, world.lane.id).lock), ENGINE_PROTOCOL);
 
       const file = path.join(world.worktree, 'login.yaml');
       fs.writeFileSync(file, 'appId: com.apple.Preferences\n---\n- tapOn:\n    id: com.apple.settings.general\n');

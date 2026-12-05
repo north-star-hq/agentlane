@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { test, type TestContext } from 'node:test';
 import { callEngine, engineFlows, stopEngine, type EngineTarget } from '../../src/driver/client.ts';
 import { runDriverCommand, type DriverCliDeps } from '../../src/driver-cli.ts';
+import { enginePaths, ensurePrivateDir } from '../../src/driver/paths.ts';
 import { escapeRegex } from '../../src/driver/selector.ts';
-import { systemProcesses } from '../../src/processes.ts';
+import { identityOf, systemProcesses } from '../../src/processes.ts';
 import { resolveOwner } from '../../src/registry/owner.ts';
 import { tcpProbe } from '../../src/registry/ports.ts';
 import { Registry } from '../../src/registry/registry.ts';
@@ -44,6 +47,7 @@ interface Cli {
   /** The simulator calls made before each sign-in began. */
   signIns: number[];
   device(...args: string[]): Promise<number>;
+  driver(...args: string[]): Promise<number>;
 }
 
 function cli(w: World): Cli {
@@ -70,6 +74,7 @@ function cli(w: World): Cli {
     err,
     signIns,
     device: (...args) => runDriverCommand('device', args, deps),
+    driver: (...args) => runDriverCommand('driver', args, deps),
   };
 }
 
@@ -419,6 +424,74 @@ test(
     assert.equal(await stopped.device('reset-app'), 0, `with the driver stopped: ${stopped.err.join('')}`);
   },
 );
+
+/**
+ * Stands in for a driver engine from agentlane 0.6.4: its lock names only its process, and it queues `flows`, which it
+ * doesn't know, behind the call it is running, then answers it with `undefined`.
+ */
+async function olderEngine(t: TestContext, w: World, lane: Lane, busy: boolean): Promise<void> {
+  const paths = enginePaths(w.state, lane.id);
+  ensurePrivateDir(paths.dir);
+  ensurePrivateDir(path.dirname(paths.socket));
+  fs.writeFileSync(paths.lock, JSON.stringify(identityOf(systemProcesses, process.pid)));
+  const held: net.Socket[] = [];
+  const server = net.createServer(socket => {
+    createInterface({ input: socket }).once('line', () => {
+      if (busy) held.push(socket);
+      else socket.end('undefined\n');
+    });
+  });
+  await new Promise<void>(resolve => server.listen(paths.socket, resolve));
+  t.after(() => {
+    for (const socket of held) socket.destroy();
+    server.close();
+    fs.rmSync(paths.lock, { force: true });
+  });
+}
+
+for (const busy of [false, true]) {
+  test(`reset-app against ${busy ? 'a busy' : 'an idle'} driver from before reset-app says so at once and gives the fix, touching nothing on the simulator`, async t => {
+    const { w, lane, udid } = await upLane(t);
+    await olderEngine(t, w, lane, busy);
+    const from = w.sim.calls.length;
+
+    const c = cli(w);
+    const started = Date.now();
+    assert.equal(await c.device('reset-app'), 1);
+    const took = Date.now() - started;
+
+    assert.equal(
+      c.err.join(''),
+      `agentlane: lane ${lane.id}'s driver predates reset-app: an older agentlane started it, and it can't say whether it is running a flow\n` +
+        'to fix: node_modules/.bin/agentlane driver stop   (it ends any flow the driver is running; the next look or run starts a current driver), then call again\n',
+    );
+    assert.ok(took < 3000, `reset-app took ${String(took)} ms to refuse`);
+    assert.deepEqual(w.sim.calls.slice(from), [`device ${udid}`], 'reset-app went past reading whether the simulator is booted');
+  });
+}
+
+test('the fix for a driver from before reset-app works: driver stop, then reset-app runs', { timeout: 60_000 }, async t => {
+  const { w, lane } = await upLane(t);
+  const driver = fakeDriver(w, lane);
+  t.after(() => stopEngine(w.state, lane, 15_000).catch(() => false));
+  const flow = path.join(w.project, 'checkout.yaml');
+  fs.writeFileSync(flow, 'appId: com.example.fake\n---\n- tapOn: Checkout\n');
+  const run = callEngine(driver, { op: 'run', args: { file: flow } });
+  await until(async () => (await engineFlows(w.state, lane)).length === 1, 10_000, 'the run to start');
+  const lock = enginePaths(w.state, lane.id).lock;
+  const { pid, start } = JSON.parse(fs.readFileSync(lock, 'utf8')) as { pid: number; start: string };
+  fs.writeFileSync(lock, JSON.stringify({ pid, start }));
+  const mutationsFrom = w.sim.mutations().length;
+
+  const c = cli(w);
+  assert.equal(await c.device('reset-app'), 1);
+  assert.match(c.err.join(''), /driver predates reset-app.*\nto fix: node_modules\/\.bin\/agentlane driver stop /);
+  assert.deepEqual(w.sim.mutations().slice(mutationsFrom), []);
+
+  assert.equal(await c.driver('stop'), 0, c.err.join(''));
+  assert.equal((await run).interrupted, 'asked to stop');
+  assert.equal(await c.device('reset-app'), 0, c.err.join(''));
+});
 
 test('on a lane with no device, reset-app refuses as the other device controls do', async t => {
   const w = world(t);
