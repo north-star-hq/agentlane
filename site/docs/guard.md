@@ -10,7 +10,7 @@ Lanes keep agents apart only if agents use them. An agent that types `xcrun simc
 
 Before each shell command an agent runs, the guard reads the command and denies it, the way the agent's own hooks block, when it aims at something another lane holds:
 
-- `xcrun simctl`, `adb`, `emulator` and `avdmanager` commands aimed at a simulator or emulator that another lane holds;
+- `xcrun simctl`, `adb`, `emulator` and `avdmanager` commands aimed at a simulator or emulator that another lane holds, or that the pool lent to a command another lane runs under [`exec --devices`](devices.md#more-simulators-for-one-command);
 - the ones that aim at every device while other lanes hold devices: `simctl ... booted` and `all`, an `adb` command with no device selected, and adb commands that act on every device;
 - `playwright-cli` and `agent-browser` commands aimed at another lane's browser: its session (`-s=`, `--session`), its debugging or stream port (`--cdp`, `attach --cdp=`, `connect`);
 - `playwright-cli kill-all`, which stops every Playwright browser on the machine.
