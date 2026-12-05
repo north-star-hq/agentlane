@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-import type { Appearance, Coordinate, DeviceInfo, SimTools, StatusBarFields } from './tools.ts';
+import type { Appearance, Coordinate, DeviceInfo, SimTools, SpringBoardEvent, StatusBarFields } from './tools.ts';
 
 export interface ExecResult {
   code: number;
@@ -103,6 +103,36 @@ export function parseLocationLog(ndjson: string, since: Date): Coordinate | unde
   return latest?.coordinate;
 }
 
+/**
+ * SpringBoard queues the apps it is asked to open until it logs `Startup transition completed.`, and a SpringBoard
+ * started by launchd logs how the one before it ended (iOS 26.5).
+ */
+export const SPRINGBOARD_READY_LINE = 'Startup transition completed';
+const SPRINGBOARD_EXITED = 'starting up after exiting with';
+const SPRINGBOARD_JOB = 'user/foreground/com.apple.SpringBoard';
+
+export const SPRINGBOARD_LOG_PREDICATE = `process == "SpringBoard" AND (eventMessage CONTAINS "${SPRINGBOARD_READY_LINE}" OR eventMessage CONTAINS "${SPRINGBOARD_EXITED}")`;
+
+export function parseSpringBoardLog(ndjson: string, since: Date): SpringBoardEvent[] {
+  const events: SpringBoardEvent[] = [];
+  for (const line of ndjson.split('\n')) {
+    if (!line.trim().startsWith('{')) continue;
+    let event: { timestamp?: unknown; eventMessage?: unknown };
+    try {
+      event = JSON.parse(line) as typeof event;
+    } catch {
+      continue;
+    }
+    if (typeof event.timestamp !== 'string' || typeof event.eventMessage !== 'string') continue;
+    const at = parseLogTimestamp(event.timestamp);
+    if (!at || at < since) continue;
+    if (event.eventMessage.includes(SPRINGBOARD_READY_LINE)) events.push({ kind: 'ready', at });
+    else if (event.eventMessage.includes(SPRINGBOARD_EXITED))
+      events.push({ kind: 'exited', at, signal: /code:(SIG[A-Z0-9]+)\(/.exec(event.eventMessage)?.[1] });
+  }
+  return events.sort((a, b) => a.at.getTime() - b.at.getTime());
+}
+
 export function parseAppPid(launchctlList: string, bundleId: string): number | undefined {
   for (const line of launchctlList.split('\n')) {
     const [pid, , label] = line.trim().split(/\s+/);
@@ -150,6 +180,11 @@ export function createXcrunTools(options: XcrunToolsOptions = {}): SimTools {
     throw new DeviceCommandError('xcrun', args, result);
   }
 
+  function logSince(udid: string, since: Date, predicate: string): Promise<string> {
+    const seconds = Math.max(1, Math.ceil((Date.now() - since.getTime()) / 1000) + 1);
+    return simctl(['spawn', udid, 'log', 'show', '--last', `${String(seconds)}s`, '--style', 'ndjson', '--predicate', predicate]);
+  }
+
   async function readPlistString(file: string, key: string): Promise<string | undefined> {
     try {
       await fs.access(file);
@@ -171,20 +206,7 @@ export function createXcrunTools(options: XcrunToolsOptions = {}): SimTools {
     },
 
     async readLocation(udid, since) {
-      const seconds = Math.max(1, Math.ceil((Date.now() - since.getTime()) / 1000) + 1);
-      const ndjson = await simctl([
-        'spawn',
-        udid,
-        'log',
-        'show',
-        '--last',
-        `${String(seconds)}s`,
-        '--style',
-        'ndjson',
-        '--predicate',
-        LOCATION_LOG_PREDICATE,
-      ]);
-      return parseLocationLog(ndjson, since);
+      return parseLocationLog(await logSince(udid, since, LOCATION_LOG_PREDICATE), since);
     },
 
     async readHardwareKeyboard(udid) {
@@ -265,6 +287,10 @@ export function createXcrunTools(options: XcrunToolsOptions = {}): SimTools {
       await simctl(['install', udid, appPath]);
     },
 
+    async uninstallApp(udid, bundleId) {
+      await simctl(['uninstall', udid, bundleId]);
+    },
+
     async appContainer(udid, bundleId) {
       const result = await exec('xcrun', ['simctl', 'get_app_container', udid, bundleId, 'app']);
       return result.code === 0 ? result.stdout.trim() || undefined : undefined;
@@ -308,6 +334,20 @@ export function createXcrunTools(options: XcrunToolsOptions = {}): SimTools {
 
     async openUrl(udid, url) {
       await simctl(['openurl', udid, url]);
+    },
+
+    async resetKeychain(udid) {
+      await simctl(['keychain', udid, 'reset']);
+    },
+
+    // `launchctl kickstart -k` sends SpringBoard SIGKILL most times, and a SpringBoard that starts after a SIGKILL ends
+    // every app on the simulator, Maestro's XCTest runner included; after a SIGTERM the apps keep running (iOS 26.5).
+    async restartSpringBoard(udid) {
+      await simctl(['spawn', udid, 'launchctl', 'kill', 'SIGTERM', SPRINGBOARD_JOB]);
+    },
+
+    async readSpringBoardEvents(udid, since) {
+      return parseSpringBoardLog(await logSince(udid, since, SPRINGBOARD_LOG_PREDICATE), since);
     },
 
     async shutdown(udid) {

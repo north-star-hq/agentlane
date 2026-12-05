@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import type { Appearance, Coordinate, DeviceInfo, SimTools, StatusBarFields } from '../../src/devices/index.ts';
+import type { Appearance, Coordinate, DeviceInfo, SimTools, SpringBoardEvent, StatusBarFields } from '../../src/devices/index.ts';
 
 export const UDID = 'FC2D4835-7AE5-4CEC-B354-DFE87A10A760';
 export const OTHER_UDID = '06F68A96-4A55-41A4-B4F7-651DB85173BB';
@@ -26,7 +26,14 @@ interface Device {
   statusBar: StatusBarFields;
   appearance: string;
   apps: Map<string, App>;
+  keychain: Set<string>;
+  springBoard: SpringBoardEvent[];
+  /** The apps running at each SpringBoard restart. */
+  restarts: string[][];
 }
+
+/** How long after SIGTERM a SpringBoard logs how the last one ended, as one did on iOS 26.5. */
+const SPRINGBOARD_EXIT_LOGGED_MS = 1100;
 
 const APPROVAL_FILE = 'Library/Preferences/com.apple.launchservices.schemeapproval.plist';
 
@@ -52,6 +59,14 @@ export class FakeSim implements SimTools {
   lostLocationSets = 0;
   heardElsewhere: Coordinate | undefined;
   crashesOnLaunch = false;
+  /** Apps that keep running when told to stop. */
+  readonly stubborn = new Set<string>();
+  /** When a restarted SpringBoard can launch apps; null for one that never says so. */
+  springBoardReadyMs: number | null = 3000;
+  springBoardExitSignal = 'SIGTERM';
+  /** A folder to copy each installed bundle into, as simctl does; unset, an app's container is the path it came from. */
+  installsInto: string | undefined;
+  private installs = 0;
   private clock = CLOCK.getTime();
 
   addDevice(udid = UDID, state = 'Booted', name = 'agentlane-dev'): Device {
@@ -61,6 +76,9 @@ export class FakeSim implements SimTools {
       statusBar: {},
       appearance: 'light',
       apps: new Map(),
+      keychain: new Set(),
+      springBoard: [],
+      restarts: [],
     };
     this.devices.set(udid, device);
     return device;
@@ -79,7 +97,9 @@ export class FakeSim implements SimTools {
   }
 
   mutations(): string[] {
-    return this.calls.filter(call => /^(set|write|override|delete|launch|terminate|open|shutdown|boot|install)/.test(call));
+    return this.calls.filter(call =>
+      /^(set|write|override|delete|launch|terminate|open|shutdown|boot|install|uninstall|reset|restart)/.test(call),
+    );
   }
 
   private call(name: string, ...args: unknown[]): void {
@@ -198,8 +218,23 @@ export class FakeSim implements SimTools {
       launchArgs: [],
     };
     app.running = false;
-    app.container = appPath;
+    if (this.installsInto === undefined) app.container = appPath;
+    else {
+      this.installs += 1;
+      app.container = path.join(this.installsInto, String(this.installs), path.basename(appPath));
+      fs.cpSync(appPath, app.container, { recursive: true });
+    }
     device.apps.set(bundleId, app);
+    return Promise.resolve();
+  }
+
+  uninstallApp(udid: string, bundleId: string): Promise<void> {
+    this.call('uninstallApp', udid, bundleId);
+    const device = this.booted(udid);
+    const container = device.apps.get(bundleId)?.container;
+    if (this.installsInto !== undefined && container?.startsWith(this.installsInto))
+      fs.rmSync(container, { recursive: true, force: true });
+    device.apps.delete(bundleId);
     return Promise.resolve();
   }
 
@@ -258,8 +293,33 @@ export class FakeSim implements SimTools {
   terminate(udid: string, bundleId: string): Promise<void> {
     this.call('terminate', udid, bundleId);
     const app = this.booted(udid).apps.get(bundleId);
-    if (app) app.running = false;
+    if (app && !this.stubborn.has(bundleId)) app.running = false;
     return Promise.resolve();
+  }
+
+  resetKeychain(udid: string): Promise<void> {
+    this.call('resetKeychain', udid);
+    this.booted(udid).keychain.clear();
+    return Promise.resolve();
+  }
+
+  restartSpringBoard(udid: string): Promise<void> {
+    this.call('restartSpringBoard', udid);
+    const device = this.booted(udid);
+    device.restarts.push([...device.apps].filter(([, app]) => app.running).map(([id]) => id));
+    device.springBoard.push({
+      kind: 'exited',
+      at: new Date(this.clock + SPRINGBOARD_EXIT_LOGGED_MS),
+      signal: this.springBoardExitSignal,
+    });
+    if (this.springBoardReadyMs !== null)
+      device.springBoard.push({ kind: 'ready', at: new Date(this.clock + this.springBoardReadyMs) });
+    return Promise.resolve();
+  }
+
+  readSpringBoardEvents(udid: string, since: Date): Promise<SpringBoardEvent[]> {
+    this.call('readSpringBoardEvents', udid, since.toISOString());
+    return Promise.resolve(this.booted(udid).springBoard.filter(event => event.at >= since && event.at.getTime() <= this.clock));
   }
 
   openUrl(udid: string, url: string): Promise<void> {
