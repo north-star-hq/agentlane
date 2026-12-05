@@ -39,7 +39,7 @@ function run(command: string, args: readonly string[], env: NodeJS.ProcessEnv, c
 
 const lines = (file: string): string[] => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n') : []);
 
-function laneMaestro() {
+function laneMaestro(device = 'emulator-5554', env: NodeJS.ProcessEnv = process.env) {
   const dir = tempDir('lane-maestro');
   const log = path.join(dir, 'calls.log');
   const fake = path.join(dir, 'fake-maestro');
@@ -49,7 +49,7 @@ function laneMaestro() {
     shim,
     maestroShim({
       maestro: fake,
-      device: 'emulator-5554',
+      device,
       laneId: 'abcd1234',
       evidence: path.join(dir, 'evidence'),
       runs: path.join(dir, 'runs'),
@@ -58,7 +58,7 @@ function laneMaestro() {
   );
   return async (...args: string[]) => {
     fs.rmSync(log, { force: true });
-    return { ...(await run(shim, args, process.env, dir)), calls: lines(log) };
+    return { ...(await run(shim, args, env, dir)), calls: lines(log) };
   };
 }
 
@@ -75,6 +75,31 @@ test("maestro test's output folder goes after the test subcommand, found past ro
     ['maestro --udid emulator-5554 record --local test out.mp4'],
     'a flow file named test is not the test subcommand',
   );
+});
+
+test("under exec --devices, maestro takes --udid or --device naming a simulator AGENTLANE_DEVICES lists after the lane's own, and refuses any other", async () => {
+  const lent = laneMaestro('OWN-UDID', { ...process.env, AGENTLANE_DEVICES: 'OWN-UDID,LENT-1,LENT-2' });
+  for (const args of [['--udid', 'LENT-1'], ['--device=LENT-2'], ['--udid', 'OWN-UDID']]) {
+    const ran = await lent(...args, '--version');
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.deepEqual(ran.calls, [`maestro ${args.join(' ')} --version`]);
+  }
+  for (const named of ['OTHER', 'LENT-1,LENT-2']) {
+    const ran = await lent('--udid', named, '--version');
+    assert.equal(ran.status, 2, named);
+    assert.deepEqual(ran.calls, [], `${named}: Maestro ran`);
+    assert.equal(
+      ran.stderr.trim(),
+      `agentlane: this maestro drives lane abcd1234's simulators in AGENTLANE_DEVICES, OWN-UDID,LENT-1,LENT-2, not ${named}. Name one of them with --udid, or drop --udid/--device for the lane's own.`,
+    );
+  }
+  assert.deepEqual((await lent('--version')).calls, ['maestro --udid OWN-UDID --version'], "with none named, the lane's own");
+
+  for (const env of [{ AGENTLANE_DEVICES: 'OTHER-UDID,OWN-UDID,LENT-1' }, { AGENTLANE_DEVICES: 'OWN-UDID' }, {}]) {
+    const ran = await laneMaestro('OWN-UDID', { ...process.env, ...env })('--udid', 'LENT-1', '--version');
+    assert.equal(ran.status, 2, JSON.stringify(env));
+    assert.match(ran.stderr, /this maestro drives lane abcd1234's device OWN-UDID, not LENT-1\./, JSON.stringify(env));
+  }
 });
 
 test('maestro mcp is refused, because it takes its device from each tool call', async () => {

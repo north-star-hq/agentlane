@@ -202,7 +202,7 @@ async function hook(ctx: Ctx, name: HookName, extraEnv: Record<string, string> =
   }
 }
 
-async function bootDevice(sim: SimTools, udid: string, reboot: boolean): Promise<string> {
+export async function bootDevice(sim: SimTools, udid: string, reboot: boolean): Promise<string> {
   const device = await sim.device(udid);
   if (device?.state === 'Booted') {
     if (!reboot) return 'already booted';

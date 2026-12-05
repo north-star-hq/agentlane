@@ -20,6 +20,8 @@ export const LAUNCH_ARGS_ENV = envName('LAUNCH_ARGS');
 export const LANE_TOKEN_ENV = envName('LANE_TOKEN');
 export const WEB_URL_ENV = envName('WEB_URL');
 export const EVIDENCE_ENV = envName('EVIDENCE');
+/** For a command under `exec --devices`: the UDIDs of the simulators it has, the lane's own first, separated by commas. */
+export const DEVICES_ENV = envName('DEVICES');
 /** Set for what an exec's bring-up runs: the process holding that bring-up's turn, as its lock file names it. */
 export const BRINGING_UP_ENV = envName('BRINGING_UP');
 

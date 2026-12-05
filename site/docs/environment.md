@@ -31,6 +31,7 @@ A lane's commands never take a variable a resource exports from the caller's env
 | `AGENTLANE_EXPORTS`       | A resource's `create`           | The file to write `NAME=value` lines to.                                          |
 | `AGENTLANE_STORAGE_STATE` | The `signin` hook, and `exec` on a browser lane | The file of the lane's saved login, in Playwright's storage-state format. |
 | `AGENTLANE_LAUNCH_ARGS`   | The `launch` hook               | The launch arguments that dial the lane's services, such as `-apiBaseUrl http://localhost:41201`. |
+| `AGENTLANE_DEVICES`       | `exec --devices`                | The UDIDs of the simulators the command has, separated by commas, the lane's own first: see [More simulators for one command](devices.md#more-simulators-for-one-command). |
 
 ## On a browser lane
 

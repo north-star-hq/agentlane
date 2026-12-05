@@ -3,6 +3,7 @@ import { parseArgs, type ParseArgsOptionsConfig } from 'node:util';
 export const EXEC_OPTIONS = {
   platform: { type: 'string' },
   'no-app': { type: 'boolean', default: false },
+  devices: { type: 'string' },
 } satisfies ParseArgsOptionsConfig;
 
 export interface ExecArgs {

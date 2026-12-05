@@ -1,7 +1,7 @@
 ---
 title: "Simulators and emulators"
 short: "A pool of simulators and emulators, one per lane."
-summary: "A mobile lane holds one iOS simulator or Android emulator from a pool shared by every project on the machine. `claim` picks the newest iPhone and iOS runtime by default, or `pixel_8` and the newest system image on Android. Capture hygiene sets the location, the appearance and the keyboard so screenshots are stable, and `prune` deletes the devices no lane holds."
+summary: "A mobile lane holds one iOS simulator or Android emulator from a pool shared by every project on the machine. `claim` picks the newest iPhone and iOS runtime by default, or `pixel_8` and the newest system image on Android. Capture hygiene sets the location, the appearance and the keyboard so screenshots are stable, `exec --devices` lends one command more simulators while it runs, and `prune` deletes the devices no lane holds."
 ---
 
 ## The pool
@@ -54,6 +54,47 @@ A screenshot from one lane should look like one from any other. `up` sets each d
 On a simulator, `up` also approves the app's URL scheme (`app.scheme`) before boot, so opening a link never stops at an "Open in" prompt.
 
 Your app's own first-run screens, such as onboarding, a what's-new sheet or a permission prompt, are the project's to clear. The run skill names each one and how the `signin` or `launch` hook clears it.
+
+## More simulators for one command
+
+A UI-test suite that splits its tests across simulators finishes sooner on several than on the lane's one. `exec --devices` lends a command more simulators from the pool for as long as it runs:
+
+```sh
+npx agentlane exec --devices 3 -- ./scripts/ui-tests.sh
+```
+
+`--devices` is the number of simulators the command wants, the lane's own included. `exec` borrows the rest from the pool: free simulators of the lane's own device type and runtime first, then new ones while the pool has room and the memory budget allows. It takes what it can get at once and never waits for more, so the command always runs, on the lane's simulator alone when the pool has none to spare or another lane is waiting for one. `exec` boots each borrowed simulator and applies the lane's [capture hygiene](#capture-hygiene) to it. It installs no app and starts no driver there, since the test tool installs what it needs.
+
+The command gets `AGENTLANE_DEVICES`, the UDIDs separated by commas with the lane's own first, beside `AGENTLANE_DEVICE`, which stays the lane's own. `exec` says on stderr how many it got and why not more:
+
+```text
+agentlane exec: the command has 2 of the 3 simulators it asked for in AGENTLANE_DEVICES: the lane's own and 1 borrowed from the pool until it ends (agentlane-pool-4f2a9c), because no other iPhone 17, iOS 26.5 simulator is free, and the pool has no room for another: 5 of at most 5 simulators
+```
+
+Which tests run on which simulator is the test tool's choice. A script written for several simulators reads the UDIDs, gives each its share of the tests, and waits for all of them:
+
+```sh title="scripts/ui-tests.sh"
+#!/bin/sh
+set -- $(printf %s "$AGENTLANE_DEVICES" | tr , ' ')
+shard=0
+pids=''
+for udid in "$@"; do
+  ./scripts/ui-test-shard.sh "$udid" "$shard" "$#" &
+  pids="$pids $!"
+  shard=$((shard + 1))
+done
+failed=0
+for pid in $pids; do wait "$pid" || failed=1; done
+exit "$failed"
+```
+
+With the pool full, the same script gets one UDID, the lane's own, and runs every test there as one shard. A script that counts the UDIDs should run the whole suite on that one simulator, as it would without `--devices`. It should not switch on its test tool's own parallel mode there instead.
+
+While the command runs, the borrowed simulators count as the lane's. The lane's agent can aim `simctl` commands at them, the `maestro` the command runs takes `--udid` naming one, and the [guard](guard.md) denies them to every other lane's agent. `status` lists each one with the lane and the `exec` that borrowed it. A borrow belongs to that `exec`, not to the lane: the lane still holds one simulator, and releasing it gives back nothing the command borrowed. When the command ends, however it ends, `exec` shuts the borrowed simulators down and puts them back in the pool. If `exec` itself is killed with SIGKILL, the next claim or borrow on the Mac, or the sweep, does that instead.
+
+The memory budget counts 4000 MB per simulator, and a simulator running a UI-test suite was measured using 5.2 to 6.0 GiB. Three busy simulators can need more memory than the budget allows for, so lower `memoryBudgetGB` or `poolSize` on a Mac that swaps during a run.
+
+`--devices` lends iOS simulators only. It is refused, with exit 2, on a lane with no simulator, such as a web lane or one with the project's data alone, and on an Android lane, where borrowing emulators comes in a later version.
 
 ## Device controls
 

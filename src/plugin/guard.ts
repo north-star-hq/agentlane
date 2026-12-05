@@ -1,7 +1,7 @@
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { formatAge, formatTime } from '../registry/format.ts';
 import { describeOwner, isProven } from '../registry/owner.ts';
-import type { LaneStatus } from '../registry/types.ts';
+import type { DeviceState, LaneStatus, PoolDeviceStatus } from '../registry/types.ts';
 import type { Aim, AimedCommand, BrowserDriver, DevicePlatform } from './aims.ts';
 import { aimsOf, ALLOW_CONTAINER_ENV } from './aims.ts';
 
@@ -9,6 +9,8 @@ export interface GuardContext {
   self: string | null;
   cwd: string;
   lanes: readonly LaneStatus[];
+  /** The pool's devices: one lent to a run on a lane counts as that lane's while the run lasts. */
+  pool: readonly PoolDeviceStatus[];
   now: number;
   worktreeOf: (dir: string) => string | null;
   sessionName: (lane: LaneStatus) => string | null;
@@ -18,8 +20,26 @@ export type Verdict = { allow: true } | { allow: false; reason: string };
 
 const KIND: Record<DevicePlatform, string> = { ios: 'simulator', android: 'emulator' };
 
-function deviceLabel(lane: LaneStatus): string {
-  const device = lane.device;
+/** A device a lane holds: its own, or a pool device lent to a run on the lane. */
+interface HeldDevice {
+  platform: DevicePlatform;
+  id: string;
+  name: string;
+  serial: string | null;
+  state: DeviceState | 'creating' | null;
+  /** The pid of the run the pool lent it to; null for the lane's own device. */
+  lentTo: number | null;
+}
+
+/** A lane a command aims at, with the device it aims at; null for a browser. */
+interface Holder {
+  lane: LaneStatus;
+  device: HeldDevice | null;
+}
+
+type DeviceHolder = Holder & { device: HeldDevice };
+
+function deviceLabel(device: HeldDevice | null): string {
   if (!device) return 'a device';
   return `${KIND[device.platform]} ${device.name} (${device.serial ?? device.id})`;
 }
@@ -36,22 +56,40 @@ function isBrowserAim(aim: Aim): aim is Extract<Aim, { kind: 'browser-session' |
   return aim.kind === 'browser-session' || aim.kind === 'browser-port' || aim.kind === 'every-browser';
 }
 
-function matches(lane: LaneStatus, platform: DevicePlatform, ref: string): boolean {
-  const device = lane.device;
-  if (device?.platform !== platform) return false;
+function matches(device: HeldDevice, platform: DevicePlatform, ref: string): boolean {
+  if (device.platform !== platform) return false;
   return device.id.toLowerCase() === ref.toLowerCase() || device.name === ref || device.serial === ref;
+}
+
+function heldDevices(lanes: readonly LaneStatus[], pool: readonly PoolDeviceStatus[]): DeviceHolder[] {
+  const own = lanes.flatMap((lane): DeviceHolder[] => {
+    const device = lane.device;
+    if (!device) return [];
+    const { platform, id, name, serial } = device;
+    return [{ lane, device: { platform, id, name, serial, state: lane.deviceState, lentTo: null } }];
+  });
+  const lent = pool.flatMap((device): DeviceHolder[] => {
+    const { borrow, id } = device;
+    if (!borrow || borrow.holder === 'gone' || id === null) return [];
+    const lane = lanes.find(c => c.id === borrow.lane);
+    if (!lane) return [];
+    const { platform, name, state } = device;
+    return [{ lane, device: { platform, id, name, serial: null, state, lentTo: borrow.pid } }];
+  });
+  return [...own, ...lent];
 }
 
 class Judge {
   private readonly ctx: GuardContext;
-  private readonly held: LaneStatus[];
+  private readonly held: DeviceHolder[];
   private readonly browsers: LaneStatus[];
   private readonly worktrees = new Map<string, string | null>();
 
   constructor(ctx: GuardContext) {
     this.ctx = ctx;
-    this.held = ctx.lanes.filter(c => c.device !== null && !isProven(c.ownerState));
-    this.browsers = ctx.lanes.filter(c => c.browser !== null && !isProven(c.ownerState));
+    const live = ctx.lanes.filter(c => !isProven(c.ownerState));
+    this.held = heldDevices(live, ctx.pool);
+    this.browsers = live.filter(c => c.browser !== null);
   }
 
   private worktree(cwd: string | null): string | null {
@@ -66,78 +104,79 @@ class Judge {
     return folder === null || lane.worktree === folder;
   }
 
-  own(platform: DevicePlatform, cwd: string | null): LaneStatus | null {
-    return this.held.find(c => c.device?.platform === platform && this.mine(c, cwd)) ?? null;
+  own(platform: DevicePlatform, cwd: string | null): DeviceHolder | null {
+    return this.held.find(h => h.device.platform === platform && h.device.lentTo === null && this.mine(h.lane, cwd)) ?? null;
   }
 
   ownBrowser(cwd: string | null): LaneStatus | null {
     return this.browsers.find(c => this.mine(c, cwd)) ?? null;
   }
 
-  others(aimed: AimedCommand): LaneStatus[] {
-    const { aim, cwd } = aimed;
-    const theirs = (c: LaneStatus) => !this.mine(c, cwd);
+  private devicesAimedAt(aim: Aim): DeviceHolder[] {
     switch (aim.kind) {
       case 'device':
-        return this.held.filter(c => matches(c, aim.platform, aim.ref) && theirs(c));
+        return this.held.filter(h => matches(h.device, aim.platform, aim.ref));
       case 'booted':
-        return this.held.filter(
-          c => c.device?.platform === 'ios' && (c.deviceState === 'booted' || c.deviceState === 'unknown') && theirs(c),
-        );
+        return this.held.filter(h => h.device.platform === 'ios');
       case 'every':
-        return this.held.filter(c => c.device?.platform === aim.platform && theirs(c));
+        return this.held.filter(h => h.device.platform === aim.platform);
       case 'unselected':
-        return this.held.filter(c => c.device?.platform === 'android' && theirs(c));
-      case 'browser-session':
-        return this.browsers.filter(c => c.browser?.session === aim.session && theirs(c));
-      case 'browser-port':
-        return this.browsers.filter(c => (c.browser?.debugPort === aim.port || c.browser?.streamPort === aim.port) && theirs(c));
-      case 'every-browser':
-        return this.browsers.filter(c => c.browser?.driver === aim.driver && theirs(c));
-      case 'container':
+        return this.held.filter(h => h.device.platform === 'android');
+      default:
         return [];
     }
+  }
+
+  private browsersAimedAt(aim: Aim): LaneStatus[] {
+    switch (aim.kind) {
+      case 'browser-session':
+        return this.browsers.filter(c => c.browser?.session === aim.session);
+      case 'browser-port':
+        return this.browsers.filter(c => c.browser?.debugPort === aim.port || c.browser?.streamPort === aim.port);
+      case 'every-browser':
+        return this.browsers.filter(c => c.browser?.driver === aim.driver);
+      default:
+        return [];
+    }
+  }
+
+  others(aimed: AimedCommand): Holder[] {
+    const { aim, cwd } = aimed;
+    const theirs = (c: LaneStatus) => !this.mine(c, cwd);
+    const devices = this.devicesAimedAt(aim).filter(
+      h => theirs(h.lane) && (aim.kind !== 'booted' || h.device.state === 'booted' || h.device.state === 'unknown'),
+    );
+    return [
+      ...devices,
+      ...this.browsersAimedAt(aim)
+        .filter(theirs)
+        .map(lane => ({ lane, device: null })),
+    ];
   }
 
   /** The caller's own lanes the command aims at, here. */
   aimedOwn(aimed: AimedCommand): LaneStatus[] {
     const { aim, cwd } = aimed;
-    const own = (lanes: readonly LaneStatus[]) => lanes.filter(c => this.mine(c, cwd));
-    switch (aim.kind) {
-      case 'device':
-        return own(this.held.filter(c => matches(c, aim.platform, aim.ref)));
-      case 'booted':
-        return own(this.held.filter(c => c.device?.platform === 'ios'));
-      case 'every':
-        return own(this.held.filter(c => c.device?.platform === aim.platform));
-      case 'unselected':
-        return own(this.held.filter(c => c.device?.platform === 'android'));
-      case 'browser-session':
-        return own(this.browsers.filter(c => c.browser?.session === aim.session));
-      case 'browser-port':
-        return own(this.browsers.filter(c => c.browser?.debugPort === aim.port || c.browser?.streamPort === aim.port));
-      case 'every-browser':
-        return own(this.browsers.filter(c => c.browser?.driver === aim.driver));
-      case 'container':
-        return [];
-    }
+    return [...this.devicesAimedAt(aim).map(h => h.lane), ...this.browsersAimedAt(aim)].filter(c => this.mine(c, cwd));
   }
 
-  holder(lane: LaneStatus, aim: Aim): string {
+  holder({ lane, device }: Holder, aim: Aim): string {
     const name = this.ctx.sessionName(lane);
     const who = `${describeOwner(lane.owner)}${name ? ` "${name}"` : ''}`;
     const sibling = this.ctx.self !== null && lane.ownerKey === this.ctx.self ? ' (this session, for another folder)' : '';
-    const label = isBrowserAim(aim) ? `its browser, ${browserLabel(lane)}` : deviceLabel(lane);
+    const lentTo = device?.lentTo ?? null;
+    const lent = lentTo === null ? '' : `, lent from the pool to a run (pid ${String(lentTo)})`;
+    const label = isBrowserAim(aim) ? `its browser, ${browserLabel(lane)}` : `${deviceLabel(device)}${lent}`;
     return `  held by ${who}${sibling} in ${lane.worktree}, since ${formatTime(lane.createdAt)}; ${label}, lane ${lane.id}, last used ${formatAge(this.ctx.now - lane.lastUsedAt)} ago (${lane.lastAction})`;
   }
 }
 
-function summary(aimed: AimedCommand, holders: readonly LaneStatus[]): string {
+function summary(aimed: AimedCommand, holders: readonly Holder[]): string {
   const quoted = aimed.command.length > 120 ? `${aimed.command.slice(0, 117)}...` : aimed.command;
   const [first] = holders;
   switch (aimed.aim.kind) {
     case 'device':
-      return `\`${quoted}\` aims at ${first ? deviceLabel(first) : 'a device'}, which this session doesn't hold here`;
+      return `\`${quoted}\` aims at ${deviceLabel(first?.device ?? null)}, which this session doesn't hold here`;
     case 'booted':
       return `\`${quoted}\` aims at "booted", and a simulator this session doesn't hold here is booted`;
     case 'every':
@@ -155,7 +194,19 @@ function summary(aimed: AimedCommand, holders: readonly LaneStatus[]): string {
   }
 }
 
-function browserRecovery(aimed: AimedCommand, holders: readonly LaneStatus[], judge: Judge, self: string | null): string[] {
+/** One line per holder on how to get past it, each said once. */
+function holderRecovery(holders: readonly Holder[], self: string | null): string[] {
+  const lines = holders.map(({ lane, device }) => {
+    if (self !== null && lane.ownerKey === self) return `cd ${lane.worktree}   (that lane is this session's, for that folder)`;
+    const lentTo = device?.lentTo ?? null;
+    if (device && lentTo !== null)
+      return `wait for the run on lane ${lane.id} (pid ${String(lentTo)}) to end   (it gives ${device.name} back to the pool)`;
+    return `${CLI} release --lane ${lane.id} --force   (only if you know that session no longer needs it)`;
+  });
+  return [...new Set(lines)];
+}
+
+function browserRecovery(aimed: AimedCommand, holders: readonly Holder[], judge: Judge, self: string | null): string[] {
   const own = judge.ownBrowser(aimed.cwd);
   const lines: string[] = [];
   if (aimed.aim.kind === 'every-browser') lines.push(`${CLI} release   (stops this lane's browser and nothing else)`);
@@ -164,23 +215,19 @@ function browserRecovery(aimed: AimedCommand, holders: readonly LaneStatus[], ju
       `drop the session and port flags and run it under ${CLI} exec, which binds the driver to your own browser (${own.browser.session}, "$AGENTLANE_BROWSER_SESSION")`,
     );
   else lines.push(`${CLI} up --platform web   (claims a browser of your own; then run the driver under ${CLI} exec)`);
-  for (const lane of holders) {
-    if (self !== null && lane.ownerKey === self)
-      lines.push(`cd ${lane.worktree}   (that lane is this session's, for that folder)`);
-    else lines.push(`${CLI} release --lane ${lane.id} --force   (only if you know that session no longer needs it)`);
-  }
+  lines.push(...holderRecovery(holders, self));
   lines.push(`${CLI} status   (every lane with its owner)`);
   return lines;
 }
 
-function recovery(aimed: AimedCommand, holders: readonly LaneStatus[], judge: Judge, self: string | null): string[] {
+function recovery(aimed: AimedCommand, holders: readonly Holder[], judge: Judge, self: string | null): string[] {
   if (isBrowserAim(aimed.aim)) return browserRecovery(aimed, holders, judge, self);
   const platform: DevicePlatform = aimed.aim.kind === 'device' || aimed.aim.kind === 'every' ? aimed.aim.platform : 'ios';
   const effective = aimed.aim.kind === 'unselected' ? 'android' : platform;
   const own = judge.own(effective, aimed.cwd);
   const lines: string[] = [];
   const how = effective === 'android' ? 'adb -s <serial>' : 'its UDID instead of "booted" or "all"';
-  if (own?.device)
+  if (own)
     lines.push(
       `aim at your own ${KIND[effective]}: ${own.device.serial ?? own.device.id} (${how}; "$AGENTLANE_DEVICE" under ${CLI} exec)`,
     );
@@ -188,11 +235,7 @@ function recovery(aimed: AimedCommand, holders: readonly LaneStatus[], judge: Ju
     lines.push(
       `${CLI} up   (or ${TOOL} claim: get a ${KIND[effective]} of your own, then aim at "$AGENTLANE_DEVICE" with ${how})`,
     );
-  for (const lane of holders) {
-    if (self !== null && lane.ownerKey === self)
-      lines.push(`cd ${lane.worktree}   (that lane is this session's, for that folder)`);
-    else lines.push(`${CLI} release --lane ${lane.id} --force   (only if you know that session no longer needs it)`);
-  }
+  lines.push(...holderRecovery(holders, self));
   lines.push(`${CLI} status   (every lane with its owner)`);
   return lines;
 }

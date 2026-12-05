@@ -3,7 +3,7 @@ import path from 'node:path';
 import { RUNNER_TOKEN_ENV } from '../driver/maestro-child.ts';
 import { ensureMaestro, MAESTRO_OVERRIDE_ENV } from '../driver/install.ts';
 import { maestroRunsDir } from '../driver/maestro-runs.ts';
-import { evidenceDir } from '../hooks/env.ts';
+import { DEVICES_ENV, evidenceDir } from '../hooks/env.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import type { ProjectConfig } from '../project/config.ts';
 import { UsageError } from '../registry/refusal.ts';
@@ -25,8 +25,9 @@ export interface LaneMaestro {
 }
 
 /**
- * The lane's `maestro`: our build, bound to the lane's device. `maestro mcp` takes its device from each tool call, so
- * it can't be bound, and is refused. Unless the caller names its own output folder, `maestro test` writes its output
+ * The lane's `maestro`: our build, bound to the lane's device, and under `exec --devices` to the simulators lent to the
+ * command too, which AGENTLANE_DEVICES lists after the lane's own. `maestro mcp` takes its device from each tool call,
+ * so it can't be bound, and is refused. Unless the caller names its own output folder, `maestro test` writes its output
  * into the lane's evidence folder, which outlives release: `<stamp>-maestro-test-<pid>` when the test passes and
  * `<stamp>-maestro-test-<pid>-failed` when it fails. Each run in it is linked into `runs`, where Maestro would have
  * written it, so tooling that reads Maestro's own folder finds it there too.
@@ -62,8 +63,19 @@ for arg in "$@"; do
     *) sub="$arg"; at=$i ;;
   esac
 done
-if [ -n "$named" ] && [ "$named" != "$device" ]; then
-  echo "${TOOL}: this maestro drives lane ${laneId}'s device $device, not $named. Drop --udid/--device, or run it from the worktree that holds $named." >&2
+ours="$device"
+case "\${${DEVICES_ENV}:-}" in "$device",*) ours="$${DEVICES_ENV}" ;; esac
+mine=''
+case "$named" in
+  *,*) ;;
+  *) case ",$ours," in *",$named,"*) mine=1 ;; esac ;;
+esac
+if [ -n "$named" ] && [ -z "$mine" ]; then
+  if [ "$ours" = "$device" ]; then
+    echo "${TOOL}: this maestro drives lane ${laneId}'s device $device, not $named. Drop --udid/--device, or run it from the worktree that holds $named." >&2
+  else
+    echo "${TOOL}: this maestro drives lane ${laneId}'s simulators in ${DEVICES_ENV}, $ours, not $named. Name one of them with --udid, or drop --udid/--device for the lane's own." >&2
+  fi
   exit 2
 fi
 if [ "$sub" = mcp ]; then

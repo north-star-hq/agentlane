@@ -5,6 +5,7 @@ import { DeviceBackendError } from './devices/backend.ts';
 import { DeviceStateError } from './devices/common.ts';
 import { DeviceCommandError } from './devices/xcrun.ts';
 import { DriverError } from './driver/errors.ts';
+import { DEVICES_ENV } from './hooks/env.ts';
 import { HookFailed } from './hooks/run.ts';
 import { CLI, CONFIG_FILE, envName, TOOL } from './name.ts';
 import type { ProjectConfig, ProjectPlatform } from './project/config.ts';
@@ -23,6 +24,7 @@ import type { EnvDeps } from './up/deps.ts';
 import { diagnose, renderDoctor } from './up/doctor.ts';
 import { execInLane } from './up/exec.ts';
 import { EXEC_OPTIONS, splitExecArgs } from './up/exec-args.ts';
+import { parseDevices } from './up/exec-devices.ts';
 import type { BringUpEnd } from './up/exec-up.ts';
 import { Unmet } from './up/preflight.ts';
 import { ResourceFailed } from './up/resources.ts';
@@ -85,6 +87,14 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
                                      up --no-app, for a command that needs only its resources (tests,
                                      say): no device, browser or build. A lane already up here runs
                                      the command as it is, its resources included
+               --devices <n>         on an iOS lane, give the command n simulators: the lane's own
+                                     and up to n - 1 more of its type borrowed from the pool while
+                                     it runs, each booted with the lane's hygiene and no app. exec
+                                     takes what is free at once and never waits for more, sets
+                                     ${DEVICES_ENV} to their UDIDs, the lane's own first, and
+                                     says on stderr how many it got and why not more. When the
+                                     command ends, however it ends, exec shuts them down and puts
+                                     them back in the pool
              With a driver block, 'maestro' there is the toolkit's build on this lane's device,
              with JDK 17 and the lane's runner token: ${TOOL} exec -- maestro test <flow.yaml>
              Without one, or with an invalid config or no running device, 'maestro' says why and
@@ -225,8 +235,14 @@ async function runExec(args: string[], deps: EnvDeps): Promise<number> {
   const { own, command } = splitExecArgs(args);
   const { values } = parseArgs({ args: own, strict: true, options: EXEC_OPTIONS });
   const platform = parsePlatform(values.platform);
+  const devices = values.devices === undefined ? undefined : parseDevices(values.devices);
   const app = !values['no-app'];
-  if (!app) excludedByNoApp([['--platform', platform !== undefined]]);
+  if (!app) {
+    excludedByNoApp([
+      ['--platform', platform !== undefined],
+      ['--devices', devices !== undefined],
+    ]);
+  }
   const bringUp = async (upDeps: EnvDeps): Promise<BringUpEnd> => {
     const said: string[] = [];
     const telling: EnvDeps = {
@@ -246,7 +262,7 @@ async function runExec(args: string[], deps: EnvDeps): Promise<number> {
     for (const line of summary) upDeps.log(line);
     return result.doctor.ok ? { code: null, said: [] } : { code: EXIT_FAILED, said: summary };
   };
-  return execInLane(deps, command, { door: { platform, bringUp } });
+  return execInLane(deps, command, { door: { platform, bringUp }, ...(devices === undefined ? {} : { devices }) });
 }
 
 async function runRestart(args: string[], deps: EnvDeps, stdout: (text: string) => void): Promise<number> {
