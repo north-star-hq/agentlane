@@ -409,6 +409,52 @@ test('guard: a simulator given back, or held by a run that ended without giving 
   assert.equal(lentOnce.allow, true, 'with no borrow, nobody holds it');
 });
 
+test('guard: a simulator lent to a live run stays held after its lane is released or its owner is gone, and is free once given back', () => {
+  const lentFor = (lane: LaneStatus) => poolSimulator(LENT_OTHER_UDID, 'agentlane-pool-a2a2a2', { lane, pid: THEIR_RUN });
+  const cases: [string, LaneStatus[], PoolDeviceStatus[]][] = [
+    ['released', [mineIos], [lentFor(otherIos)]],
+    ['owner gone', [mineIos, deadIos], [lentFor(deadIos)]],
+  ];
+  for (const [why, lanes, pool] of cases) {
+    for (const [command, cwd] of [
+      [`xcrun simctl install ${LENT_OTHER_UDID} App.app`, '/w/mine'],
+      [`xcrun simctl install ${LENT_OTHER_UDID} App.app`, '/w/elsewhere'],
+      ['xcrun simctl install booted App.app', '/w/mine'],
+    ] as const) {
+      const verdict = lentGuard(command, pool, lanes, cwd);
+      assert.equal(verdict.allow, false, `${why}: ${command} from ${cwd}`);
+      const lane = pool[0]?.borrow?.lane ?? '';
+      assert.ok(
+        verdict.reason.includes(
+          `\n  held by a run (pid ${String(THEIR_RUN)}) on lane ${lane}, which no live session holds, since `,
+        ) &&
+          verdict.reason.includes(
+            `; simulator agentlane-pool-a2a2a2 (${LENT_OTHER_UDID}), lent from the pool to that run until it ends\n`,
+          ),
+        verdict.reason,
+      );
+      assert.ok(
+        verdict.reason.includes(
+          `\n  wait for the run on lane ${lane} (pid ${String(THEIR_RUN)}) to end   (it gives agentlane-pool-a2a2a2 back to the pool)\n`,
+        ),
+        verdict.reason,
+      );
+      assert.ok(!verdict.reason.includes('release --lane'), verdict.reason);
+    }
+    const mine = guard(
+      `xcrun simctl install ${LENT_OTHER_UDID} App.app`,
+      {},
+      { ...context(lanes, '/w/mine', pool), self: pool[0]?.borrow?.lane === otherIos.id ? OTHER : SELF },
+    );
+    assert.equal(mine.allow, false, `${why}: no session's lane holds it, so no session's agent may aim at it`);
+  }
+  const returned = [poolSimulator(LENT_OTHER_UDID, 'agentlane-pool-a2a2a2', null, 'booted')];
+  for (const command of [`xcrun simctl install ${LENT_OTHER_UDID} App.app`, 'xcrun simctl install booted App.app']) {
+    const verdict = lentGuard(command, returned, [mineIos]);
+    assert.equal(verdict.allow, true, verdict.allow ? '' : verdict.reason);
+  }
+});
+
 test("guard: booted and all count another lane's lent simulators and leave out this lane's", () => {
   const quiet = [{ ...otherIos, deviceState: 'shutdown' as const }, mineIos];
   const booted = 'xcrun simctl launch booted com.example.app';

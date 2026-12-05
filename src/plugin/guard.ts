@@ -20,6 +20,13 @@ export type Verdict = { allow: true } | { allow: false; reason: string };
 
 const KIND: Record<DevicePlatform, string> = { ios: 'simulator', android: 'emulator' };
 
+/** The run a pool device is lent to: its pid, the lane it borrowed it for, and since when. */
+interface LentTo {
+  pid: number;
+  lane: string;
+  since: number;
+}
+
 /** A device a lane holds: its own, or a pool device lent to a run on the lane. */
 interface HeldDevice {
   platform: DevicePlatform;
@@ -27,13 +34,16 @@ interface HeldDevice {
   name: string;
   serial: string | null;
   state: DeviceState | 'creating' | null;
-  /** The pid of the run the pool lent it to; null for the lane's own device. */
-  lentTo: number | null;
+  /** The run the pool lent it to; null for the lane's own device. */
+  lentTo: LentTo | null;
 }
 
-/** A lane a command aims at, with the device it aims at; null for a browser. */
+/**
+ * A lane a command aims at, with the device it aims at; null for a browser. A device lent to a run whose lane no live
+ * session holds, released or with its owner gone, has no lane: the run holds it until it ends.
+ */
 interface Holder {
-  lane: LaneStatus;
+  lane: LaneStatus | null;
   device: HeldDevice | null;
 }
 
@@ -71,10 +81,10 @@ function heldDevices(lanes: readonly LaneStatus[], pool: readonly PoolDeviceStat
   const lent = pool.flatMap((device): DeviceHolder[] => {
     const { borrow, id } = device;
     if (!borrow || borrow.holder === 'gone' || id === null) return [];
-    const lane = lanes.find(c => c.id === borrow.lane);
-    if (!lane) return [];
+    const lane = lanes.find(c => c.id === borrow.lane) ?? null;
     const { platform, name, state } = device;
-    return [{ lane, device: { platform, id, name, serial: null, state, lentTo: borrow.pid } }];
+    const lentTo = { pid: borrow.pid, lane: borrow.lane, since: borrow.since };
+    return [{ lane, device: { platform, id, name, serial: null, state, lentTo } }];
   });
   return [...own, ...lent];
 }
@@ -98,8 +108,8 @@ class Judge {
     return this.worktrees.get(cwd) ?? null;
   }
 
-  private mine(lane: LaneStatus, cwd: string | null): boolean {
-    if (this.ctx.self === null || lane.ownerKey !== this.ctx.self) return false;
+  private mine(lane: LaneStatus | null, cwd: string | null): boolean {
+    if (lane === null || this.ctx.self === null || lane.ownerKey !== this.ctx.self) return false;
     const folder = this.worktree(cwd);
     return folder === null || lane.worktree === folder;
   }
@@ -142,7 +152,7 @@ class Judge {
 
   others(aimed: AimedCommand): Holder[] {
     const { aim, cwd } = aimed;
-    const theirs = (c: LaneStatus) => !this.mine(c, cwd);
+    const theirs = (c: LaneStatus | null) => !this.mine(c, cwd);
     const devices = this.devicesAimedAt(aim).filter(
       h => theirs(h.lane) && (aim.kind !== 'booted' || h.device.state === 'booted' || h.device.state === 'unknown'),
     );
@@ -157,15 +167,22 @@ class Judge {
   /** The caller's own lanes the command aims at, here. */
   aimedOwn(aimed: AimedCommand): LaneStatus[] {
     const { aim, cwd } = aimed;
-    return [...this.devicesAimedAt(aim).map(h => h.lane), ...this.browsersAimedAt(aim)].filter(c => this.mine(c, cwd));
+    return [...this.devicesAimedAt(aim).map(h => h.lane), ...this.browsersAimedAt(aim)].filter((c): c is LaneStatus =>
+      this.mine(c, cwd),
+    );
   }
 
   holder({ lane, device }: Holder, aim: Aim): string {
+    const lentTo = device?.lentTo ?? null;
+    if (lane === null) {
+      const run = lentTo ? `a run (pid ${String(lentTo.pid)}) on lane ${lentTo.lane}, which no live session holds` : 'a run';
+      const since = lentTo ? `, since ${formatTime(lentTo.since)}` : '';
+      return `  held by ${run}${since}; ${deviceLabel(device)}, lent from the pool to that run until it ends`;
+    }
     const name = this.ctx.sessionName(lane);
     const who = `${describeOwner(lane.owner)}${name ? ` "${name}"` : ''}`;
     const sibling = this.ctx.self !== null && lane.ownerKey === this.ctx.self ? ' (this session, for another folder)' : '';
-    const lentTo = device?.lentTo ?? null;
-    const lent = lentTo === null ? '' : `, lent from the pool to a run (pid ${String(lentTo)})`;
+    const lent = lentTo === null ? '' : `, lent from the pool to a run (pid ${String(lentTo.pid)})`;
     const label = isBrowserAim(aim) ? `its browser, ${browserLabel(lane)}` : `${deviceLabel(device)}${lent}`;
     return `  held by ${who}${sibling} in ${lane.worktree}, since ${formatTime(lane.createdAt)}; ${label}, lane ${lane.id}, last used ${formatAge(this.ctx.now - lane.lastUsedAt)} ago (${lane.lastAction})`;
   }
@@ -196,12 +213,15 @@ function summary(aimed: AimedCommand, holders: readonly Holder[]): string {
 
 /** One line per holder on how to get past it, each said once. */
 function holderRecovery(holders: readonly Holder[], self: string | null): string[] {
-  const lines = holders.map(({ lane, device }) => {
-    if (self !== null && lane.ownerKey === self) return `cd ${lane.worktree}   (that lane is this session's, for that folder)`;
+  const lines = holders.flatMap(({ lane, device }) => {
+    if (lane && self !== null && lane.ownerKey === self)
+      return [`cd ${lane.worktree}   (that lane is this session's, for that folder)`];
     const lentTo = device?.lentTo ?? null;
     if (device && lentTo !== null)
-      return `wait for the run on lane ${lane.id} (pid ${String(lentTo)}) to end   (it gives ${device.name} back to the pool)`;
-    return `${CLI} release --lane ${lane.id} --force   (only if you know that session no longer needs it)`;
+      return [
+        `wait for the run on lane ${lentTo.lane} (pid ${String(lentTo.pid)}) to end   (it gives ${device.name} back to the pool)`,
+      ];
+    return lane ? [`${CLI} release --lane ${lane.id} --force   (only if you know that session no longer needs it)`] : [];
   });
   return [...new Set(lines)];
 }
