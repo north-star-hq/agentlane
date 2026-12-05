@@ -116,6 +116,17 @@ test("<command> --help prints that command's own usage and exits 0, for every co
   }
 });
 
+test('device --help lists reset-app, and says not to run it beside a test run or a flow started outside the driver', () => {
+  const result = cli(['device', '--help']);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /^ {15}device reset-app {2,}\(simulator only\) /m);
+  assert.match(result.stdout, /launches the app and runs the signin hook\s+as up does\./);
+  assert.match(
+    result.stdout,
+    /Refuses while the driver runs a flow; don't run it beside a test run or a flow\s+started any other way\./,
+  );
+});
+
 test("--help after other options still prints the command's usage", () => {
   const result = cli(['up', '--platform', 'android', '--help']);
   assert.equal(result.code, 0, result.stderr);

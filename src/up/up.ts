@@ -413,7 +413,7 @@ async function keepDeviceNetwork(ctx: DeviceCtx, wanted: ReadonlyMap<number, num
 
 const DETAILED_FINDINGS = new Set(['Xcode', 'simulator runtime', 'Android SDK', 'emulator image', 'Java 17']);
 
-function deviceTarget(deps: EnvDeps, config: MobileConfig, lane: Lane, options: UpOptions): Target {
+function deviceTarget(deps: EnvDeps, config: MobileConfig, lane: Lane, options: Pick<UpOptions, 'platform'>): Target {
   const claimed = lane.device;
   if (!claimed) throw new Error(`lane ${lane.id} holds no device`);
   if (claimed.platform !== config.platform) {
@@ -428,6 +428,51 @@ function deviceTarget(deps: EnvDeps, config: MobileConfig, lane: Lane, options: 
   }
   if (!deps.sim) throw new UsageError('this machine has no iOS simulators', 'run up on a Mac with Xcode installed');
   return { platform: 'ios', sim: deps.sim, udid: claimed.id };
+}
+
+async function onLaneDevice<T>(
+  deps: EnvDeps,
+  lane: Lane,
+  config: MobileConfig,
+  work: (ctx: DeviceCtx) => Promise<T>,
+): Promise<T> {
+  const state = stateDir(deps.env);
+  const registry = Registry.open({
+    dir: state,
+    processes: deps.processes,
+    ports: deps.ports,
+    devices: deps.devices,
+    clock: deps.clock,
+  });
+  try {
+    const dir = laneDir(state, lane.id);
+    return await work({
+      deps,
+      registry,
+      ref: { id: lane.id, token: lane.token },
+      lane,
+      config,
+      dir,
+      env: laneEnvironment(deps.env, lane, config, dir),
+      target: deviceTarget(deps, config, lane, {}),
+    });
+  } finally {
+    registry.close();
+  }
+}
+
+/** Launches the app on the lane's device as `up` launches it, for a lane `up` brought up; says how. */
+export function relaunchApp(deps: EnvDeps, lane: Lane, config: MobileConfig): Promise<string> {
+  return onLaneDevice(deps, lane, config, launch);
+}
+
+/** Runs the project's signin hook on the lane's device as `up` runs it after the launch; null without one. */
+export function signInApp(deps: EnvDeps, lane: Lane, config: MobileConfig): Promise<HookRun | null> {
+  return onLaneDevice(deps, lane, config, signIn);
+}
+
+async function signIn(ctx: DeviceCtx): Promise<HookRun | null> {
+  return hook(ctx, 'signin', await driverVariables(ctx.deps, ctx.config, ctx.lane, ctx.dir));
 }
 
 interface Booted {
@@ -523,7 +568,7 @@ async function deviceSteps(
   if (config.hooks.signin) {
     await run.step(
       'signin',
-      async () => hook(ctx, 'signin', await driverVariables(deps, config, lane, dir)),
+      () => signIn(ctx),
       () => 'done',
     );
     await keepDeviceNetwork(ctx, wanted, 'signin');

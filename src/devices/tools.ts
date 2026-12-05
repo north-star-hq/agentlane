@@ -16,6 +16,9 @@ export type Appearance = 'light' | 'dark';
 
 export type StatusBarFields = Record<string, string>;
 
+/** What a SpringBoard that started logs: how the one before it ended, and when it can launch apps. */
+export type SpringBoardEvent = { kind: 'exited'; at: Date; signal: string | undefined } | { kind: 'ready'; at: Date };
+
 export interface SimTools {
   device(udid: string): Promise<DeviceInfo | undefined>;
 
@@ -37,6 +40,7 @@ export interface SimTools {
   appInstalled(udid: string, bundleId: string): Promise<boolean>;
   appRunning(udid: string, bundleId: string): Promise<boolean>;
   installApp(udid: string, appPath: string): Promise<void>;
+  uninstallApp(udid: string, bundleId: string): Promise<void>;
   appContainer(udid: string, bundleId: string): Promise<string | undefined>;
   appCommandLine(udid: string, bundleId: string): Promise<string | undefined>;
   readAppDefault(udid: string, bundleId: string, key: string): Promise<string | undefined>;
@@ -49,6 +53,11 @@ export interface SimTools {
   launch(udid: string, bundleId: string, args: readonly string[]): Promise<void>;
   terminate(udid: string, bundleId: string): Promise<void>;
   openUrl(udid: string, url: string): Promise<void>;
+  /** Deletes every keychain item on the simulator, every app's and the system's. */
+  resetKeychain(udid: string): Promise<void>;
+  /** Asks SpringBoard to exit with SIGTERM; launchd starts it again, and the apps still running keep running. */
+  restartSpringBoard(udid: string): Promise<void>;
+  readSpringBoardEvents(udid: string, since: Date): Promise<SpringBoardEvent[]>;
   shutdown(udid: string): Promise<void>;
   boot(udid: string): Promise<void>;
 

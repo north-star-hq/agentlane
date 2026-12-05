@@ -8,6 +8,7 @@ import {
   DEFAULT_FIXTURE_LOCATION,
   DeviceStateError,
   HygieneError,
+  setHygieneLocation,
   STATUS_BAR_PIN_FIELDS,
   type HygieneReport,
 } from '../../src/devices/index.ts';
@@ -331,4 +332,29 @@ test('a location within tolerance of the fixture counts as set', async () => {
   const report = await applyHygiene(sim, UDID, { location: TEL_AVIV });
 
   assert.equal(step(report, 'location').changed, false);
+});
+
+test('setHygieneLocation sets the location even when the simulator reports it already, and reads it back', async () => {
+  const sim = new FakeSim();
+  sim.addDevice();
+  await applyHygiene(sim, UDID, { location: TEL_AVIV });
+  sim.calls.length = 0;
+
+  const report = await setHygieneLocation(sim, UDID, { location: TEL_AVIV });
+
+  assert.deepEqual(sim.mutations(), [`setLocation ${UDID} ${JSON.stringify(TEL_AVIV)}`]);
+  assert.deepEqual([report.step, report.changed, report.ok, report.after], ['location', true, true, '32.07,34.78']);
+});
+
+test('setHygieneLocation sets the location again as applyHygiene does when locationd reports another', async () => {
+  const sim = new FakeSim();
+  sim.addDevice();
+  sim.heardElsewhere = TEL_AVIV;
+
+  await assert.rejects(setHygieneLocation(sim, UDID), (error: unknown) => {
+    assert.ok(error instanceof HygieneError);
+    assert.match(error.message, /location reads back 32\.07,34\.78, not 37\.3349,-122\.009 after setting it 3 times/);
+    return true;
+  });
+  assert.equal(sim.mutations().filter(call => call.startsWith('setLocation')).length, 3);
 });

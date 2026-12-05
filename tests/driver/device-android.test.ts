@@ -105,3 +105,17 @@ test('an emulator control that has no adb equivalent refuses, saying why and wha
     'a refused control changed the emulator',
   );
 });
+
+test('reset-app on an emulator lane refuses as iOS-only for now, before any adb call', async t => {
+  const w = await driverWorld({ platform: 'android' });
+  t.after(() => w.close());
+  const c = cli(w);
+  assert.equal(await c.device('reset-app'), EXIT_USAGE);
+  assert.match(
+    c.err.join(''),
+    /^agentlane: device reset-app is iOS-only for now: it gives the app a clean start on a simulator\nto fix: /,
+  );
+  assert.deepEqual(c.serials, []);
+  assert.deepEqual(c.adb.calls, []);
+  assert.deepEqual(c.out, []);
+});

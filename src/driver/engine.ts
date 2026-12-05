@@ -15,7 +15,7 @@ import { messageOf } from './errors.ts';
 import { IdleWatch, writeIdleStop, describeIdle } from './idle.ts';
 import { sipsImages, type ImageTools } from './images.ts';
 import { liveHolder, tryLock, unlock } from './lock.ts';
-import { enginePaths, ensurePrivateDir, type EnginePaths } from './paths.ts';
+import { ENGINE_PROTOCOL, enginePaths, ensurePrivateDir, type EngineLock, type EnginePaths } from './paths.ts';
 import type { ProcessRow } from './runner.ts';
 import { DriverSession, type LookArgs, type OpResult, type RecordArgs, type RunArgs, type ScreenshotArgs } from './session.ts';
 import { SessionFailure, Supervisor, type SupervisorStatus } from './supervisor.ts';
@@ -58,10 +58,17 @@ export type EngineRequest =
   | { op: 'ping'; lane: LaneRef }
   | { op: 'status'; lane: LaneRef }
   | { op: 'stop'; lane: LaneRef }
+  | { op: 'flows'; lane: LaneRef }
   | { op: 'look'; lane: LaneRef; args: LookArgs }
   | { op: 'screenshot'; lane: LaneRef; args: ScreenshotArgs }
   | { op: 'run'; lane: LaneRef; args: RunArgs }
   | { op: 'record'; lane: LaneRef; args: RecordArgs };
+
+/** A run the engine is running, or has queued behind the call it is running. */
+export interface RunningFlow {
+  flow: string;
+  since: number;
+}
 
 export interface EngineStatus extends SupervisorStatus {
   enginePid: number;
@@ -83,6 +90,8 @@ export interface EngineResponse extends Partial<OpResult> {
   coldStart?: { ms: number; idleStop?: { stoppedAt: number; idleMs: number } };
   sessionFailure?: { kind: string; attempts: string[] };
   status?: EngineStatus;
+  /** The answer to `flows`, given at once rather than after the calls queued before it. */
+  flows?: RunningFlow[];
 }
 
 export interface EngineDeps {
@@ -126,6 +135,16 @@ const ACTIONS: Record<ToolOp, string> = {
   record: 'record',
 };
 
+function flowName(args: RunArgs): string {
+  if (args.file !== undefined) return args.file;
+  const step = (args.yaml ?? '')
+    .split('\n')
+    .map(line => line.trim())
+    .find(line => line.startsWith('- '));
+  if (step === undefined) return 'a flow given as YAML';
+  return `a flow given as YAML, starting \`${step.length > 60 ? `${step.slice(0, 57)}...` : step}\``;
+}
+
 function sessionFailureText(error: SessionFailure): string {
   const again = error.attempts.length > 1 ? ' and failed again when the driver tried once more' : '';
   return `Maestro's session failed (${error.kind})${again}: ${error.detail}`;
@@ -143,7 +162,8 @@ export async function runEngine(config: EngineConfig, deps: EngineDeps = {}): Pr
   ensurePrivateDir(path.dirname(paths.socket));
   const me: ProcessIdentity | undefined = identityOf(processes, process.pid);
   if (!me) return `ps could not read this engine's start time (pid ${String(process.pid)})`;
-  if (!tryLock(paths.lock, me, processes).acquired) return 'another engine holds the lock';
+  const lock: EngineLock = { ...me, protocol: ENGINE_PROTOCOL };
+  if (!tryLock(paths.lock, lock, processes).acquired) return 'another engine holds the lock';
   const releaser = liveHolder(paths.releasing, processes);
   if (releaser) {
     unlock(paths.lock, me);
@@ -271,6 +291,7 @@ export async function runEngine(config: EngineConfig, deps: EngineDeps = {}): Pr
     if (Date.now() - lastTouch >= (config.touchEveryMs ?? 5000)) setImmediate(flushTouch);
   };
   const running = new Map<number, string>();
+  const flows = new Map<number, RunningFlow>();
   let nextCall = 0;
 
   let laneEnded = false;
@@ -301,7 +322,7 @@ export async function runEngine(config: EngineConfig, deps: EngineDeps = {}): Pr
           interrupted: reason,
         };
 
-  const perform = async (request: Exclude<EngineRequest, { op: 'stop' }>): Promise<EngineResponse> => {
+  const perform = async (request: Exclude<EngineRequest, { op: 'stop' | 'flows' }>): Promise<EngineResponse> => {
     const base = { pid: process.pid };
     if (actsOnDevice(request.op) && !stillHeld()) {
       endLane();
@@ -371,7 +392,7 @@ export async function runEngine(config: EngineConfig, deps: EngineDeps = {}): Pr
 
   const isToolCall = (op: EngineRequest['op']): op is ToolOp => Object.hasOwn(ACTIONS, op);
 
-  const serialized = (request: Exclude<EngineRequest, { op: 'stop' }>): Promise<EngineResponse> => {
+  const serialized = (request: Exclude<EngineRequest, { op: 'stop' | 'flows' }>): Promise<EngineResponse> => {
     clearTimeout(sampleTimer);
     const op = request.op;
     const tool = isToolCall(op);
@@ -381,6 +402,7 @@ export async function runEngine(config: EngineConfig, deps: EngineDeps = {}): Pr
       touchSoon(ACTIONS[op]);
       running.set(call, ACTIONS[op]);
     }
+    if (request.op === 'run') flows.set(call, { flow: flowName(request.args), since: Date.now() });
     const job = tail.then(() => (stopping === undefined ? perform(request) : refusal(request, stopping)));
     tail = job.catch(() => undefined);
     return job
@@ -404,6 +426,7 @@ export async function runEngine(config: EngineConfig, deps: EngineDeps = {}): Pr
         },
       )
       .finally(() => {
+        flows.delete(call);
         if (tool) {
           running.delete(call);
           touchSoon(ACTIONS[op]);
@@ -433,6 +456,7 @@ export async function runEngine(config: EngineConfig, deps: EngineDeps = {}): Pr
       void shutdown('asked to stop');
       return Promise.resolve({ pid: process.pid, ok: true, text: 'Stopping the driver.' });
     }
+    if (request.op === 'flows') return Promise.resolve({ pid: process.pid, ok: true, flows: [...flows.values()] });
     return serialized(request);
   };
 
