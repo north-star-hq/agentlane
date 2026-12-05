@@ -230,11 +230,15 @@ interface Wait extends PoolWait {
 }
 
 interface BorrowPlan {
+  kind: 'plan';
   lent: DeviceLease[];
   /** The devices to create and then lend, each already reserved under its name. */
   making: { backend: DeviceBackend; spec: DeviceSpec; names: string[] } | null;
   short: BorrowShort | null;
 }
+
+/** A borrow's plan, or the device work it finishes first, as a claim does: chiefly shutting down devices it took back. */
+type BorrowStep = BorrowPlan | { kind: 'leased'; leases: DeviceLease[] };
 
 type AttemptResult =
   | { kind: 'done'; lane: Lane; created: boolean }
@@ -521,9 +525,10 @@ export class Registry {
     return listings;
   }
 
-  private recoveryBeforeLock(verdicts?: Verdicts): Recovery | null {
+  /** The processes holding pool devices outside the lanes: creating one, or holding a lease on one, with its platform. */
+  private deviceHolders(): Row[] {
     const db = this.store.db;
-    const holders = [
+    return [
       ...db
         .prepare(
           `SELECT platform, creator_pid AS pid, creator_start AS start FROM devices
@@ -532,6 +537,10 @@ export class Registry {
         .all(),
       ...db.prepare('SELECT platform, holder_pid AS pid, holder_start AS start FROM device_leases').all(),
     ];
+  }
+
+  private recoveryBeforeLock(verdicts?: Verdicts): Recovery | null {
+    const holders = this.deviceHolders();
     if (holders.length === 0) return null;
     const snapshot = verdicts ?? this.snapshotBeforeLock();
     const platforms = new Set<Platform>();
@@ -2175,6 +2184,25 @@ export class Registry {
     this.afterWrite(work, me, keeper, notes, 'release:stopped-device');
   }
 
+  /**
+   * Takes back the pool devices of processes proven dead while holding them, as every claim and release does first: a
+   * run's borrowed devices, and a device a process was creating, shutting down or deleting. Each is shut down if booted
+   * and put back in the pool; one that no longer exists is forgotten.
+   */
+  recoverDevices(notes: string[] = []): void {
+    if (this.deviceHolders().length === 0) return;
+    this.releasing(
+      notes,
+      () => undefined,
+      () => ({ ended: [], leases: [] }),
+    );
+  }
+
+  /** When each device a process holds outside the lanes was taken: lent to a run, or taken to shut down or delete. */
+  leasedSince(): number[] {
+    return allLeases(this.store.db).map(l => l.since);
+  }
+
   private releasing<V extends Verdicts | undefined>(
     notes: string[],
     judge: () => V,
@@ -2278,11 +2306,13 @@ export class Registry {
   /**
    * Lends this process up to `count` more pool devices of the device type and runtime of lane `ref`'s own device, for
    * a run on that lane: free ones first, then new ones while the pool has room and the memory budget allows, as a
-   * lane's claim would. One pass that never waits: fewer devices, or none, is a normal outcome, and `short` says why.
-   * It lends nothing while a lane is queued for a device, and never takes a device of another type or deletes one.
-   * Each device stays this process's, whatever happens to the lane, until `returnBorrowed` gives it back or, once this
-   * process is proven dead, the next claim or release on the Mac shuts it down and puts it back in the pool. Throws a
-   * Refusal when the lane has ended or `ref` has the wrong token, and a UsageError for a count that is not a whole number.
+   * lane's claim would. It plans from the pool a claim plans from: it first takes back the devices of processes proven
+   * dead while holding them, forgets free devices the listing proves gone, and shuts down free devices left booted.
+   * One pass that never waits: fewer devices, or none, is a normal outcome, and `short` says why. It lends nothing
+   * while a lane is queued for a device, and never takes a device of another type or deletes one. Each device stays
+   * this process's, whatever happens to the lane, until `returnBorrowed` gives it back or, once this process is proven
+   * dead, the next claim, borrow or release on the Mac, or the sweep, shuts it down and puts it back in the pool. Throws
+   * a Refusal when the lane has ended or `ref` has the wrong token, and a UsageError for a count that is not a whole number.
    */
   borrow(ref: LaneRef, count: number): Borrowing {
     if (!Number.isInteger(count) || count < 0) {
@@ -2291,21 +2321,28 @@ export class Registry {
     if (count === 0) return { devices: [], short: null, notes: [] };
     const me = this.self();
     const keeper = this.keeper();
-    const db = this.store.db;
-    const held = db.prepare('SELECT platform FROM devices WHERE claim_id = ?').get(ref.id);
-    const platform = held ? (text(held, 'platform') as Platform) : null;
-    const backend = platform ? this.backends[platform] : undefined;
-    let listed: Map<string, BackendDevice> | Error | null = null;
-    if (platform === 'ios' && backend) {
-      try {
-        listed = byId(backend.list());
-      } catch (error) {
-        listed = asError(error);
-      }
-    }
-    const verdicts = this.snapshotBeforeLock();
     const notes: string[] = [];
-    const plan = this.store.write(() => this.planBorrow(ref, count, platform, listed, verdicts, me, keeper));
+    const settling: Settlement[] = this.unstash(me);
+    const stopped = new Set<string>();
+    let plan: BorrowPlan;
+    try {
+      for (;;) {
+        const verdicts = this.snapshotBeforeLock();
+        const listings = this.listBeforeLock(null);
+        const next = this.store.write(() =>
+          this.planBorrow(ref, count, verdicts, listings, settling, stopped, me, keeper, notes),
+        );
+        settling.length = 0;
+        if (next.kind === 'plan') {
+          plan = next;
+          break;
+        }
+        settling.push(...this.workOn(next.leases, notes, 'claim:stopped-device', true));
+      }
+    } catch (error) {
+      this.stash(me, settling);
+      throw error;
+    }
     const lent = (leases: readonly DeviceLease[]): ClaimedDevice[] =>
       leases.map(l => ({
         platform: l.platform,
@@ -2351,18 +2388,39 @@ export class Registry {
   private planBorrow(
     ref: LaneRef,
     count: number,
-    listedFor: Platform | null,
-    listed: Map<string, BackendDevice> | Error | null,
     verdicts: Verdicts,
+    listings: Listings,
+    settling: readonly Settlement[],
+    stopped: Set<string>,
     me: ProcessIdentity,
     keeper: ProcessIdentity | null,
-  ): BorrowPlan {
+    notes: string[],
+  ): BorrowStep {
     const db = this.store.db;
     this.requireLane(ref);
+    const now = this.clock.now();
     const own = db.prepare('SELECT * FROM devices WHERE claim_id = ?').get(ref.id);
-    const nothing = (limit: BorrowLimit, reason: string): BorrowPlan => ({ lent: [], making: null, short: { limit, reason } });
-    if (!own) return nothing('no-device', `lane ${ref.id} holds no device, so there is no device type and runtime to lend`);
-    const platform = text(own, 'platform') as Platform;
+    const platform = own ? (text(own, 'platform') as Platform) : null;
+    const backend = platform ? this.backends[platform] : undefined;
+    const retiring = this.landLeftovers(settling, listings, me, keeper, notes);
+    this.dropDeadTickets(verdicts);
+    const reconciled = this.reconcileAll(verdicts, backend ?? null, listings, me, keeper, now, stopped, notes);
+    const leases = [...retiring, ...reconciled.leases];
+    if (leases.length > 0) {
+      return {
+        kind: 'leased',
+        leases: this.inWrite({ own: [], others: leases }, me, keeper, notes, 'claim:stopped-device').others,
+      };
+    }
+    const nothing = (limit: BorrowLimit, reason: string): BorrowPlan => ({
+      kind: 'plan',
+      lent: [],
+      making: null,
+      short: { limit, reason },
+    });
+    if (!own || !platform) {
+      return nothing('no-device', `lane ${ref.id} holds no device, so there is no device type and runtime to lend`);
+    }
     if (platform !== 'ios') {
       return nothing('unsupported', `only iOS simulators can be borrowed yet, and lane ${ref.id} holds an Android emulator`);
     }
@@ -2372,13 +2430,11 @@ export class Registry {
       runtime: text(own, 'runtime'),
       runtimeName: text(own, 'runtime_name'),
     };
-    const backend = this.backends[platform];
     if (!backend) return nothing('no-tool', 'iOS simulators are unavailable on this machine');
-    if (listed instanceof Error) return nothing('unlisted', `could not list the simulators: ${listed.message}`);
-    if (listed === null || listedFor !== platform) {
-      return nothing('unlisted', `lane ${ref.id}'s device changed while the pool was being listed`);
-    }
-    this.dropDeadTickets(verdicts);
+    const listing = listings.get(platform);
+    if (listing instanceof Error) return nothing('unlisted', `could not list the simulators: ${listing.message}`);
+    const listed = reconciled.listed;
+    if (!listed) return nothing('unlisted', `lane ${ref.id}'s device changed while the pool was being listed`);
     const queued = db.prepare('SELECT * FROM queue ORDER BY ticket').all();
     const [first] = queued;
     if (first) {
@@ -2388,7 +2444,6 @@ export class Registry {
         `a lane is queued for a device: ${text(first, 'owner_label')} in ${text(first, 'worktree')} (pid ${String(int(first, 'waiter_pid'))})${more}`,
       );
     }
-    const now = this.clock.now();
     const pool = db.prepare('SELECT * FROM devices ORDER BY created_at, name').all();
     const rows = pool.filter(r => text(r, 'platform') === platform);
     const free = rows.filter(r => {
@@ -2422,7 +2477,7 @@ export class Registry {
     });
     const names = Array.from({ length: make }, () => this.insertReservation(platform, spec, listed, me, now));
     const making = names.length > 0 ? { backend, spec, names } : null;
-    if (lend + make >= count) return { lent, making, short: null };
+    if (lend + make >= count) return { kind: 'plan', lent, making, short: null };
     const noun = NOUN[platform];
     const short: BorrowShort =
       fits < free.length + room
@@ -2434,7 +2489,7 @@ export class Registry {
             limit: 'pool-full',
             reason: `no other ${spec.deviceTypeName}, ${spec.runtimeName} ${noun} is free, and the pool has no room for another: ${String(rows.length + make)} of at most ${String(cap)} ${noun}s`,
           };
-    return { lent, making, short };
+    return { kind: 'plan', lent, making, short };
   }
 
   /** Lends this process the devices it created for a borrow, and drops the reservations of those it did not create. */

@@ -18,7 +18,7 @@ import { renderStatus, runRegistryCommand } from '../../src/registry-cli.ts';
 import { TOOL } from '../../src/name.ts';
 import { configPath } from '../../src/registry/paths.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
-import { runSweep, type SweepDeps } from '../../src/up/sweep.ts';
+import { runSweep, sweepDue, type SweepDeps } from '../../src/up/sweep.ts';
 import { tempDir } from '../support/fakes.ts';
 import { readRegistry } from '../support/registry-read.ts';
 import type { World } from '../support/world.ts';
@@ -598,6 +598,128 @@ test('a run that dies without giving back has its simulators taken back by the n
     } finally {
       w.close();
     }
+  }
+});
+
+test('a run that dies without giving back has its simulators taken back by the sweep alone, with no claim or release on the Mac: shut down, not deleted', async () => {
+  const w = world({ poolSize: 4 });
+  try {
+    const a = await lane(w, 'a');
+    const { run, registry } = runOn(w);
+    const got = registry.borrow(refOf(a), 2);
+    assert.equal(got.devices.length, 2);
+    for (const d of got.devices) w.devices.setBooted(d.id, true);
+    const site = { dir: w.dir, clock: w.clock, processes: w.procs };
+    const later = async (ms: number) => {
+      await w.clock.advance(ms);
+      w.registry().touch(refOf(a), 'test');
+    };
+
+    await later(OWNER_CHECK_MS - 1);
+    assert.equal(sweepDue(site), false);
+    await later(1);
+    assert.equal(sweepDue(site), true, 'a borrow no sweep has looked at for OWNER_CHECK_MS is work for the sweep');
+    const looked = await runSweep(sweepDeps(w));
+    assert.deepEqual(looked.recovered, []);
+    assert.equal(borrowed(w).length, 2, 'a live run keeps its simulators through the sweep');
+    assert.equal(sweepDue(site), false, 'not again until OWNER_CHECK_MS after that sweep');
+
+    w.procs.kill(run.pid);
+    await later(OWNER_CHECK_MS);
+    assert.equal(sweepDue(site), true);
+    const swept = await runSweep(sweepDeps(w));
+    const ended = `the run that borrowed it for lane ${a.id} (pid ${String(run.pid)}) ended without giving it back`;
+    for (const d of got.devices) {
+      assert.ok(
+        swept.recovered.includes(`took back pool simulator ${d.name} to shut it down: ${ended}`),
+        swept.recovered.join('\n'),
+      );
+    }
+    assert.deepEqual(swept.problems, []);
+    assert.deepEqual(deviceCalls(w, 'shutdown').sort(), got.devices.map(d => `shutdown ${d.id}`).sort());
+    assert.deepEqual(deviceCalls(w, 'delete'), []);
+    for (const d of got.devices) assert.equal(w.devices.all().find(x => x.id === d.id)?.booted, false);
+    assert.deepEqual(borrowed(w), []);
+    assert.deepEqual(leases(w), []);
+    assert.deepEqual(
+      byId(
+        w
+          .registry()
+          .status()
+          .pool.filter(d => got.devices.some(g => g.id === d.id)),
+      ).map(d => [d.id, d.laneId, d.borrow]),
+      byId(got.devices).map(d => [d.id, null, null]),
+      'both back in the pool, free',
+    );
+    assert.equal(sweepDue(site), false);
+  } finally {
+    w.close();
+  }
+});
+
+test('a borrow after a run died holding simulators takes them back, shut down, and lends them, rather than finding the pool full', async () => {
+  const w = world({ poolSize: 3 });
+  try {
+    const a = await lane(w, 'a');
+    const first = runOn(w);
+    const got = first.registry.borrow(refOf(a), 2);
+    assert.equal(got.devices.length, 2);
+    for (const d of got.devices) w.devices.setBooted(d.id, true);
+    w.procs.kill(first.run.pid);
+
+    const second = runOn(w);
+    const again = second.registry.borrow(refOf(a), 2);
+    assert.equal(again.short, null, JSON.stringify(again.short));
+    assert.deepEqual(
+      byId(again.devices).map(d => d.id),
+      byId(got.devices).map(d => d.id),
+    );
+    const ended = `the run that borrowed it for lane ${a.id} (pid ${String(first.run.pid)}) ended without giving it back`;
+    for (const d of got.devices) {
+      assert.ok(again.notes.includes(`took back pool simulator ${d.name} to shut it down: ${ended}`), again.notes.join('\n'));
+    }
+    assert.deepEqual(deviceCalls(w, 'shutdown').sort(), got.devices.map(d => `shutdown ${d.id}`).sort());
+    assert.deepEqual(deviceCalls(w, 'delete'), []);
+    for (const d of got.devices) assert.equal(w.devices.all().find(x => x.id === d.id)?.booted, false);
+    assert.deepEqual(
+      borrowed(w).map(d => [d.borrow?.pid, d.borrow?.holder]),
+      [
+        [second.run.pid, 'running'],
+        [second.run.pid, 'running'],
+      ],
+    );
+    assert.equal(w.devices.all().length, 3, 'nothing created past the pool');
+  } finally {
+    w.close();
+  }
+});
+
+test("a free simulator that no longer exists is forgotten by a borrow, not counted against the pool's room", async () => {
+  const w = world({ poolSize: 2 });
+  try {
+    const a = await lane(w, 'a');
+    const [gone = ''] = await freeSimulators(w, [{}]);
+    const name = w
+      .registry()
+      .status()
+      .pool.find(d => d.id === gone)?.name;
+    w.devices.delete(gone);
+
+    const got = runOn(w).registry.borrow(refOf(a), 1);
+    assert.equal(got.short, null, JSON.stringify(got.short));
+    assert.equal(got.devices.length, 1);
+    assert.notEqual(got.devices[0]?.id, gone);
+    assert.ok(got.notes.includes(`forgot pool simulator ${name ?? ''}: it no longer exists`), got.notes.join('\n'));
+    assert.deepEqual(
+      w
+        .registry()
+        .status()
+        .pool.map(d => d.id)
+        .sort(),
+      [a.device?.id, got.devices[0]?.id].sort(),
+    );
+  } finally {
+    w.close();
   }
 });
 
