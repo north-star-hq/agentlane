@@ -361,6 +361,7 @@ interface Session {
 }
 
 const KILL_ROUNDS = 5;
+const WATCHER_WAIT_MS = 500;
 
 function sessionOf(system: ServiceSystem, child: ChildProcess): Session {
   const pgid = child.pid ?? 0;
@@ -369,11 +370,18 @@ function sessionOf(system: ServiceSystem, child: ChildProcess): Session {
   const socket = end instanceof Socket ? end : null;
   let watcher: number | null = null;
   let heard = '';
+  let watcherKnown: () => void = () => undefined;
+  const known = new Promise<void>(resolve => {
+    watcherKnown = resolve;
+  });
   socket?.setEncoding('utf8');
   socket?.on('data', (chunk: string) => {
     heard += chunk;
     const line = /^(\d+)\n/.exec(heard)?.[1];
-    if (watcher === null && line !== undefined && Number(line) > 1) watcher = Number(line);
+    if (watcher === null && line !== undefined && Number(line) > 1) {
+      watcher = Number(line);
+      watcherKnown();
+    }
   });
   socket?.on('error', () => undefined);
   socket?.unref();
@@ -386,6 +394,9 @@ function sessionOf(system: ServiceSystem, child: ChildProcess): Session {
       if (leads) system.signalGroup(pgid, signal);
     },
     stop: async graceMs => {
+      if (socket && watcher === null) {
+        await Promise.race([known, new Promise(resolve => setTimeout(resolve, WATCHER_WAIT_MS).unref())]);
+      }
       const others = () => members()?.filter(pid => pid !== watcher);
       const found = others() ?? [];
       let left = found;
