@@ -227,6 +227,8 @@ interface Progress {
 interface Wait extends PoolWait {
   kind: 'wait';
   holders: Holder[];
+  /** Whether every holder is a run with borrowed devices, which a release of any lane would not free. */
+  onlyRuns: boolean;
 }
 
 interface BorrowPlan {
@@ -1638,7 +1640,7 @@ export class Registry {
     const fits = Math.floor(spareMemory / DEVICE_MEMORY_MB[platform]);
     const wait = (queuedAhead: number): Wait => {
       this.dropReservation(me);
-      return { kind: 'wait', platform, queuedAhead, holders: this.poolHolders(now, ticket), pool: this.poolSummary(pool) };
+      return { kind: 'wait', platform, queuedAhead, ...this.poolHolders(now, ticket), pool: this.poolSummary(pool) };
     };
     const obtainable = Math.min(free.length + room, fits);
     if (ahead > 0 && obtainable <= ahead) return wait(obtainable > 0 ? ahead : 0);
@@ -1816,7 +1818,7 @@ export class Registry {
     };
   }
 
-  private poolHolders(now: number, ticket: number): Holder[] {
+  private poolHolders(now: number, ticket: number): { holders: Holder[]; onlyRuns: boolean } {
     const db = this.store.db;
     const holders: Holder[] = [];
     const claimed = db
@@ -1864,7 +1866,7 @@ export class Registry {
         since: formatTime(int(row, 'enqueued_at')),
       });
     }
-    return holders;
+    return { holders, onlyRuns: runs.size > 0 && holders.length === runs.size };
   }
 
   /** A run holding borrowed devices, named by its pid, the lane it borrowed them for and the devices. */
@@ -1894,8 +1896,14 @@ export class Registry {
       `no pool ${NOUN[wait.platform]} is free and none can be reclaimed (${wait.pool}); ${waited}`,
       named,
       [
-        `${CLI} claim --timeout 1800   (wait up to 30 minutes for a slot)`,
-        `${CLI} release   (run by a holder's session, in its folder)`,
+        ...(wait.onlyRuns
+          ? [
+              `${CLI} claim --timeout 1800   (wait up to 30 minutes: each run gives its borrowed ${NOUN[wait.platform]}s back when it ends)`,
+            ]
+          : [
+              `${CLI} claim --timeout 1800   (wait up to 30 minutes for a slot)`,
+              `${CLI} release   (run by a holder's session, in its folder)`,
+            ]),
         `set "${cap}": ${String(poolCap(this.config, wait.platform) + 1)} or "memoryBudgetGB": ${String(Math.ceil((this.config.memoryBudgetMb + DEVICE_MEMORY_MB[wait.platform]) / 1000))} in ${configPath(this.dir)}   (allow one more ${NOUN[wait.platform]})`,
       ],
     );

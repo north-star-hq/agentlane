@@ -15,7 +15,7 @@ import { describeWait } from '../../src/registry/registry.ts';
 import { SCHEMA_VERSION } from '../../src/registry/store.ts';
 import type { DeviceRequest, Lane, LaneRef, PoolDeviceStatus } from '../../src/registry/types.ts';
 import { renderStatus, runRegistryCommand } from '../../src/registry-cli.ts';
-import { TOOL } from '../../src/name.ts';
+import { CLI, TOOL } from '../../src/name.ts';
 import { configPath } from '../../src/registry/paths.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
 import { passBy, runSweep, SWEEP_RESPAWN_MS, sweepDue, type SweepDeps } from '../../src/up/sweep.ts';
@@ -392,6 +392,39 @@ test('a lane that claims after a borrow took the spares waits, its wait line and
     const c = await claim;
     assert.equal(c.lane.device?.id, lent.id);
     assert.equal(w.devices.all().find(d => d.id === lent.id)?.booted, false);
+  } finally {
+    w.close();
+  }
+});
+
+test("a pool-busy refusal where only borrowing runs hold the pool says the simulators come back when the run ends, not to release a lane, and a lane's holder still gets that advice", async () => {
+  const w = world({ poolSize: 2 });
+  try {
+    const aOwner = w.procs.owner();
+    const a = (await w.registry().claim(w.request(aOwner, w.folder('a')))).lane;
+    const { registry } = runOn(w);
+    assert.equal(registry.borrow(refOf(a), 1).devices.length, 1);
+    const release = `${CLI} release   (run by a holder's session, in its folder)`;
+    const recovery = async (config: Partial<typeof w.config>): Promise<readonly string[]> => {
+      try {
+        await w.registry({ config: { ...w.config, ...config } }).claim(w.request(w.procs.owner(), w.folder('c')));
+      } catch (error) {
+        assert.ok(error instanceof Refusal && error.code === 'pool-busy', String(error));
+        return error.recovery;
+      }
+      return assert.fail('the claim got a simulator');
+    };
+
+    assert.ok((await recovery({})).includes(release), 'a lane holds one');
+
+    w.registry({ config: { ...w.config, poolSize: 1 } }).release(refOf(a), aOwner);
+    assert.equal(w.registry().status().pool.length, 1, 'only the borrowed simulator is left');
+    const runsOnly = await recovery({ poolSize: 1 });
+    assert.ok(!runsOnly.includes(release), runsOnly.join('\n'));
+    assert.equal(
+      runsOnly[0],
+      `${CLI} claim --timeout 1800   (wait up to 30 minutes: each run gives its borrowed simulators back when it ends)`,
+    );
   } finally {
     w.close();
   }
