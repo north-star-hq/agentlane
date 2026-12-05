@@ -114,7 +114,7 @@ On an emulator, `location clear`, `push` and `clipboard` have no adb equivalent 
 
 ### A clean start for the app
 
-`device reset-app` gives the app a clean start on the lane's simulator in seconds, without erasing the simulator. Use it before a test that needs the app as it is on first launch, such as a test of state restoration on a simulator other tests have used. It:
+`device reset-app` gives the app a clean start on the lane's simulator or emulator in seconds, without erasing the device. Use it before a test that needs the app as it is on first launch, such as a test of state restoration on a simulator other tests have used. On a simulator it:
 
 1. Stops the app, and waits until it is gone.
 2. Removes it and installs the same build again, so its data, preferences and saved state go, and `doctor` still finds the build `up` installed.
@@ -123,9 +123,16 @@ On an emulator, `location clear`, `push` and `clipboard` have no adb equivalent 
 5. Sets the location again, and launches the app as `up` does, with the bundler pin and dials `up` keeps in the app's preferences.
 6. Runs the project's `signin` hook, as `up` does after its launch, when the project has one.
 
+On an emulator it:
+
+1. Stops the app.
+2. Clears its data with `pm clear`, so its files, preferences and caches go. That also takes back its runtime permissions, including any that `device permission grant` gave it. `up` grants none, so `reset-app` grants none back, and a test that needs one grants it again afterwards.
+3. Launches the app as `up` does: the dev client through its link, a `bundler-pin` app over the `adb reverse` rule `up` put in place, or the `launch` hook, each with the dials as intent extras.
+4. Runs the project's `signin` hook, as `up` does after its launch, when the project has one.
+
 It prints what it did and how long it took. Afterwards the app is as `up` leaves it, and `doctor` reads as it did before.
 
-`reset-app` refuses while the driver runs a flow from `agentlane run` or the MCP `run` tool, and names the flow. It can't see a test run or a flow started any other way, such as an XCUITest run under `agentlane exec -- xcodebuild test` or a flow under `agentlane exec -- maestro test`, so run it before those start, never beside them: the app would be removed and SpringBoard restarted in the middle of the run. On an emulator it refuses for now.
+`reset-app` refuses while the driver runs a flow from `agentlane run` or the MCP `run` tool, and names the flow. It can't see a test run or a flow started any other way, such as an XCUITest run under `agentlane exec -- xcodebuild test` or a flow under `agentlane exec -- maestro test`, so run it before those start, never beside them: the app would be stopped and started clean in the middle of the run.
 
 ## Pruning the pool
 
