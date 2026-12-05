@@ -4,7 +4,7 @@ Newest first.
 
 ## Unreleased
 
-A second clone of a repository no longer stops the database server the first checkout is using, `up` on an iOS lane no longer waits on a simulator location that nothing can report, and `init` stops warning about a `.gitignore` line that is already there.
+A second clone of a repository no longer stops the database server the first checkout is using, and `init` stops warning about a `.gitignore` line that is already there.
 
 ### Fixed
 
@@ -14,7 +14,6 @@ A second clone of a repository no longer stops the database server the first che
 
 ### Changed
 
-- **`up` no longer waits on a simulator location nothing can report.** locationd reports the simulated location only while an app is receiving one, and before `up` launches the app usually none is. `up` used to read locationd's log 25 times over three sets of the location, about 24 s of waiting plus the time of each read, and still called the location unconfirmed. It now looks for any location locationd reported in the last 5 minutes before it sets one. If there is none, it sets the location once, reads it back once after a second, and reports it unconfirmed. While an app is receiving locations, `up` waits for the new one and sets it again as before, and a location read back at another coordinate still fails.
 - **The docs say what a full pool does with and without `strict`.** Without it, a full pool hands a lane the nearest free device, which can be another model altogether, such as an iPad for a lane that asked for an iPhone. With it, a full pool deletes one free device of another type and creates the one asked for. The `strict` option's description and the devices page only implied both.
 
 ### Sharing a Mac with 0.6.3 and older
