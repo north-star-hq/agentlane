@@ -2188,7 +2188,8 @@ export class Registry {
   /**
    * Takes back the pool devices of processes proven dead while holding them, as every claim and release does first: a
    * run's borrowed devices, and a device a process was creating, shutting down or deleting. Each is shut down if booted
-   * and put back in the pool; one that no longer exists is forgotten.
+   * and put back in the pool, or deleted when the pool already holds as many as its size allows, as after that size is
+   * lowered; one that no longer exists is forgotten.
    */
   recoverDevices(notes: string[] = []): void {
     if (this.deviceHolders().length === 0) return;
@@ -2310,9 +2311,10 @@ export class Registry {
    * lane's claim would. It plans from the pool a claim plans from: it first takes back the devices of processes proven
    * dead while holding them, forgets free devices the listing proves gone, and shuts down free devices left booted.
    * One pass that never waits: fewer devices, or none, is a normal outcome, and `short` says why. It lends nothing
-   * while a lane is queued for a device, and never takes a device of another type or deletes one. Each device stays
-   * this process's, whatever happens to the lane, until `returnBorrowed` gives it back or, once this process is proven
-   * dead, the next claim, borrow or release on the Mac, or the sweep, shuts it down and puts it back in the pool. Throws
+   * while a lane is queued for a device, and never takes a device of another type or deletes one to make room. Each
+   * device stays this process's, whatever happens to the lane, until `returnBorrowed` gives it back or, once this
+   * process is proven dead, the next claim, borrow or release on the Mac, or the sweep, takes it back as a released
+   * lane's device is: shut down and put back in the pool, or deleted when the pool is over its size. Throws
    * a Refusal when the lane has ended or `ref` has the wrong token, and a UsageError for a count that is not a whole number.
    */
   borrow(ref: LaneRef, count: number): Borrowing {
@@ -2530,7 +2532,7 @@ export class Registry {
 
   /**
    * Gives back the devices this process borrowed, every one or those named: each is shut down and put back in the
-   * pool, as a released lane's device is. A device already given back, or never borrowed, is skipped, so calling it
+   * pool, or deleted when the pool is over its size, as a released lane's device is. A device already given back, or never borrowed, is skipped, so calling it
    * again does nothing more. It also lands the device work this process could not record as done earlier. Returns the
    * names of the devices it gave back.
    */

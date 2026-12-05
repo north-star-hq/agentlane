@@ -289,7 +289,8 @@ export interface SweepReport {
   reaps: ReapOutcome[];
   /**
    * What the sweep did with the pool devices of processes it found dead while holding them, such as a run that ended
-   * without giving its borrowed simulators back: each shut down and put back in the pool, or forgotten if it is gone.
+   * without giving its borrowed simulators back: each shut down and put back in the pool, deleted when the pool is over
+   * its size, or forgotten if it is gone.
    */
   recovered: string[];
   /** The service leaders this sweep saw running, whose recorded moment it moved on so a later stop can prove their groups. */
