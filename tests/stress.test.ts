@@ -839,16 +839,18 @@ async function borrowRace(round: number, tally: RaceTally): Promise<void> {
       .map(d => d.id ?? '');
     assert.equal(free.length, spare, where);
 
-    const barrier = path.join(s.stateDir, '..', 'barrier');
-    fs.mkdirSync(barrier, { recursive: true });
+    const start = path.join(s.stateDir, '..', 'start');
+    const finish = path.join(s.stateDir, '..', 'finish');
+    for (const dir of [start, finish]) fs.mkdirSync(dir, { recursive: true });
     const plans = [
       ...Array.from({ length: borrowers }, (_, i): StressOp[] => [
-        { kind: 'barrier', dir: barrier },
+        { kind: 'barrier', dir: start },
         { kind: 'pause', ms: ((round + i) % 4) * 3 },
         { kind: 'borrow', lane: { id: a.id, token: a.token }, count: spare },
+        { kind: 'barrier', dir: finish },
       ]),
       ...Array.from({ length: claimers }, (_, i): StressOp[] => [
-        { kind: 'barrier', dir: barrier },
+        { kind: 'barrier', dir: start },
         {
           kind: 'claim',
           worktree: s.folder(`claimer-${String(i)}`),
@@ -858,15 +860,33 @@ async function borrowRace(round: number, tally: RaceTally): Promise<void> {
           boot: false,
           waitMs: 0,
         },
+        { kind: 'barrier', dir: finish },
       ]),
     ];
     const running = plans.map(ops => startClaimer(s.plan(ops)));
-    const deadline = Date.now() + 30_000;
-    while (!running.every(r => fs.existsSync(barrierReady(barrier, r.pid)))) {
-      if (Date.now() > deadline) throw new Error(`${where}: not every contestant reached the barrier`);
-      await new Promise(resolve => setTimeout(resolve, 5));
-    }
-    fs.writeFileSync(barrierOpen(barrier), '');
+    const ended = new Set<number>();
+    running.forEach((r, i) => void r.exited.then(() => ended.add(i)));
+    const reached = async (dir: string, what: string) => {
+      const deadline = Date.now() + 30_000;
+      while (!running.every((r, i) => ended.has(i) || fs.existsSync(barrierReady(dir, r.pid)))) {
+        if (Date.now() > deadline) throw new Error(`${where}: not every contestant reached ${what}`);
+        await new Promise(resolve => setTimeout(resolve, 5));
+      }
+    };
+    await reached(start, 'the start');
+    fs.writeFileSync(barrierOpen(start), '');
+    await reached(finish, 'the finish');
+    const recorded = readRegistry(s.stateDir, db => ({
+      claimed: db
+        .prepare('SELECT device_id FROM devices WHERE claim_id IS NOT NULL')
+        .all()
+        .map(r => String(r.device_id)),
+      leases: db
+        .prepare('SELECT device_id, holder_pid, lane FROM device_leases')
+        .all()
+        .map(r => ({ id: String(r.device_id), pid: Number(r.holder_pid), lane: String(r.lane) })),
+    }));
+    fs.writeFileSync(barrierOpen(finish), '');
     const exits: ClaimerExit[] = await Promise.all(running.map(r => r.exited));
 
     const lent = new Map<number, string[]>();
@@ -896,16 +916,6 @@ async function borrowRace(round: number, tally: RaceTally): Promise<void> {
 
     const given = [...[...lent.values()].flat(), ...claimed];
     assert.deepEqual([...given].sort(), [...free].sort(), `${where}: each free simulator went to exactly one contestant`);
-    const recorded = readRegistry(s.stateDir, db => ({
-      claimed: db
-        .prepare('SELECT device_id FROM devices WHERE claim_id IS NOT NULL')
-        .all()
-        .map(r => String(r.device_id)),
-      leases: db
-        .prepare('SELECT device_id, holder_pid, lane FROM device_leases')
-        .all()
-        .map(r => ({ id: String(r.device_id), pid: Number(r.holder_pid), lane: String(r.lane) })),
-    }));
     assert.deepEqual(
       recorded.claimed.filter(id => recorded.leases.some(l => l.id === id)),
       [],
