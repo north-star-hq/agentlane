@@ -15,10 +15,10 @@ import { describeWait } from '../../src/registry/registry.ts';
 import { SCHEMA_VERSION } from '../../src/registry/store.ts';
 import type { DeviceRequest, Lane, LaneRef, PoolDeviceStatus } from '../../src/registry/types.ts';
 import { renderStatus, runRegistryCommand } from '../../src/registry-cli.ts';
-import { TOOL } from '../../src/name.ts';
+import { CLI, TOOL } from '../../src/name.ts';
 import { configPath } from '../../src/registry/paths.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
-import { runSweep, sweepDue, type SweepDeps } from '../../src/up/sweep.ts';
+import { passBy, runSweep, SWEEP_RESPAWN_MS, sweepDue, type SweepDeps } from '../../src/up/sweep.ts';
 import { tempDir } from '../support/fakes.ts';
 import { readRegistry } from '../support/registry-read.ts';
 import type { World } from '../support/world.ts';
@@ -397,6 +397,39 @@ test('a lane that claims after a borrow took the spares waits, its wait line and
   }
 });
 
+test("a pool-busy refusal where only borrowing runs hold the pool says the simulators come back when the run ends, not to release a lane, and a lane's holder still gets that advice", async () => {
+  const w = world({ poolSize: 2 });
+  try {
+    const aOwner = w.procs.owner();
+    const a = (await w.registry().claim(w.request(aOwner, w.folder('a')))).lane;
+    const { registry } = runOn(w);
+    assert.equal(registry.borrow(refOf(a), 1).devices.length, 1);
+    const release = `${CLI} release   (run by a holder's session, in its folder)`;
+    const recovery = async (config: Partial<typeof w.config>): Promise<readonly string[]> => {
+      try {
+        await w.registry({ config: { ...w.config, ...config } }).claim(w.request(w.procs.owner(), w.folder('c')));
+      } catch (error) {
+        assert.ok(error instanceof Refusal && error.code === 'pool-busy', String(error));
+        return error.recovery;
+      }
+      return assert.fail('the claim got a simulator');
+    };
+
+    assert.ok((await recovery({})).includes(release), 'a lane holds one');
+
+    w.registry({ config: { ...w.config, poolSize: 1 } }).release(refOf(a), aOwner);
+    assert.equal(w.registry().status().pool.length, 1, 'only the borrowed simulator is left');
+    const runsOnly = await recovery({ poolSize: 1 });
+    assert.ok(!runsOnly.includes(release), runsOnly.join('\n'));
+    assert.equal(
+      runsOnly[0],
+      `${CLI} claim --timeout 1800   (wait up to 30 minutes: each run gives its borrowed simulators back when it ends)`,
+    );
+  } finally {
+    w.close();
+  }
+});
+
 test(`${TOOL} claim prints one wait line naming the run that borrowed the spares, and its pool-busy refusal names it too`, async () => {
   const w = world({ poolSize: 2 });
   try {
@@ -479,6 +512,27 @@ test(`${TOOL} claim waiting only behind a lane queued ahead of it says so, then 
         `${TOOL}: waiting for a pool simulator: 1 lane queued ahead of this one goes first`,
         `${TOOL}: waiting for a pool simulator: none is free and none can be made`,
       ],
+      said,
+    );
+  } finally {
+    w.close();
+  }
+});
+
+test(`${TOOL} claim behind a queued lane on a full pool says none is free and none can be made, not that the queue goes first`, async () => {
+  const w = world({ poolSize: 1 });
+  try {
+    await lane(w, 'a');
+    const waiting = waitForStep('claim:waiting');
+    const b = w.registry({ onStep: waiting.onStep }).claim(w.request(w.procs.owner(), w.folder('b'), { waitMs: 60_000 }));
+    b.catch(() => undefined);
+    await waiting.reached;
+
+    const { code, said } = await exited(w, claimCommand(w, 'c', 2));
+    assert.equal(code, 3, said);
+    assert.deepEqual(
+      waitLines(said).map(l => l.replace(/ \(.*$/, '')),
+      [`${TOOL}: waiting for a pool simulator: none is free and none can be made`],
       said,
     );
   } finally {
@@ -657,6 +711,38 @@ test('a run that dies without giving back has its simulators taken back by the s
   }
 });
 
+test('a borrow coming due for a holder check while a sweep runs starts no second sweeper, since that sweep judged every holder as it started', async () => {
+  const w = world({ poolSize: 4 });
+  try {
+    const a = await lane(w, 'a');
+    const { registry } = runOn(w);
+    assert.equal(registry.borrow(refOf(a), 1).devices.length, 1);
+    const site = { dir: w.dir, clock: w.clock, processes: w.procs };
+    const later = async (ms: number) => {
+      await w.clock.advance(ms);
+      w.registry().touch(refOf(a), 'test');
+    };
+    let started = 0;
+    const start = () => {
+      started++;
+    };
+
+    await later(OWNER_CHECK_MS - MINUTE_MS);
+    assert.equal(passBy(site, start), false);
+    fs.writeFileSync(path.join(w.dir, 'sweep.json'), JSON.stringify({ startedAt: w.clock.now(), finishedAt: null }));
+    await later(MINUTE_MS);
+    assert.equal(sweepDue(site), true, 'the borrow is due for a holder check');
+    assert.equal(passBy(site, start), false, 'the running sweep covers it');
+    assert.equal(started, 0);
+
+    await later(SWEEP_RESPAWN_MS);
+    assert.equal(passBy(site, start), true, 'a sweep that never finished is started again');
+    assert.equal(started, 1);
+  } finally {
+    w.close();
+  }
+});
+
 test('a borrow after a run died holding simulators takes them back, shut down, and lends them, rather than finding the pool full', async () => {
   const w = world({ poolSize: 3 });
   try {
@@ -717,6 +803,49 @@ test("a free simulator that no longer exists is forgotten by a borrow, not count
         .pool.map(d => d.id)
         .sort(),
       [a.device?.id, got.devices[0]?.id].sort(),
+    );
+  } finally {
+    w.close();
+  }
+});
+
+test('a run killed while a borrow created a simulator leaves a reservation the sweep drops, saying creating it was interrupted', async () => {
+  const w = world({ poolSize: 2 });
+  try {
+    const a = await lane(w, 'a');
+    const run = w.procs.spawn('exec');
+    const reservation = 'agentlane-pool-dead01';
+    const db = new DatabaseSync(databasePath(w.dir));
+    try {
+      const own = db.prepare('SELECT * FROM devices WHERE claim_id = ?').get(a.id);
+      assert.ok(own);
+      db.prepare(
+        `INSERT INTO devices (name, platform, device_id, device_type, device_type_name, runtime, runtime_name,
+           creator_pid, creator_start, claim_id, created_at)
+         VALUES (?, 'ios', NULL, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+      ).run(
+        reservation,
+        String(own.device_type),
+        String(own.device_type_name),
+        String(own.runtime),
+        String(own.runtime_name),
+        run.pid,
+        run.start,
+        w.clock.now(),
+      );
+    } finally {
+      db.close();
+    }
+    w.procs.kill(run.pid);
+
+    const swept = await runSweep(sweepDeps(w));
+    assert.deepEqual(swept.recovered, [`dropped the reservation for ${reservation}, left when creating it was interrupted`]);
+    assert.equal(
+      w
+        .registry()
+        .status()
+        .pool.some(d => d.name === reservation),
+      false,
     );
   } finally {
     w.close();
@@ -853,6 +982,65 @@ test('a borrow whose create fails keeps what it lent, says why, and leaves no re
       1,
       'only the stand-in for the lent simulator',
     );
+  } finally {
+    w.close();
+  }
+});
+
+test('a borrow that cannot record the simulators it created, the registry staying locked, says why in one line naming the holder', async () => {
+  const w = world({ poolSize: 4 });
+  let blocker: DatabaseSync | null = null;
+  try {
+    const a = await lane(w, 'a');
+    w.devices.during = call => {
+      if (call !== 'create' || blocker) return;
+      blocker = new DatabaseSync(databasePath(w.dir));
+      blocker.exec('BEGIN IMMEDIATE');
+    };
+    const got = w.registry({ self: w.procs.spawn('exec'), lockWaitMs: 50 }).borrow(refOf(a), 1);
+    w.devices.during = null;
+    assert.deepEqual(got.devices, []);
+    assert.equal(got.short?.limit, 'create-failed');
+    const reason = got.short.reason;
+    assert.ok(!reason.includes('\n'), reason);
+    assert.match(
+      reason,
+      new RegExp(
+        `^could not record the simulators it created: the registry in .* stayed locked for 0s; held by ${TOOL} lending pool devices to a run, on lane ${a.id}, pid \\d+ running .*; they go back to the pool as free devices$`,
+      ),
+    );
+  } finally {
+    (blocker as DatabaseSync | null)?.close();
+    w.close();
+  }
+});
+
+test('a process blocked behind a borrow or a return is told which one holds the registry', async () => {
+  const w = world({ poolSize: 4 });
+  try {
+    const a = await lane(w, 'a');
+    const run = w.procs.spawn('exec');
+    const holderSeenWhenBlocked = (): string => {
+      const blocker = new DatabaseSync(databasePath(w.dir));
+      blocker.exec('BEGIN IMMEDIATE');
+      try {
+        w.registry({ lockWaitMs: 50 }).touch(refOf(a), 'test');
+      } catch (error) {
+        assert.ok(error instanceof Refusal && error.code === 'registry-busy', String(error));
+        return error.holders[0]?.who ?? '';
+      } finally {
+        blocker.close();
+      }
+      assert.fail('the touch was not blocked');
+    };
+
+    assert.equal(w.registry({ self: run }).borrow(refOf(a), 1).devices.length, 1);
+    assert.match(
+      holderSeenWhenBlocked(),
+      new RegExp(`^${TOOL} lending pool devices to a run, on lane ${a.id}, pid \\d+ running `),
+    );
+    assert.equal(w.registry({ self: run }).returnBorrowed().length, 1);
+    assert.match(holderSeenWhenBlocked(), new RegExp(`^${TOOL} giving back borrowed pool devices, pid \\d+ running `));
   } finally {
     w.close();
   }

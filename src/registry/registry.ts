@@ -227,6 +227,8 @@ interface Progress {
 interface Wait extends PoolWait {
   kind: 'wait';
   holders: Holder[];
+  /** Whether every holder is a run with borrowed devices, which a release of any lane would not free. */
+  onlyRuns: boolean;
 }
 
 interface BorrowPlan {
@@ -330,6 +332,16 @@ function byId(devices: readonly BackendDevice[]): Map<string, BackendDevice> {
 
 function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
+}
+
+/** An error as one line a person can read: a refusal's summary and holders, or the message's lines joined. */
+function oneLine(error: unknown): string {
+  if (error instanceof Refusal) return [error.summary, ...error.holders.map(describeHolder)].join('; ');
+  return asError(error)
+    .message.split('\n')
+    .map(l => l.trim())
+    .filter(l => l !== '')
+    .join('; ');
 }
 
 function consolePortOf(serial: string | undefined): number | null {
@@ -1447,10 +1459,10 @@ export class Registry {
     const only = named.length === 1 ? named[0] : undefined;
     if (only && !db.prepare('SELECT 1 FROM devices WHERE device_id = ?').get(only.id)) {
       db.prepare('UPDATE devices SET device_id = ?, creator_pid = NULL, creator_start = NULL WHERE name = ?').run(only.id, name);
-      return `adopted pool ${noun} ${name} (${only.id}), left when claiming was interrupted`;
+      return `adopted pool ${noun} ${name} (${only.id}), left when creating it was interrupted`;
     }
     db.prepare('DELETE FROM devices WHERE name = ?').run(name);
-    return `dropped the reservation for ${name}, left when claiming was interrupted`;
+    return `dropped the reservation for ${name}, left when creating it was interrupted`;
   }
 
   private planPorts(wanted: readonly ServiceRequest[], listening: ReadonlySet<number>, now: number): PortPlan | Refusal {
@@ -1628,9 +1640,10 @@ export class Registry {
     const fits = Math.floor(spareMemory / DEVICE_MEMORY_MB[platform]);
     const wait = (queuedAhead: number): Wait => {
       this.dropReservation(me);
-      return { kind: 'wait', platform, queuedAhead, holders: this.poolHolders(now, ticket), pool: this.poolSummary(pool) };
+      return { kind: 'wait', platform, queuedAhead, ...this.poolHolders(now, ticket), pool: this.poolSummary(pool) };
     };
-    if (ahead > 0 && Math.min(free.length + room, fits) <= ahead) return wait(ahead);
+    const obtainable = Math.min(free.length + room, fits);
+    if (ahead > 0 && obtainable <= ahead) return wait(obtainable > 0 ? ahead : 0);
     if (fits > 0) {
       const matches = (r: Row) => text(r, 'device_type') === spec.deviceType && text(r, 'runtime') === spec.runtime;
       const match = free.find(r => matches(r) && text(r, 'name') === prefer) ?? free.find(matches);
@@ -1805,7 +1818,7 @@ export class Registry {
     };
   }
 
-  private poolHolders(now: number, ticket: number): Holder[] {
+  private poolHolders(now: number, ticket: number): { holders: Holder[]; onlyRuns: boolean } {
     const db = this.store.db;
     const holders: Holder[] = [];
     const claimed = db
@@ -1853,7 +1866,7 @@ export class Registry {
         since: formatTime(int(row, 'enqueued_at')),
       });
     }
-    return holders;
+    return { holders, onlyRuns: runs.size > 0 && holders.length === runs.size };
   }
 
   /** A run holding borrowed devices, named by its pid, the lane it borrowed them for and the devices. */
@@ -1883,8 +1896,14 @@ export class Registry {
       `no pool ${NOUN[wait.platform]} is free and none can be reclaimed (${wait.pool}); ${waited}`,
       named,
       [
-        `${CLI} claim --timeout 1800   (wait up to 30 minutes for a slot)`,
-        `${CLI} release   (run by a holder's session, in its folder)`,
+        ...(wait.onlyRuns
+          ? [
+              `${CLI} claim --timeout 1800   (wait up to 30 minutes: each run gives its borrowed ${NOUN[wait.platform]}s back when it ends)`,
+            ]
+          : [
+              `${CLI} claim --timeout 1800   (wait up to 30 minutes for a slot)`,
+              `${CLI} release   (run by a holder's session, in its folder)`,
+            ]),
         `set "${cap}": ${String(poolCap(this.config, wait.platform) + 1)} or "memoryBudgetGB": ${String(Math.ceil((this.config.memoryBudgetMb + DEVICE_MEMORY_MB[wait.platform]) / 1000))} in ${configPath(this.dir)}   (allow one more ${NOUN[wait.platform]})`,
       ],
     );
@@ -2187,7 +2206,8 @@ export class Registry {
   /**
    * Takes back the pool devices of processes proven dead while holding them, as every claim and release does first: a
    * run's borrowed devices, and a device a process was creating, shutting down or deleting. Each is shut down if booted
-   * and put back in the pool; one that no longer exists is forgotten.
+   * and put back in the pool, or deleted when the pool already holds as many as its size allows, as after that size is
+   * lowered; one that no longer exists is forgotten.
    */
   recoverDevices(notes: string[] = []): void {
     if (this.deviceHolders().length === 0) return;
@@ -2309,9 +2329,10 @@ export class Registry {
    * lane's claim would. It plans from the pool a claim plans from: it first takes back the devices of processes proven
    * dead while holding them, forgets free devices the listing proves gone, and shuts down free devices left booted.
    * One pass that never waits: fewer devices, or none, is a normal outcome, and `short` says why. It lends nothing
-   * while a lane is queued for a device, and never takes a device of another type or deletes one. Each device stays
-   * this process's, whatever happens to the lane, until `returnBorrowed` gives it back or, once this process is proven
-   * dead, the next claim, borrow or release on the Mac, or the sweep, shuts it down and puts it back in the pool. Throws
+   * while a lane is queued for a device, and never takes a device of another type or deletes one to make room. Each
+   * device stays this process's, whatever happens to the lane, until `returnBorrowed` gives it back or, once this
+   * process is proven dead, the next claim, borrow or release on the Mac, or the sweep, takes it back as a released
+   * lane's device is: shut down and put back in the pool, or deleted when the pool is over its size. Throws
    * a Refusal when the lane has ended or `ref` has the wrong token, and a UsageError for a count that is not a whole number.
    */
   borrow(ref: LaneRef, count: number): Borrowing {
@@ -2319,6 +2340,7 @@ export class Registry {
       throw new UsageError(`cannot borrow ${String(count)} devices`, 'ask for a whole number of devices, 0 or more');
     }
     if (count === 0) return { devices: [], short: null, notes: [] };
+    this.nameActor(`lending pool devices to a run, on lane ${ref.id}`);
     const me = this.self();
     const keeper = this.keeper();
     const notes: string[] = [];
@@ -2365,7 +2387,7 @@ export class Registry {
         created.push({ kind: 'created', name, id: maker.create(name, spec) });
         notes.push(`created pool ${noun} ${name} (${spec.deviceTypeName}, ${spec.runtimeName}) to lend`);
       } catch (error) {
-        short = { limit: 'create-failed', reason: `could not create a ${noun}: ${asError(error).message}` };
+        short = { limit: 'create-failed', reason: `could not create a ${noun}: ${oneLine(error)}` };
         break;
       }
     }
@@ -2378,7 +2400,7 @@ export class Registry {
         devices: lent(plan.lent),
         short: {
           limit: 'create-failed',
-          reason: `could not record the ${noun}s it created: ${asError(error).message}; they go back to the pool as free devices`,
+          reason: `could not record the ${noun}s it created: ${oneLine(error)}; they go back to the pool as free devices`,
         },
         notes,
       };
@@ -2432,7 +2454,7 @@ export class Registry {
     };
     if (!backend) return nothing('no-tool', 'iOS simulators are unavailable on this machine');
     const listing = listings.get(platform);
-    if (listing instanceof Error) return nothing('unlisted', `could not list the simulators: ${listing.message}`);
+    if (listing instanceof Error) return nothing('unlisted', `could not list the simulators: ${oneLine(listing)}`);
     const listed = reconciled.listed;
     if (!listed) return nothing('unlisted', `lane ${ref.id}'s device changed while the pool was being listed`);
     const queued = db.prepare('SELECT * FROM queue ORDER BY ticket').all();
@@ -2529,11 +2551,12 @@ export class Registry {
 
   /**
    * Gives back the devices this process borrowed, every one or those named: each is shut down and put back in the
-   * pool, as a released lane's device is. A device already given back, or never borrowed, is skipped, so calling it
+   * pool, or deleted when the pool is over its size, as a released lane's device is. A device already given back, or never borrowed, is skipped, so calling it
    * again does nothing more. It also lands the device work this process could not record as done earlier. Returns the
    * names of the devices it gave back.
    */
   returnBorrowed(names?: readonly string[], notes: string[] = []): string[] {
+    this.nameActor('giving back borrowed pool devices');
     const me = this.self();
     const keeper = this.keeper();
     const pending = this.unstash(me);
@@ -2569,9 +2592,13 @@ export class Registry {
     return done.returned;
   }
 
+  /** Names this process in the lock holder record by what it does, unless a caller already named it. */
+  private nameActor(doing: string): void {
+    if (this.store.actor.who === UNIDENTIFIED) this.store.actor = { ...this.store.actor, who: `${TOOL} ${doing}` };
+  }
+
   touch(ref: LaneRef, action: string): Lane {
-    if (this.store.actor.who === UNIDENTIFIED)
-      this.store.actor = { ...this.store.actor, who: `${TOOL} ${action}, on lane ${ref.id}` };
+    this.nameActor(`${action}, on lane ${ref.id}`);
     return this.store.write(() => {
       this.step('touch:locked');
       this.requireLane(ref);

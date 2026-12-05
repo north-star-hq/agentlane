@@ -148,8 +148,8 @@ function reapDue(lane: SweptLane, now: number): boolean {
  * a device recorder an ended lane left marked as running; a shared service nothing has needed for SHARED_IDLE_MS, or
  * whose failed stop is due again. One read of the registry, plus the lane-folder call record
  * of each lane the registry has as unused and the lane folders' list; no process starts. With `runningSince`, the start
- * of a sweep still running, only an owner or holder check that fell due after that start counts, since that sweep
- * covers the rest.
+ * of a sweep still running, only an owner check that fell due after that start counts, since that sweep covers the
+ * rest and judges every device holder as it starts.
  */
 export function sweepDue(site: SweepSite, runningSince?: number): boolean {
   if (!fs.existsSync(databasePath(site.dir))) return false;
@@ -167,13 +167,10 @@ export function sweepDue(site: SweepSite, runningSince?: number): boolean {
     const folders = laneFolderIds(site.dir);
     const lanes = registry.sweepList();
     const mark = readMark(site.dir);
-    const leased = registry.leasedSince();
     if (runningSince !== undefined) {
-      return (
-        lanes.some(l => unseen(site.dir, l, now) && !unseen(site.dir, l, runningSince)) ||
-        leased.some(since => holderUnseen(since, mark, now) && !holderUnseen(since, mark, runningSince))
-      );
+      return lanes.some(l => unseen(site.dir, l, now) && !unseen(site.dir, l, runningSince));
     }
+    const leased = registry.leasedSince();
     const gone = new Set(lanes.filter(l => l.gone).map(l => l.ref.id));
     if (lanes.some(l => (l.gone ? goneParkDue(l, now) || reapDue(l, now) : unseen(site.dir, l, now)))) return true;
     if (leased.some(since => holderUnseen(since, mark, now))) return true;
@@ -292,7 +289,8 @@ export interface SweepReport {
   reaps: ReapOutcome[];
   /**
    * What the sweep did with the pool devices of processes it found dead while holding them, such as a run that ended
-   * without giving its borrowed simulators back: each shut down and put back in the pool, or forgotten if it is gone.
+   * without giving its borrowed simulators back: each shut down and put back in the pool, deleted when the pool is over
+   * its size, or forgotten if it is gone.
    */
   recovered: string[];
   /** The service leaders this sweep saw running, whose recorded moment it moved on so a later stop can prove their groups. */
