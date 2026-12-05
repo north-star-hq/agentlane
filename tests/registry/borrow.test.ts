@@ -18,7 +18,7 @@ import { renderStatus, runRegistryCommand } from '../../src/registry-cli.ts';
 import { TOOL } from '../../src/name.ts';
 import { configPath } from '../../src/registry/paths.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
-import { runSweep, sweepDue, type SweepDeps } from '../../src/up/sweep.ts';
+import { passBy, runSweep, SWEEP_RESPAWN_MS, sweepDue, type SweepDeps } from '../../src/up/sweep.ts';
 import { tempDir } from '../support/fakes.ts';
 import { readRegistry } from '../support/registry-read.ts';
 import type { World } from '../support/world.ts';
@@ -673,6 +673,36 @@ test('a run that dies without giving back has its simulators taken back by the s
       'both back in the pool, free',
     );
     assert.equal(sweepDue(site), false);
+  } finally {
+    w.close();
+  }
+});
+
+test('a borrow coming due for a holder check while a sweep runs starts no second sweeper, since that sweep judged every holder as it started', async () => {
+  const w = world({ poolSize: 4 });
+  try {
+    const a = await lane(w, 'a');
+    const { registry } = runOn(w);
+    assert.equal(registry.borrow(refOf(a), 1).devices.length, 1);
+    const site = { dir: w.dir, clock: w.clock, processes: w.procs };
+    const later = async (ms: number) => {
+      await w.clock.advance(ms);
+      w.registry().touch(refOf(a), 'test');
+    };
+    let started = 0;
+    const start = () => void started++;
+
+    await later(OWNER_CHECK_MS - MINUTE_MS);
+    assert.equal(passBy(site, start), false);
+    fs.writeFileSync(path.join(w.dir, 'sweep.json'), JSON.stringify({ startedAt: w.clock.now(), finishedAt: null }));
+    await later(MINUTE_MS);
+    assert.equal(sweepDue(site), true, 'the borrow is due for a holder check');
+    assert.equal(passBy(site, start), false, 'the running sweep covers it');
+    assert.equal(started, 0);
+
+    await later(SWEEP_RESPAWN_MS);
+    assert.equal(passBy(site, start), true, 'a sweep that never finished is started again');
+    assert.equal(started, 1);
   } finally {
     w.close();
   }
