@@ -894,6 +894,69 @@ test(
   },
 );
 
+const DEVICES_PAGE = path.join(import.meta.dirname, '..', '..', 'site', 'docs', 'devices.md');
+
+/** The devices page's script for several simulators, as the page prints it. */
+function pageScript(): string {
+  const found = /```sh title="scripts\/ui-tests\.sh"\n([\s\S]*?)```/.exec(fs.readFileSync(DEVICES_PAGE, 'utf8'))?.[1];
+  assert.ok(found, 'the devices page has no scripts/ui-tests.sh');
+  return found;
+}
+
+test(
+  "the devices page's script stops its shards when it is stopped, and with one UDID runs one shard and exits with its result",
+  LIMIT,
+  async t => {
+    const dir = tempDir('page-script');
+    fs.mkdirSync(path.join(dir, 'scripts'));
+    fs.writeFileSync(path.join(dir, 'scripts', 'ui-tests.sh'), pageScript(), { mode: 0o755 });
+    fs.writeFileSync(
+      path.join(dir, 'scripts', 'ui-test-shard.sh'),
+      '#!/bin/sh\necho $$ >> shards.pids\necho "$1 $2 $3" >> shards.log\nsleep "$(cat seconds)" &\necho $! >> shards.pids\nwait\nexit "$(cat code)"\n',
+      { mode: 0o755 },
+    );
+    const start = (devices: string, seconds: number, code: number) => {
+      fs.writeFileSync(path.join(dir, 'seconds'), String(seconds));
+      fs.writeFileSync(path.join(dir, 'code'), String(code));
+      for (const file of ['shards.pids', 'shards.log']) fs.rmSync(path.join(dir, file), { force: true });
+      const child = spawn('/bin/sh', ['scripts/ui-tests.sh'], {
+        cwd: dir,
+        env: { PATH: process.env.PATH, AGENTLANE_DEVICES: devices },
+        detached: true,
+        stdio: 'ignore',
+      });
+      t.after(() => signalGroupOf(child.pid, 'SIGKILL'));
+      const ended = new Promise<number | null>(resolve => {
+        child.once('exit', code => {
+          resolve(code);
+        });
+      });
+      return { child, ended };
+    };
+
+    for (const [signal, code, group] of [
+      ['SIGINT', 130, true],
+      ['SIGTERM', 143, false],
+      ['SIGHUP', 129, false],
+    ] as const) {
+      const run = start('OWN,LENT-1,LENT-2', 30, 0);
+      await until(() => pidsIn(path.join(dir, 'shards.pids')).length === 6, 10_000);
+      assert.ok(group ? signalGroupOf(run.child.pid, signal) : signalProcess(run.child.pid, signal), signal);
+      assert.equal(await run.ended, code, signal);
+      const shards = pidsIn(path.join(dir, 'shards.pids'));
+      await until(() => shards.every(pid => !alive(pid)), 5000).catch(() =>
+        assert.fail(`${signal}: shards and their tools ran on: ${shards.filter(pid => alive(pid)).join(' ')}`),
+      );
+    }
+
+    for (const result of [0, 3]) {
+      const one = start('OWN', 0, result);
+      assert.equal(await one.ended, result === 0 ? 0 : 1);
+      assert.deepEqual(linesOf(path.join(dir, 'shards.log')), ['OWN 0 1'], "one shard, on the lane's own simulator");
+    }
+  },
+);
+
 test("with no lane, exec --devices 2 brings the lane up through up, then borrows beside the lane's simulator", LIMIT, async t => {
   const w = world(t);
   const sim = new LinkedSim(backendOf(w));

@@ -76,8 +76,15 @@ Which tests run on which simulator is the test tool's choice. A script written f
 ```sh title="scripts/ui-tests.sh"
 #!/bin/sh
 set -- $(printf %s "$AGENTLANE_DEVICES" | tr , ' ')
-shard=0
 pids=''
+stop() {
+  for pid in $pids; do pkill -TERM -P "$pid"; kill "$pid"; done 2>/dev/null
+  exit "$1"
+}
+trap 'stop 130' INT
+trap 'stop 143' TERM
+trap 'stop 129' HUP
+shard=0
 for udid in "$@"; do
   ./scripts/ui-test-shard.sh "$udid" "$shard" "$#" &
   pids="$pids $!"
@@ -88,9 +95,15 @@ for pid in $pids; do wait "$pid" || failed=1; done
 exit "$failed"
 ```
 
+The traps stop the shards and their test tools when the script is interrupted or stopped, since `sh` starts background jobs with Ctrl-C ignored, and they would otherwise run on.
+
 With the pool full, the same script gets one UDID, the lane's own, and runs every test there as one shard. A script that counts the UDIDs should run the whole suite on that one simulator, as it would without `--devices`. It should not switch on its test tool's own parallel mode there instead.
 
-While the command runs, the borrowed simulators count as the lane's. The lane's agent can aim `simctl` commands at them, the `maestro` the command runs takes `--udid` naming one, and the [guard](guard.md) denies them to every other lane's agent. `status` lists each one with the lane and the `exec` that borrowed it. A borrow belongs to that `exec`, not to the lane: the lane still holds one simulator, and releasing it gives back nothing the command borrowed. When the command ends, however it ends, `exec` shuts the borrowed simulators down and puts them back in the pool. If `exec` itself is killed with SIGKILL, the next claim or borrow on the Mac, or the sweep, does that instead.
+While the command runs, the borrowed simulators count as the lane's. The lane's agent can aim `simctl` commands at them, and the `maestro` the command runs takes `--udid` naming one for as long as the loan lasts. An `agentlane exec` that the command runs on the same lane passes `AGENTLANE_DEVICES` on to its own command, and borrows and gives back nothing itself. The [guard](guard.md) denies the borrowed simulators to every other lane's agent until they are back in the pool, even after the lane that borrowed them is released. `status` lists each one with the lane and the `exec` that borrowed it. A borrow belongs to that `exec`, not to the lane: the lane still holds one simulator, and releasing it gives back nothing the command borrowed.
+
+An agent's guard is the agentlane its own project has installed. A project on the same Mac that still has agentlane 0.6.4 or older can't see borrowed simulators, so its guard lets its agents aim at them. Update agentlane in every project whose agents share the Mac with `exec --devices`.
+
+With borrowed simulators, the command runs in a process session of its own, and `exec` passes Ctrl-C, SIGTERM and SIGHUP, as from a terminal that closes, to every process in it. When the command ends, however it ends, `exec` stops each process it left running, with SIGTERM and then SIGKILL 5 seconds later, and says on stderr which ones it stopped. Only then does it shut the borrowed simulators down and put them back in the pool, so no shard drives a simulator after it is given back. A `maestro` that a stray process starts later refuses the simulators too, since their loan has ended. If `exec` itself is killed with SIGKILL, its command is stopped the same way, and the next claim or borrow on the Mac, or the sweep, takes the simulators back.
 
 The memory budget counts 4000 MB per simulator, and a simulator running a UI-test suite was measured using 5.2 to 6.0 GiB. Three busy simulators can need more memory than the budget allows for, so lower `memoryBudgetGB` or `poolSize` on a Mac that swaps during a run.
 
