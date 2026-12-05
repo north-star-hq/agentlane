@@ -723,7 +723,9 @@ test('a borrow coming due for a holder check while a sweep runs starts no second
       w.registry().touch(refOf(a), 'test');
     };
     let started = 0;
-    const start = () => void started++;
+    const start = () => {
+      started++;
+    };
 
     await later(OWNER_CHECK_MS - MINUTE_MS);
     assert.equal(passBy(site, start), false);
@@ -801,6 +803,49 @@ test("a free simulator that no longer exists is forgotten by a borrow, not count
         .pool.map(d => d.id)
         .sort(),
       [a.device?.id, got.devices[0]?.id].sort(),
+    );
+  } finally {
+    w.close();
+  }
+});
+
+test('a run killed while a borrow created a simulator leaves a reservation the sweep drops, saying creating it was interrupted', async () => {
+  const w = world({ poolSize: 2 });
+  try {
+    const a = await lane(w, 'a');
+    const run = w.procs.spawn('exec');
+    const reservation = 'agentlane-pool-dead01';
+    const db = new DatabaseSync(databasePath(w.dir));
+    try {
+      const own = db.prepare('SELECT * FROM devices WHERE claim_id = ?').get(a.id);
+      assert.ok(own);
+      db.prepare(
+        `INSERT INTO devices (name, platform, device_id, device_type, device_type_name, runtime, runtime_name,
+           creator_pid, creator_start, claim_id, created_at)
+         VALUES (?, 'ios', NULL, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+      ).run(
+        reservation,
+        String(own.device_type),
+        String(own.device_type_name),
+        String(own.runtime),
+        String(own.runtime_name),
+        run.pid,
+        run.start,
+        w.clock.now(),
+      );
+    } finally {
+      db.close();
+    }
+    w.procs.kill(run.pid);
+
+    const swept = await runSweep(sweepDeps(w));
+    assert.deepEqual(swept.recovered, [`dropped the reservation for ${reservation}, left when creating it was interrupted`]);
+    assert.equal(
+      w
+        .registry()
+        .status()
+        .pool.some(d => d.name === reservation),
+      false,
     );
   } finally {
     w.close();

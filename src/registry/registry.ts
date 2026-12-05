@@ -1459,10 +1459,10 @@ export class Registry {
     const only = named.length === 1 ? named[0] : undefined;
     if (only && !db.prepare('SELECT 1 FROM devices WHERE device_id = ?').get(only.id)) {
       db.prepare('UPDATE devices SET device_id = ?, creator_pid = NULL, creator_start = NULL WHERE name = ?').run(only.id, name);
-      return `adopted pool ${noun} ${name} (${only.id}), left when claiming was interrupted`;
+      return `adopted pool ${noun} ${name} (${only.id}), left when creating it was interrupted`;
     }
     db.prepare('DELETE FROM devices WHERE name = ?').run(name);
-    return `dropped the reservation for ${name}, left when claiming was interrupted`;
+    return `dropped the reservation for ${name}, left when creating it was interrupted`;
   }
 
   private planPorts(wanted: readonly ServiceRequest[], listening: ReadonlySet<number>, now: number): PortPlan | Refusal {
