@@ -709,3 +709,18 @@ test('borrowing keeps the registry at format 1, and registries 0.5.1 and 0.1.3 w
     }
   }
 });
+
+test('a borrow that cannot list the simulators lends nothing and says why', async () => {
+  const w = world();
+  try {
+    const a = await lane(w, 'a');
+    await freeSimulators(w, [{}]);
+    w.devices.failList = true;
+    const got = runOn(w).registry.borrow(refOf(a), 1);
+    assert.deepEqual(got.devices, []);
+    assert.deepEqual(got.short, { limit: 'unlisted', reason: 'could not list the simulators: list failed (fake)' });
+    assert.deepEqual(leases(w), []);
+  } finally {
+    w.close();
+  }
+});
