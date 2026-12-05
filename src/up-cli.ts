@@ -23,7 +23,7 @@ import type { EnvDeps } from './up/deps.ts';
 import { diagnose, renderDoctor } from './up/doctor.ts';
 import { execInLane } from './up/exec.ts';
 import { EXEC_OPTIONS, splitExecArgs } from './up/exec-args.ts';
-import { upForExec, type LaneSeat } from './up/exec-up.ts';
+import type { BringUpEnd } from './up/exec-up.ts';
 import { Unmet } from './up/preflight.ts';
 import { ResourceFailed } from './up/resources.ts';
 import { restart } from './up/restart.ts';
@@ -73,10 +73,13 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
              With no lane here, exec brings one up first, as up does with its defaults, and runs the
              command once doctor passes; up's steps and doctor go to stderr, so stdout is the
              command's own. When up fails, exec exits as up would and runs nothing. The lane stays
-             up after the command. Two calls at once in one folder bring up one lane, and both run in it.
-               --platform <name>     ios, android or web: the lane exec brings up is for that platform,
-                                     as up --platform; on a lane already up for it, the command gets
-                                     that platform's variables
+             up after the command. Two calls at once from one agent or session bring up one lane;
+             both run in it, or, when that up fails, neither does. An exec that the up's own hooks or
+             resources run goes straight into the lane.
+               --platform <name>     ios, android or web: with no lane, or a lane not up for that
+                                     platform yet, exec first does what up --platform does there,
+                                     and refuses where up would; on a lane up for it, the command
+                                     runs at once with that platform's variables
                --no-app              with no lane here, bring up the project's data alone, as
                                      up --no-app, for a command that needs only its resources (tests,
                                      say): no device, browser or build. A lane already up here runs
@@ -203,37 +206,46 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
   if (values.json) {
     stdout(`${JSON.stringify({ ...result, lane: { ...result.lane, token: undefined } }, null, 2)}\n`);
   } else {
-    logUpResult(result, deps);
+    for (const line of upSummary(result)) deps.log(line);
     for (const [key, value] of Object.entries(result.env)) stdout(`export ${key}=${shellQuote(value)}\n`);
   }
   return result.doctor.ok ? 0 : EXIT_FAILED;
 }
 
-function logUpResult(result: UpResult, deps: EnvDeps): void {
-  deps.log(renderDoctor(result.doctor).trimEnd());
-  deps.log(
+function upSummary(result: UpResult): string[] {
+  return [
+    renderDoctor(result.doctor).trimEnd(),
     `${TOOL} up: ${result.doctor.ok ? 'ready' : 'NOT ready'} in ${(result.totalMs / 1000).toFixed(1)} s; logs in ${result.logs}`,
-  );
-  if (result.url !== null) deps.log(`${TOOL} up: the web app is at ${result.url}`);
+    ...(result.url === null ? [] : [`${TOOL} up: the web app is at ${result.url}`]),
+  ];
 }
 
 async function runExec(args: string[], deps: EnvDeps): Promise<number> {
   const { own, command } = splitExecArgs(args);
   const { values } = parseArgs({ args: own, strict: true, options: EXEC_OPTIONS });
   const platform = parsePlatform(values.platform);
-  if (values['no-app']) excludedByNoApp([['--platform', platform !== undefined]]);
-  const bringUp = async (seat: LaneSeat): Promise<number | null> => {
-    let result: UpResult | null;
+  const app = !values['no-app'];
+  if (!app) excludedByNoApp([['--platform', platform !== undefined]]);
+  const bringUp = async (upDeps: EnvDeps): Promise<BringUpEnd> => {
+    const said: string[] = [];
+    const telling: EnvDeps = {
+      ...upDeps,
+      log: line => {
+        said.push(line);
+        upDeps.log(line);
+      },
+    };
+    let result: UpResult;
     try {
-      result = await upForExec(deps, seat, { platform, app: !values['no-app'] });
+      result = await up(upDeps, { platform, app, setup: true, cacheMode: 'use', waitMs: UP_WAIT_MS });
     } catch (error) {
-      return report(error, 'up', deps);
+      return { code: report(error, 'up', telling), said };
     }
-    if (result === null) return null;
-    logUpResult(result, deps);
-    return result.doctor.ok ? null : EXIT_FAILED;
+    const summary = upSummary(result);
+    for (const line of summary) upDeps.log(line);
+    return result.doctor.ok ? { code: null, said: [] } : { code: EXIT_FAILED, said: summary };
   };
-  return execInLane(deps, command, { platform, bringUp });
+  return execInLane(deps, command, { door: { platform, bringUp } });
 }
 
 async function runRestart(args: string[], deps: EnvDeps, stdout: (text: string) => void): Promise<number> {

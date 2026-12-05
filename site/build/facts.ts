@@ -18,6 +18,7 @@ export const INTERNAL_VARIABLES = [
   'AGENTLANE_SESSION_END_ONCE',
   'AGENTLANE_HOOK_PROBE',
   'AGENTLANE_USER_TEMP',
+  'AGENTLANE_BRINGING_UP',
 ];
 
 function sourceFiles(dir: string): string[] {

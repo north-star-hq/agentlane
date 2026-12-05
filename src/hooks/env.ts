@@ -20,13 +20,15 @@ export const LAUNCH_ARGS_ENV = envName('LAUNCH_ARGS');
 export const LANE_TOKEN_ENV = envName('LANE_TOKEN');
 export const WEB_URL_ENV = envName('WEB_URL');
 export const EVIDENCE_ENV = envName('EVIDENCE');
+/** Set for what an exec's bring-up runs: the process holding that bring-up's turn, as its lock file names it. */
+export const BRINGING_UP_ENV = envName('BRINGING_UP');
 
 /** Where a lane keeps recordings, traces, screenshots and logs taken on demand or on failure; it outlives the lane. */
 export function evidenceDir(logsDir: string): string {
   return path.join(logsDir, 'evidence');
 }
 
-const SETTINGS = new Set([STATE_DIR_ENV, USER_TEMP_ENV, OWNER_PID_ENV, JAVA_HOME_ENV]);
+const SETTINGS = new Set([STATE_DIR_ENV, USER_TEMP_ENV, OWNER_PID_ENV, JAVA_HOME_ENV, BRINGING_UP_ENV]);
 
 export function portVariable(service: string): string {
   return envName(`${service.toUpperCase().replaceAll('-', '_')}_PORT`);

@@ -21,11 +21,11 @@ import { resolveFolder } from '../registry-cli.ts';
 import type { LanePark } from '../registry/parks.ts';
 import type { Lane } from '../registry/types.ts';
 import type { ServiceSystem } from '../services/system.ts';
-import { configPlatform, laneDir, readUpRecord, upPlatforms, type UpRecord } from './lane-files.ts';
+import { configPlatform, laneDir, readUpRecord } from './lane-files.ts';
 import type { EnvDeps } from './deps.ts';
 import { reversePorts } from './doctor.ts';
 import { driverVariables } from './maestro-env.ts';
-import { waitForBringUp, type LaneSeat } from './exec-up.ts';
+import { throughDoor, type Door, type LaneSeat } from './exec-up.ts';
 import { enterLane } from './wake.ts';
 import { upWaker } from './waker.ts';
 
@@ -98,13 +98,11 @@ function endedOrReplaced(recorded: ProcessInfo, now: Standing | undefined): bool
 type Ending = { kind: 'exited'; code: number } | { kind: 'caller-gone' };
 
 export interface ExecOptions {
-  /** The platform whose config the command gets, in place of the one `up` ran for last; the lane must be up for it. */
-  platform?: ProjectPlatform | undefined;
   /**
-   * Brings up a lane for a caller that holds none. Returns null to run the command in the lane then, or the code exec
-   * ends with, the command unrun. Without it, exec refuses a caller with no lane.
+   * What the command asks of the lane, and how to bring the lane up when the caller holds none or holds one not up for
+   * its platform. Without it, exec refuses a caller with no lane.
    */
-  bringUp?: (seat: LaneSeat) => Promise<number | null>;
+  door?: Door;
 }
 
 interface Held {
@@ -130,17 +128,6 @@ function takeHeldLane(deps: EnvDeps, seat: LaneSeat): Held | null {
   }
 }
 
-function refuseOtherPlatform(lane: Lane, record: UpRecord | null, platform: ProjectPlatform): void {
-  if (!record) return;
-  const platforms = upPlatforms(record);
-  if (platforms.includes(platform)) return;
-  const brought = platforms.length > 0 ? `for ${platforms.join(', ')}` : "with the project's data alone";
-  throw new UsageError(
-    `this folder's lane ${lane.id} was brought up ${brought}, and exec --platform ${platform} asks for ${platform}`,
-    `${CLI} up --platform ${platform} here brings it up for ${platform} too, then run exec again; or run exec without --platform`,
-  );
-}
-
 /**
  * Runs a command with the lane's environment and returns its exit code. When the process that started exec, or any
  * process above it, goes away while the command runs, exec ends the command and every process below it, and returns
@@ -155,18 +142,14 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   const state = stateDir(deps.env);
   const seat: LaneSeat = { state, owner, worktree: folder.worktree };
   let held = takeHeldLane(deps, seat);
-  if (held === null && options.bringUp) {
-    const code = await options.bringUp(seat);
-    if (code !== null) return code;
-    held = takeHeldLane(deps, seat);
-  } else if (held !== null && (await waitForBringUp(deps, seat))) {
-    held = takeHeldLane(deps, seat);
+  const door = options.door;
+  if (door) {
+    const result = await throughDoor(deps, seat, held?.lane ?? null, door);
+    if (result.kind === 'exit') return result.code;
+    if (result.changed) held = takeHeldLane(deps, seat);
   }
   if (!held) {
     throw new NotClaimed(`${describeOwner(owner)} holds no lane in ${folder.worktree}`, `${CLI} up   (or ${CLI} claim)`);
-  }
-  if (options.platform !== undefined) {
-    refuseOtherPlatform(held.lane, readUpRecord(laneDir(state, held.lane.id)), options.platform);
   }
   const entry = { stateDir: state, processes: deps.processes, clock: deps.clock };
   const lane = await enterLane(entry, held.lane, held.park, upWaker(deps), line => {
@@ -179,7 +162,7 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   const record = readUpRecord(dir);
   const { config, problem } = lenientConfig(
     record?.config ?? findProjectConfig(deps.cwd),
-    options.platform ?? configPlatform(record, lane),
+    door?.platform ?? configPlatform(record, lane),
     deps.log,
   );
   let env = laneEnvironment(deps.env, lane, config, dir, await driverVariables(deps, config, lane, dir, problem));

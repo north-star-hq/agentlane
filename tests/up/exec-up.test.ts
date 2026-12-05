@@ -163,61 +163,113 @@ test(
   },
 );
 
+function withWeb(w: World, base: Record<string, unknown> = CONFIG): Record<string, unknown> {
+  fs.writeFileSync(
+    path.join(w.project, 'site.mjs'),
+    `import { createServer } from 'node:http';
+createServer((req, res) => res.end(req.url === '/health' ? 'ok' : 'page ' + req.url)).listen(Number(process.env.AGENTLANE_SITE_PORT), '127.0.0.1');
+`,
+  );
+  const login = JSON.stringify({
+    cookies: [
+      { name: 'sid', value: 'x', domain: 'localhost', path: '/', expires: -1, httpOnly: true, secure: false, sameSite: 'Lax' },
+    ],
+    origins: [],
+  });
+  return {
+    ...base,
+    web: { service: 'site' },
+    services: {
+      ...CONFIG.services,
+      site: { type: 'web', start: 'exec node site.mjs', ready: { kind: 'http', path: '/health' }, timeoutSeconds: 10 },
+    },
+    hooks: {
+      ...(base.hooks as Record<string, string>),
+      signin: `if [ "$AGENTLANE_PLATFORM" = web ]; then printf '%s' '${login}' > "$AGENTLANE_STORAGE_STATE"; else ${CONFIG.hooks.signin}; fi`,
+    },
+  };
+}
+
+const PRINT_PLATFORM = [
+  'sh',
+  '-c',
+  'printf "%s %s %s" "$AGENTLANE_PLATFORM" "$AGENTLANE_WEB_URL" "$DATABASE_URL" > platform.out',
+];
+
 test(
-  'exec --platform picks the platform as up --platform does, and on a lane up for another platform refuses, naming up --platform',
+  'exec --platform picks the platform as up --platform does; on a lane already up for it, the command runs at once',
   LIMIT,
   async t => {
     const w = world(t);
-    fs.writeFileSync(
-      path.join(w.project, 'site.mjs'),
-      `import { createServer } from 'node:http';
-createServer((req, res) => res.end(req.url === '/health' ? 'ok' : 'page ' + req.url)).listen(Number(process.env.AGENTLANE_SITE_PORT), '127.0.0.1');
-`,
-    );
-    const login = JSON.stringify({
-      cookies: [
-        { name: 'sid', value: 'x', domain: 'localhost', path: '/', expires: -1, httpOnly: true, secure: false, sameSite: 'Lax' },
-      ],
-      origins: [],
-    });
-    w.write({
-      ...CONFIG,
-      web: { service: 'site' },
-      services: {
-        ...CONFIG.services,
-        site: { type: 'web', start: 'exec node site.mjs', ready: { kind: 'http', path: '/health' }, timeoutSeconds: 10 },
-      },
-      hooks: {
-        ...CONFIG.hooks,
-        signin: `if [ "$AGENTLANE_PLATFORM" = web ]; then printf '%s' '${login}' > "$AGENTLANE_STORAGE_STATE"; else ${CONFIG.hooks.signin}; fi`,
-      },
-    });
-    const ran = await exec(w, [
-      '--platform',
-      'web',
-      '--',
-      'sh',
-      '-c',
-      'printf "%s %s" "$AGENTLANE_PLATFORM" "$AGENTLANE_WEB_URL" > web.out',
-    ]);
+    w.write(withWeb(w));
+    const ran = await exec(w, ['--platform', 'web', '--', ...PRINT_PLATFORM]);
     assert.equal(ran.code, 0, w.lines.join('\n'));
-    assert.equal(w.read('web.out'), `web http://localhost:${String(WEB)}/`);
+    assert.equal(w.read('platform.out'), `web http://localhost:${String(WEB)}/ `);
     const lane = only(w);
     assert.equal(lane.device, null);
     assert.ok(lane.browser, 'the web lane has no browser');
     assert.deepEqual(w.sim.calls, [], 'exec --platform web touched the simulator');
 
     w.lines.length = 0;
-    assert.equal((await exec(w, ['--platform', 'ios', '--', 'touch', 'ran'])).code, 2);
+    fs.rmSync(path.join(w.project, 'platform.out'));
+    assert.equal((await exec(w, ['--platform', 'web', '--', ...PRINT_PLATFORM])).code, 0, w.lines.join('\n'));
+    assert.equal(w.read('platform.out'), `web http://localhost:${String(WEB)}/ `);
+    assert.deepEqual(upSteps(w), [], 'exec --platform web brought up a lane already up for web');
+  },
+);
+
+test(
+  "exec --platform web on a data-only lane brings web up in it, as up --platform web does there, and the command gets web's variables and the lane's data",
+  LIMIT,
+  async t => {
+    const w = world(t);
+    const trace = path.join(w.root, 'resources.trace');
+    w.write(withWeb(w, withData(trace)));
+    assert.equal((await exec(w, ['--no-app', '--', 'true'])).code, 0, w.lines.join('\n'));
+    const data = only(w);
+    assert.equal(data.browser, null);
+
+    w.lines.length = 0;
+    const ran = await exec(w, ['--platform', 'web', '--', ...PRINT_PLATFORM]);
+    assert.equal(ran.code, 0, w.lines.join('\n'));
+    assert.equal(ran.stdout, '');
+    assert.equal(w.read('platform.out'), `web http://localhost:${String(WEB)}/ file:db-${data.id}`);
+    assert.ok(upSteps(w).includes('browser'), upSteps(w).join(', '));
+    const lane = only(w);
+    assert.equal(lane.id, data.id);
+    assert.ok(lane.browser, 'exec --platform web left the lane with no browser');
+    assert.equal(lane.device, null);
+    assert.equal(fs.readFileSync(trace, 'utf8').trim(), `create ${data.id}`, 'the lane got a second database');
+  },
+);
+
+test(
+  'exec --platform on a lane that up --platform would refuse refuses with the same message and code, the command unrun',
+  LIMIT,
+  async t => {
+    const w = world(t);
+    w.write({ ...CONFIG, app: { ...CONFIG.app, android: { output: 'build/app.apk' } } });
+    assert.equal((await up(w.deps(), OPTIONS)).doctor.ok, true, w.lines.join('\n'));
+    const refusal = (lines: string[]) => lines.filter(l => l.includes('up is running for android'));
+
+    w.lines.length = 0;
+    const byUp = await runUpCommand('up', ['--platform', 'android'], w.deps(), () => undefined);
+    const upSaid = refusal(w.lines);
+    w.lines.length = 0;
+    const byExec = await exec(w, ['--platform', 'android', '--', 'touch', 'ran']);
+    const execSaid = refusal(w.lines);
+
+    assert.equal(byUp, 2);
+    assert.equal(byExec.code, byUp);
+    assert.equal(upSaid.length, 1, upSaid.join('\n'));
+    assert.deepEqual(execSaid, upSaid);
+    assert.match(execSaid[0] ?? '', /to fix: .*agentlane up --platform ios/);
     assert.equal(fs.existsSync(path.join(w.project, 'ran')), false);
-    assert.match(
-      w.lines.join('\n'),
-      new RegExp(
-        `lane ${lane.id} was brought up for web, and exec --platform ios asks for ios\\nto fix: node_modules/\\.bin/agentlane up --platform ios here`,
-      ),
-    );
-    assert.equal((await exec(w, ['--', 'sh', '-c', 'printf "%s" "$AGENTLANE_PLATFORM" > plain.out'])).code, 0);
-    assert.equal(w.read('plain.out'), 'web');
+
+    w.lines.length = 0;
+    assert.equal((await exec(w, ['--platform', 'ios', '--', 'sh', '-c', 'printf "%s" "$AGENTLANE_DEVICE" > ios.out'])).code, 0);
+    assert.equal(w.read('ios.out'), only(w).device?.id);
+    assert.deepEqual(upSteps(w), [], 'exec --platform ios brought up a lane already up for ios');
   },
 );
 
@@ -257,6 +309,101 @@ test('exec in a lane another exec is still bringing up waits for that up to end 
   assert.deepEqual([w.read('first.out'), w.read('second.out')], [lane.id, lane.id]);
   assert.equal(upSteps(w).filter(s => s === 'claim').length, 1, upSteps(w).join(', '));
 });
+
+const WAITED_ON =
+  /^agentlane exec: this call waited on the up that pid \d+ ran for this folder's lane, which ended with exit 1, so the command did not run:$/m;
+
+test(
+  'exec in a lane another exec is bringing up from nothing ends as that up ends when it fails: the command does not run, and exec says why',
+  LIMIT,
+  async t => {
+    const w = world(t);
+    const gate = path.join(w.root, 'gate');
+    w.write({ ...CONFIG, hooks: { ...CONFIG.hooks, setup: `${untilGate(gate)}; echo "no network" >&2; exit 4` } });
+    const first = exec(w, ['--', 'touch', 'first-ran']);
+    await until(() => lanes(w).length === 1, 20_000);
+    const second = exec(w, ['--', 'touch', 'second-ran']);
+    await new Promise(resolve => setTimeout(resolve, 500));
+    fs.writeFileSync(gate, '');
+    const codes = [(await first).code, (await second).code];
+    assert.deepEqual(codes, [1, 1], w.lines.join('\n'));
+    assert.equal(fs.existsSync(path.join(w.project, 'first-ran')), false);
+    assert.equal(
+      fs.existsSync(path.join(w.project, 'second-ran')),
+      false,
+      'the second command ran after the up it waited on failed',
+    );
+    const said = w.lines.join('\n');
+    assert.match(said, WAITED_ON);
+    assert.equal(said.match(/setup.*exited 4/g)?.length, 2, said);
+    assert.equal(said.match(/the lane stays: fix this and run node_modules\/\.bin\/agentlane up again/g)?.length, 2, said);
+  },
+);
+
+test(
+  "two exec calls at once with no lane whose up ends not ready: neither command runs, both print doctor's table, both exit 1",
+  LIMIT,
+  async t => {
+    const w = world(t);
+    w.write({ ...CONFIG, app: { ...CONFIG.app, launch: 'hook' }, hooks: { ...CONFIG.hooks, launch: 'true' } });
+    const both = await Promise.all([exec(w, ['--', 'touch', 'a-ran']), exec(w, ['--', 'touch', 'b-ran'])]);
+    assert.deepEqual(
+      both.map(r => r.code),
+      [1, 1],
+      w.lines.join('\n'),
+    );
+    assert.deepEqual(
+      both.map(r => r.stdout),
+      ['', ''],
+    );
+    assert.equal(fs.existsSync(path.join(w.project, 'a-ran')), false);
+    assert.equal(fs.existsSync(path.join(w.project, 'b-ran')), false);
+    const said = w.lines.join('\n');
+    assert.match(said, WAITED_ON);
+    assert.equal(said.match(/^FAIL {2}app running: com\.example\.fake is not running$/gm)?.length, 2, said);
+    assert.equal(said.match(/^agentlane up: NOT ready in /gm)?.length, 2, said);
+    assert.equal(upSteps(w).filter(s => s === 'claim').length, 1, upSteps(w).join(', '));
+  },
+);
+
+test(
+  'agentlane exec run by the hooks and resources of the up an exec runs goes straight into the lane instead of waiting on that up',
+  LIMIT,
+  async t => {
+    const w = world(t);
+    const inner = (out: string) =>
+      `'${process.execPath}' '${CLI}' exec -- sh -c 'printf "%s" "$AGENTLANE_LANE" > ${out}' 2>> inner.err`;
+    w.write({
+      ...CONFIG,
+      hooks: { ...CONFIG.hooks, setup: `${inner('setup.out')} && ${CONFIG.hooks.setup}` },
+      resources: {
+        appdb: {
+          create: `${inner('resource.out')} && echo "DATABASE_URL=file:db-$AGENTLANE_LANE" >> "$AGENTLANE_EXPORTS"`,
+          exports: ['DATABASE_URL'],
+          teardown: 'true',
+        },
+      },
+    });
+    const started = Date.now();
+    const ran = await exec(w, ['--', 'sh', '-c', 'printf "%s" "$DATABASE_URL" > outer.out']);
+    assert.equal(
+      ran.code,
+      0,
+      `${w.lines.join('\n')}\n${fs.existsSync(path.join(w.project, 'inner.err')) ? w.read('inner.err') : ''}`,
+    );
+    const lane = only(w);
+    assert.deepEqual(
+      [w.read('setup.out'), w.read('resource.out'), w.read('outer.out')],
+      [lane.id, lane.id, `file:db-${lane.id}`],
+    );
+    assert.doesNotMatch(w.read('inner.err'), /waiting for it/);
+    assert.ok(Date.now() - started < 30_000, `took ${String(Date.now() - started)} ms`);
+
+    w.lines.length = 0;
+    const turn = fs.readdirSync(path.join(w.state, 'exec-up')).filter(name => name.endsWith('.lock'));
+    assert.deepEqual(turn, [], 'the bring-up left its turn taken');
+  },
+);
 
 test(
   'exec refuses options of its own it does not know, and an unknown platform, before claiming anything; --help after the command reaches the command',
@@ -359,5 +506,105 @@ test(
       const after = cliRun(project, state, [command]);
       assert.equal(after.status, 0, `${command}: ${after.stdout}${after.stderr}`);
     }
+  },
+);
+
+test(
+  'two agentlane exec processes at once with no lane whose up ends not ready: neither command runs, both exit 1, and the one that waited prints the doctor table it waited on',
+  LIMIT,
+  async () => {
+    const root = fs.realpathSync(tempDir('exec-up'));
+    const project = path.join(root, 'repo');
+    const state = path.join(root, 'state');
+    fs.mkdirSync(project);
+    fs.mkdirSync(state);
+    assert.equal(spawnSync('git', ['init', '-q', project]).status, 0);
+    const flag = path.join(root, 'db-up');
+    fs.writeFileSync(
+      path.join(project, 'agentlane.json'),
+      JSON.stringify({
+        web: {},
+        services: { site: { type: 'web', start: 'exit 1', ready: { kind: 'http', path: '/' } } },
+        shared: { db: { start: `touch '${flag}'`, stop: `rm -f '${flag}'`, ready: `test -f '${flag}'`, timeoutSeconds: 5 } },
+        resources: {
+          appdb: {
+            create: `sleep 1 && rm -f '${flag}' && echo "DATABASE_URL=file:db-$AGENTLANE_LANE" >> "$AGENTLANE_EXPORTS"`,
+            exports: ['DATABASE_URL'],
+            teardown: 'true',
+            needs: ['db'],
+          },
+        },
+      }),
+    );
+    const command = ['--no-app', '--', 'touch', 'ran'];
+    const both = await Promise.all([cliExec(project, state, command), cliExec(project, state, command)]);
+    const stderr = both.map(r => r.stderr).join('\n---\n');
+    assert.deepEqual(
+      both.map(r => r.code),
+      [1, 1],
+      stderr,
+    );
+    assert.deepEqual(
+      both.map(r => r.stdout),
+      ['', ''],
+    );
+    assert.equal(fs.existsSync(path.join(project, 'ran')), false, 'a command ran in a lane that is not ready');
+    only({ state });
+    for (const r of both) assert.match(r.stderr, /^FAIL {2}shared db: /m, stderr);
+    for (const r of both) assert.match(r.stderr, /^agentlane up: NOT ready in /m, stderr);
+    assert.equal(both.filter(r => r.stderr.includes('agentlane up: claim: claimed lane')).length, 1, stderr);
+    assert.equal(both.filter(r => WAITED_ON.test(r.stderr)).length, 1, stderr);
+    const release = cliRun(project, state, ['release']);
+    assert.equal(release.status, 0, `${release.stdout}${release.stderr}`);
+  },
+);
+
+test(
+  'an agentlane exec waiting on a bring-up whose process is killed runs nothing and says to finish the bring-up with up',
+  LIMIT,
+  async () => {
+    const root = fs.realpathSync(tempDir('exec-up'));
+    const project = path.join(root, 'repo');
+    const state = path.join(root, 'state');
+    fs.mkdirSync(project);
+    fs.mkdirSync(state);
+    assert.equal(spawnSync('git', ['init', '-q', project]).status, 0);
+    const gate = path.join(root, 'gate');
+    fs.writeFileSync(
+      path.join(project, 'agentlane.json'),
+      JSON.stringify({
+        web: {},
+        services: { site: { type: 'web', start: 'exit 1', ready: { kind: 'http', path: '/' } } },
+        resources: {
+          appdb: {
+            create: `${untilGate(gate)}; echo "DATABASE_URL=file:db-$AGENTLANE_LANE" >> "$AGENTLANE_EXPORTS"`,
+            exports: ['DATABASE_URL'],
+            teardown: 'true',
+          },
+        },
+      }),
+    );
+    const command = ['--no-app', '--', 'touch', 'ran'];
+    const first = spawn(process.execPath, [CLI, 'exec', ...command], { cwd: project, env: cliEnv(state), stdio: 'ignore' });
+    const firstEnded = new Promise(resolve => first.once('close', resolve));
+    await until(() => lanes({ state }).length === 1, 20_000);
+    const second = cliExec(project, state, command);
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    first.kill('SIGKILL');
+    await firstEnded;
+    const waited = await second;
+    fs.writeFileSync(gate, '');
+    assert.equal(waited.code, 1, waited.stderr);
+    assert.equal(waited.stdout, '');
+    assert.equal(fs.existsSync(path.join(project, 'ran')), false, 'the command ran in a lane whose bring-up was cut short');
+    assert.match(waited.stderr, /waiting for it/);
+    assert.match(
+      waited.stderr,
+      new RegExp(
+        `which ended with exit 1, so the command did not run:\\nagentlane: pid ${String(first.pid)} ended before its up did, and the lane may be partly up\\nto fix: node_modules/\\.bin/agentlane up`,
+      ),
+    );
+    const release = cliRun(project, state, ['release']);
+    assert.equal(release.status, 0, `${release.stdout}${release.stderr}`);
   },
 );
