@@ -96,6 +96,20 @@ test('a failed am start is an error even when adb exits 0', async () => {
   await assert.rejects(adb.start(['-a', 'android.intent.action.VIEW', '-d', 'nope://x']), /unable to resolve Intent/);
 });
 
+test("clearing an app's data runs pm clear on the claimed serial, and pm clear's Failed is an error even when adb exits 0", async () => {
+  const runs: string[][] = [];
+  let said = 'Success\n';
+  const exec: Exec = (_command, args) => {
+    runs.push([...args]);
+    return Promise.resolve({ code: 0, stdout: said, stderr: '' });
+  };
+  const adb = createAdbTools('emulator-5584', { adb: 'adb', exec });
+  await adb.clearData('com.example.expoapp');
+  assert.deepEqual(runs, [['-s', 'emulator-5584', 'shell', 'pm clear com.example.expoapp']]);
+  said = 'Failed\n';
+  await assert.rejects(adb.clearData('com.example.expoapp'), /pm clear com\.example\.expoapp exited 1: Failed/);
+});
+
 test('hygiene on an emulator sets the location, the appearance and animations off, and reads back what it can', async () => {
   const adb = new FakeAdb('emulator-5584');
   const report = await applyAndroidHygiene(adb, { location: { latitude: 32.07, longitude: 34.78 }, appearance: 'dark' });

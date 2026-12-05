@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { CLI } from '../name.ts';
+import type { AdbTools } from './adb.ts';
+import { requireEmulatorBooted } from './android.ts';
 import { DeviceStateError, requireBooted } from './common.ts';
 import { setHygieneLocation, type HygieneOptions, type HygieneStepReport } from './hygiene.ts';
 import type { SimTools } from './tools.ts';
@@ -165,4 +167,44 @@ export async function resetApp(tools: SimTools, options: ResetAppOptions): Promi
   } finally {
     if (!removing || installed) fs.rmSync(copies, { recursive: true, force: true });
   }
+}
+
+export interface ResetAndroidAppOptions {
+  pkg: string;
+  /** Launches the app the lane's way, and says how. */
+  launch: () => Promise<string>;
+  /** Signs in to the launched app the lane's way, and says how; a lane without a way skips it. */
+  signIn?: () => Promise<string>;
+}
+
+export interface ResetAndroidAppReport {
+  launched: string;
+  signedIn: string | undefined;
+  ms: number;
+}
+
+/**
+ * Gives the app a clean start on an emulator: stops it, clears its data with the package manager, which also takes
+ * back its runtime permissions, launches it with `launch` and then signs in with `signIn`.
+ */
+export async function resetAndroidApp(adb: AdbTools, options: ResetAndroidAppOptions): Promise<ResetAndroidAppReport> {
+  const { pkg } = options;
+  const started = adb.now().getTime();
+  await requireEmulatorBooted(adb);
+  if (!(await adb.appInstalled(pkg))) {
+    throw new ResetAppError(`${pkg} is not installed on ${adb.serial}, so there is no app to start clean`, `${UP} installs it`);
+  }
+  await step('stopping the app', () => adb.forceStop(pkg), `its data is as it was; run ${RESET_AGAIN} again`);
+  await step(
+    "clearing the app's data",
+    () => adb.clearData(pkg),
+    `${pkg} is stopped, with its data as far as pm clear got; run ${RESET_AGAIN} again`,
+  );
+  const launched = await step(
+    'launching the app',
+    options.launch,
+    `${pkg}'s data is cleared, and it may not be running; ${UP} launches it`,
+  );
+  const signedIn = options.signIn && (await signIn(options.signIn, pkg));
+  return { launched, signedIn, ms: adb.now().getTime() - started };
 }

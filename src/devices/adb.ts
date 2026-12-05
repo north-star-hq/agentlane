@@ -19,6 +19,8 @@ export interface AdbTools {
   pull(remote: string, local: string): Promise<void>;
   install(apk: string): Promise<void>;
   forceStop(pkg: string): Promise<void>;
+  /** `pm clear`: stops the app, deletes its data and caches, and takes back its runtime permissions. */
+  clearData(pkg: string): Promise<void>;
   start(args: readonly string[]): Promise<void>;
   launcherActivity(pkg: string): Promise<string | undefined>;
   reverse(devicePort: number, hostPort: number): Promise<void>;
@@ -133,6 +135,11 @@ export function createAdbTools(serial: string, options: { adb: string; exec?: Ex
     },
     async forceStop(pkg) {
       await shell(['am', 'force-stop', pkg]);
+    },
+    async clearData(pkg) {
+      const out = await shell(['pm', 'clear', pkg]);
+      if (!out.includes('Success'))
+        throw new DeviceCommandError('adb', ['-s', serial, 'shell', 'pm', 'clear', pkg], { code: 1, stdout: out, stderr: '' });
     },
     async start(args) {
       const out = await shell(['am', 'start', '-W', ...args]);

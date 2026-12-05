@@ -1,5 +1,7 @@
 export type Platform = 'ios' | 'android';
 
+export const PLATFORM_NAME: Readonly<Record<Platform, string>> = { ios: 'iOS', android: 'Android' };
+
 export const DEVICE_NOUN: Readonly<Record<Platform, string>> = { ios: 'an iOS simulator', android: 'an Android emulator' };
 
 export interface SpecRequest {

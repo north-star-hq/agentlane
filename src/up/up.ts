@@ -403,6 +403,10 @@ async function launch(ctx: DeviceCtx): Promise<string> {
   }
 }
 
+function deviceNetwork(ctx: DeviceCtx): Map<number, number> {
+  return ctx.target.platform === 'android' ? reversePorts(ctx.config, ctx.lane) : new Map<number, number>();
+}
+
 async function keepDeviceNetwork(ctx: DeviceCtx, wanted: ReadonlyMap<number, number>, step: string): Promise<boolean> {
   if (ctx.target.platform !== 'android' || wanted.size === 0) return false;
   const after = `after ${step}`;
@@ -461,14 +465,31 @@ async function onLaneDevice<T>(
   }
 }
 
-/** Launches the app on the lane's device as `up` launches it, for a lane `up` brought up; says how. */
+/**
+ * Launches the app on the lane's device as `up` launches it, for a lane `up` brought up, and says how. On an emulator,
+ * reverse rules an adb transport reset dropped during the launch are put back and the app is launched once more.
+ */
 export function relaunchApp(deps: EnvDeps, lane: Lane, config: MobileConfig): Promise<string> {
-  return onLaneDevice(deps, lane, config, launch);
+  return onLaneDevice(deps, lane, config, async ctx => {
+    const launched = await launch(ctx);
+    const wanted = deviceNetwork(ctx);
+    if (!(await keepDeviceNetwork(ctx, wanted, 'launch'))) return launched;
+    const again = await launch(ctx);
+    await keepDeviceNetwork(ctx, wanted, 'relaunch');
+    return `${again}, a second time, so the app loads its bundle over the reverse rules put back after the first`;
+  });
 }
 
-/** Runs the project's signin hook on the lane's device as `up` runs it after the launch; null without one. */
+/**
+ * Runs the project's signin hook on the lane's device as `up` runs it after the launch, putting back on an emulator
+ * the reverse rules an adb transport reset dropped meanwhile; null without a hook.
+ */
 export function signInApp(deps: EnvDeps, lane: Lane, config: MobileConfig): Promise<HookRun | null> {
-  return onLaneDevice(deps, lane, config, signIn);
+  return onLaneDevice(deps, lane, config, async ctx => {
+    const run = await signIn(ctx);
+    if (run) await keepDeviceNetwork(ctx, deviceNetwork(ctx), 'signin');
+    return run;
+  });
 }
 
 async function signIn(ctx: DeviceCtx): Promise<HookRun | null> {
@@ -512,7 +533,7 @@ async function deviceSteps(
 
   await serviceSteps(ctx, run);
 
-  const wanted = target.platform === 'android' ? reversePorts(config, lane) : new Map<number, number>();
+  const wanted = deviceNetwork(ctx);
   if (target.platform === 'android') {
     await run.step(
       'device network',
