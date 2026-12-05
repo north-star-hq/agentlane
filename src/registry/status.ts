@@ -37,7 +37,7 @@ const RECENT_MS = 24 * 3_600_000;
 /** What a 0.5.x registry lacks of the shared services' records; status reads such a registry as having none. */
 const SHARED_ADDITIONS = ['shared_services', 'shared_needs', 'resources.repository', 'resources.needs'];
 
-/** What a registry no version since 0.6.4 has opened lacks of borrowed devices' records: it has none. */
+/** What a registry only 0.6.4 or earlier has opened lacks of borrowed devices' records; status reads such a registry as having none. */
 const BORROW_ADDITIONS = ['device_leases.lane'];
 
 /** Whether status can read a registry that lacks `lacking` without upgrading it first. */
