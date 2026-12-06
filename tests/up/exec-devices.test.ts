@@ -39,8 +39,7 @@ const LIMIT = { timeout: 60_000 };
 const RUNNER = path.join(import.meta.dirname, '..', 'support', 'exec-runner.ts');
 const SUMMARY = 'agentlane exec: the command has ';
 
-/** The app with no services to start, so each up is quick; its launch hook starts nothing, so doctor fails, which exec on a lane already up never runs. */
-const LEAN = {
+const NO_SERVICES_APP_NEVER_RUNNING = {
   ...CONFIG,
   app: { ...CONFIG.app, launch: 'hook' },
   services: {},
@@ -82,7 +81,7 @@ function setPoolSize(w: World, poolSize: number): void {
 }
 
 /** A world with its iOS lane up on the linked fake simulator. */
-async function laneUp(t: TestContext, config: unknown = LEAN): Promise<Setup> {
+async function laneUp(t: TestContext, config: unknown = NO_SERVICES_APP_NEVER_RUNNING): Promise<Setup> {
   const w = world(t);
   w.write(config);
   const sim = new LinkedSim(backendOf(w));
@@ -651,7 +650,7 @@ interface Sharded {
 
 /** A lane up with a driver block, a maestro that logs each run, and the shard script. */
 async function shardedLane(t: TestContext): Promise<Sharded> {
-  const { w, lane } = await laneUp(t, { ...LEAN, driver: {} });
+  const { w, lane } = await laneUp(t, { ...NO_SERVICES_APP_NEVER_RUNNING, driver: {} });
   const log = path.join(w.root, 'maestro.log');
   const fake = path.join(w.root, 'fake-maestro');
   fs.writeFileSync(fake, `#!/bin/sh\nprintf 'maestro %s\\n' "$*" >> '${log}'\n`, { mode: 0o755 });
@@ -989,7 +988,7 @@ test(
     assert.ok(approval(lent) < on(lent).findIndex(c => c.startsWith('boot ')), 'approved after it booted');
     allBack(w, [lent]);
 
-    const bare = await laneUp(t, { ...LEAN, app: { ...LEAN.app, scheme: undefined } });
+    const bare = await laneUp(t, { ...NO_SERVICES_APP_NEVER_RUNNING, app: { ...NO_SERVICES_APP_NEVER_RUNNING.app, scheme: undefined } });
     const again = await exec(bare.deps(), ['--devices', '2', '--', ...record(0)]);
     assert.equal(again.code, 0, bare.w.lines.join('\n'));
     const [, other = ''] = deviceIds(bare.w);
@@ -1146,7 +1145,7 @@ test(
   LIMIT,
   async t => {
     const w = world(t);
-    w.write(LEAN);
+    w.write(NO_SERVICES_APP_NEVER_RUNNING);
     for (const args of [
       ['--devices', '0'],
       ['--devices=-1'],
@@ -1179,7 +1178,7 @@ test('--devices with no lane is refused with exit 2 before anything comes up, fo
       /^agentlane: --devices gives the command more simulators or emulators, and this folder's config brings up a web app, which has none\nto fix: drop --devices; for a project with an iOS or Android app, node_modules\/\.bin\/agentlane exec --platform ios --devices <n> -- <command>, or --platform android$/,
     ],
     [
-      LEAN,
+      NO_SERVICES_APP_NEVER_RUNNING,
       ['--platform', 'web'],
       /^agentlane: --devices gives the command more simulators or emulators, and --platform web asks for the web app, which has none\n/,
     ],
@@ -1209,7 +1208,7 @@ test('--devices on a web lane or a lane with the data alone exits 2 and lends no
       'data alone',
       async w => {
         w.write({
-          ...LEAN,
+          ...NO_SERVICES_APP_NEVER_RUNNING,
           resources: {
             appdb: { create: 'echo "DATABASE_URL=file:db" >> "$AGENTLANE_EXPORTS"', exports: ['DATABASE_URL'], teardown: 'true' },
           },
@@ -1247,7 +1246,7 @@ test(
   'maestro under exec --devices drives a simulator lent to the command when --udid names it, and still refuses any other',
   LIMIT,
   async t => {
-    const { w, deps } = await laneUp(t, { ...LEAN, driver: {} });
+    const { w, deps } = await laneUp(t, { ...NO_SERVICES_APP_NEVER_RUNNING, driver: {} });
     const log = path.join(w.root, 'maestro.log');
     const fake = path.join(w.root, 'fake-maestro');
     fs.writeFileSync(fake, `#!/bin/sh\nprintf 'maestro %s\\n' "$*" >> '${log}'\n`, { mode: 0o755 });
@@ -1289,7 +1288,7 @@ test(
   "under exec --devices 3, the devices page's scripts install the app bundle up installed, from AGENTLANE_APP, on each borrowed simulator and not on the lane's own, then run each shard's flows through the lane's maestro, and nothing is read from the lane's simulator",
   LIMIT,
   async t => {
-    const { w, sim, deps, lane } = await laneUp(t, { ...LEAN, driver: {} });
+    const { w, sim, deps, lane } = await laneUp(t, { ...NO_SERVICES_APP_NEVER_RUNNING, driver: {} });
     writePageScripts(w.project);
     writeFlows(w.project, ['a.yaml', 'b.yaml', 'c.yaml']);
     const bin = path.join(w.root, 'fake-bin');
@@ -1375,7 +1374,7 @@ test(
   async t => {
     const w = world(t);
     fs.writeFileSync(path.join(w.project, 'site.mjs'), SITE_SERVER);
-    w.write({ ...LEAN, ...WEB_ONLY, driver: {} });
+    w.write({ ...NO_SERVICES_APP_NEVER_RUNNING, ...WEB_ONLY, driver: {} });
     const sim = new LinkedSim(backendOf(w));
     const deps = (over: Partial<EnvDeps> = {}) => w.deps({ sim, ...over });
     for (const platform of ['ios', 'web'] as const) {
