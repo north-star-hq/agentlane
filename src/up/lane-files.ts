@@ -28,7 +28,52 @@ export interface UpRecord {
   reversed?: number[];
   /** The iOS build `up` installed last, so doctor can tell when another build replaced it. */
   installed?: InstalledBuild;
+  /**
+   * The file `up` last installed the app from on the lane's device: the build's output or the build cache's copy of it.
+   * Absent when the app there came from elsewhere, as with no build hook, or a build hook that installs it and no output.
+   */
+  app?: string;
+  /** `app` as `up` installed it, and the device it installed it on, so exec can tell a build made there since. */
+  appStamp?: AppStamp;
   updatedAt: number;
+}
+
+/** What tells a build apart from another written to the same path: its size and latest change. */
+export interface FileStamp {
+  size: number;
+  mtimeMs: number;
+}
+
+export interface AppStamp extends FileStamp {
+  /** The id of the simulator or emulator `up` installed the file on. */
+  device: string;
+}
+
+/**
+ * The stamp of a file, or of a folder such as an iOS `.app` by every entry in it: the bytes of its files, and the
+ * latest change to any entry, which a file added or removed changes too. A link inside it counts as the link, not
+ * what it points to. Null when it can't be read.
+ */
+export function fileStamp(file: string): FileStamp | null {
+  try {
+    const top = fs.statSync(file);
+    if (!top.isDirectory()) return { size: top.size, mtimeMs: top.mtimeMs };
+    let size = 0;
+    let mtimeMs = top.mtimeMs;
+    const folders = [file];
+    for (let folder = folders.pop(); folder !== undefined; folder = folders.pop()) {
+      for (const name of fs.readdirSync(folder)) {
+        const entry = path.join(folder, name);
+        const stat = fs.lstatSync(entry);
+        if (stat.isFile()) size += stat.size;
+        if (stat.isDirectory()) folders.push(entry);
+        mtimeMs = Math.max(mtimeMs, stat.mtimeMs);
+      }
+    }
+    return { size, mtimeMs };
+  } catch {
+    return null;
+  }
 }
 
 const LANE_ID = /^[0-9a-f]{8}$/;

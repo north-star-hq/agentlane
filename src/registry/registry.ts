@@ -8,7 +8,16 @@ import { CLI, TOOL } from '../name.ts';
 import type { ProcessIdentity, ProcessTable } from '../processes.ts';
 import { identityOf } from '../processes.ts';
 import type { RegistryConfig } from './config.ts';
-import { DEVICE_MEMORY_MB, EMULATOR_PORTS, EMULATOR_SERVICE, emulatorSerial, loadConfig, poolCap } from './config.ts';
+import {
+  consolePortOf,
+  DEVICE_MEMORY_MB,
+  EMULATOR_PORTS,
+  EMULATOR_SERVICE,
+  emulatorPorts,
+  emulatorSerial,
+  loadConfig,
+  poolCap,
+} from './config.ts';
 import { formatAge, formatTime } from './format.ts';
 import type { DeviceLease, DeviceWork, LeaseOutcome } from './leases.ts';
 import {
@@ -231,11 +240,20 @@ interface Wait extends PoolWait {
   onlyRuns: boolean;
 }
 
+/** What an emulator borrow picks its console ports from: the emulators listed, and the ports found listening. */
+interface PortSight {
+  listed: ReadonlyMap<string, BackendDevice>;
+  listening: ReadonlySet<number>;
+}
+
 interface BorrowPlan {
   kind: 'plan';
   lent: DeviceLease[];
-  /** The devices to create and then lend, each already reserved under its name. */
-  making: { backend: DeviceBackend; spec: DeviceSpec; names: string[] } | null;
+  /**
+   * The devices to create and then lend, each already reserved under its name; for emulators, what their console ports
+   * are picked from once they are made.
+   */
+  making: { backend: DeviceBackend; spec: DeviceSpec; names: string[]; ports: PortSight | null } | null;
   short: BorrowShort | null;
 }
 
@@ -322,6 +340,16 @@ function emulatorConsolePorts(): number[] {
   return ports;
 }
 
+const EMULATOR_RANGE = `${String(EMULATOR_PORTS.first)}-${String(EMULATOR_PORTS.last)}`;
+
+/** Why a borrow lent no more emulators: no console and adb port pair is free, or no other one is. */
+function emulatorPortsShort(which: 'free' | 'other'): BorrowShort {
+  return {
+    limit: 'ports-exhausted',
+    reason: `no ${which === 'free' ? '' : 'other '}emulator console and adb port pair is free in ${EMULATOR_RANGE}, the only ports a running adb server scans`,
+  };
+}
+
 function gigabytes(mb: number): string {
   return `${String(Math.round(mb / 100) / 10)} GB`;
 }
@@ -342,11 +370,6 @@ function oneLine(error: unknown): string {
     .map(l => l.trim())
     .filter(l => l !== '')
     .join('; ');
-}
-
-function consolePortOf(serial: string | undefined): number | null {
-  const port = /^emulator-(\d+)$/.exec(serial ?? '')?.[1];
-  return port === undefined ? null : Number(port);
 }
 
 function sameIdentity(a: ProcessIdentity | null, b: ProcessIdentity | null): boolean {
@@ -584,7 +607,7 @@ export class Registry {
 
   private candidatePorts(services: readonly ServiceRequest[], platform: Platform | null): number[] {
     const ports = new Set<number>();
-    if (platform === 'android') for (let p = EMULATOR_PORTS.first; p <= EMULATOR_PORTS.last; p++) ports.add(p);
+    if (platform === 'android') for (const p of emulatorPorts()) ports.add(p);
     for (const type of new Set(services.map(s => s.type))) {
       const block = this.config.blocks[type];
       if (!block) continue;
@@ -1505,6 +1528,16 @@ export class Registry {
       const occupied = running !== emulatorSerial(current) && (listening.has(current) || listening.has(current + 1));
       if (!occupied) return none;
     }
+    const [pick] = this.freeConsolePorts(listed, listening);
+    if (pick === undefined) return this.emulatorPortsExhausted(listening, now);
+    return { add: pick, drop: current };
+  }
+
+  /**
+   * The console ports, highest first, of the emulator console and adb pairs that no lane, lease or listed emulator
+   * holds and nothing was found listening on.
+   */
+  private freeConsolePorts(listed: ReadonlyMap<string, BackendDevice>, listening: ReadonlySet<number>): number[] {
     const taken = new Set([
       ...this.store.db
         .prepare('SELECT port FROM ports WHERE port BETWEEN ? AND ?')
@@ -1513,11 +1546,9 @@ export class Registry {
       ...leasedConsolePorts(this.store.db),
     ]);
     const running = new Set([...listed.values()].flatMap(d => (d.serial ? [d.serial] : [])));
-    const free = (p: number) =>
-      !taken.has(p) && !taken.has(p + 1) && !listening.has(p) && !listening.has(p + 1) && !running.has(emulatorSerial(p));
-    const pick = emulatorConsolePorts().find(free);
-    if (pick === undefined) return this.emulatorPortsExhausted(listening, now);
-    return { add: pick, drop: current };
+    return emulatorConsolePorts().filter(
+      p => !taken.has(p) && !taken.has(p + 1) && !listening.has(p) && !listening.has(p + 1) && !running.has(emulatorSerial(p)),
+    );
   }
 
   private freedSinceListing(seq: number, listings: Listings): boolean {
@@ -1550,17 +1581,16 @@ export class Registry {
         detail: 'adb devices lists the emulators among them',
       });
     }
-    const range = `${String(EMULATOR_PORTS.first)}-${String(EMULATOR_PORTS.last)}`;
     const mostIdle = rows[0];
     return new Refusal(
       'ports-exhausted',
-      `no free Android emulator console and adb port pair in ${range}, the only ports a running adb server scans`,
+      `no free Android emulator console and adb port pair in ${EMULATOR_RANGE}, the only ports a running adb server scans`,
       holders.length > 0 ? holders : [{ who: 'no lane the registry can see', folder: this.dir, since: formatTime(now) }],
       [
         mostIdle
           ? `${CLI} release   (run by the session holding lane ${text(mostIdle, 'id')}, in ${text(mostIdle, 'worktree')})`
           : `${CLI} status`,
-        `lsof -nP -iTCP:${range} -sTCP:LISTEN   (names the processes on those ports)`,
+        `lsof -nP -iTCP:${EMULATOR_RANGE} -sTCP:LISTEN   (names the processes on those ports)`,
       ],
     );
   }
@@ -2332,10 +2362,13 @@ export class Registry {
    * while a lane is queued for a device, and never takes a device of another type or deletes one to make room. Each
    * device stays this process's, whatever happens to the lane, until `returnBorrowed` gives it back or, once this
    * process is proven dead, the next claim, borrow or release on the Mac, or the sweep, takes it back as a released
-   * lane's device is: shut down and put back in the pool, or deleted when the pool is over its size. Throws
-   * a Refusal when the lane has ended or `ref` has the wrong token, and a UsageError for a count that is not a whole number.
+   * lane's device is: shut down and put back in the pool, or deleted when the pool is over its size. Each emulator is
+   * lent with a console and adb port pair of its own, held with it until it is back, from the pairs no lane, lease or
+   * running emulator holds and `listening` leaves out: the ports of `emulatorPorts()` found listening just before, as
+   * a claim probes them. Throws a Refusal when the lane has ended or `ref` has the wrong token, and a UsageError for a
+   * count that is not a whole number.
    */
-  borrow(ref: LaneRef, count: number): Borrowing {
+  borrow(ref: LaneRef, count: number, listening: ReadonlySet<number> = new Set()): Borrowing {
     if (!Number.isInteger(count) || count < 0) {
       throw new UsageError(`cannot borrow ${String(count)} devices`, 'ask for a whole number of devices, 0 or more');
     }
@@ -2352,7 +2385,7 @@ export class Registry {
         const verdicts = this.snapshotBeforeLock();
         const listings = this.listBeforeLock(null);
         const next = this.store.write(() =>
-          this.planBorrow(ref, count, verdicts, listings, settling, stopped, me, keeper, notes),
+          this.planBorrow(ref, count, verdicts, listings, listening, settling, stopped, me, keeper, notes),
         );
         settling.length = 0;
         if (next.kind === 'plan') {
@@ -2374,7 +2407,7 @@ export class Registry {
         deviceTypeName: l.deviceTypeName,
         runtime: l.runtime,
         runtimeName: l.runtimeName,
-        serial: null,
+        serial: l.consolePort === null ? null : emulatorSerial(l.consolePort),
       }));
     const making = plan.making;
     if (!making) return { devices: lent(plan.lent), short: plan.short, notes };
@@ -2392,7 +2425,8 @@ export class Registry {
       }
     }
     try {
-      const made = this.store.write(() => this.lendCreated(making.names, created, ref.id, me, keeper, notes));
+      const made = this.store.write(() => this.lendCreated(making.names, created, making.ports, ref.id, me, keeper, notes));
+      if (made.length < created.length) short ??= emulatorPortsShort(plan.lent.length + made.length === 0 ? 'free' : 'other');
       return { devices: lent([...plan.lent, ...made]), short, notes };
     } catch (error) {
       this.stash(me, created);
@@ -2412,6 +2446,7 @@ export class Registry {
     count: number,
     verdicts: Verdicts,
     listings: Listings,
+    listening: ReadonlySet<number>,
     settling: readonly Settlement[],
     stopped: Set<string>,
     me: ProcessIdentity,
@@ -2443,18 +2478,23 @@ export class Registry {
     if (!own || !platform) {
       return nothing('no-device', `lane ${ref.id} holds no device, so there is no device type and runtime to lend`);
     }
-    if (platform !== 'ios') {
-      return nothing('unsupported', `only iOS simulators can be borrowed yet, and lane ${ref.id} holds an Android emulator`);
-    }
+    const noun = NOUN[platform];
     const spec: DeviceSpec = {
       deviceType: text(own, 'device_type'),
       deviceTypeName: text(own, 'device_type_name'),
       runtime: text(own, 'runtime'),
       runtimeName: text(own, 'runtime_name'),
     };
-    if (!backend) return nothing('no-tool', 'iOS simulators are unavailable on this machine');
+    if (!backend) {
+      return nothing(
+        'no-tool',
+        platform === 'ios'
+          ? 'iOS simulators are unavailable on this machine'
+          : 'Android emulators are unavailable on this machine',
+      );
+    }
     const listing = listings.get(platform);
-    if (listing instanceof Error) return nothing('unlisted', `could not list the simulators: ${oneLine(listing)}`);
+    if (listing instanceof Error) return nothing('unlisted', `could not list the ${noun}s: ${oneLine(listing)}`);
     const listed = reconciled.listed;
     if (!listed) return nothing('unlisted', `lane ${ref.id}'s device changed while the pool was being listed`);
     const queued = db.prepare('SELECT * FROM queue ORDER BY ticket').all();
@@ -2482,42 +2522,51 @@ export class Registry {
     const room = Math.max(0, cap - rows.length);
     const used = this.memoryInUse(pool, () => false);
     const fits = Math.max(0, Math.floor((this.config.memoryBudgetMb - used) / DEVICE_MEMORY_MB[platform]));
-    const lend = Math.min(count, free.length, fits);
-    const make = Math.min(count - lend, room, fits - lend);
-    const lent = free.slice(0, lend).flatMap(r => {
+    const sight: PortSight | null = platform === 'android' ? { listed, listening } : null;
+    const consolePorts = sight ? this.freeConsolePorts(sight.listed, sight.listening) : null;
+    const pairs = consolePorts?.length ?? Infinity;
+    const lend = Math.min(count, free.length, fits, pairs);
+    const make = Math.min(count - lend, room, fits - lend, pairs - lend);
+    const lent = free.slice(0, lend).flatMap((r, i) => {
       const name = text(r, 'name');
       const lease = leaseDevice(db, name, {
         reservation: this.leaseName(name, 'borrow', [...listed.values()]),
         work: 'borrow',
         holder: me,
         keeper,
-        consolePort: null,
+        consolePort: consolePorts?.[i] ?? null,
         lane: ref.id,
         now,
       });
       return lease ? [lease] : [];
     });
     const names = Array.from({ length: make }, () => this.insertReservation(platform, spec, listed, me, now));
-    const making = names.length > 0 ? { backend, spec, names } : null;
+    const making = names.length > 0 ? { backend, spec, names, ports: sight } : null;
     if (lend + make >= count) return { kind: 'plan', lent, making, short: null };
-    const noun = NOUN[platform];
     const short: BorrowShort =
-      fits < free.length + room
-        ? {
-            limit: 'memory-budget',
-            reason: `the memory budget allows no more ${noun}s: ${gigabytes(used + (lend + make) * DEVICE_MEMORY_MB[platform])} of ${gigabytes(this.config.memoryBudgetMb)} in use`,
-          }
-        : {
-            limit: 'pool-full',
-            reason: `no other ${spec.deviceTypeName}, ${spec.runtimeName} ${noun} is free, and the pool has no room for another: ${String(rows.length + make)} of at most ${String(cap)} ${noun}s`,
-          };
+      pairs < Math.min(free.length + room, fits)
+        ? emulatorPortsShort(pairs === 0 ? 'free' : 'other')
+        : fits < free.length + room
+          ? {
+              limit: 'memory-budget',
+              reason: `the memory budget allows no more ${noun}s: ${gigabytes(used + (lend + make) * DEVICE_MEMORY_MB[platform])} of ${gigabytes(this.config.memoryBudgetMb)} in use`,
+            }
+          : {
+              limit: 'pool-full',
+              reason: `no other ${spec.deviceTypeName}, ${spec.runtimeName} ${noun} is free, and the pool has no room for another: ${String(rows.length + make)} of at most ${String(cap)} ${noun}s`,
+            };
     return { kind: 'plan', lent, making, short };
   }
 
-  /** Lends this process the devices it created for a borrow, and drops the reservations of those it did not create. */
+  /**
+   * Lends this process the devices it created for a borrow, and drops the reservations of those it did not create. An
+   * emulator is lent only with a free console port pair, picked from `ports`; one made when none is left stays in the
+   * pool, free.
+   */
   private lendCreated(
     reserved: readonly string[],
     created: readonly Settlement[],
+    ports: PortSight | null,
     lane: string,
     me: ProcessIdentity,
     keeper: ProcessIdentity | null,
@@ -2535,13 +2584,16 @@ export class Registry {
       );
     }
     const now = this.clock.now();
-    return [...made].flatMap(name => {
+    const consolePorts = ports ? this.freeConsolePorts(ports.listed, ports.listening) : null;
+    return [...made].flatMap((name, i) => {
+      const consolePort = consolePorts ? consolePorts[i] : null;
+      if (consolePort === undefined) return [];
       const lease = leaseDevice(db, name, {
         reservation: this.leaseName(name, 'borrow', []),
         work: 'borrow',
         holder: me,
         keeper,
-        consolePort: null,
+        consolePort,
         lane,
         now,
       });

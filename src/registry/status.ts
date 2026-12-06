@@ -2,6 +2,7 @@ import type { Clock } from '../clock.ts';
 import type { BackendDevice, DeviceBackend, Platform } from '../devices/backend.ts';
 import type { ProcessTable } from '../processes.ts';
 import type { RegistryConfig } from './config.ts';
+import { emulatorSerial } from './config.ts';
 import { readHold } from './holds.ts';
 import { allLeases } from './leases.ts';
 import { hostSession, isProven, judgeProcess, ownerState, worktreeState, type ProcessVerdict } from './owner.ts';
@@ -154,6 +155,7 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
             pid: lent.holder.pid,
             since: lent.since,
             holder: processState(judgeProcess(lent.holder, table)),
+            serial: lent.consolePort === null ? null : emulatorSerial(lent.consolePort),
           },
         };
       }

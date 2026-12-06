@@ -56,6 +56,7 @@ import type { Lane, LaneRef, LaneOutcome } from '../registry/types.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { explainInspection, inspectService } from '../services/services.ts';
 import {
+  fileStamp,
   LANE_FILES_KEEP_MS,
   laneDir,
   hookLog,
@@ -63,6 +64,7 @@ import {
   readUpRecord,
   upPlatforms,
   writeUpRecord,
+  type FileStamp,
   type UpRecord,
 } from './lane-files.ts';
 import {
@@ -245,16 +247,40 @@ async function requireAppOnDevice(target: Target, bundleId: string): Promise<voi
   else await requireAppInstalled(target.adb, bundleId);
 }
 
+/**
+ * Records in the lane's up record the file `up` just installed the lane's app from, or, given null, that the app on the
+ * lane's device may have come from no file `up` knows.
+ */
+function recordApp(ctx: DeviceCtx, installed: { file: string; stamp: FileStamp } | null): void {
+  const record = readUpRecord(ctx.dir);
+  if (!record) return;
+  const next: UpRecord = { ...record, updatedAt: ctx.deps.clock.now() };
+  delete next.app;
+  delete next.appStamp;
+  const device = ctx.lane.device?.id;
+  if (installed && device !== undefined) {
+    next.app = installed.file;
+    next.appStamp = { ...installed.stamp, device };
+  }
+  writeUpRecord(ctx.dir, next);
+}
+
 async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> {
   const { config, target } = ctx;
   const { bundleId, output } = config.app;
-  const install = installer(target);
+  const install = async (file: string): Promise<void> => {
+    const stamp = fileStamp(file);
+    await installer(target)(file);
+    recordApp(ctx, stamp === null ? null : { file, stamp });
+  };
   if (!config.hooks.build) {
+    recordApp(ctx, null);
     await requireAppOnDevice(target, bundleId);
     return { source: 'installed', reason: 'no-build-hook' };
   }
   const env = config.app.platform === 'android' ? await androidBuildEnvironment(ctx.env, ctx.deps.toolchain) : ctx.env;
   const build = async (): Promise<string> => {
+    if (output === null) recordApp(ctx, null);
     await hook({ ...ctx, env }, 'build');
     if (output !== null) {
       const app = path.resolve(config.dir, output);
@@ -712,6 +738,11 @@ function describeClaim(o: LaneOutcome): string {
   return `${o.created ? 'claimed lane' : 'reusing lane'} ${lane.id}: ${what}`;
 }
 
+/** Whether the lane held `device` from before this run's claim to after it, so no other lane could install on it meanwhile. */
+function heldThrough(device: string, before: Lane | null, woken: WakeHandle | null, lane: Lane): boolean {
+  return woken === null && before?.id === lane.id && before.device?.id === device && lane.device?.id === device;
+}
+
 function refuseAppLane(lane: Lane, record: UpRecord | null): void {
   const platforms = upPlatforms(record);
   const held = [
@@ -845,6 +876,12 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
       bundleId: mobile?.app.bundleId ?? previous?.bundleId ?? null,
       launch: mobile?.app.launch ?? previous?.launch ?? null,
       pinned: previous?.pinned ?? false,
+      ...(previous?.reversed === undefined ? {} : { reversed: previous.reversed }),
+      ...(mobile === null && previous?.installed !== undefined ? { installed: previous.installed } : {}),
+      ...(previous?.app === undefined ? {} : { app: previous.app }),
+      ...(previous?.appStamp !== undefined && heldThrough(previous.appStamp.device, before, woken, lane)
+        ? { appStamp: previous.appStamp }
+        : {}),
       updatedAt: deps.clock.now(),
     });
     pruneEndedLaneFiles(state, registry.keptLaneIds(deps.clock.now() - LANE_FILES_KEEP_MS), deps.clock.now(), deps.env);

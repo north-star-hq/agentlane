@@ -20,10 +20,20 @@ import { maestroShim } from '../../src/up/maestro-env.ts';
 import { runSweep } from '../../src/up/sweep.ts';
 import { up } from '../../src/up/up.ts';
 import type { ExecRunPlan } from '../support/exec-runner.ts';
+import {
+  BUILD_ENV,
+  FAKE_MAESTRO,
+  FAKE_XCRUN,
+  READY_ENV,
+  STATE_ENV,
+  toolsRecord,
+  writeFlows,
+  writePageScripts,
+} from '../support/page-scripts.ts';
 import { FakeDevices, tempDir } from '../support/fakes.ts';
 import { LinkedSim } from '../support/linked-sim.ts';
 import { pidsIn, signalGroupOf, signalProcess } from '../support/signals.ts';
-import { alive, CONFIG, OPTIONS, until, world, type World } from '../support/up-world.ts';
+import { alive, BUNDLE, CONFIG, OPTIONS, until, world, type World } from '../support/up-world.ts';
 
 const LIMIT = { timeout: 60_000 };
 const RUNNER = path.join(import.meta.dirname, '..', 'support', 'exec-runner.ts');
@@ -1035,6 +1045,7 @@ test(
       maestroShim({
         maestro: fake,
         device: 'OWN',
+        platform: 'ios',
         laneId: 'abcd1234',
         evidence: path.join(dir, 'evidence'),
         runs: path.join(dir, 'runs'),
@@ -1153,56 +1164,37 @@ test(
     w.lines.length = 0;
     await exec(w.deps(), ['--devices', '0', '--', 'touch', 'ran']);
     assert.deepEqual(w.lines, [
-      "agentlane: --devices 0 is not a number of simulators\nto fix: pass a whole number, 1 or more: the simulators the command gets, the lane's own included, such as --devices 3",
+      "agentlane: --devices 0 is not a number of simulators or emulators\nto fix: pass a whole number, 1 or more: the simulators or emulators the command gets, the lane's own included, such as --devices 3",
     ]);
   },
 );
 
-test(
-  '--devices with no lane is refused with exit 2 before anything comes up, for a web app or an Android app',
-  LIMIT,
-  async t => {
-    const w = world(t);
-    fs.writeFileSync(path.join(w.project, 'site.mjs'), SITE_SERVER);
-    const cases: [unknown, string[], RegExp][] = [
-      [
-        WEB_ONLY,
-        [],
-        /^agentlane: --devices gives the command iOS simulators, and this folder's config brings up a web app, which has none\nto fix: /,
-      ],
-      [
-        LEAN,
-        ['--platform', 'web'],
-        /^agentlane: --devices gives the command iOS simulators, and --platform web asks for the web app, which has none\n/,
-      ],
-      [
-        LEAN,
-        ['--platform', 'android'],
-        /^agentlane: --devices lends iOS simulators only, and --platform android asks for an Android emulator; Android emulators come in a later version\n/,
-      ],
-    ];
-    for (const [config, flags, said] of cases) {
-      w.write(config);
-      w.lines.length = 0;
-      const ran = await exec(w.deps(), [...flags, '--devices', '2', '--', 'touch', 'ran']);
-      assert.equal(ran.code, 2, w.lines.join('\n'));
-      assert.match(w.lines.join('\n'), said);
-      nothingDone(w);
-    }
-  },
-);
+test('--devices with no lane is refused with exit 2 before anything comes up, for a web app', LIMIT, async t => {
+  const w = world(t);
+  fs.writeFileSync(path.join(w.project, 'site.mjs'), SITE_SERVER);
+  const cases: [unknown, string[], RegExp][] = [
+    [
+      WEB_ONLY,
+      [],
+      /^agentlane: --devices gives the command more simulators or emulators, and this folder's config brings up a web app, which has none\nto fix: drop --devices; for a project with an iOS or Android app, node_modules\/\.bin\/agentlane exec --platform ios --devices <n> -- <command>, or --platform android$/,
+    ],
+    [
+      LEAN,
+      ['--platform', 'web'],
+      /^agentlane: --devices gives the command more simulators or emulators, and --platform web asks for the web app, which has none\n/,
+    ],
+  ];
+  for (const [config, flags, said] of cases) {
+    w.write(config);
+    w.lines.length = 0;
+    const ran = await exec(w.deps(), [...flags, '--devices', '2', '--', 'touch', 'ran']);
+    assert.equal(ran.code, 2, w.lines.join('\n'));
+    assert.match(w.lines.join('\n'), said);
+    nothingDone(w);
+  }
+});
 
-const ANDROID_CONFIG = {
-  ...LEAN,
-  app: { ...LEAN.app, android: { output: 'build/app.apk' } },
-  hooks: {
-    ...LEAN.hooks,
-    build:
-      'if [ "$AGENTLANE_PLATFORM" = android ]; then mkdir -p build && printf com.example.fake > build/app.apk; else mkdir -p build/Fake.app && printf com.example.fake > build/Fake.app/bundle-id; fi',
-  },
-};
-
-test('--devices on a web lane, a lane with the data alone, or an Android lane exits 2 and lends nothing', LIMIT, async t => {
+test('--devices on a web lane or a lane with the data alone exits 2 and lends nothing', LIMIT, async t => {
   const cases: [string, (w: World) => Promise<void>, RegExp][] = [
     [
       'web',
@@ -1211,7 +1203,7 @@ test('--devices on a web lane, a lane with the data alone, or an Android lane ex
         w.write(WEB_ONLY);
         assert.equal((await up(w.deps(), OPTIONS)).doctor.ok, true, w.lines.join('\n'));
       },
-      /^agentlane: --devices gives the command iOS simulators, and lane [0-9a-f]{8} is up for the web app, with no simulator\nto fix: drop --devices; for a project with an iOS app, node_modules\/\.bin\/agentlane exec --platform ios --devices <n> -- <command>$/,
+      /^agentlane: --devices gives the command more simulators or emulators, and lane [0-9a-f]{8} is up for the web app, with no simulator or emulator\nto fix: drop --devices; for a project with an iOS or Android app, node_modules\/\.bin\/agentlane exec --platform ios --devices <n> -- <command>, or --platform android$/,
     ],
     [
       'data alone',
@@ -1224,19 +1216,7 @@ test('--devices on a web lane, a lane with the data alone, or an Android lane ex
         });
         assert.equal((await up(w.deps(), { ...OPTIONS, app: false })).doctor.ok, true, w.lines.join('\n'));
       },
-      /^agentlane: --devices gives the command iOS simulators, and lane [0-9a-f]{8} has the project's data alone, with no simulator\n/,
-    ],
-    [
-      'android',
-      async w => {
-        w.write(ANDROID_CONFIG);
-        assert.equal(
-          (await up(w.deps(), { ...OPTIONS, platform: 'android' })).lane.device?.platform,
-          'android',
-          w.lines.join('\n'),
-        );
-      },
-      /^agentlane: --devices lends iOS simulators only, and lane [0-9a-f]{8} holds an Android emulator; Android emulators come in a later version\nto fix: drop --devices to run the command on the lane's emulator alone$/,
+      /^agentlane: --devices gives the command more simulators or emulators, and lane [0-9a-f]{8} has the project's data alone, with no simulator or emulator\n/,
     ],
   ];
   for (const [name, bringUp, said] of cases) {
@@ -1302,5 +1282,143 @@ test(
       w.read('refused.err').trim(),
       `agentlane: this maestro drives lane ${lanes(w)[0]?.id ?? ''}'s simulators in AGENTLANE_DEVICES, ${[own, first, second].join(',')}, not A2B2C3D4-0000-4000-8000-0000000000A2. Name one of them with --udid, or drop --udid/--device for the lane's own.`,
     );
+  },
+);
+
+test(
+  "under exec --devices 3, the devices page's scripts install the app bundle up installed, from AGENTLANE_APP, on each borrowed simulator and not on the lane's own, then run each shard's flows through the lane's maestro, and nothing is read from the lane's simulator",
+  LIMIT,
+  async t => {
+    const { w, sim, deps, lane } = await laneUp(t, { ...LEAN, driver: {} });
+    writePageScripts(w.project);
+    writeFlows(w.project, ['a.yaml', 'b.yaml', 'c.yaml']);
+    const bin = path.join(w.root, 'fake-bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'xcrun'), FAKE_XCRUN, { mode: 0o755 });
+    const maestro = path.join(w.root, 'fake-maestro');
+    fs.writeFileSync(maestro, FAKE_MAESTRO, { mode: 0o755 });
+    const state = path.join(w.root, 'tools');
+    const base = deps();
+    const env = {
+      ...base.env,
+      PATH: `${bin}${path.delimiter}${base.env.PATH ?? ''}`,
+      AGENTLANE_MAESTRO: maestro,
+      [STATE_ENV]: state,
+      [BUILD_ENV]: BUNDLE,
+      [READY_ENV]: lane.device?.id ?? '',
+    };
+    const callsBefore = sim.calls.length;
+    const ran = await exec(deps({ env }), [
+      '--devices',
+      '3',
+      '--',
+      'sh',
+      '-c',
+      'printf %s "$AGENTLANE_APP" > app.out; printf %s "$AGENTLANE_DEVICES" > devices.out; exec ./scripts/ui-tests.sh',
+    ]);
+    assert.equal(ran.code, 0, w.lines.join('\n'));
+    const ids = deviceIds(w);
+    const [first = '', second = '', third = ''] = ids;
+    assert.equal(first, lane.device?.id);
+    assert.equal(ids.length, 3);
+    assert.deepEqual(toolsRecord(state), {
+      installed: { [second]: BUNDLE, [third]: BUNDLE },
+      ran: { [first]: ['.maestro/a.yaml'], [second]: ['.maestro/b.yaml'], [third]: ['.maestro/c.yaml'] },
+    });
+    assert.equal(w.read('app.out'), path.join(w.project, 'build', 'Fake.app'), 'the build output up installed');
+    assert.deepEqual(
+      sim.calls.slice(callsBefore).filter(c => c.startsWith('appContainer ')),
+      [],
+      "exec read the app off the lane's simulator",
+    );
+    allBack(w, [second, third]);
+  },
+);
+
+test(
+  "AGENTLANE_APP names the app bundle up installed the lane's app from: its build output, then the build cache's copy; a file in the bundle changed since up leaves it unset, and exec says why",
+  LIMIT,
+  async t => {
+    const { w, deps } = await laneUp(t);
+    const appOf = async (): Promise<string> => {
+      w.lines.length = 0;
+      const ran = await exec(deps(), ['--devices', '1', '--', 'sh', '-c', 'printf %s "${AGENTLANE_APP-unset}" > app.out']);
+      assert.equal(ran.code, 0, w.lines.join('\n'));
+      return w.read('app.out');
+    };
+    const bundle = path.join(w.project, 'build', 'Fake.app');
+    assert.equal(await appOf(), bundle);
+    const inner = path.join(bundle, 'bundle-id');
+    const later = new Date(fs.statSync(inner).mtimeMs + 10_000);
+    fs.utimesSync(inner, later, later);
+    assert.equal(await appOf(), 'unset');
+    assert.ok(
+      w.lines.some(
+        l =>
+          l.startsWith(
+            `agentlane exec: the command gets no AGENTLANE_APP, because ${bundle} has changed since up installed it on the lane's simulator; `,
+          ) && l.endsWith(' up installs the new build there'),
+      ),
+      w.lines.join('\n'),
+    );
+    const again = await up(deps(), OPTIONS);
+    const build = again.build;
+    assert.ok(build?.source === 'cache', w.lines.join('\n'));
+    assert.equal(await appOf(), build.output);
+    assert.equal(path.basename(build.output), 'Fake.app');
+  },
+);
+
+test(
+  "on a lane up for iOS and then the web, exec --devices 3 runs the devices page's scripts as on an iOS lane: the app bundle up installed goes on each borrowed simulator and not on the lane's own, and every shard runs its flows",
+  LIMIT,
+  async t => {
+    const w = world(t);
+    fs.writeFileSync(path.join(w.project, 'site.mjs'), SITE_SERVER);
+    w.write({ ...LEAN, ...WEB_ONLY, driver: {} });
+    const sim = new LinkedSim(backendOf(w));
+    const deps = (over: Partial<EnvDeps> = {}) => w.deps({ sim, ...over });
+    for (const platform of ['ios', 'web'] as const) {
+      const brought = await up(deps(), { ...OPTIONS, platform });
+      assert.equal(brought.platform, platform, w.lines.join('\n'));
+    }
+    const own = lanes(w)[0]?.device?.id ?? '';
+    assert.notEqual(own, '', w.lines.join('\n'));
+    writePageScripts(w.project);
+    writeFlows(w.project, ['a.yaml', 'b.yaml', 'c.yml']);
+    const bin = path.join(w.root, 'fake-bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'xcrun'), FAKE_XCRUN, { mode: 0o755 });
+    const maestro = path.join(w.root, 'fake-maestro');
+    fs.writeFileSync(maestro, FAKE_MAESTRO, { mode: 0o755 });
+    const state = path.join(w.root, 'tools');
+    const base = deps();
+    const env = {
+      ...base.env,
+      PATH: `${bin}${path.delimiter}${base.env.PATH ?? ''}`,
+      AGENTLANE_MAESTRO: maestro,
+      [STATE_ENV]: state,
+      [BUILD_ENV]: BUNDLE,
+      [READY_ENV]: own,
+    };
+    w.lines.length = 0;
+    const ran = await exec(deps({ env }), [
+      '--devices',
+      '3',
+      '--',
+      'sh',
+      '-c',
+      'printf %s "$AGENTLANE_PLATFORM" > platform.out; printf %s "$AGENTLANE_DEVICES" > devices.out; exec ./scripts/ui-tests.sh',
+    ]);
+    assert.equal(ran.code, 0, w.lines.join('\n'));
+    assert.equal(w.read('platform.out'), 'web');
+    const [first = '', second = '', third = '', ...more] = deviceIds(w);
+    assert.equal(first, own);
+    assert.deepEqual(more, []);
+    assert.deepEqual(toolsRecord(state), {
+      installed: { [second]: BUNDLE, [third]: BUNDLE },
+      ran: { [first]: ['.maestro/a.yaml'], [second]: ['.maestro/b.yaml'], [third]: ['.maestro/c.yml'] },
+    });
+    allBack(w, [second, third]);
   },
 );

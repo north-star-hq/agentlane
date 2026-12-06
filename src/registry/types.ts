@@ -236,6 +236,8 @@ export interface PoolBorrow {
   since: number;
   /** gone once that process has ended without giving it back: the next claim or release on this Mac takes it back. */
   holder: ProcessState;
+  /** The adb serial a lent emulator runs as, on the console port held for it until it is given back; null for a simulator. */
+  serial: string | null;
 }
 
 export interface PoolDeviceStatus {
@@ -252,7 +254,7 @@ export interface PoolDeviceStatus {
 
 /** Why a borrow lent fewer devices than it was asked for. */
 export type BorrowLimit =
-  'no-device' | 'unsupported' | 'no-tool' | 'unlisted' | 'queued' | 'pool-full' | 'memory-budget' | 'create-failed';
+  'no-device' | 'no-tool' | 'unlisted' | 'queued' | 'pool-full' | 'memory-budget' | 'ports-exhausted' | 'create-failed';
 
 export interface BorrowShort {
   limit: BorrowLimit;
@@ -261,7 +263,10 @@ export interface BorrowShort {
 }
 
 export interface Borrowing {
-  /** The devices lent, each of the lane's device type and runtime: free pool devices first, then new ones. */
+  /**
+   * The devices lent, each of the lane's device type and runtime: free pool devices first, then new ones. A lent
+   * emulator's serial names the console port held for it, which it is to boot on.
+   */
   devices: ClaimedDevice[];
   /** Why fewer devices than asked were lent; null when all were. */
   short: BorrowShort | null;

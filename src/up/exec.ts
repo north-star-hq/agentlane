@@ -9,7 +9,7 @@ import { keepFailureEvidence } from '../browser/evidence.ts';
 import { realBrowserTools } from '../browser/tools.ts';
 import { adbTools } from '../devices/adb.ts';
 import { describeRestored, restoreReverse } from '../devices/android.ts';
-import { DEVICES_ENV, laneEnvironment, LOAN_ENV, webUrl } from '../hooks/env.ts';
+import { APP_ENV, DEVICES_ENV, laneEnvironment, LOAN_ENV, webUrl } from '../hooks/env.ts';
 import { CLI, TOOL } from '../name.ts';
 import type { MobileConfig, ProjectConfig, ProjectPlatform } from '../project/config.ts';
 import { asMobile, findProjectConfig, loadLaneConfig } from '../project/config.ts';
@@ -18,20 +18,23 @@ import { describeOwner, resolveOwner, sessionChain } from '../registry/owner.ts'
 import { stateDir } from '../registry/paths.ts';
 import { NotClaimed, Refusal, UsageError } from '../registry/refusal.ts';
 import { Registry } from '../registry/registry.ts';
-import { keepTouching, recordCall, touchLane } from '../registry/touch.ts';
+import { keepTouching, laneHasEnded, recordCall, TOUCH_WAIT_MS, touchLane } from '../registry/touch.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import type { LanePark } from '../registry/parks.ts';
-import type { Lane } from '../registry/types.ts';
+import type { ClaimedDevice, Lane, LaneRef } from '../registry/types.ts';
 import type { ServiceSystem } from '../services/system.ts';
-import { configPlatform, laneDir, readUpRecord } from './lane-files.ts';
+import { configPlatform, fileStamp, laneDir, readUpRecord, type UpRecord } from './lane-files.ts';
 import type { EnvDeps } from './deps.ts';
 import { reversePorts } from './doctor.ts';
 import {
+  deviceNoun,
+  firstLine,
   inheritedDevices,
   lendDevices,
   refuseDevicesBefore,
   refuseDevicesOn,
   type DeviceSetup,
+  type Inherited,
   type Lending,
 } from './exec-devices.ts';
 import { driverVariables } from './maestro-env.ts';
@@ -54,32 +57,168 @@ function lenientConfig(
   }
 }
 
-/** The hygiene and the scheme approval `up` gives the lane's simulator, for the ones `exec --devices` borrows. */
-function deviceSetup(config: ProjectConfig | null): DeviceSetup {
-  const app = config && asMobile(config)?.app;
+/**
+ * The config as `up` sees it for the platform of the lane's device, even on a lane `up` ran for the web after it; null
+ * when it has no app for that platform.
+ */
+function deviceConfig(config: ProjectConfig | null, lane: Lane): MobileConfig | null {
+  const platform = lane.device?.platform;
+  if (!config || !platform) return null;
+  if (config.platform === platform) return asMobile(config);
+  try {
+    return asMobile(loadLaneConfig(config.file, platform));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What `up` gives the lane's device beyond booting it, for the ones `exec --devices` borrows: the hygiene, and on a
+ * simulator the scheme approval, on an emulator the adb reverse rules that reach the lane's servers.
+ */
+function deviceSetup(config: ProjectConfig | null, mobile: MobileConfig | null, lane: Lane): DeviceSetup {
+  const app = mobile?.app;
   return {
     hygiene: config?.hygiene ?? {},
     approval: app?.platform === 'ios' && app.scheme ? { scheme: app.scheme, bundleId: app.bundleId } : null,
+    reverse: mobile && lane.device?.platform === 'android' ? reversePorts(mobile, lane) : new Map(),
   };
 }
 
 /**
- * Puts back the adb reverse rules up set on the lane's emulator. A Maestro session's close can reset the emulator's adb
- * transport, so the next command would run against an app that can't reach its bundler or API.
+ * The adb reverse rules `up` set on the lane's emulator, which `exec` puts back before its command and after it. adb
+ * keeps an emulator's reverse rules on its transport, so a transport reset drops them. Maestro's `launchApp` pulls the
+ * app's whole APK to the Mac to set its permissions, and on a busy emulator that stream can reset the transport.
  */
-async function restoreDeviceNetwork(deps: EnvDeps, config: MobileConfig | null, lane: Lane, dir: string): Promise<void> {
-  const serial = lane.device?.platform === 'android' ? lane.device.serial : null;
-  if (!config || !serial || (readUpRecord(dir)?.reversed ?? []).length === 0) return;
+interface DeviceNetwork {
+  device: ClaimedDevice;
+  serial: string;
+  wanted: ReadonlyMap<number, number>;
+}
+
+function deviceNetwork(config: MobileConfig | null, lane: Lane, dir: string): DeviceNetwork | null {
+  const device = lane.device;
+  if (!config || device?.platform !== 'android' || device.serial === null) return null;
+  if ((readUpRecord(dir)?.reversed ?? []).length === 0) return null;
   const wanted = reversePorts(config, lane);
-  if (wanted.size === 0) return;
+  return wanted.size === 0 ? null : { device, serial: device.serial, wanted };
+}
+
+/**
+ * Puts back the rules missing on the lane's emulator once it answers, if `stillHeld` then says the lane holds it; false
+ * when it didn't answer or adb failed.
+ */
+async function restoreDeviceNetwork(
+  deps: EnvDeps,
+  network: DeviceNetwork,
+  reset: string,
+  when: string,
+  stillHeld?: () => boolean,
+): Promise<boolean> {
   try {
-    const restored = await restoreReverse(adbTools(deps, serial), wanted, 'since the last command');
-    if (restored.size > 0) deps.log(`${TOOL} exec: ${describeRestored(restored, serial, 'before the command')}`);
+    const restored = await restoreReverse(adbTools(deps, network.serial), network.wanted, reset, stillHeld);
+    if (restored.size > 0) deps.log(`${TOOL} exec: ${describeRestored(restored, network.serial, when)}`);
+    return true;
   } catch (error) {
     deps.log(
-      `${TOOL} exec: could not restore adb reverse on ${serial} (${(error as Error).message.split('\n')[0] ?? ''}); ${CLI} doctor names the fix`,
+      `${TOOL} exec: could not restore adb reverse on ${network.serial} (${firstLine(error)}); ${CLI} doctor names the fix`,
     );
+    return false;
   }
+}
+
+/** The lane as the registry has it now, touched for `action`; null once it has ended. Throws when the registry stays busy. */
+function laneNow(deps: EnvDeps, state: string, ref: LaneRef, action: string): Lane | null {
+  const registry = Registry.open({
+    dir: state,
+    processes: deps.processes,
+    ports: deps.ports,
+    clock: deps.clock,
+    lockWaitMs: TOUCH_WAIT_MS,
+  });
+  try {
+    return registry.touch(ref, action);
+  } catch (error) {
+    if (laneHasEnded(error)) return null;
+    throw error;
+  } finally {
+    registry.close();
+  }
+}
+
+/**
+ * After the command: puts back the rules missing on the lane's emulator, waiting for it to answer, but only while the
+ * lane still holds it, before the wait and again once it answers, since a released lane's emulator serial can name
+ * another lane's emulator next.
+ */
+async function restoreAfterCommand(
+  deps: EnvDeps,
+  network: DeviceNetwork,
+  state: string,
+  ref: LaneRef,
+  action: string,
+): Promise<void> {
+  const stillHeld = (): boolean => {
+    let held: Lane | null;
+    try {
+      held = laneNow(deps, state, ref, action);
+    } catch (error) {
+      deps.log(
+        `${TOOL} exec: left adb reverse on ${network.serial} as the command left it, because whether lane ${ref.id} still holds it can't be read (${firstLine(error)})`,
+      );
+      return false;
+    }
+    return held?.device?.id === network.device.id && held.device.serial === network.serial;
+  };
+  if (!stillHeld()) return;
+  let rules: Map<number, number> | null;
+  try {
+    rules = await adbTools(deps, network.serial).reverses();
+  } catch {
+    rules = null;
+  }
+  if (rules && [...network.wanted].every(([devicePort, hostPort]) => rules.get(devicePort) === hostPort)) return;
+  await restoreDeviceNetwork(deps, network, 'while the command ran', 'after the command', stillHeld);
+}
+
+/** The file `up` installed the lane's app from, for AGENTLANE_APP, as long as it is unchanged since; or why there is none. */
+function laneApp(record: UpRecord | null, lane: Lane): { file: string } | { why: string } {
+  const file = record?.app;
+  if (file === undefined) {
+    return {
+      why: `up didn't install the lane's app from a file, as it does from a build hook's app.${lane.device?.platform ?? 'ios'}.output`,
+    };
+  }
+  const now = fileStamp(file);
+  if (now === null) return { why: `${file}, the build up installed, is gone; ${CLI} up builds it again` };
+  const installed = record?.appStamp;
+  const there = `the lane's ${deviceNoun(lane)}`;
+  if (installed === undefined || installed.device !== lane.device?.id) {
+    return { why: `nothing records which build of ${file} up installed on ${there}; ${CLI} up installs it again` };
+  }
+  if (installed.size !== now.size || installed.mtimeMs !== now.mtimeMs) {
+    return { why: `${file} has changed since up installed it on ${there}; ${CLI} up installs the new build there` };
+  }
+  return { file };
+}
+
+/**
+ * The command's ANDROID_SERIAL on a lane that holds an emulator: the lane's own, as its hooks get, unless the command is
+ * an exec run inside a live loan of the lane's and the caller's names one of the loan's emulators, as a shard's does.
+ */
+function withAndroidSerial(
+  env: NodeJS.ProcessEnv,
+  caller: NodeJS.ProcessEnv,
+  lane: Lane,
+  outer: Inherited | null,
+): NodeJS.ProcessEnv {
+  if (lane.device?.platform !== 'android') return env;
+  const asked = caller.ANDROID_SERIAL;
+  const inLoan = outer !== null && outer.loan !== null;
+  const kept = inLoan && asked !== undefined && outer.devices.includes(asked) ? asked : lane.device.serial;
+  const next = { ...env };
+  delete next.ANDROID_SERIAL;
+  return kept === null ? next : { ...next, ANDROID_SERIAL: kept };
 }
 
 export const CALLER_POLL_MS = 1000;
@@ -129,8 +268,9 @@ export interface ExecOptions {
    */
   door?: Door;
   /**
-   * The simulators the command wants, the lane's own included: exec borrows the rest from the pool for as long as the
-   * command runs, takes what it can get at once, and sets AGENTLANE_DEVICES. Refused on a lane with no iOS simulator.
+   * The simulators or emulators the command wants, the lane's own included: exec borrows the rest from the pool for as
+   * long as the command runs, takes what it can get at once, and sets AGENTLANE_DEVICES, and AGENTLANE_APP to the file
+   * `up` installed the lane's app from. Refused on a lane with no device.
    */
   devices?: number;
 }
@@ -195,8 +335,10 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   const ref = { id: lane.id, token: lane.token };
   touchLane(site, ref, `exec: ${command}`);
   const { config, problem } = lenientConfig(record?.config ?? findProjectConfig(deps.cwd), platform, deps.log);
+  const mobile = deviceConfig(config, lane);
   let env = laneEnvironment(deps.env, lane, config, dir, await driverVariables(deps, config, lane, dir, problem));
-  await restoreDeviceNetwork(deps, config && asMobile(config), lane, dir);
+  const network = deviceNetwork(mobile, lane, dir);
+  const answered = network ? await restoreDeviceNetwork(deps, network, 'since the last command', 'before the command') : false;
   const browser = hasBrowser(lane)
     ? await laneBrowser({
         tools: deps.browser ?? realBrowserTools,
@@ -222,18 +364,35 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   let lending: Lending | null = null;
   let ending: Ending | null = null;
   try {
+    let outer: Inherited | null = null;
     if (devices !== undefined) {
-      lending = await lendDevices(deps, state, lane, devices, deviceSetup(config));
+      lending = await lendDevices(deps, state, lane, devices, deviceSetup(config, mobile, lane));
       if (lending.kind === 'stopped') return lending.code;
-      env = { ...env, [DEVICES_ENV]: lending.ids.join(','), ...(lending.loan === null ? {} : { [LOAN_ENV]: lending.loan }) };
+      const app = laneApp(readUpRecord(dir), lane);
+      if ('why' in app) deps.log(`${TOOL} exec: the command gets no ${APP_ENV}, because ${app.why}`);
+      env = {
+        ...env,
+        [DEVICES_ENV]: lending.ids.join(','),
+        ...(lending.loan === null ? {} : { [LOAN_ENV]: lending.loan }),
+        ...('file' in app ? { [APP_ENV]: app.file } : {}),
+      };
     } else {
-      const outer = inheritedDevices(deps, state, lane);
+      outer = inheritedDevices(deps, state, lane);
       if (outer) {
-        env = { ...env, [DEVICES_ENV]: outer.devices.join(','), ...(outer.loan === null ? {} : { [LOAN_ENV]: outer.loan }) };
+        const app = laneApp(readUpRecord(dir), lane);
+        env = {
+          ...env,
+          [DEVICES_ENV]: outer.devices.join(','),
+          ...(outer.loan === null ? {} : { [LOAN_ENV]: outer.loan }),
+          ...('file' in app && deps.env[APP_ENV] === app.file ? { [APP_ENV]: app.file } : {}),
+        };
       }
     }
-    ending = await run(deps, caller, command, args, env, lending?.kind === 'lent' && lending.loan !== null);
+    env = withAndroidSerial(env, deps.env, lane, outer);
+    const lent = lending?.kind === 'lent' && lending.loan !== null ? `${deviceNoun(lane)}s` : null;
+    ending = await run(deps, caller, command, args, env, lent);
   } finally {
+    if (network && answered && ending !== null) await restoreAfterCommand(deps, network, state, ref, `exec: ${command}`);
     stopTouching();
     if (lending?.kind === 'lent') lending.giveBack(ending !== null && (ending.kind === 'caller-gone' || ending.hungUp));
   }
@@ -312,10 +471,10 @@ function cannotRun(deps: EnvDeps, refused: Unrunnable): Exited {
 }
 
 /**
- * Runs the command, under `exec --devices` with borrowed simulators in a session of its own (`apart`), which exec ends
- * whole before it gives them back. In a session, SIGINT, SIGTERM and SIGHUP to exec go to every process of the command.
- * Otherwise the command shares exec's process group, so a terminal's Ctrl-C reaches it directly, and SIGTERM to exec
- * goes to the command.
+ * Runs the command, under `exec --devices` with borrowed simulators or emulators (`lent` names them) in a session of
+ * its own, which exec ends whole before it gives them back. In a session, SIGINT, SIGTERM and SIGHUP to exec go to
+ * every process of the command. Otherwise the command shares exec's process group, so a terminal's Ctrl-C reaches it
+ * directly, and SIGTERM to exec goes to the command.
  */
 function run(
   deps: EnvDeps,
@@ -323,8 +482,9 @@ function run(
   command: string,
   args: readonly string[],
   env: NodeJS.ProcessEnv,
-  apart: boolean,
+  lent: string | null,
 ): Promise<Ending> {
+  const apart = lent !== null;
   if (caller.gone()) return Promise.resolve({ kind: 'caller-gone' });
   const graceMs = deps.stopGraceMs ?? STOP_GRACE_MS;
   return new Promise((resolve, reject) => {
@@ -388,7 +548,7 @@ function run(
           const left = await session.stop(graceMs);
           if (left.length > 0 && ending.kind === 'exited' && !ending.hungUp) {
             deps.log(
-              `${TOOL} exec: stopped ${String(left.length)} process${left.length === 1 ? '' : 'es'} the command left running (pid ${left.join(', ')}) before giving back the borrowed simulators`,
+              `${TOOL} exec: stopped ${String(left.length)} process${left.length === 1 ? '' : 'es'} the command left running (pid ${left.join(', ')}) before giving back the borrowed ${lent ?? ''}`,
             );
           }
           return ending;

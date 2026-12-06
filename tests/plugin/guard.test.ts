@@ -331,7 +331,7 @@ function poolSimulator(
   state: DeviceState = 'booted',
 ): PoolDeviceStatus {
   const borrow: PoolBorrow | null = lent
-    ? { lane: lent.lane.id, pid: lent.pid, since: NOW - 60_000, holder: lent.holder ?? 'running' }
+    ? { lane: lent.lane.id, pid: lent.pid, since: NOW - 60_000, holder: lent.holder ?? 'running', serial: null }
     : null;
   return { name, platform: 'ios', id, deviceTypeName: 'iPhone 17', runtimeName: 'iOS 26.5', laneId: null, state, borrow };
 }
@@ -481,6 +481,120 @@ test("guard: booted and all count another lane's lent simulators and leave out t
     1,
     'each recovery line once',
   );
+});
+
+function poolEmulator(
+  name: string,
+  serial: string,
+  lent: { lane: LaneStatus; pid: number; holder?: ProcessState } | null,
+  state: DeviceState = 'booted',
+): PoolDeviceStatus {
+  const borrow: PoolBorrow | null = lent
+    ? { lane: lent.lane.id, pid: lent.pid, since: NOW - 60_000, holder: lent.holder ?? 'running', serial }
+    : null;
+  return {
+    name,
+    platform: 'android',
+    id: name,
+    deviceTypeName: 'Pixel 8',
+    runtimeName: 'Android API 36',
+    laneId: null,
+    state,
+    borrow,
+  };
+}
+
+const emulatorLentToMine = poolEmulator('agentlane-emu-333333', 'emulator-5582', { lane: mineAndroid, pid: MY_RUN });
+const emulatorLentToOther = poolEmulator('agentlane-emu-444444', 'emulator-5556', { lane: otherAndroid, pid: THEIR_RUN });
+const LENT_EMULATORS = [emulatorLentToMine, emulatorLentToOther];
+
+test("guard: an emulator lent to a run on this session's lane is its own while the run lasts, by adb serial, ANDROID_SERIAL or AVD name, and another session's agent is refused it", () => {
+  for (const command of [
+    'adb -s emulator-5582 install app.apk',
+    'ANDROID_SERIAL=emulator-5582 adb shell pm list packages',
+    'adb -s emulator-5582 emu geo fix 34.78 32.07',
+    'emulator -avd agentlane-emu-333333 -port 5582',
+  ]) {
+    const verdict = lentGuard(command, LENT_EMULATORS);
+    assert.equal(verdict.allow, true, verdict.allow ? '' : verdict.reason);
+  }
+  assert.deepEqual(
+    aimedOwnLanes('adb -s emulator-5582 install app.apk', {}, context(ALL, '/w/mine', LENT_EMULATORS)).map(l => l.id),
+    [mineAndroid.id],
+    'aiming at it is a call on the lane it was lent for',
+  );
+  const theirs = guard('adb -s emulator-5582 install app.apk', {}, { ...context(ALL, '/w/other', LENT_EMULATORS), self: OTHER });
+  assert.equal(theirs.allow, false);
+  assert.match(
+    theirs.reason,
+    /^agentlane: blocked: `adb -s emulator-5582 install app\.apk` aims at emulator agentlane-emu-333333 \(emulator-5582\), which this session doesn't hold here\.\n/,
+  );
+  assert.ok(
+    theirs.reason.includes(
+      `; emulator agentlane-emu-333333 (emulator-5582), lent from the pool to a run (pid ${String(MY_RUN)}), lane ${mineAndroid.id}, last used `,
+    ),
+    theirs.reason,
+  );
+});
+
+test("guard: an emulator lent to another lane's run is that lane's by its serial until it is given back, and its serial is then any emulator's: free, or the lane's that runs on that port next", () => {
+  for (const command of [
+    'adb -s emulator-5556 install app.apk',
+    'adb -s emulator-5556 emu kill',
+    'emulator -avd agentlane-emu-444444',
+  ]) {
+    const verdict = lentGuard(command, LENT_EMULATORS);
+    assert.equal(verdict.allow, false, command);
+    assert.ok(
+      verdict.reason.includes(
+        `; emulator agentlane-emu-444444 (emulator-5556), lent from the pool to a run (pid ${String(THEIR_RUN)}), lane ${otherAndroid.id}, last used `,
+      ),
+      verdict.reason,
+    );
+    assert.ok(
+      verdict.reason.includes(
+        `\n  wait for the run on lane ${otherAndroid.id} (pid ${String(THEIR_RUN)}) to end   (it gives agentlane-emu-444444 back to the pool)\n`,
+      ),
+      verdict.reason,
+    );
+    assert.ok(verdict.reason.includes('aim at your own emulator: emulator-5560 (adb -s <serial>'), verdict.reason);
+  }
+  const returned = [poolEmulator('agentlane-emu-444444', 'emulator-5556', null, 'shutdown')];
+  const ended = [poolEmulator('agentlane-emu-444444', 'emulator-5556', { lane: otherAndroid, pid: THEIR_RUN, holder: 'gone' })];
+  for (const pool of [returned, ended]) {
+    const verdict = lentGuard('adb -s emulator-5556 install app.apk', pool);
+    assert.equal(verdict.allow, true, verdict.allow ? '' : verdict.reason);
+  }
+  const next = lane('abab7777', OTHER, '/w/other', {
+    platform: 'android',
+    id: 'agentlane-emu-555555',
+    name: 'agentlane-emu-555555',
+    serial: 'emulator-5556',
+  });
+  const taken = lentGuard('adb -s emulator-5556 install app.apk', returned, [mineAndroid, next]);
+  assert.equal(taken.allow, false);
+  assert.ok(taken.reason.includes(`; emulator agentlane-emu-555555 (emulator-5556), lane ${next.id}, last used `), taken.reason);
+});
+
+test("guard: adb naming no device counts another lane's lent emulators among those other lanes hold, and this lane's own lent ones as its own", () => {
+  const command = 'adb install app.apk';
+  const alone = lentGuard(command, [emulatorLentToMine], [mineAndroid, otherIos]);
+  assert.equal(alone.allow, true, alone.allow ? '' : alone.reason);
+  const beside = lentGuard(command, LENT_EMULATORS, [mineAndroid, otherIos]);
+  assert.equal(beside.allow, false);
+  assert.match(
+    beside.reason,
+    /^agentlane: blocked: `adb install app\.apk` names no device, so adb picks the only one running, and other lanes hold emulators\.\n/,
+  );
+  const held = beside.reason.split('\n').filter(l => l.startsWith('  held by '));
+  assert.equal(held.length, 1, beside.reason);
+  assert.ok(
+    held[0]?.includes(
+      `held by a run (pid ${String(THEIR_RUN)}) on lane ${otherAndroid.id}, which no live session holds, since `,
+    ) && held[0].includes('; emulator agentlane-emu-444444 (emulator-5556), lent from the pool to that run until it ends'),
+    beside.reason,
+  );
+  assert.ok(beside.reason.includes('aim at your own emulator: emulator-5560 (adb -s <serial>'), beside.reason);
 });
 
 function web(

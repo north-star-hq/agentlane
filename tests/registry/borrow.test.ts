@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import type { DeviceSpec } from '../../src/devices/backend.ts';
 import type { ProcessIdentity } from '../../src/processes.ts';
-import { MINUTE_MS } from '../../src/registry/config.ts';
+import { consolePortOf, DEVICE_MEMORY_MB, emulatorPorts, MINUTE_MS } from '../../src/registry/config.ts';
 import { describeOwner } from '../../src/registry/owner.ts';
 import { OWNER_CHECK_MS, RETURN_WINDOW_MS } from '../../src/registry/owner-checks.ts';
 import { databasePath } from '../../src/registry/paths.ts';
@@ -1046,16 +1046,12 @@ test('a process blocked behind a borrow or a return is told which one holds the 
   }
 });
 
-test('a borrow lends nothing, and says why, to a lane with no device or an Android lane; asks for a whole number; and refuses an ended lane or a wrong token', async () => {
+test('a borrow lends nothing, and says why, to a lane with no device; asks for a whole number; and refuses an ended lane or a wrong token', async () => {
   const w = world();
   try {
     const none = (await w.registry().claim(w.request(w.procs.owner(), w.folder('web'), { device: null }))).lane;
-    const android = await w.registry().claim(w.request(w.procs.owner(), w.folder('droid'), { device: { platform: 'android' } }));
     const { registry } = runOn(w);
     assert.equal(registry.borrow(refOf(none), 2).short?.limit, 'no-device');
-    const droid = registry.borrow(refOf(android.lane), 2);
-    assert.deepEqual(droid.devices, []);
-    assert.equal(droid.short?.limit, 'unsupported');
     assert.deepEqual(registry.borrow(refOf(none), 0), { devices: [], short: null, notes: [] });
     for (const count of [-1, 1.5]) assert.throws(() => registry.borrow(refOf(none), count), UsageError);
     assert.throws(() => registry.borrow({ id: none.id, token: 'not-its-token' }, 1), { code: 'token-mismatch' });
@@ -1110,6 +1106,333 @@ test('a borrow that cannot list the simulators lends nothing and says why', asyn
     assert.deepEqual(got.devices, []);
     assert.deepEqual(got.short, { limit: 'unlisted', reason: 'could not list the simulators: list failed (fake)' });
     assert.deepEqual(leases(w), []);
+  } finally {
+    w.close();
+  }
+});
+
+async function emulatorLane(w: World, folder: string, device: Partial<DeviceRequest> = {}): Promise<Lane> {
+  const owner = w.procs.owner();
+  const out = await w.registry().claim(w.request(owner, w.folder(folder), { device: { platform: 'android', ...device } }));
+  return out.lane;
+}
+
+/** Leaves a free pool emulator of each of `kinds` behind: each is made for a lane that is then released. */
+async function freeEmulators(w: World, kinds: readonly { deviceType?: string; runtime?: string }[]): Promise<string[]> {
+  const owner = w.procs.owner();
+  const made: string[] = [];
+  for (const [i, kind] of kinds.entries()) {
+    const out = await w
+      .registry()
+      .claim(w.request(owner, w.folder(`free-emulator-${String(i)}`), { device: { platform: 'android', ...kind } }));
+    made.push(out.lane.device?.id ?? '');
+  }
+  w.registry().releaseOwn(owner, null);
+  return made;
+}
+
+/** The ports of every emulator console and adb pair but those of `consolePorts`, as a probe finding them listening. */
+function onlyPairs(...consolePorts: number[]): Set<number> {
+  return new Set(emulatorPorts().filter(p => !consolePorts.some(c => p === c || p === c + 1)));
+}
+
+function leasedPorts(w: World): (number | null)[] {
+  return readRegistry(w.dir, db =>
+    db
+      .prepare('SELECT console_port FROM device_leases ORDER BY since, reservation')
+      .all()
+      .map(r => (r.console_port === null ? null : Number(r.console_port))),
+  );
+}
+
+function emulatorCalls(w: World, verb: string): string[] {
+  return w.emulators.calls.filter(c => c.startsWith(`${verb} `));
+}
+
+/** Boots each lent emulator on the console port the borrow held for it, as exec does. */
+async function bootLent(w: World, devices: readonly { id: string; serial: string | null }[]): Promise<void> {
+  for (const d of devices) await w.emulators.boot(d.id, consolePortOf(d.serial) ?? undefined);
+}
+
+test("an emulator borrow lends free emulators of the lane's exact device profile and system image first, then creates them, each with a console and adb port pair of its own that nothing else holds or listens on", async () => {
+  const w = world({ emulatorPoolSize: 6 });
+  try {
+    const a = await emulatorLane(w, 'a');
+    const own = consolePortOf(a.device?.serial);
+    assert.equal(own, 5584, "the lane's own emulator has the highest pair");
+    const [matchOne = '', matchTwo = '', pixel7, older] = await freeEmulators(w, [
+      {},
+      {},
+      { deviceType: 'pixel_7' },
+      { runtime: 'android-35' },
+    ]);
+    w.probe.busy.add(5583);
+    const listening = await w.probe.listening(emulatorPorts());
+    const { registry } = runOn(w);
+    const created = emulatorCalls(w, 'create').length;
+
+    const one = registry.borrow(refOf(a), 1, listening);
+    const [first] = one.devices;
+    assert.equal(one.devices.length, 1);
+    assert.ok(first && [matchOne, matchTwo].includes(first.id), 'a free match');
+    assert.equal(first.serial, 'emulator-5580', 'on the highest pair no lane holds and nothing listens on');
+    assert.equal(one.short, null);
+    assert.equal(emulatorCalls(w, 'create').length, created);
+
+    const more = registry.borrow(refOf(a), 3, listening);
+    assert.equal(more.devices.length, 2);
+    const [second, made] = more.devices;
+    const other = first.id === matchOne ? matchTwo : matchOne;
+    assert.deepEqual([second?.id, second?.serial], [other, 'emulator-5578']);
+    assert.ok(made, 'a third was lent');
+    assert.equal(made.serial, 'emulator-5576');
+    assert.ok(![matchOne, matchTwo, pixel7, older].includes(made.id), 'the third was made');
+    assert.deepEqual(emulatorCalls(w, 'create').length, created + 1);
+    assert.deepEqual(more.short, {
+      limit: 'pool-full',
+      reason: `no other ${a.device?.deviceTypeName ?? ''}, ${a.device?.runtimeName ?? ''} emulator is free, and the pool has no room for another: 6 of at most 6 emulators`,
+    });
+    for (const d of [...one.devices, ...more.devices]) {
+      assert.deepEqual([d.platform, d.deviceType, d.runtime], ['android', a.device?.deviceType, a.device?.runtime]);
+    }
+    assert.deepEqual(leasedPorts(w).sort(), [5576, 5578, 5580]);
+    assert.deepEqual(
+      w
+        .registry()
+        .status()
+        .pool.filter(d => d.id === pixel7 || d.id === older)
+        .map(d => [d.laneId, d.borrow]),
+      [
+        [null, null],
+        [null, null],
+      ],
+      'emulators of another profile or system image stay free',
+    );
+
+    const report = w.registry().status();
+    assert.deepEqual(
+      report.pool
+        .filter(d => d.borrow !== null)
+        .map(d => [d.id, d.borrow?.lane, d.borrow?.serial])
+        .sort(),
+      [
+        [first.id, a.id, 'emulator-5580'],
+        [other, a.id, 'emulator-5578'],
+        [made.id, a.id, 'emulator-5576'],
+      ].sort(),
+    );
+    const text = renderStatus(report);
+    assert.match(text, new RegExp(`borrowed for lane ${a.id} by pid \\d+, adb serial emulator-5580  `));
+    assert.match(text, /^pool: 0 of 5 simulators, 6 of 6 emulators; claimed and borrowed devices use 13\.6 of 20 GB;/m);
+  } finally {
+    w.close();
+  }
+});
+
+test('a claim while emulators are lent gets a console and adb port pair none of them holds, and none of the lent emulators', async () => {
+  const w = world();
+  try {
+    const a = await emulatorLane(w, 'a');
+    const got = runOn(w).registry.borrow(refOf(a), 2);
+    await bootLent(w, got.devices);
+    const lent = got.devices.map(d => d.serial ?? '');
+    assert.deepEqual(lent, ['emulator-5582', 'emulator-5580']);
+    const b = await emulatorLane(w, 'b');
+    assert.equal(b.device?.serial, 'emulator-5578');
+    assert.ok(!got.devices.some(d => d.id === b.device?.id));
+    assert.deepEqual(
+      borrowed(w)
+        .map(d => [d.state, d.borrow?.serial])
+        .sort(),
+      [
+        ['booted', 'emulator-5580'],
+        ['booted', 'emulator-5582'],
+      ],
+    );
+    assert.deepEqual(
+      emulatorCalls(w, 'emu').filter(c => lent.some(s => c.endsWith(` ${s}`))),
+      [],
+      'no lent emulator was stopped',
+    );
+  } finally {
+    w.close();
+  }
+});
+
+test('an emulator borrow with no free console and adb port pair lends none and makes none, and with fewer pairs than asked lends that many, and says so', async () => {
+  const w = world();
+  try {
+    const a = await emulatorLane(w, 'a');
+    await freeEmulators(w, [{}]);
+    const { registry } = runOn(w);
+    const created = emulatorCalls(w, 'create').length;
+
+    const none = registry.borrow(refOf(a), 2, new Set(emulatorPorts()));
+    assert.deepEqual(none.devices, []);
+    assert.deepEqual(none.short, {
+      limit: 'ports-exhausted',
+      reason: 'no emulator console and adb port pair is free in 5554-5585, the only ports a running adb server scans',
+    });
+    assert.deepEqual(leases(w), []);
+
+    w.emulators.addByHand('Pixel_8_by_hand', true, w.emulators.resolveSpec({}), 5560);
+    const byHand = registry.borrow(refOf(a), 2, onlyPairs(5560));
+    assert.deepEqual(byHand.devices, [], 'an emulator started outside the registry holds its pair');
+    assert.equal(byHand.short?.limit, 'ports-exhausted');
+
+    const some = registry.borrow(refOf(a), 2, onlyPairs(5560, 5558));
+    assert.deepEqual(
+      some.devices.map(d => d.serial),
+      ['emulator-5558'],
+    );
+    assert.deepEqual(some.short, {
+      limit: 'ports-exhausted',
+      reason: 'no other emulator console and adb port pair is free in 5554-5585, the only ports a running adb server scans',
+    });
+    assert.equal(emulatorCalls(w, 'create').length, created, 'no emulator was made without a pair to lend it on');
+  } finally {
+    w.close();
+  }
+});
+
+test('an emulator a borrow made, whose last port pair another run took meanwhile, stays in the pool free, and the borrow says why', async () => {
+  const w = world();
+  try {
+    const a = await emulatorLane(w, 'a');
+    const b = await emulatorLane(w, 'b', { deviceType: 'pixel_7' });
+    const [spare] = await freeEmulators(w, [{ deviceType: 'pixel_7' }]);
+    const listening = onlyPairs(5560);
+    const other = runOn(w);
+    let raced: string[] = [];
+    w.emulators.during = call => {
+      if (call !== 'create' || raced.length > 0) return;
+      raced = other.registry.borrow(refOf(b), 1, listening).devices.map(d => `${d.id} ${d.serial ?? ''}`);
+    };
+    const got = runOn(w).registry.borrow(refOf(a), 1, listening);
+    w.emulators.during = null;
+    assert.deepEqual(raced, [`${spare ?? ''} emulator-5560`], 'the other run took the last pair');
+    assert.deepEqual(got.devices, []);
+    assert.deepEqual(got.short, {
+      limit: 'ports-exhausted',
+      reason: 'no emulator console and adb port pair is free in 5554-5585, the only ports a running adb server scans',
+    });
+    const made = emulatorCalls(w, 'create').at(-1)?.split(' ')[1] ?? '';
+    assert.deepEqual(
+      w
+        .registry()
+        .status()
+        .pool.filter(d => d.id === made)
+        .map(d => [d.laneId, d.borrow, d.state]),
+      [[null, null, 'shutdown']],
+      'the emulator it made is free in the pool',
+    );
+    assert.deepEqual(leasedPorts(w), [5560]);
+  } finally {
+    w.close();
+  }
+});
+
+test('lending and making emulators to lend count against the memory budget at their own size', async () => {
+  const w = world({ memoryBudgetMb: 2 * DEVICE_MEMORY_MB.android });
+  try {
+    const a = await emulatorLane(w, 'a');
+    const got = runOn(w).registry.borrow(refOf(a), 2);
+    assert.equal(got.devices.length, 1, "memory for one beside the lane's own");
+    assert.deepEqual(got.short, {
+      limit: 'memory-budget',
+      reason: 'the memory budget allows no more emulators: 6.8 GB of 6.8 GB in use',
+    });
+  } finally {
+    w.close();
+  }
+});
+
+test('an emulator borrow lends nothing while a lane is queued for a device, even with a matching emulator free, and that lane gets it', async () => {
+  const w = world({ emulatorPoolSize: 2 });
+  try {
+    const a = await emulatorLane(w, 'a');
+    const bOwner = w.procs.owner();
+    const b = await w.registry().claim(w.request(bOwner, w.folder('b'), { device: { platform: 'android' } }));
+    const waiting = waitForStep('claim:waiting');
+    const claim = w
+      .registry({ onStep: waiting.onStep })
+      .claim(w.request(w.procs.owner(), w.folder('c'), { device: { platform: 'android' }, waitMs: 60_000 }));
+    await waiting.reached;
+    w.registry().release(refOf(b.lane), bOwner);
+
+    const got = runOn(w).registry.borrow(refOf(a), 1);
+    assert.deepEqual(got.devices, []);
+    assert.equal(got.short?.limit, 'queued');
+    assert.equal(queueLength(w), 1);
+    assert.deepEqual(leasedPorts(w), []);
+
+    await w.clock.advance(500);
+    const c = await claim;
+    assert.equal(c.lane.device?.id, b.lane.device?.id);
+  } finally {
+    w.close();
+  }
+});
+
+test('a run that dies without giving back has its emulators and their port pairs taken back by the next claim or release: shut down through adb, not deleted', async () => {
+  for (const next of ['claim', 'release'] as const) {
+    const w = world({ emulatorPoolSize: 3 });
+    try {
+      const aOwner = w.procs.owner();
+      const a = (await w.registry().claim(w.request(aOwner, w.folder('a'), { device: { platform: 'android' } }))).lane;
+      const { run, registry } = runOn(w);
+      const got = registry.borrow(refOf(a), 2);
+      assert.equal(got.devices.length, 2);
+      await bootLent(w, got.devices);
+      const serials = got.devices.map(d => d.serial ?? '');
+      w.procs.kill(run.pid);
+
+      const notes: string[] = [];
+      const ended = `the run that borrowed it for lane ${a.id} (pid ${String(run.pid)}) ended without giving it back`;
+      if (next === 'claim') {
+        const b = await w.registry().claim(w.request(w.procs.owner(), w.folder('b'), { device: { platform: 'android' } }));
+        notes.push(...b.notes);
+        assert.ok(
+          got.devices.some(d => d.id === b.lane.device?.id),
+          'the new lane got an emulator taken back',
+        );
+        assert.ok(serials.includes(b.lane.device?.serial ?? ''), "and one of the run's port pairs");
+      } else {
+        w.registry().release(refOf(a), aOwner, notes);
+      }
+      for (const d of got.devices)
+        assert.ok(notes.includes(`took back pool emulator ${d.name} to shut it down: ${ended}`), notes.join('\n'));
+      assert.deepEqual(emulatorCalls(w, 'emu').filter(c => serials.some(s => c === `emu kill ${s}`)).length, 2);
+      assert.deepEqual(emulatorCalls(w, 'delete'), []);
+      assert.deepEqual(borrowed(w), []);
+      assert.deepEqual(leases(w), []);
+    } finally {
+      w.close();
+    }
+  }
+});
+
+test('a return shuts each lent emulator down through adb on its serial, frees its port pair, and puts it back free', async () => {
+  const w = world();
+  try {
+    const a = await emulatorLane(w, 'a');
+    const { registry } = runOn(w);
+    const got = registry.borrow(refOf(a), 2);
+    await bootLent(w, got.devices);
+    const serials = got.devices.map(d => d.serial ?? '').sort();
+    assert.deepEqual(serials, ['emulator-5580', 'emulator-5582']);
+    assert.deepEqual(registry.returnBorrowed().sort(), got.devices.map(d => d.name).sort());
+    assert.deepEqual(
+      emulatorCalls(w, 'emu')
+        .filter(c => serials.some(s => c.endsWith(` ${s}`)))
+        .sort(),
+      serials.map(s => `emu kill ${s}`),
+    );
+    assert.deepEqual(leasedPorts(w), []);
+    assert.deepEqual(borrowed(w), []);
+    for (const d of got.devices) assert.equal(w.emulators.all().find(x => x.id === d.id)?.booted, false);
+    const again = runOn(w).registry.borrow(refOf(a), 2);
+    assert.deepEqual(again.devices.map(d => d.serial).sort(), serials, 'the pairs are free again');
   } finally {
     w.close();
   }

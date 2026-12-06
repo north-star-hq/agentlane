@@ -52,6 +52,8 @@ export interface ClaimerPlan {
   crashOccurrence: number;
   slow?: SlowDevices;
   gate?: DeviceGate;
+  /** The ports the claimer's probe finds listening, which its claims and borrows leave alone; none when absent. */
+  listening?: number[];
 }
 
 export const EXIT_REFUSED = 3;

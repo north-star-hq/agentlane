@@ -29,6 +29,19 @@ export function emulatorSerial(consolePort: number): string {
   return `emulator-${String(consolePort)}`;
 }
 
+/** The console port of an adb serial such as emulator-5554; null for any other serial. */
+export function consolePortOf(serial: string | null | undefined): number | null {
+  const port = /^emulator-(\d+)$/.exec(serial ?? '')?.[1];
+  return port === undefined ? null : Number(port);
+}
+
+/** Every port of the emulators' console and adb pairs, which a claim or borrow of an emulator probes first. */
+export function emulatorPorts(): number[] {
+  const ports: number[] = [];
+  for (let p = EMULATOR_PORTS.first; p <= EMULATOR_PORTS.last; p++) ports.push(p);
+  return ports;
+}
+
 export function poolCap(config: RegistryConfig, platform: Platform): number {
   return platform === 'ios' ? config.poolSize : config.emulatorPoolSize;
 }

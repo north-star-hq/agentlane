@@ -58,6 +58,7 @@ function laneMaestro(
     maestroShim({
       maestro: fake,
       device,
+      platform: device.startsWith('emulator-') ? 'android' : 'ios',
       laneId: 'abcd1234',
       evidence: path.join(dir, 'evidence'),
       runs: path.join(dir, 'runs'),
@@ -106,6 +107,7 @@ test("Ctrl-C to a lane's maestro running a test stops Maestro and every process 
     maestroShim({
       maestro: fake,
       device: 'OWN-UDID',
+      platform: 'ios',
       laneId: 'abcd1234',
       evidence: path.join(dir, 'evidence'),
       runs: path.join(dir, 'runs'),
@@ -226,6 +228,42 @@ test('maestro refuses a simulator its inherited AGENTLANE_DEVICES lists once the
   assert.equal((await laneMaestro('OWN-UDID', live, loans)('--udid', 'LENT-1', '--version')).status, 0, 'the loan again');
   endLoan(loans, LOAN);
   await refused(live, 'a loan given back');
+});
+
+const SERIALS = 'emulator-5584,emulator-5582,emulator-5580';
+
+test("on an Android lane, maestro takes --udid or --device naming an emulator of the command's live loan by its adb serial, refuses any other, and refuses a lent one once the loan has ended", async t => {
+  const loans = path.join(tempDir('loans'), 'loans');
+  const run = await holder(t);
+  writeLoan(loans, { id: LOAN, holder: run.identity, devices: SERIALS.split(',') }, realServiceSystem);
+  const env = { ...process.env, AGENTLANE_DEVICES: SERIALS, AGENTLANE_LOAN: LOAN };
+  const lent = laneMaestro('emulator-5584', env, loans);
+  for (const args of [['--udid', 'emulator-5582'], ['--device=emulator-5580'], ['--device', 'emulator-5584']]) {
+    const ran = await lent(...args, '--version');
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.deepEqual(ran.calls, [`maestro ${args.join(' ')} --version`]);
+  }
+  assert.deepEqual(
+    (await lent('--version')).calls,
+    ['maestro --udid emulator-5584 --version'],
+    "with none named, the lane's own",
+  );
+  const foreign = await lent('--udid', 'emulator-5554', '--version');
+  assert.equal(foreign.status, 2);
+  assert.deepEqual(foreign.calls, []);
+  assert.equal(
+    foreign.stderr.trim(),
+    `agentlane: this maestro drives lane abcd1234's emulators in AGENTLANE_DEVICES, ${SERIALS}, not emulator-5554. Name one of them with --udid, or drop --udid/--device for the lane's own.`,
+  );
+
+  await run.end();
+  const after = await lent('--udid', 'emulator-5582', '--version');
+  assert.equal(after.status, 2);
+  assert.deepEqual(after.calls, [], 'Maestro ran on an emulator given back');
+  assert.equal(
+    after.stderr.trim(),
+    "agentlane: emulator-5582 was lent to the run on lane abcd1234 that started this command, and that run has given it back. This maestro drives lane abcd1234's device emulator-5584 now; drop --udid/--device.",
+  );
 });
 
 test("a loan written while the process table can't be read keeps every other loan of the lane, whose maestro still drives its simulators", async t => {
@@ -355,4 +393,46 @@ test('a lane with no device, or an emulator that is not running, gets a maestro 
     assert.match(ran.stderr.trim(), reason);
     assert.equal(fs.existsSync(path.join(laneDir(w.state, lane.id), 'bin', 'adb')), false, 'no adb stub shadows adb');
   }
+});
+
+test("under exec and in the signin hook on an Android lane, adb is the SDK's and ANDROID_SERIAL is the lane's emulator, whatever the caller's said; on an iOS lane, adb is the stub that fails fast and ANDROID_SERIAL is unset", async t => {
+  const probe = ['--', 'sh', '-c', 'command -v adb > adb.path; printf %s "${ANDROID_SERIAL-unset}" > serial.out'];
+  const fake = path.join(tempDir('fake-maestro'), 'maestro');
+  fs.writeFileSync(fake, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const android = world(t);
+  android.write({
+    ...CONFIG,
+    app: { ...CONFIG.app, launch: 'hook', android: { output: 'build/app.apk' } },
+    services: {},
+    hooks: {
+      build: 'mkdir -p build && printf com.example.fake > build/app.apk',
+      launch: 'echo launched >> launch.log',
+      signin: 'command -v adb > signin.adb; printf %s "${ANDROID_SERIAL-unset}" > signin.serial',
+    },
+    preconditions: [],
+    driver: {},
+  });
+  const base = android.deps();
+  const caller = { ...base, env: { ...base.env, AGENTLANE_MAESTRO: fake, ANDROID_SERIAL: 'emulator-9998' } };
+  const onAndroid = await up(caller, { ...OPTIONS, platform: 'android' });
+  const serial = onAndroid.lane.device?.serial;
+  assert.ok(serial, android.lines.join('\n'));
+  assert.equal(android.read('signin.adb').trim(), path.join(android.sdk, 'platform-tools', 'adb'));
+  assert.equal(android.read('signin.serial'), serial);
+  assert.equal(await runUpCommand('exec', probe, caller, () => undefined), 0, android.lines.join('\n'));
+  assert.equal(android.read('adb.path').trim(), path.join(android.sdk, 'platform-tools', 'adb'));
+  assert.equal(android.read('serial.out'), serial);
+  assert.equal(fs.existsSync(path.join(laneDir(android.state, onAndroid.lane.id), 'bin', 'adb')), false, 'no adb stub is left');
+
+  const ios = world(t);
+  const onIos = await up(ios.deps(), OPTIONS);
+  assert.equal(onIos.lane.device?.platform, 'ios', ios.lines.join('\n'));
+  ios.write({ ...CONFIG, driver: {} });
+  const iosBase = ios.deps();
+  const iosCaller = { ...iosBase, env: { ...iosBase.env, AGENTLANE_MAESTRO: fake } };
+  assert.equal(await runUpCommand('exec', probe, iosCaller, () => undefined), 0, ios.lines.join('\n'));
+  const stub = path.join(laneDir(ios.state, onIos.lane.id), 'bin', 'adb');
+  assert.equal(ios.read('adb.path').trim(), stub);
+  assert.equal(fs.readFileSync(stub, 'utf8'), '#!/bin/sh\nexit 1\n');
+  assert.equal(ios.read('serial.out'), 'unset');
 });

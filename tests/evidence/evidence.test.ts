@@ -285,7 +285,15 @@ test("the lane's maestro keeps what a test wrote in the evidence folder, passed 
   const runs = maestroRunsDir({ XDG_STATE_HOME: xdg });
   fs.writeFileSync(
     shim,
-    maestroShim({ maestro: fake, device: 'UDID-1', laneId: 'abcd1234', evidence, runs, loans: path.join(dir, 'loans') }),
+    maestroShim({
+      maestro: fake,
+      device: 'UDID-1',
+      platform: 'ios',
+      laneId: 'abcd1234',
+      evidence,
+      runs,
+      loans: path.join(dir, 'loans'),
+    }),
     { mode: 0o755 },
   );
   const run = (outcome: { exit?: string; writes?: boolean; name?: string }, ...args: string[]) =>

@@ -5,6 +5,8 @@ import { ensureMaestro, MAESTRO_OVERRIDE_ENV } from '../driver/install.ts';
 import { maestroRunsDir } from '../driver/maestro-runs.ts';
 import { DEVICES_ENV, evidenceDir, LOAN_ENV } from '../hooks/env.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
+import type { Platform } from '../devices/backend.ts';
+import { findAndroidSdk } from '../devices/emulator.ts';
 import type { ProjectConfig } from '../project/config.ts';
 import { UsageError } from '../registry/refusal.ts';
 import type { Lane } from '../registry/types.ts';
@@ -20,19 +22,20 @@ export interface LaneMaestro {
   maestro: string;
   /** The id Maestro knows the lane's device by: a simulator's UDID or an emulator's adb serial. */
   device: string;
+  platform: Platform;
   laneId: string;
   evidence: string;
   runs: string;
-  /** The lane's loans folder, where `exec --devices` records the simulators it lends a command while the loan lasts. */
+  /** The lane's loans folder, where `exec --devices` records the devices it lends a command while the loan lasts. */
   loans: string;
 }
 
 /**
- * The lane's `maestro`: our build, bound to the lane's device, and under `exec --devices` to the simulators lent to the
- * command too, for as long as the loan AGENTLANE_LOAN names is live: its file is in the lane's loans folder and the
- * `exec` holding it still runs. `maestro mcp` takes its device from each tool call, so it can't be bound, and is
- * refused. Unless the caller names its own output folder, `maestro test` writes its output into the lane's evidence
- * folder, which outlives release: `<stamp>-maestro-test-<pid>` when the test passes and
+ * The lane's `maestro`: our build, bound to the lane's device, and under `exec --devices` to the simulators or
+ * emulators lent to the command too, for as long as the loan AGENTLANE_LOAN names is live: its file is in the lane's
+ * loans folder and the `exec` holding it still runs. `maestro mcp` takes its device from each tool call, so it can't
+ * be bound, and is refused. Unless the caller names its own output folder, `maestro test` writes its output into the
+ * lane's evidence folder, which outlives release: `<stamp>-maestro-test-<pid>` when the test passes and
  * `<stamp>-maestro-test-<pid>-failed` when it fails. Each run in it is linked into `runs`, where Maestro would have
  * written it, so tooling that reads Maestro's own folder finds it there too.
  */
@@ -97,7 +100,7 @@ case "$named" in
 esac
 if [ -n "$named" ] && [ -z "$mine" ]; then
   if [ "$ours" != "$device" ]; then
-    echo "${TOOL}: this maestro drives lane ${laneId}'s simulators in ${DEVICES_ENV}, $ours, not $named. Name one of them with --udid, or drop --udid/--device for the lane's own." >&2
+    echo "${TOOL}: this maestro drives lane ${laneId}'s ${lane.platform === 'ios' ? 'simulators' : 'emulators'} in ${DEVICES_ENV}, $ours, not $named. Name one of them with --udid, or drop --udid/--device for the lane's own." >&2
     exit 2
   fi
   ended=''
@@ -178,7 +181,7 @@ function maestroDevice(
   config: ProjectConfig | null,
   configProblem: string | null,
   lane: Lane,
-): { device: string } | { refusal: string } {
+): { device: string; platform: Platform } | { refusal: string } {
   if (configProblem !== null) return { refusal: configProblem };
   if (!config) {
     return {
@@ -194,19 +197,33 @@ function maestroDevice(
         : `${CLI} release, then ${CLI} up`;
     return { refusal: `the lane holds no simulator or emulator\nto fix: ${fix}` };
   }
-  if (held.platform !== 'android') return { device: held.id };
+  if (held.platform !== 'android') return { device: held.id, platform: held.platform };
   if (held.serial === null) {
     return {
       refusal: `its emulator ${held.name} isn't running (adb has no serial for it)\nto fix: ${CLI} release, then ${CLI} up`,
     };
   }
-  return { device: held.serial };
+  return { device: held.serial, platform: held.platform };
+}
+
+/** On a lane that holds an emulator, the folder of the SDK's adb; null on any other lane, or with no SDK found. */
+function emulatorTools(env: NodeJS.ProcessEnv, lane: Lane): string | null {
+  const sdk = lane.device?.platform === 'android' ? findAndroidSdk(env) : null;
+  return sdk ? path.dirname(sdk.adb) : null;
+}
+
+/** On a lane whose emulator runs, ANDROID_SERIAL naming it, so `adb` with no `-s` and Gradle's device tasks stay on it. */
+function emulatorSerial(lane: Lane): Record<string, string> {
+  const device = lane.device;
+  return device?.platform === 'android' && device.serial !== null ? { ANDROID_SERIAL: device.serial } : {};
 }
 
 /**
  * What a hook or `exec` needs to run `maestro` on the lane's device: our Maestro build first on PATH, bound to the
- * device, JDK 17, an adb that fails fast, and the lane's runner token. When the lane can't have its own Maestro (an
- * invalid config, no `driver` block, no running device), the `maestro` first on PATH says why and runs nothing.
+ * device, JDK 17, the lane's runner token, and an adb: on a simulator one that fails fast, since Maestro lists adb
+ * devices even when it drives iOS, and on an emulator the SDK's, with ANDROID_SERIAL naming the emulator. When the lane
+ * can't have its own Maestro (an invalid config, no `driver` block, no running device), the `maestro` first on PATH
+ * says why and runs nothing.
  */
 export async function driverVariables(
   deps: Pick<EnvDeps, 'env' | 'toolchain' | 'log'>,
@@ -217,14 +234,15 @@ export async function driverVariables(
 ): Promise<Record<string, string>> {
   const bin = path.join(laneDirPath, 'bin');
   const base = deps.env.PATH ?? '/usr/bin:/bin';
+  const adb = emulatorTools(deps.env, lane);
   const target = maestroDevice(config, configProblem, lane);
   if ('refusal' in target) {
     fs.mkdirSync(bin, { recursive: true, mode: 0o700 });
     writeExecutable(path.join(bin, 'maestro'), refusingMaestro(lane.id, target.refusal));
     fs.rmSync(path.join(bin, 'adb'), { force: true });
-    return { PATH: [bin, base].join(path.delimiter) };
+    return { PATH: [bin, ...(adb === null ? [] : [adb]), base].join(path.delimiter), ...emulatorSerial(lane) };
   }
-  const { device } = target;
+  const { device, platform } = target;
   const java = await deps.toolchain.findJava17(deps.env);
   if (!java) {
     throw new UsageError(
@@ -240,18 +258,21 @@ export async function driverVariables(
     maestroShim({
       maestro,
       device,
+      platform,
       laneId: lane.id,
       evidence: evidenceDir(laneDirPath),
       runs: maestroRunsDir(deps.env),
       loans: loansDir(laneDirPath),
     }),
   );
-  writeExecutable(path.join(bin, 'adb'), '#!/bin/sh\nexit 1\n');
+  if (platform === 'ios') writeExecutable(path.join(bin, 'adb'), '#!/bin/sh\nexit 1\n');
+  else fs.rmSync(path.join(bin, 'adb'), { force: true });
   return {
-    PATH: [bin, path.join(java.home, 'bin'), base].join(path.delimiter),
+    PATH: [bin, path.join(java.home, 'bin'), ...(adb === null ? [] : [adb]), base].join(path.delimiter),
     JAVA_HOME: java.home,
     [RUNNER_TOKEN_ENV]: lane.token,
     MAESTRO_CLI_NO_ANALYTICS: '1',
     MAESTRO_DISABLE_UPDATE_CHECK: 'true',
+    ...emulatorSerial(lane),
   };
 }

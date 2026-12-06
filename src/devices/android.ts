@@ -259,12 +259,14 @@ const TRANSPORT_POLL_MS = 500;
 
 /**
  * Puts back the reverse rules an adb transport reset dropped, once the emulator answers again: adb keeps an emulator's
- * reverse rules on its transport, so a reset loses them. Resolves to the rules it had to add.
+ * reverse rules on its transport, so a reset loses them. Adds none when `stillOurs` says no once it answers, as when the
+ * serial may name another emulator by then. Resolves to the rules it had to add.
  */
 export async function restoreReverse(
   tools: AdbTools,
   wanted: ReadonlyMap<number, number>,
   after: string,
+  stillOurs: () => boolean = () => true,
 ): Promise<Map<number, number>> {
   for (let waited = 0; !(await tools.bootCompleted().catch(() => false)); waited += TRANSPORT_POLL_MS) {
     if (waited >= TRANSPORT_WAIT_MS) {
@@ -275,6 +277,7 @@ export async function restoreReverse(
     }
     await tools.sleep(TRANSPORT_POLL_MS);
   }
+  if (!stillOurs()) return new Map();
   const { added } = await ensureReverse(tools, wanted);
   return new Map([...wanted].filter(([devicePort]) => added.includes(devicePort)));
 }

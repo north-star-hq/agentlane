@@ -20,10 +20,18 @@ export const LAUNCH_ARGS_ENV = envName('LAUNCH_ARGS');
 export const LANE_TOKEN_ENV = envName('LANE_TOKEN');
 export const WEB_URL_ENV = envName('WEB_URL');
 export const EVIDENCE_ENV = envName('EVIDENCE');
-/** For a command under `exec --devices`: the UDIDs of the simulators it has, the lane's own first, separated by commas. */
+/**
+ * For a command under `exec --devices`: the devices it has, the lane's own first, separated by commas, each as
+ * AGENTLANE_DEVICE names the lane's own: a simulator's UDID or an emulator's adb serial.
+ */
 export const DEVICES_ENV = envName('DEVICES');
 /** For a command under `exec --devices`: the id of the run's loan, which the lane's maestro checks is still live. */
 export const LOAN_ENV = envName('LOAN');
+/**
+ * For a command under `exec --devices`: the file `up` installed the lane's app from, a simulator's app bundle or an
+ * emulator's APK, for the command to install on the devices it borrowed.
+ */
+export const APP_ENV = envName('APP');
 /** Set for what an exec's bring-up runs: the process holding that bring-up's turn, as its lock file names it. */
 export const BRINGING_UP_ENV = envName('BRINGING_UP');
 

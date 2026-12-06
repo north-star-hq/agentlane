@@ -100,10 +100,11 @@ async function main(): Promise<void> {
   backends.android.during = during;
   let seen = 0;
   const reached: Partial<Record<Step, number>> = {};
+  const listening = new Set(plan.listening ?? []);
   const registry = Registry.open({
     dir: plan.stateDir,
     processes: systemProcesses,
-    ports: { listening: () => Promise.resolve(new Set<number>()) },
+    ports: { listening: ports => Promise.resolve(new Set(ports.filter(p => listening.has(p)))) },
     devices: backends,
     config: plan.config,
     pollMs: 20,
@@ -224,8 +225,11 @@ async function main(): Promise<void> {
           pause(1);
         }
       } else if (op.kind === 'borrow') {
-        const got = registry.borrow(op.lane, op.count);
-        fs.writeSync(1, `borrowed ${JSON.stringify({ ids: got.devices.map(d => d.id), short: got.short })}\n`);
+        const got = registry.borrow(op.lane, op.count, listening);
+        fs.writeSync(
+          1,
+          `borrowed ${JSON.stringify({ ids: got.devices.map(d => d.id), serials: got.devices.map(d => d.serial), short: got.short })}\n`,
+        );
       } else if (op.kind === 'return') {
         fs.writeSync(1, `returned ${JSON.stringify(registry.returnBorrowed())}\n`);
       } else if (op.kind === 'release' && held) {
