@@ -15,6 +15,8 @@ import type { EnvDeps } from '../../src/up/deps.ts';
 import { systemClock } from '../../src/clock.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
 import { laneDir } from '../../src/up/lane-files.ts';
+import { writeLoan } from '../../src/up/loans.ts';
+import { maestroShim } from '../../src/up/maestro-env.ts';
 import { runSweep } from '../../src/up/sweep.ts';
 import { up } from '../../src/up/up.ts';
 import type { ExecRunPlan } from '../support/exec-runner.ts';
@@ -988,29 +990,65 @@ function pageScript(): string {
   return found;
 }
 
+/** A shard as a test script runs one: a tool under a wrapper, and Maestro through the lane's maestro, each recording its pids. */
+const PAGE_SHARD = [
+  '#!/bin/sh',
+  'echo $$ >> shards.pids',
+  'echo "$1 $2 $3" >> shards.log',
+  `sh -c 'sleep "$(cat seconds)" & echo $! >> shards.pids; wait' &`,
+  'echo $! >> shards.pids',
+  'maestro --udid "$1" test flow.yaml',
+  'wait',
+  'exit "$(cat code)"',
+  '',
+].join('\n');
+
+/** Our Maestro, as the lane's maestro runs it: it records the shim's pid and its own, and runs for the given seconds. */
+const PAGE_MAESTRO = '#!/bin/sh\necho "$PPID" >> shards.pids\necho $$ >> shards.pids\nexec sleep "$(cat seconds)"\n';
+
 test(
-  "the devices page's script stops its shards when it is stopped, and with one UDID runs one shard and exits with its result",
+  "the devices page's script stops every process of its shards when it is stopped, Maestro under the lane's maestro included, and with one UDID runs one shard and exits with its result",
   LIMIT,
   async t => {
     const dir = tempDir('page-script');
     fs.mkdirSync(path.join(dir, 'scripts'));
     fs.writeFileSync(path.join(dir, 'scripts', 'ui-tests.sh'), pageScript(), { mode: 0o755 });
+    fs.writeFileSync(path.join(dir, 'scripts', 'ui-test-shard.sh'), PAGE_SHARD, { mode: 0o755 });
+    const fake = path.join(dir, 'fake-maestro');
+    fs.writeFileSync(fake, PAGE_MAESTRO, { mode: 0o755 });
+    const bin = path.join(dir, 'bin');
+    const loans = path.join(dir, 'loans');
+    fs.mkdirSync(bin);
     fs.writeFileSync(
-      path.join(dir, 'scripts', 'ui-test-shard.sh'),
-      '#!/bin/sh\necho $$ >> shards.pids\necho "$1 $2 $3" >> shards.log\nsleep "$(cat seconds)" &\necho $! >> shards.pids\nwait\nexit "$(cat code)"\n',
+      path.join(bin, 'maestro'),
+      maestroShim({
+        maestro: fake,
+        device: 'OWN',
+        laneId: 'abcd1234',
+        evidence: path.join(dir, 'evidence'),
+        runs: path.join(dir, 'runs'),
+        loans,
+      }),
       { mode: 0o755 },
     );
+    const holder = identityOf(systemProcesses, process.pid);
+    assert.ok(holder);
+    const loan = '0123456789abcdef';
+    writeLoan(loans, { id: loan, holder, devices: ['OWN', 'LENT-1', 'LENT-2'] }, realServiceSystem);
     const start = (devices: string, seconds: number, code: number) => {
       fs.writeFileSync(path.join(dir, 'seconds'), String(seconds));
       fs.writeFileSync(path.join(dir, 'code'), String(code));
       for (const file of ['shards.pids', 'shards.log']) fs.rmSync(path.join(dir, file), { force: true });
       const child = spawn('/bin/sh', ['scripts/ui-tests.sh'], {
         cwd: dir,
-        env: { PATH: process.env.PATH, AGENTLANE_DEVICES: devices },
+        env: { PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`, AGENTLANE_DEVICES: devices, AGENTLANE_LOAN: loan },
         detached: true,
         stdio: 'ignore',
       });
-      t.after(() => signalGroupOf(child.pid, 'SIGKILL'));
+      t.after(() => {
+        signalGroupOf(child.pid, 'SIGKILL');
+        for (const pid of pidsIn(path.join(dir, 'shards.pids'))) signalProcess(pid, 'SIGKILL');
+      });
       const ended = new Promise<number | null>(resolve => {
         child.once('exit', code => {
           resolve(code);
@@ -1025,7 +1063,11 @@ test(
       ['SIGHUP', 129, false],
     ] as const) {
       const run = start('OWN,LENT-1,LENT-2', 30, 0);
-      await until(() => pidsIn(path.join(dir, 'shards.pids')).length === 6, 10_000);
+      await until(() => pidsIn(path.join(dir, 'shards.pids')).length === 15, 10_000).catch(() =>
+        assert.fail(
+          `${signal}: not every shard started its tool and Maestro: ${linesOf(path.join(dir, 'shards.pids')).join(' ')}`,
+        ),
+      );
       assert.ok(group ? signalGroupOf(run.child.pid, signal) : signalProcess(run.child.pid, signal), signal);
       assert.equal(await run.ended, code, signal);
       const shards = pidsIn(path.join(dir, 'shards.pids'));

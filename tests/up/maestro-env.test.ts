@@ -14,7 +14,7 @@ import { endLoan, writeLoan } from '../../src/up/loans.ts';
 import { driverVariables, maestroShim } from '../../src/up/maestro-env.ts';
 import { up } from '../../src/up/up.ts';
 import { tempDir } from '../support/fakes.ts';
-import { CONFIG, OPTIONS, until, world } from '../support/up-world.ts';
+import { alive, CONFIG, OPTIONS, until, world } from '../support/up-world.ts';
 
 interface Ran {
   status: number | null;
@@ -83,6 +83,51 @@ test("maestro test's output folder goes after the test subcommand, found past ro
     ['maestro --udid emulator-5554 record --local test out.mp4'],
     'a flow file named test is not the test subcommand',
   );
+});
+
+test("a signal to the lane's maestro while it runs a test stops the Maestro it started, which read the caller's stdin", async t => {
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+    const dir = tempDir('lane-maestro');
+    const fake = path.join(dir, 'fake-maestro');
+    fs.writeFileSync(fake, '#!/bin/sh\necho $$ > maestro.pid\ncat > stdin.out\nexec sleep 30\n', { mode: 0o755 });
+    const shim = path.join(dir, 'maestro');
+    fs.writeFileSync(
+      shim,
+      maestroShim({
+        maestro: fake,
+        device: 'OWN-UDID',
+        laneId: 'abcd1234',
+        evidence: path.join(dir, 'evidence'),
+        runs: path.join(dir, 'runs'),
+        loans: path.join(dir, 'loans'),
+      }),
+      { mode: 0o755 },
+    );
+    const child = spawn(shim, ['test', 'flow.yaml'], { cwd: dir, stdio: ['pipe', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+      stderr += chunk;
+    });
+    const ended = new Promise<number | null>(resolve => {
+      child.once('exit', code => {
+        resolve(code);
+      });
+    });
+    const read = (file: string) => (fs.existsSync(path.join(dir, file)) ? fs.readFileSync(path.join(dir, file), 'utf8') : '');
+    t.after(() => {
+      for (const pid of [child.pid, Number(read('maestro.pid'))]) {
+        if (pid !== undefined && Number.isSafeInteger(pid) && pid > 1 && alive(pid)) process.kill(pid, 'SIGKILL');
+      }
+    });
+    child.stdin.end('from the caller');
+    await until(() => read('stdin.out') === 'from the caller', 10_000);
+    const maestro = Number(read('maestro.pid'));
+    assert.ok(alive(maestro), signal);
+    child.kill(signal);
+    assert.equal(await ended, 143, `${signal}: ${stderr}`);
+    assert.equal(alive(maestro), false, `${signal}: Maestro ran on`);
+    assert.match(stderr, /^agentlane: maestro test exited 143 before it wrote any output$/m, signal);
+  }
 });
 
 /** A process that runs until the test ends, to hold a loan. */

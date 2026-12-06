@@ -77,8 +77,14 @@ Which tests run on which simulator is the test tool's choice. A script written f
 #!/bin/sh
 set -- $(printf %s "$AGENTLANE_DEVICES" | tr , ' ')
 pids=''
+tree() {
+  for pid in "$@"; do
+    echo "$pid"
+    tree $(pgrep -P "$pid")
+  done
+}
 stop() {
-  for pid in $pids; do pkill -TERM -P "$pid"; kill "$pid"; done 2>/dev/null
+  kill $(tree $pids) 2>/dev/null
   exit "$1"
 }
 trap 'stop 130' INT
@@ -95,7 +101,7 @@ for pid in $pids; do wait "$pid" || failed=1; done
 exit "$failed"
 ```
 
-The traps stop the shards and their test tools when the script is interrupted or stopped, since `sh` starts background jobs with Ctrl-C ignored, and they would otherwise run on.
+The traps stop each shard and every process below it, such as a test tool it runs through a wrapper, when the script is interrupted or stopped. `sh` starts background jobs with Ctrl-C ignored, so they would otherwise run on.
 
 With the pool full, the same script gets one UDID, the lane's own, and runs every test there as one shard. A script that counts the UDIDs should run the whole suite on that one simulator, as it would without `--devices`. It should not switch on its test tool's own parallel mode there instead.
 
