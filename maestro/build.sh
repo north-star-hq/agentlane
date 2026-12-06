@@ -17,8 +17,9 @@ Usage: maestro/build.sh [--out DIR] [--release]
 
 Clones the Maestro tag pinned in maestro/upstream.env, applies maestro/patches/,
 rebuilds the iOS runner from source, runs the unit tests (the runner's Swift
-library, the iOS driver and client, the Android quick tap, flow env vars, the
-MCP server and the CLI session's runner port), checks the distribution carries no telemetry, and writes
+library, the iOS driver and client, the Android quick tap, launchApp's
+permissions and device lookup, flow env vars, the MCP server and the CLI
+session's runner port), checks the distribution carries no telemetry, and writes
 DIR/maestro-<version>.zip and DIR/maestro-<version>.zip.sha256.
 DIR defaults to maestro/out.
 
@@ -295,7 +296,7 @@ require_test() {
 }
 
 build_distribution() {
-  step "Running the iOS driver, iOS client, Android quick tap, flow env, MCP and CLI session unit tests and building the distribution (log: $logs/gradle.log)"
+  step "Running the iOS driver, iOS client, Android driver, flow env, MCP and CLI session unit tests and building the distribution (log: $logs/gradle.log)"
   if ! (cd "$src" && ./gradlew --no-daemon --console=plain \
     -Pkotlin.compiler.execution.strategy=in-process \
     -PmaestroBuildVersion="$version" \
@@ -303,6 +304,7 @@ build_distribution() {
     :maestro-ios-driver:test --rerun \
     :maestro-client:test --rerun --tests 'maestro.xctestdriver.*' --tests 'maestro.drivers.IOSDriverTest' \
     --tests 'maestro.drivers.AndroidDriverWindowSettleTest' --tests 'maestro.TapRetryTest' \
+    --tests 'maestro.drivers.AndroidDriverPermissionsTest' --tests 'maestro.android.AndroidDeviceConnectionByIdTest' \
     :maestro-orchestra-models:test --rerun --tests 'maestro.orchestra.util.EnvTest' \
     :maestro-cli:test --rerun --tests 'maestro.cli.mcp.*' --tests 'maestro.cli.session.MaestroSessionManagerTest' \
     :maestro-cli:distZip) >"$logs/gradle.log" 2>&1; then
@@ -315,6 +317,7 @@ build_distribution() {
   report=$(sed -n 's/.*<testsuite name="\([^"]*\)" tests="\([0-9]*\)" skipped="\([0-9]*\)" failures="\([0-9]*\)" errors="\([0-9]*\)".*/\1 tests=\2 skipped=\3 failures=\4 errors=\5/p' \
     "$driver"/TEST-*.xml "$client"/TEST-maestro.xctestdriver.*.xml "$client"/TEST-maestro.drivers.IOSDriverTest.xml \
     "$client"/TEST-maestro.drivers.AndroidDriverWindowSettleTest.xml "$client"/TEST-maestro.TapRetryTest.xml \
+    "$client"/TEST-maestro.drivers.AndroidDriverPermissionsTest.xml "$client"/TEST-maestro.android.AndroidDeviceConnectionByIdTest.xml \
     "$env"/TEST-maestro.orchestra.util.EnvTest.xml \
     "$cli"/TEST-maestro.cli.mcp.*.xml "$cli"/TEST-maestro.cli.session.MaestroSessionManagerTest.xml)
   printf '%s\n' "$report" | sed 's/^/    /'
@@ -361,6 +364,13 @@ build_distribution() {
     "the CLI session's runner port test" 0021
   require_test "$cli/TEST-maestro.cli.session.MaestroSessionManagerTest.xml" \
     'an iOS session uses the driver host port its caller passed' "the CLI session's explicit port test" 0021
+  require_test "$client/TEST-maestro.drivers.AndroidDriverPermissionsTest.xml" \
+    'all allow grants each permission dumpsys lists as requested, without pulling the APK' \
+    "launchApp's permissions test" 0030
+  require_test "$client/TEST-maestro.android.AndroidDeviceConnectionByIdTest.xml" \
+    "byId selects only the asked-for device's transport" "the device lookup's transport test" 0031
+  require_test "$client/TEST-maestro.android.AndroidDeviceConnectionByIdTest.xml" \
+    'byId connects while another device the server lists is offline' "the device lookup's offline neighbour test" 0031
 }
 
 verify_distribution() {

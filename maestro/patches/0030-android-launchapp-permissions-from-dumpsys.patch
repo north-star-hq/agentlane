@@ -1,0 +1,404 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Omer Dangoor <omerdn1@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 22:12:15 -0500
+Subject: [PATCH] fix(android): read launchApp's permissions from dumpsys, not
+ the APK
+
+launchApp sets every permission the app requests unless the flow names
+its own. To find them, setAllPermissions pulled the app's whole APK to a
+temp file on the host and read its manifest. On an emulator, a large
+device-to-host transfer can reset the adb transport, more often while
+the guest is busy just after boot. Maestro then fails with "device
+offline", and the emulator loses its adb reverse rules.
+
+The package manager lists what an app requests under "requested
+permissions" in dumpsys package. setAllPermissions now reads that, a few
+kilobytes of text, and grants or revokes the same permissions as before.
+An app the device doesn't have still gets no changes.
+
+openLink with autoVerify still pulls the APK to read the app's name.
+---
+ .../java/maestro/android/AndroidAppFiles.kt   |  23 ++
+ .../java/maestro/drivers/AndroidDriver.kt     |   5 +-
+ .../drivers/AndroidDriverPermissionsTest.kt   | 100 ++++++++
+ .../dumpsys-package-com.android.camera2.txt   | 214 ++++++++++++++++++
+ 4 files changed, 338 insertions(+), 4 deletions(-)
+ create mode 100644 maestro-client/src/test/java/maestro/drivers/AndroidDriverPermissionsTest.kt
+ create mode 100644 maestro-client/src/test/resources/dumpsys-package-com.android.camera2.txt
+
+diff --git a/maestro-client/src/main/java/maestro/android/AndroidAppFiles.kt b/maestro-client/src/main/java/maestro/android/AndroidAppFiles.kt
+index 4a3895e..e62c25c 100644
+--- a/maestro-client/src/main/java/maestro/android/AndroidAppFiles.kt
++++ b/maestro-client/src/main/java/maestro/android/AndroidAppFiles.kt
+@@ -46,6 +46,29 @@ object AndroidAppFiles {
+         return dst
+     }
+ 
++    /**
++     * The permissions [appId] requests, as the package manager lists them under `requested permissions`
++     * in `dumpsys package`. Reading them from the APK instead means pulling the whole APK to the host,
++     * and on an emulator a large device-to-host transfer can reset the adb transport.
++     */
++    fun requestedPermissions(connection: AndroidDeviceConnection, appId: String): List<String> =
++        parseRequestedPermissions(shell(connection, "dumpsys package $appId"), appId)
++
++    internal fun parseRequestedPermissions(dumpsys: String, appId: String): List<String> {
++        val lines = dumpsys.lines()
++        val packageLine = lines.indexOfFirst { it.trimStart().startsWith("Package [$appId]") }
++        if (packageLine < 0) return emptyList()
++        val packageBlock = lines.drop(packageLine + 1)
++            .takeWhile { it.isNotBlank() && it.indentation() > lines[packageLine].indentation() }
++        val header = packageBlock.indexOfFirst { it.trim() == "requested permissions:" }
++        if (header < 0) return emptyList()
++        return packageBlock.drop(header + 1)
++            .takeWhile { it.indentation() > packageBlock[header].indentation() }
++            .map { it.trim().substringBefore(':') }
++    }
++
++    private fun String.indentation(): Int = length - trimStart().length
++
+     fun push(connection: AndroidDeviceConnection, packageName: String, appFilesZip: File) {
+         val remoteZip = "/data/local/tmp/app.zip"
+         connection.push(appFilesZip, remoteZip).orThrowOnFailure()
+diff --git a/maestro-client/src/main/java/maestro/drivers/AndroidDriver.kt b/maestro-client/src/main/java/maestro/drivers/AndroidDriver.kt
+index 41aa931..6065dd7 100644
+--- a/maestro-client/src/main/java/maestro/drivers/AndroidDriver.kt
++++ b/maestro-client/src/main/java/maestro/drivers/AndroidDriver.kt
+@@ -1036,10 +1036,7 @@ class AndroidDriver(
+ 
+     private fun setAllPermissions(appId: String, permissionValue: String) {
+         val permissionsResult = runCatching {
+-            val apkFile = AndroidAppFiles.getApkFile(connection, appId)
+-            val permissions = ApkFile(apkFile).apkMeta.usesPermissions
+-            apkFile.delete()
+-            permissions
++            AndroidAppFiles.requestedPermissions(connection, appId)
+         }
+         if (permissionsResult.isSuccess) {
+             permissionsResult.getOrNull()?.let {
+diff --git a/maestro-client/src/test/java/maestro/drivers/AndroidDriverPermissionsTest.kt b/maestro-client/src/test/java/maestro/drivers/AndroidDriverPermissionsTest.kt
+new file mode 100644
+index 0000000..3d1ba62
+--- /dev/null
++++ b/maestro-client/src/test/java/maestro/drivers/AndroidDriverPermissionsTest.kt
+@@ -0,0 +1,100 @@
++package maestro.drivers
++
++import com.google.common.truth.Truth.assertThat
++import dadb.AdbShellResponse
++import io.mockk.confirmVerified
++import io.mockk.every
++import io.mockk.mockk
++import io.mockk.verify
++import maestro.android.AndroidDeviceConnection
++import org.junit.jupiter.api.Test
++
++/**
++ * [AndroidDriver.setPermissions] with `all`, which launchApp sends unless the flow names its permissions.
++ * The device's answers are real: `dumpsys package com.android.camera2` from an API 36 emulator. The
++ * connection is a strict mock that answers shell commands only, and each test confirms it saw nothing else,
++ * so pulling the APK fails the test.
++ */
++class AndroidDriverPermissionsTest {
++
++    private val camera2 = "com.android.camera2"
++
++    private val camera2Dumpsys = javaClass.getResource("/dumpsys-package-com.android.camera2.txt")!!.readText()
++
++    private val camera2Requested = listOf(
++        "android.permission.WRITE_SETTINGS",
++        "android.permission.POST_NOTIFICATIONS",
++        "android.permission.ACCESS_FINE_LOCATION",
++        "android.permission.USE_CREDENTIALS",
++        "android.permission.NFC",
++        "android.permission.BIND_WALLPAPER",
++        "android.permission.WRITE_SYNC_SETTINGS",
++        "android.permission.RECEIVE_BOOT_COMPLETED",
++        "com.android.camera2.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
++        "android.permission.SUBSCRIBED_FEEDS_READ",
++        "android.permission.SUBSCRIBED_FEEDS_WRITE",
++        "android.permission.INTERNET",
++        "android.permission.ACCESS_COARSE_LOCATION",
++        "android.permission.CHANGE_WIFI_STATE",
++        "android.permission.ACCESS_NETWORK_STATE",
++        "android.permission.CAMERA",
++        "android.permission.SET_WALLPAPER",
++        "android.permission.READ_SYNC_SETTINGS",
++        "android.permission.VIBRATE",
++        "android.permission.ACCESS_WIFI_STATE",
++        "android.permission.RECORD_AUDIO",
++        "android.permission.WAKE_LOCK",
++    )
++
++    private fun deviceAnswering(dumpsys: String, commands: MutableList<String>): AndroidDeviceConnection {
++        val connection = mockk<AndroidDeviceConnection>()
++        every { connection.shell(capture(commands)) } answers {
++            AdbShellResponse(if (firstArg<String>().startsWith("dumpsys package ")) dumpsys else "", "", 0)
++        }
++        return connection
++    }
++
++    @Test
++    fun `all allow grants each permission dumpsys lists as requested, without pulling the APK`() {
++        val commands = mutableListOf<String>()
++        val connection = deviceAnswering(camera2Dumpsys, commands)
++
++        AndroidDriver(connection).setPermissions(camera2, mapOf("all" to "allow"))
++
++        assertThat(commands).containsExactlyElementsIn(
++            listOf("dumpsys package $camera2") + camera2Requested.map { "pm grant $camera2 $it" }
++        ).inOrder()
++        verify(exactly = commands.size) { connection.shell(any()) }
++        confirmVerified(connection)
++    }
++
++    @Test
++    fun `all deny revokes the same permissions`() {
++        val commands = mutableListOf<String>()
++
++        AndroidDriver(deviceAnswering(camera2Dumpsys, commands)).setPermissions(camera2, mapOf("all" to "deny"))
++
++        assertThat(commands.drop(1)).containsExactlyElementsIn(camera2Requested.map { "pm revoke $camera2 $it" }).inOrder()
++    }
++
++    @Test
++    fun `an app the device doesn't have gets no permission changes`() {
++        val commands = mutableListOf<String>()
++
++        AndroidDriver(deviceAnswering("Unable to find package: com.example.missing\n", commands))
++            .setPermissions("com.example.missing", mapOf("all" to "allow"))
++
++        assertThat(commands).containsExactly("dumpsys package com.example.missing")
++    }
++
++    @Test
++    fun `a named permission next to all is still set on its own`() {
++        val commands = mutableListOf<String>()
++
++        AndroidDriver(deviceAnswering(camera2Dumpsys, commands))
++            .setPermissions(camera2, mapOf("all" to "deny", "camera" to "allow"))
++
++        assertThat(commands.last()).isEqualTo("pm grant $camera2 android.permission.CAMERA")
++        assertThat(commands.dropLast(1).drop(1)).containsExactlyElementsIn(camera2Requested.map { "pm revoke $camera2 $it" }).inOrder()
++    }
++}
+diff --git a/maestro-client/src/test/resources/dumpsys-package-com.android.camera2.txt b/maestro-client/src/test/resources/dumpsys-package-com.android.camera2.txt
+new file mode 100644
+index 0000000..cde898b
+--- /dev/null
++++ b/maestro-client/src/test/resources/dumpsys-package-com.android.camera2.txt
+@@ -0,0 +1,214 @@
++Activity Resolver Table:
++  Non-Data Actions:
++      android.media.action.IMAGE_CAPTURE:
++        45f3592 com.android.camera2/com.android.camera.CaptureActivity filter fc87b63
++          Action: "android.media.action.IMAGE_CAPTURE"
++          Category: "android.intent.category.DEFAULT"
++      android.media.action.IMAGE_CAPTURE_SECURE:
++        63d6abf com.android.camera2/com.android.camera.SecureCameraActivity filter 21c4d5
++          Action: "android.media.action.IMAGE_CAPTURE_SECURE"
++          Category: "android.intent.category.DEFAULT"
++      android.intent.action.MAIN:
++        a75b5e1 com.android.camera2/com.android.camera.CameraActivity filter 7ef09c7
++          Action: "android.intent.action.MAIN"
++          Category: "android.intent.category.DEFAULT"
++        cabfbf4 com.android.camera2/com.android.camera.CameraLauncher filter eb6cf1d
++          Action: "android.intent.action.MAIN"
++          Category: "android.intent.category.DEFAULT"
++          Category: "android.intent.category.LAUNCHER"
++      android.media.action.STILL_IMAGE_CAMERA:
++        a75b5e1 com.android.camera2/com.android.camera.CameraActivity filter e8f2f06
++          Action: "android.media.action.STILL_IMAGE_CAMERA"
++          Category: "android.intent.category.DEFAULT"
++      android.media.action.STILL_IMAGE_CAMERA_SECURE:
++        63d6abf com.android.camera2/com.android.camera.SecureCameraActivity filter d66d58c
++          Action: "android.media.action.STILL_IMAGE_CAMERA_SECURE"
++          Category: "android.intent.category.DEFAULT"
++      android.media.action.VIDEO_CAPTURE:
++        f86e360 com.android.camera2/com.android.camera.VideoCamera filter 9b718de
++          Action: "android.media.action.VIDEO_CAPTURE"
++          Category: "android.intent.category.DEFAULT"
++      android.media.action.VIDEO_CAMERA:
++        f86e360 com.android.camera2/com.android.camera.VideoCamera filter 1f64019
++          Action: "android.media.action.VIDEO_CAMERA"
++          Category: "android.intent.category.DEFAULT"
++
++Receiver Resolver Table:
++  Non-Data Actions:
++      androidx.profileinstaller.action.SAVE_PROFILE:
++        771be78 com.android.camera2/androidx.profileinstaller.ProfileInstallReceiver filter 2e7f2b7
++          Action: "androidx.profileinstaller.action.SAVE_PROFILE"
++      androidx.profileinstaller.action.INSTALL_PROFILE:
++        771be78 com.android.camera2/androidx.profileinstaller.ProfileInstallReceiver filter c46d951
++          Action: "androidx.profileinstaller.action.INSTALL_PROFILE"
++      androidx.profileinstaller.action.SKIP_FILE:
++        771be78 com.android.camera2/androidx.profileinstaller.ProfileInstallReceiver filter 60765b6
++          Action: "androidx.profileinstaller.action.SKIP_FILE"
++      androidx.profileinstaller.action.BENCHMARK_OPERATION:
++        771be78 com.android.camera2/androidx.profileinstaller.ProfileInstallReceiver filter 9404a24
++          Action: "androidx.profileinstaller.action.BENCHMARK_OPERATION"
++      android.intent.action.BOOT_COMPLETED:
++        a17e4ea com.android.camera2/com.android.camera.SetActivitiesCameraReceiver filter ae7f3db
++          Action: "android.intent.action.BOOT_COMPLETED"
++
++Domain verification status:
++
++Permissions:
++  Permission [com.android.camera2.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION] (37ea6d8):
++    sourcePackage=com.android.camera2
++    uid=10162 gids=[] type=0 prot=signature
++    perm=PermissionInfo{6d30a31 com.android.camera2.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION}
++    flags=0x0
++
++Registered ContentProviders:
++  com.android.camera2/androidx.startup.InitializationProvider:
++    Provider{7dc7516 com.android.camera2/androidx.startup.InitializationProvider}
++
++ContentProvider Authorities:
++  [com.android.camera2.androidx-startup]:
++    Provider{7dc7516 com.android.camera2/androidx.startup.InitializationProvider}
++      applicationInfo=ApplicationInfo{98ebe97 com.android.camera2}
++
++Key Set Manager:
++  [com.android.camera2]
++      Signing KeySets: 1
++
++Packages:
++  Package [com.android.camera2] (e0f3970):
++    appId=10162
++    pkg=Package{fa35884 com.android.camera2}
++    codePath=/product/app/Camera2
++    resourcePath=/product/app/Camera2
++    legacyNativeLibraryDir=/product/app/Camera2/lib
++    extractNativeLibs=true
++    primaryCpuAbi=arm64-v8a
++    secondaryCpuAbi=null
++    cpuAbiOverride=null
++    versionCode=20002000 minSdk=36 targetSdk=1000
++    minExtensionVersions=[]
++    versionName=2.0.002
++    hiddenApiEnforcementPolicy=2
++    usesNonSdkApi=false
++    splits=[base]
++    apkSigningVersion=3
++    flags=[ SYSTEM HAS_CODE ALLOW_CLEAR_USER_DATA ALLOW_BACKUP LARGE_HEAP ]
++    privateFlags=[ PRIVATE_FLAG_ACTIVITIES_RESIZE_MODE_UNRESIZEABLE ALLOW_AUDIO_PLAYBACK_CAPTURE PRODUCT PRIVATE_FLAG_ALLOW_NATIVE_HEAP_POINTER_TAGGING ]
++    forceQueryable=false
++    pageSizeCompat=0
++    scannedAsStoppedSystemApp=false
++    supportsScreens=[medium, large, xlarge, resizeable, anyDensity]
++    usesOptionalLibraries:
++      org.apache.http.legacy
++    usesLibraryFiles:
++      /system/framework/org.apache.http.legacy.jar
++    timeStamp=2025-08-06 18:12:07
++    lastUpdateTime=2026-12-05 22:06:04
++    installerPackageName=null
++    installerPackageUid=-1
++    initiatingPackageName=null
++    originatingPackageName=null
++    packageSource=0
++    appMetadataFilePath=null
++    appMetadataSource=0
++    signatures=PackageSignatures{909e1a1 version:3, signatures:[fd97fa4f], past signatures:[]}
++    installPermissionsFixed=false
++    pkgFlags=[ SYSTEM HAS_CODE ALLOW_CLEAR_USER_DATA ALLOW_BACKUP LARGE_HEAP ]
++    privatePkgFlags=[ PRIVATE_FLAG_ACTIVITIES_RESIZE_MODE_UNRESIZEABLE ALLOW_AUDIO_PLAYBACK_CAPTURE PRODUCT PRIVATE_FLAG_ALLOW_NATIVE_HEAP_POINTER_TAGGING ]
++    apexModuleName=null
++    declared permissions:
++      com.android.camera2.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION: prot=signature
++    requested permissions:
++      android.permission.WRITE_SETTINGS
++      android.permission.POST_NOTIFICATIONS
++      android.permission.ACCESS_FINE_LOCATION
++      android.permission.USE_CREDENTIALS
++      android.permission.NFC
++      android.permission.BIND_WALLPAPER
++      android.permission.WRITE_SYNC_SETTINGS
++      android.permission.RECEIVE_BOOT_COMPLETED
++      com.android.camera2.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
++      android.permission.SUBSCRIBED_FEEDS_READ
++      android.permission.SUBSCRIBED_FEEDS_WRITE
++      android.permission.INTERNET
++      android.permission.ACCESS_COARSE_LOCATION
++      android.permission.CHANGE_WIFI_STATE
++      android.permission.ACCESS_NETWORK_STATE
++      android.permission.CAMERA
++      android.permission.SET_WALLPAPER
++      android.permission.READ_SYNC_SETTINGS
++      android.permission.VIBRATE
++      android.permission.ACCESS_WIFI_STATE
++      android.permission.RECORD_AUDIO
++      android.permission.WAKE_LOCK
++    install permissions:
++      android.permission.WRITE_SETTINGS: granted=true
++      android.permission.USE_CREDENTIALS: granted=true
++      android.permission.NFC: granted=true
++      android.permission.WRITE_SYNC_SETTINGS: granted=true
++      android.permission.RECEIVE_BOOT_COMPLETED: granted=true
++      com.android.camera2.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION: granted=true
++      android.permission.SUBSCRIBED_FEEDS_READ: granted=true
++      android.permission.SUBSCRIBED_FEEDS_WRITE: granted=true
++      android.permission.INTERNET: granted=true
++      android.permission.CHANGE_WIFI_STATE: granted=true
++      android.permission.ACCESS_NETWORK_STATE: granted=true
++      android.permission.SET_WALLPAPER: granted=true
++      android.permission.READ_SYNC_SETTINGS: granted=true
++      android.permission.VIBRATE: granted=true
++      android.permission.ACCESS_WIFI_STATE: granted=true
++      android.permission.WAKE_LOCK: granted=true
++    User 0: ceDataInode=549064 deDataInode=393480 installed=true hidden=false suspended=false distractionFlags=0 stopped=false notLaunched=false enabled=0 instant=false virtual=false quarantined=false
++      installReason=0
++      dataDir=/data/user/0/com.android.camera2
++      firstInstallTime=2026-12-05 22:06:04
++      uninstallReason=0
++      overlay paths:
++        /product/overlay/EmulationPixel8/EmulationPixel8Overlay.apk
++        /product/overlay/NavigationBarModeGestural/NavigationBarModeGesturalOverlay.apk
++      legacy overlay paths:
++        /product/overlay/EmulationPixel8/EmulationPixel8Overlay.apk
++        /product/overlay/NavigationBarModeGestural/NavigationBarModeGesturalOverlay.apk
++      gids=[3003]
++      runtime permissions:
++        android.permission.POST_NOTIFICATIONS: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.ACCESS_FINE_LOCATION: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.ACCESS_COARSE_LOCATION: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.CAMERA: granted=true, flags=[ GRANTED_BY_DEFAULT|USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.RECORD_AUDIO: granted=true, flags=[ GRANTED_BY_DEFAULT|USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++      enabledComponents:
++        com.android.camera.CameraLauncher
++
++Queries:
++  system apps queryable: false
++  queries via forceQueryable:
++  queries via package name:
++  queries via component:
++    com.google.android.settings.intelligence:
++      com.android.camera2
++    com.google.android.apps.safetyhub:
++      com.android.camera2
++    com.google.android.apps.messaging:
++      com.android.camera2
++    com.google.android.contacts:
++      com.android.camera2
++    com.google.android.apps.maps:
++      com.android.camera2
++    com.google.android.gm:
++      com.android.camera2
++    com.google.android.youtube:
++      com.android.camera2
++    com.google.android.apps.photos:
++      com.android.camera2
++  queryable via interaction:
++    User 0:
++  queryable via uses-library:
++
++Dexopt state:
++  [com.android.camera2]
++    path: /product/app/Camera2/Camera2.apk
++      arm64: [status=verify] [reason=prebuilt] [primary-abi]
++        [location is /product/app/Camera2/oat/arm64/Camera2.odex]
++
++Compiler stats:
++  [com.android.camera2]
++    (No recorded stats)
