@@ -53,6 +53,7 @@ export {
   STATUS_BAR_PIN_FIELDS,
   STATUS_BAR_PIN_FLAGS,
   statusBarPinned,
+  stoppedByTestSession,
   type HygieneCheck,
   type HygieneOptions,
   type HygieneReport,
@@ -60,16 +61,27 @@ export {
   type HygieneStepName,
   type HygieneStepReport,
 } from './hygiene.ts';
-export type { Appearance, Coordinate, DeviceInfo, DeviceState, SimTools, SpringBoardEvent, StatusBarFields } from './tools.ts';
+export type {
+  Appearance,
+  Coordinate,
+  DeviceInfo,
+  DeviceState,
+  LocationSimulationEvent,
+  SimTools,
+  SpringBoardEvent,
+  StatusBarFields,
+} from './tools.ts';
 export {
   createXcrunTools,
   DeviceCommandError,
   execCommand,
   formatCoordinate,
   LOCATION_LOG_PREDICATE,
+  LOCATION_SIMULATION_LOG_PREDICATE,
   parseAppPid,
   parseDevices,
   parseLocationLog,
+  parseLocationSimulationLog,
   parseLogTimestamp,
   parsePlistBoolean,
   parseSpringBoardLog,

@@ -10,7 +10,9 @@ import {
   HygieneError,
   setHygieneLocation,
   STATUS_BAR_PIN_FIELDS,
+  stoppedByTestSession,
   type HygieneReport,
+  type LocationSimulationEvent,
 } from '../../src/devices/index.ts';
 import { FakeSim, UDID } from './fake.ts';
 
@@ -357,4 +359,17 @@ test('setHygieneLocation sets the location again as applyHygiene does when locat
     return true;
   });
   assert.equal(sim.mutations().filter(call => call.startsWith('setLocation')).length, 3);
+});
+
+test('stoppedByTestSession says yes only when the last stop or start is a stop within a second of an XCTest session ending', () => {
+  const event = (kind: LocationSimulationEvent['kind'], ms: number): LocationSimulationEvent => ({ kind, at: new Date(ms) });
+  const sessionStop = [event('test-session-ended', 1000), event('stopped', 1001)];
+  assert.equal(stoppedByTestSession([]), false);
+  assert.equal(stoppedByTestSession(sessionStop), true);
+  assert.equal(stoppedByTestSession([event('stopped', 1000), event('test-session-ended', 1030)]), true, 'logged out of order');
+  assert.equal(stoppedByTestSession([...sessionStop, event('test-session-ended', 5000)]), true, 'a later session ending alone');
+  assert.equal(stoppedByTestSession([...sessionStop, event('stopped', 5000), event('started', 5000)]), false, 'set since');
+  assert.equal(stoppedByTestSession([...sessionStop, event('stopped', 5000)]), false, 'cleared since');
+  assert.equal(stoppedByTestSession([event('stopped', 1000)]), false, 'cleared');
+  assert.equal(stoppedByTestSession([event('test-session-ended', 1000), event('stopped', 2001)]), false, 'too long after');
 });

@@ -86,6 +86,7 @@ test("up on a web-only project claims ports and no device, runs setup, starts it
     0,
   );
   assert.equal(w.read('exec.out').trim(), `web ${url}`);
+  assert.deepEqual(w.sim.calls, [], 'exec on a web lane touched the simulator');
   const doctor: string[] = [];
   assert.equal(await runUpCommand('doctor', [], w.deps(), text => doctor.push(text)), 0, doctor.join(''));
 
