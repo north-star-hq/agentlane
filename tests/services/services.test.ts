@@ -749,6 +749,7 @@ function fakeStop(processes: Record<number, FakeProcess>, faults: Faults = {}) {
       new Map(
         pids.flatMap(pid => (live.has(pid) ? [[pid, { ppid: live.get(pid)?.ppid ?? 0, start: FAKE_START }] as const] : [])),
       ),
+    allRunning: () => [...live].map(([pid, p]) => ({ pid, ppid: p.ppid, pgid: p.pgid, start: FAKE_START })),
     exists: pid => live.has(pid),
     spawnGroup: () => {
       throw new Error('the fake starts nothing');

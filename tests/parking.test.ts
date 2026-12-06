@@ -314,6 +314,7 @@ function blindPs(system: ServiceSystem, blind: { on: boolean }): ServiceSystem {
     processes: system.processes,
     running: pids => (blind.on ? undefined : system.running(pids)),
     runningWithParents: pids => (blind.on ? undefined : system.runningWithParents(pids)),
+    allRunning: () => (blind.on ? undefined : system.allRunning()),
     exists: pid => system.exists(pid),
     spawnGroup: (command, options) => system.spawnGroup(command, options),
     listeners: port => system.listeners(port),

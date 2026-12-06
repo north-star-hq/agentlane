@@ -13,7 +13,7 @@ import { DEVICES_ENV, laneEnvironment, LOAN_ENV, webUrl } from '../hooks/env.ts'
 import { CLI, TOOL } from '../name.ts';
 import type { MobileConfig, ProjectConfig, ProjectPlatform } from '../project/config.ts';
 import { asMobile, findProjectConfig, loadLaneConfig } from '../project/config.ts';
-import type { ProcessInfo, Standing } from '../processes.ts';
+import type { Listed, ProcessInfo, Standing } from '../processes.ts';
 import { describeOwner, resolveOwner, sessionChain } from '../registry/owner.ts';
 import { stateDir } from '../registry/paths.ts';
 import { NotClaimed, Refusal, UsageError } from '../registry/refusal.ts';
@@ -312,10 +312,10 @@ function cannotRun(deps: EnvDeps, refused: Unrunnable): Exited {
 }
 
 /**
- * Runs the command, under `exec --devices` with borrowed simulators in a session of its own (`apart`), which exec ends
- * whole before it gives them back. In a session, SIGINT, SIGTERM and SIGHUP to exec go to every process of the command.
- * Otherwise the command shares exec's process group, so a terminal's Ctrl-C reaches it directly, and SIGTERM to exec
- * goes to the command.
+ * Runs the command, under `exec --devices` with borrowed simulators in a session of its own (`apart`). There SIGINT,
+ * SIGTERM and SIGHUP to exec go to the command's process group, and when the command ends exec stops every process of
+ * it still running, in that group or not, before it gives the simulators back. Otherwise the command shares exec's
+ * process group, so a terminal's Ctrl-C reaches it directly, and SIGTERM to exec goes to the command.
  */
 function run(
   deps: EnvDeps,
@@ -340,8 +340,12 @@ function run(
     let hungUp = false;
     const forward = (signal: NodeJS.Signals) => {
       if (signal === 'SIGHUP') hungUp = true;
-      if (session) session.signal(signal);
-      else child.kill(signal);
+      if (session) {
+        session.look();
+        session.signal(signal);
+      } else {
+        child.kill(signal);
+      }
     };
     const ignore = () => undefined;
     const onInterrupt = session ? forward : ignore;
@@ -350,6 +354,7 @@ function run(
     if (session) process.on('SIGHUP', forward);
     let stopping: Promise<void> | null = null;
     const watch = setInterval(() => {
+      session?.look();
       if (!caller.gone()) return;
       clearInterval(watch);
       stopping = stopTree(deps.system, child, graceMs);
@@ -401,9 +406,9 @@ function run(
 /**
  * The script that starts a command under `exec --devices` in its session: a watcher, reading fd 3, and the command,
  * which `exec "$@"` runs as the session's leader without fd 3. The other end of fd 3 is exec's, so the watcher reads
- * the end of it once exec has ended by any means, and then stops the session, as exec would have: SIGTERM, then after
- * the grace SIGKILL. It ignores SIGINT, SIGHUP and SIGTERM, so a signal exec forwards to the session leaves it there.
- * Its pid is the first line on fd 3.
+ * the end of it once exec has ended by any means, and then stops the command's process group: SIGTERM, then after the
+ * grace SIGKILL. It ignores SIGINT, SIGHUP and SIGTERM, so a signal exec forwards to the group leaves it there. Its pid
+ * is the first line on fd 3.
  */
 function sessionScript(graceMs: number): string {
   const seconds = Math.max(1, Math.ceil(graceMs / 1000));
@@ -412,8 +417,14 @@ function sessionScript(graceMs: number): string {
 }
 
 interface Session {
+  /** Sends `signal` to the command's process group, as a terminal sends Ctrl-C to the job it runs. */
   signal: (signal: NodeJS.Signals) => void;
-  /** Ends every process of the session, the watcher last; the pids, other than the watcher's, it found running. */
+  /**
+   * Reads the process table, and keeps, by pid and start time, every process in the command's group and every one below
+   * a process it keeps, so that one which leaves the group, or whose parent ends, is still the command's.
+   */
+  look: () => void;
+  /** Ends every process of the group and every one it keeps, the watcher last; the pids, other than the watcher's, it found running. */
   stop: (graceMs: number) => Promise<number[]>;
   close: () => void;
 }
@@ -421,11 +432,18 @@ interface Session {
 const KILL_ROUNDS = 5;
 const WATCHER_WAIT_MS = 500;
 
+interface Kept {
+  start: string;
+  pgid: number;
+}
+
 function sessionOf(system: ServiceSystem, child: ChildProcess): Session {
   const pgid = child.pid ?? 0;
   const leads = Number.isSafeInteger(pgid) && pgid > 1;
   const end = child.stdio[3];
   const socket = end instanceof Socket ? end : null;
+  const kept = new Map<number, Kept>();
+  let grouped: number[] = [];
   let watcher: number | null = null;
   let heard = '';
   let watcherKnown: () => void = () => undefined;
@@ -438,12 +456,45 @@ function sessionOf(system: ServiceSystem, child: ChildProcess): Session {
     const line = /^(\d+)\n/.exec(heard)?.[1];
     if (watcher === null && line !== undefined && Number(line) > 1) {
       watcher = Number(line);
+      kept.delete(watcher);
       watcherKnown();
     }
   });
   socket?.on('error', () => undefined);
   socket?.unref();
-  const members = () => (leads ? system.groupMembers(pgid) : []);
+  const look = (): boolean => {
+    if (!leads) return true;
+    const listed = system.allRunning();
+    if (!listed) return false;
+    const now = new Map(listed.map(p => [p.pid, p]));
+    for (const [pid, was] of kept) {
+      const is = now.get(pid);
+      if (is?.start === was.start) kept.set(pid, { start: is.start, pgid: is.pgid });
+      else kept.delete(pid);
+    }
+    const below = new Map<number, Listed[]>();
+    for (const p of listed) {
+      const siblings = below.get(p.ppid);
+      if (siblings) siblings.push(p);
+      else below.set(p.ppid, [p]);
+    }
+    grouped = listed.filter(p => p.pgid === pgid).map(p => p.pid);
+    const queue = listed.filter(p => p.pid !== watcher && (p.pgid === pgid || kept.has(p.pid)));
+    for (const p of queue) {
+      kept.set(p.pid, { start: p.start, pgid: p.pgid });
+      for (const next of below.get(p.pid) ?? []) {
+        if (next.pid === watcher || kept.has(next.pid)) continue;
+        kept.set(next.pid, { start: next.start, pgid: next.pgid });
+        queue.push(next);
+      }
+    }
+    return true;
+  };
+  const send = (signal: NodeJS.Signals) => {
+    if (!leads) return;
+    system.signalGroup(pgid, signal);
+    for (const [pid, p] of kept) if (p.pgid !== pgid) system.signal(pid, signal);
+  };
   const close = () => {
     socket?.destroy();
   };
@@ -451,23 +502,26 @@ function sessionOf(system: ServiceSystem, child: ChildProcess): Session {
     signal: signal => {
       if (leads) system.signalGroup(pgid, signal);
     },
+    look: () => {
+      look();
+    },
     stop: async graceMs => {
       if (socket && watcher === null) {
         await Promise.race([known, new Promise(resolve => setTimeout(resolve, WATCHER_WAIT_MS).unref())]);
       }
-      const others = () => members()?.filter(pid => pid !== watcher);
-      const found = others() ?? [];
-      let left = found;
+      look();
+      const found = [...kept.keys()];
       if (found.length > 0) {
-        if (leads) system.signalGroup(pgid, 'SIGTERM');
+        send('SIGTERM');
         const deadline = Date.now() + graceMs;
-        while (left.length > 0 && Date.now() < deadline) {
+        while (kept.size > 0 && Date.now() < deadline) {
           await sleep(Math.min(STOP_CHECK_MS, Math.max(0, deadline - Date.now())));
-          left = others() ?? left;
+          look();
         }
       }
-      for (let round = 0; round < KILL_ROUNDS && (members()?.length ?? 1) > 0; round++) {
-        if (leads) system.signalGroup(pgid, 'SIGKILL');
+      for (let round = 0; round < KILL_ROUNDS; round++) {
+        if (look() && kept.size === 0 && grouped.length === 0) break;
+        send('SIGKILL');
         await sleep(STOP_CHECK_MS);
       }
       close();

@@ -38,9 +38,16 @@ export interface EnvDeps {
   heartbeatMs?: number;
   /** This process's parent pid, read anew on each call; `process.ppid` when absent. `exec` takes a change as its caller being gone. */
   parentPid?: () => number;
-  /** How often `exec` checks that its caller is still there while its command runs; CALLER_POLL_MS when absent. */
+  /**
+   * How often `exec` checks that its caller is still there while its command runs, and under `exec --devices` reads
+   * which processes are the command's; CALLER_POLL_MS when absent.
+   */
   callerPollMs?: number;
-  /** How long `exec` gives the processes of a command whose caller is gone to end after SIGTERM before SIGKILL; STOP_GRACE_MS when absent. */
+  /**
+   * How long `exec` gives a command's processes to end after SIGTERM before it sends SIGKILL: those of a command whose
+   * caller is gone, and under `exec --devices` those still running when the command ends, before exec gives the borrowed
+   * simulators back; STOP_GRACE_MS when absent.
+   */
   stopGraceMs?: number;
   /** How long `exec --devices` waits on a busy registry to borrow and give back simulators; the registry's own wait when absent. */
   lockWaitMs?: number;
