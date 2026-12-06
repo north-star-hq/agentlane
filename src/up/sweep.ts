@@ -111,6 +111,15 @@ function aliveRefreshDue(registry: Registry, mark: SweepMark | null, now: number
   return registry.serviceProcesses().some(p => (p.process.aliveAt ?? Number.NEGATIVE_INFINITY) <= since);
 }
 
+/**
+ * Whether a device a process holds outside the lanes, taken at `since`, has gone OWNER_CHECK_MS with no sweep finishing
+ * to ask whether its holder runs: a run that dies holding borrowed devices keeps them until a sweep or claim looks.
+ */
+function holderUnseen(since: number, mark: SweepMark | null, at: number): boolean {
+  const before = at - OWNER_CHECK_MS;
+  return since <= before && (mark?.finishedAt ?? Number.NEGATIVE_INFINITY) <= before;
+}
+
 /** The lane folders, listed before `lanes` was read, of lanes that have ended. */
 function endedFolders(folders: readonly string[], lanes: readonly SweptLane[]): string[] {
   const live = new Set(lanes.map(l => l.ref.id));
@@ -134,11 +143,13 @@ function reapDue(lane: SweptLane, now: number): boolean {
 
 /**
  * Whether the sweep has work: an owner no check or call has shown alive lately, a lane whose owner is gone to park or
- * end, a lane no hold keeps up to park, or one a park or wake left partway; a service leader not seen running lately;
+ * end, a lane no hold keeps up to park, or one a park or wake left partway; a process holding devices outside the lanes,
+ * such as a run's borrowed simulators, that no sweep has asked about lately; a service leader not seen running lately;
  * a device recorder an ended lane left marked as running; a shared service nothing has needed for SHARED_IDLE_MS, or
  * whose failed stop is due again. One read of the registry, plus the lane-folder call record
  * of each lane the registry has as unused and the lane folders' list; no process starts. With `runningSince`, the start
- * of a sweep still running, only an owner check that fell due after that start counts, since that sweep covers the rest.
+ * of a sweep still running, only an owner check that fell due after that start counts, since that sweep covers the
+ * rest and judges every device holder as it starts.
  */
 export function sweepDue(site: SweepSite, runningSince?: number): boolean {
   if (!fs.existsSync(databasePath(site.dir))) return false;
@@ -155,12 +166,15 @@ export function sweepDue(site: SweepSite, runningSince?: number): boolean {
     const idleSince = now - registry.config.parkMs;
     const folders = laneFolderIds(site.dir);
     const lanes = registry.sweepList();
+    const mark = readMark(site.dir);
     if (runningSince !== undefined) {
       return lanes.some(l => unseen(site.dir, l, now) && !unseen(site.dir, l, runningSince));
     }
+    const leased = registry.leasedSince();
     const gone = new Set(lanes.filter(l => l.gone).map(l => l.ref.id));
     if (lanes.some(l => (l.gone ? goneParkDue(l, now) || reapDue(l, now) : unseen(site.dir, l, now)))) return true;
-    if (aliveRefreshDue(registry, readMark(site.dir), now)) return true;
+    if (leased.some(since => holderUnseen(since, mark, now))) return true;
+    if (aliveRefreshDue(registry, mark, now)) return true;
     if (endedFolders(folders, lanes).some(id => strayDue(laneEvidence(site.dir, id), now))) return true;
     if (registry.sharedStopsDue()) return true;
     return registry
@@ -273,6 +287,12 @@ export interface SweepReport {
   held: string[];
   /** Lanes whose owner stayed gone through its window, ended as a release ends a lane. */
   reaps: ReapOutcome[];
+  /**
+   * What the sweep did with the pool devices of processes it found dead while holding them, such as a run that ended
+   * without giving its borrowed simulators back: each shut down and put back in the pool, deleted when the pool is over
+   * its size, or forgotten if it is gone.
+   */
+  recovered: string[];
   /** The service leaders this sweep saw running, whose recorded moment it moved on so a later stop can prove their groups. */
   alive: LeaderSeen[];
   /** The device recorders of ended lanes this sweep looked at: stopped, found gone, or left running unproven. */
@@ -349,12 +369,14 @@ async function reapLane(
 }
 
 /**
- * The sweep's work, in the process that does it, for every lane on the Mac. It asks the process table once about the
- * owners no check or call has shown alive lately. A lane whose owner it finds gone is parked at once, and ended with
- * what a release does RETURN_WINDOW_MS after it was found gone, unless a process of its owner's session takes it back
- * first. Its reaps tear down resources as one pass, so a shared service whose start fails is tried once however many
- * reaped lanes need it. It parks each lane whose owner left it unused for the park window and holds it no more. It stops
- * each shared service no active lane and no running teardown has needed for SHARED_IDLE_MS.
+ * The sweep's work, in the process that does it, for every lane on the Mac. First it takes back the pool devices of
+ * processes found dead while holding them, such as a run's borrowed simulators, as a claim or release would. It asks
+ * the process table once about the owners no check or call has shown alive lately. A lane whose owner it finds gone is
+ * parked at once, and ended with what a release does RETURN_WINDOW_MS after it was found gone, unless a process of its
+ * owner's session takes it back first. Its reaps tear down resources as one pass, so a shared service whose start
+ * fails is tried once however many reaped lanes need it. It parks each lane whose owner left it unused for the park
+ * window and holds it no more. It stops each shared service no active lane and no running teardown has needed for
+ * SHARED_IDLE_MS.
  */
 export async function runSweep(deps: SweepDeps): Promise<SweepReport> {
   const say = deps.log ?? (() => undefined);
@@ -364,6 +386,7 @@ export async function runSweep(deps: SweepDeps): Promise<SweepReport> {
     outcomes: [],
     held: [],
     reaps: [],
+    recovered: [],
     alive: [],
     recorders: [],
     shared: [],
@@ -385,6 +408,13 @@ export async function runSweep(deps: SweepDeps): Promise<SweepReport> {
   });
   try {
     const now = deps.clock.now();
+    try {
+      registry.recoverDevices(report.recovered);
+    } catch (error) {
+      report.problems.push(`pool devices: taking back those of processes that ended stopped partway: ${messageOf(error)}`);
+      say(`pool devices: PROBLEM: taking back those of processes that ended stopped partway: ${messageOf(error)}`);
+    }
+    for (const line of report.recovered) say(`pool devices: ${line}`);
     const lanes = registry.sweepList();
     report.alive = refreshLeaders(deps, registry, say);
     const unseenLanes = new Set(lanes.filter(l => unseen(deps.dir, l, now)));

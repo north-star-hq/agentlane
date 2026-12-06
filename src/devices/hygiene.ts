@@ -155,16 +155,15 @@ export async function readLocation(
   return tools.readLocation(udid, new Date(tools.now().getTime() - lookbackMs));
 }
 
-function steps(tools: SimTools, udid: string, options: HygieneOptions): Step<unknown>[] {
+function locationStep(tools: SimTools, udid: string, options: HygieneOptions): Step<Coordinate> {
   const location = options.location ?? DEFAULT_FIXTURE_LOCATION;
-  const appearance = options.appearance ?? DEFAULT_APPEARANCE;
   const attempts = options.locationReadAttempts ?? 8;
   const pollMs = options.locationPollMs ?? 1000;
   const setAttempts = options.locationSetAttempts ?? 3;
 
   let locationSetAt = tools.now();
   let sets = 0;
-  const locationStep: Step<Coordinate> = {
+  return {
     name: 'location',
     wanted: formatCoordinate(location),
     read: () => readLocation(tools, udid, options.locationLookbackMs),
@@ -192,6 +191,10 @@ function steps(tools: SimTools, udid: string, options: HygieneOptions): Step<unk
       `after setting it ${String(sets)} time${sets === 1 ? '' : 's'} over ${String(Math.round((tools.now().getTime() - locationSetAt.getTime()) / 1000))} s`,
     unheard: LOCATION_UNHEARD,
   };
+}
+
+function steps(tools: SimTools, udid: string, options: HygieneOptions): Step<unknown>[] {
+  const appearance = options.appearance ?? DEFAULT_APPEARANCE;
 
   const keyboardStep: Step<boolean> = {
     name: 'keyboard',
@@ -236,7 +239,7 @@ function steps(tools: SimTools, udid: string, options: HygieneOptions): Step<unk
     readBack: () => tools.readAppearance(udid),
   };
 
-  return [locationStep, keyboardStep, keyboardIntroStep, statusBarStep, appearanceStep] as Step<unknown>[];
+  return [locationStep(tools, udid, options), keyboardStep, keyboardIntroStep, statusBarStep, appearanceStep] as Step<unknown>[];
 }
 
 export async function checkHygiene(tools: SimTools, udid: string, options: HygieneOptions = {}): Promise<HygieneCheck> {
@@ -261,46 +264,53 @@ export async function checkHygiene(tools: SimTools, udid: string, options: Hygie
   return { udid, ok: checks.every(check => check.ok), steps: checks };
 }
 
-export async function applyHygiene(tools: SimTools, udid: string, options: HygieneOptions = {}): Promise<HygieneReport> {
-  await requireBooted(tools, udid);
-  const reports: HygieneStepReport[] = [];
-  for (const step of steps(tools, udid, options)) {
-    let before = 'unread';
-    try {
+async function applyStep<T>(step: Step<T>, always: boolean): Promise<HygieneStepReport> {
+  let before = 'unread';
+  try {
+    if (!always) {
       const current = await step.read();
       before = step.format(current);
       if (step.matches(current)) {
-        reports.push({ step: step.name, wanted: step.wanted, before, after: before, changed: false, ok: true });
-        continue;
+        return { step: step.name, wanted: step.wanted, before, after: before, changed: false, ok: true };
       }
-      await step.apply();
-      const after = await step.readBack();
-      const unheard = after === undefined ? step.unheard : undefined;
-      const ok = step.matches(after) || unheard !== undefined;
-      const tries = step.tries?.();
-      reports.push({
-        step: step.name,
-        wanted: step.wanted,
-        before,
-        after: step.format(after),
-        changed: true,
-        ok,
-        ...(!ok && tries ? { tries } : {}),
-        ...(unheard ? { unconfirmed: `nothing read back${tries ? ` ${tries}` : ''}; ${unheard}` } : {}),
-      });
-    } catch (error) {
-      reports.push({
-        step: step.name,
-        wanted: step.wanted,
-        before,
-        after: 'unread',
-        changed: false,
-        ok: false,
-        error: message(error),
-      });
     }
+    await step.apply();
+    const after = await step.readBack();
+    const unheard = after === undefined ? step.unheard : undefined;
+    const ok = step.matches(after) || unheard !== undefined;
+    const tries = step.tries?.();
+    return {
+      step: step.name,
+      wanted: step.wanted,
+      before,
+      after: step.format(after),
+      changed: true,
+      ok,
+      ...(!ok && tries ? { tries } : {}),
+      ...(unheard ? { unconfirmed: `nothing read back${tries ? ` ${tries}` : ''}; ${unheard}` } : {}),
+    };
+  } catch (error) {
+    return { step: step.name, wanted: step.wanted, before, after: 'unread', changed: false, ok: false, error: message(error) };
   }
+}
+
+export async function applyHygiene(tools: SimTools, udid: string, options: HygieneOptions = {}): Promise<HygieneReport> {
+  await requireBooted(tools, udid);
+  const reports: HygieneStepReport[] = [];
+  for (const step of steps(tools, udid, options)) reports.push(await applyStep(step, false));
   const report: HygieneReport = { udid, changed: reports.some(step => step.changed), steps: reports };
   if (reports.some(step => !step.ok)) throw new HygieneError(report);
+  return report;
+}
+
+/** Sets the hygiene location and reads it back as `applyHygiene` does, whatever location the simulator reports now. */
+export async function setHygieneLocation(
+  tools: SimTools,
+  udid: string,
+  options: HygieneOptions = {},
+): Promise<HygieneStepReport> {
+  await requireBooted(tools, udid);
+  const report = await applyStep(locationStep(tools, udid, options), true);
+  if (!report.ok) throw new HygieneError({ udid, changed: report.changed, steps: [report] });
   return report;
 }

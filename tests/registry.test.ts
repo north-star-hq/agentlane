@@ -1012,7 +1012,7 @@ test('a process killed while creating a simulator leaves its slot to the next cl
     assert.equal((await creator.exited).signal, 'SIGKILL');
     const next = await s.registry().claim(laneRequest(s, 'next', { platform: 'ios' }));
     assert.ok(
-      next.notes.includes(`dropped the reservation for ${reservation}, left when claiming was interrupted`),
+      next.notes.includes(`dropped the reservation for ${reservation}, left when creating it was interrupted`),
       next.notes.join('\n'),
     );
     assert.ok(next.lane.device);

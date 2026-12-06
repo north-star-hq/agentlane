@@ -19,6 +19,7 @@ import { realServiceSystem } from '../../src/services/system.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import { execInLane } from '../../src/up/exec.ts';
 import { laneDir, lastCallFile } from '../../src/up/lane-files.ts';
+import { stopRecordedProcesses } from '../../src/up/release.ts';
 import { SharedServiceFailed, startSharedForTeardown } from '../../src/up/shared.ts';
 import { runSweep } from '../../src/up/sweep.ts';
 import { up } from '../../src/up/up.ts';
@@ -598,7 +599,11 @@ test('a teardown whose process died mid-run is taken over by the next pass, whic
   const result = await up(w.deps(), OPTIONS);
   assert.equal(result.doctor.ok, true, failures(result));
   const id = result.lane.id;
-  look(w, r => r.release({ id, token: result.lane.token }, result.lane.owner));
+  const released = look(w, r => r.release({ id, token: result.lane.token }, result.lane.owner));
+  const stopping = { lane: id, notes: [] as string[], problems: [] as string[] };
+  await stopRecordedProcesses({ system: realServiceSystem, clock: systemClock }, released.processes ?? [], stopping);
+  assert.deepEqual(stopping.problems, []);
+  assert.equal(stopping.notes.length, 1, "the release stopped the lane's site");
 
   const dead = await deadProcess();
   const dying = Registry.open({

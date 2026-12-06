@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { envName } from '../name.ts';
+import type { ProcessIdentity } from '../processes.ts';
 import { diskNames, lanesRoot } from '../registry/paths.ts';
 import { DriverError } from './errors.ts';
 import { isAlive } from './exec.ts';
@@ -88,6 +89,27 @@ export function enginePaths(stateDir: string, laneId: string, temp: string = per
     idle: path.join(dir, `${laneId}.idle.json`),
     shots: path.join(lanesRoot(stateDir), laneId, 'shots'),
   };
+}
+
+/**
+ * The requests an engine answers, as a number it writes into its lock: 1 adds `flows`. Engines from agentlane 0.6.4
+ * and before write no number, and queue a request they don't know behind the call they are running.
+ */
+export const ENGINE_PROTOCOL = 1;
+
+export interface EngineLock extends ProcessIdentity {
+  protocol: number;
+}
+
+/** The protocol the engine that took this lock wrote into it, 0 when it wrote none; undefined with no lock to read. */
+export function engineProtocol(lock: string): number | undefined {
+  let parsed: Partial<EngineLock>;
+  try {
+    parsed = JSON.parse(fs.readFileSync(lock, 'utf8')) as Partial<EngineLock>;
+  } catch {
+    return undefined;
+  }
+  return typeof parsed.protocol === 'number' ? parsed.protocol : 0;
 }
 
 const LANE_FILE = /^([0-9a-f]{8})(?:\.[A-Za-z0-9.]+)?$/;

@@ -12,6 +12,8 @@ import { FakeDevices } from './fakes.ts';
 import type { ClaimerPlan } from './stress-plan.ts';
 import { DEVICE_MEMORY_MB, poolCap } from '../../src/registry/config.ts';
 import {
+  barrierOpen,
+  barrierReady,
   EXIT_DEVICE_MISSING,
   EXIT_GATE_NEVER_OPENED,
   EXIT_HELD_IN_FLIGHT,
@@ -98,10 +100,11 @@ async function main(): Promise<void> {
   backends.android.during = during;
   let seen = 0;
   const reached: Partial<Record<Step, number>> = {};
+  const listening = new Set(plan.listening ?? []);
   const registry = Registry.open({
     dir: plan.stateDir,
     processes: systemProcesses,
-    ports: { listening: () => Promise.resolve(new Set<number>()) },
+    ports: { listening: ports => Promise.resolve(new Set(ports.filter(p => listening.has(p)))) },
     devices: backends,
     config: plan.config,
     pollMs: 20,
@@ -214,6 +217,21 @@ async function main(): Promise<void> {
         held = registry.touch({ id: held.id, token: held.token }, 'stress park');
         if (parked && selfOwned && held.device) fail(1, `lane ${held.id} still holds ${held.device.id} after it was parked`);
         fs.writeSync(1, `parked ${JSON.stringify({ id: held.id, parked, notes })}\n`);
+      } else if (op.kind === 'barrier') {
+        fs.writeFileSync(barrierReady(op.dir, process.pid), '');
+        const deadline = Date.now() + GATE_LIMIT_MS;
+        while (!fs.existsSync(barrierOpen(op.dir))) {
+          if (Date.now() > deadline) fail(EXIT_GATE_NEVER_OPENED, 'the barrier stayed shut');
+          pause(1);
+        }
+      } else if (op.kind === 'borrow') {
+        const got = registry.borrow(op.lane, op.count, listening);
+        fs.writeSync(
+          1,
+          `borrowed ${JSON.stringify({ ids: got.devices.map(d => d.id), serials: got.devices.map(d => d.serial), short: got.short })}\n`,
+        );
+      } else if (op.kind === 'return') {
+        fs.writeSync(1, `returned ${JSON.stringify(registry.returnBorrowed())}\n`);
       } else if (op.kind === 'release' && held) {
         const notes: string[] = [];
         registry.release({ id: held.id, token: held.token }, owner, notes);

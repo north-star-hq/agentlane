@@ -37,32 +37,46 @@ import { applyHygiene } from '../devices/hygiene.ts';
 import { readIosBundle } from '../devices/variant.ts';
 import { ensureSchemeApproval, launchApp, launchDevClient, rebootDevice } from '../devices/launch.ts';
 import type { SimTools } from '../devices/tools.ts';
-import { laneEnvironment, laneVariables, hookEnvironment, LAUNCH_ARGS_ENV, resourceVariables, webUrl } from '../hooks/env.ts';
+import {
+  BRINGING_UP_ENV,
+  laneEnvironment,
+  laneVariables,
+  hookEnvironment,
+  LAUNCH_ARGS_ENV,
+  resourceVariables,
+  webUrl,
+} from '../hooks/env.ts';
 import type { HookRun } from '../hooks/run.ts';
 import { runHook } from '../hooks/run.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
-import { identityOf } from '../processes.ts';
+import { identityOf, type ProcessIdentity } from '../processes.ts';
 import type { HookName, MobileConfig, PlatformConfig, ProjectConfig, ProjectPlatform, ServiceConfig } from '../project/config.ts';
 import { asMobile, findProjectConfig, forPlatform, loadProjectConfig, withoutApp } from '../project/config.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
 import { loadConfig, withProjectBlocks } from '../registry/config.ts';
 import { formatAge, shellQuote } from '../registry/format.ts';
-import { resolveOwner } from '../registry/owner.ts';
+import { ownerPin, resolveOwner } from '../registry/owner.ts';
 import { stateDir } from '../registry/paths.ts';
 import { UsageError } from '../registry/refusal.ts';
-import { Registry } from '../registry/registry.ts';
-import { keepTouching, recordCall } from '../registry/touch.ts';
+import { describeWait, readLaneId, Registry } from '../registry/registry.ts';
+import { keepTouching, recordCall, TOUCH_WAIT_MS } from '../registry/touch.ts';
 import type { Lane, LaneRef, LaneOutcome } from '../registry/types.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { explainInspection, inspectService } from '../services/services.ts';
 import {
+  fileStamp,
   LANE_FILES_KEEP_MS,
   laneDir,
   hookLog,
   pruneEndedLaneFiles,
   readUpRecord,
+  sameStamp,
+  upEnded,
   upPlatforms,
+  upStarting,
   writeUpRecord,
+  type AppStamp,
+  type FileStamp,
   type UpRecord,
 } from './lane-files.ts';
 import {
@@ -75,12 +89,16 @@ import {
 import { rememberAnswers } from './answers.ts';
 import type { EnvDeps } from './deps.ts';
 import type { DoctorReport } from './doctor.ts';
+import { bringUpMark } from './exec-up.ts';
 import { bundlerPort, diagnose, dialArguments, reversePorts } from './doctor.ts';
 import { driverVariables } from './maestro-env.ts';
 import { androidBuildEnvironment, projectFindings, toolchainFindings, Unmet } from './preflight.ts';
 import { createResources, tearDownEndedResources } from './resources.ts';
 import { startSharedForLane, type SharedStarted } from './shared.ts';
 import { settleWake, takeLane, type LaneEntry, type WakeHandle } from './wake.ts';
+
+/** How long `up` queues for a pool device when not told otherwise. */
+export const UP_WAIT_MS = 600_000;
 
 export interface UpOptions {
   setup: boolean;
@@ -95,6 +113,8 @@ export interface UpOptions {
   app?: boolean | undefined;
   /** The caller is waking a parked lane, and holds it for that: the resources it made stay as they are. */
   waking?: boolean | undefined;
+  /** The app stamp an earlier `up` of this same wake wrote, which this one keeps while the lane still holds its device. */
+  stampOfWake?: AppStamp | undefined;
 }
 
 export interface StepTime {
@@ -166,6 +186,8 @@ class Run {
 type Target = { platform: 'ios'; sim: SimTools; udid: string } | { platform: 'android'; adb: AdbTools; serial: string };
 
 interface Ctx {
+  /** The command the work runs for, which prefixes what it says: `up`, or `device reset-app`. */
+  command: string;
   deps: EnvDeps;
   registry: Registry;
   ref: LaneRef;
@@ -184,12 +206,12 @@ async function hook(ctx: Ctx, name: HookName, extraEnv: Record<string, string> =
   const command = ctx.config.hooks[name];
   if (!command) return null;
   const log = hookLog(ctx.dir, name);
-  ctx.deps.log(`${TOOL} up: ${name}: ${command}   (log: ${log})`);
-  ctx.registry.touch(ctx.ref, `up: ${name}`);
+  ctx.deps.log(`${TOOL} ${ctx.command}: ${name}: ${command}   (log: ${log})`);
+  ctx.registry.touch(ctx.ref, `${ctx.command}: ${name}`);
   const stopTouching = keepTouching(
     { dir: ctx.registry.dir, processes: ctx.deps.processes, clock: ctx.deps.clock },
     ctx.ref,
-    `up: ${name}`,
+    `${ctx.command}: ${name}`,
     ctx.deps.heartbeatMs,
   );
   try {
@@ -199,7 +221,7 @@ async function hook(ctx: Ctx, name: HookName, extraEnv: Record<string, string> =
   }
 }
 
-async function bootDevice(sim: SimTools, udid: string, reboot: boolean): Promise<string> {
+export async function bootDevice(sim: SimTools, udid: string, reboot: boolean): Promise<string> {
   const device = await sim.device(udid);
   if (device?.state === 'Booted') {
     if (!reboot) return 'already booted';
@@ -242,16 +264,40 @@ async function requireAppOnDevice(target: Target, bundleId: string): Promise<voi
   else await requireAppInstalled(target.adb, bundleId);
 }
 
+/**
+ * Records in the lane's up record the file `up` just installed the lane's app from, or, given null, that the app on the
+ * lane's device may have come from no file `up` knows.
+ */
+function recordApp(ctx: DeviceCtx, installed: { file: string; stamp: FileStamp } | null): void {
+  const record = readUpRecord(ctx.dir);
+  if (!record) return;
+  const next: UpRecord = { ...record, updatedAt: ctx.deps.clock.now() };
+  delete next.app;
+  delete next.appStamp;
+  const device = ctx.lane.device?.id;
+  if (installed && device !== undefined) {
+    next.app = installed.file;
+    next.appStamp = { ...installed.stamp, device };
+  }
+  writeUpRecord(ctx.dir, next);
+}
+
 async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> {
   const { config, target } = ctx;
   const { bundleId, output } = config.app;
-  const install = installer(target);
+  const install = async (file: string): Promise<void> => {
+    const stamp = fileStamp(file);
+    await installer(target)(file);
+    recordApp(ctx, stamp === null ? null : { file, stamp });
+  };
   if (!config.hooks.build) {
+    recordApp(ctx, null);
     await requireAppOnDevice(target, bundleId);
     return { source: 'installed', reason: 'no-build-hook' };
   }
   const env = config.app.platform === 'android' ? await androidBuildEnvironment(ctx.env, ctx.deps.toolchain) : ctx.env;
   const build = async (): Promise<string> => {
+    if (output === null) recordApp(ctx, null);
     await hook({ ...ctx, env }, 'build');
     if (output !== null) {
       const app = path.resolve(config.dir, output);
@@ -369,7 +415,7 @@ function intentLaunchArgs(launchArgs: readonly string[]): string {
 }
 
 async function launch(ctx: DeviceCtx): Promise<string> {
-  ctx.registry.touch(ctx.ref, 'up: launch');
+  ctx.registry.touch(ctx.ref, `${ctx.command}: launch`);
   if (ctx.target.platform === 'android') return launchAndroid(ctx, ctx.target.adb);
   const { config, lane } = ctx;
   const { sim, udid } = ctx.target;
@@ -400,17 +446,21 @@ async function launch(ctx: DeviceCtx): Promise<string> {
   }
 }
 
+function deviceNetwork(ctx: DeviceCtx): Map<number, number> {
+  return ctx.target.platform === 'android' ? reversePorts(ctx.config, ctx.lane) : new Map<number, number>();
+}
+
 async function keepDeviceNetwork(ctx: DeviceCtx, wanted: ReadonlyMap<number, number>, step: string): Promise<boolean> {
   if (ctx.target.platform !== 'android' || wanted.size === 0) return false;
   const after = `after ${step}`;
   const restored = await restoreReverse(ctx.target.adb, wanted, after);
-  if (restored.size > 0) ctx.deps.log(`${TOOL} up: ${describeRestored(restored, ctx.target.serial, after)}`);
+  if (restored.size > 0) ctx.deps.log(`${TOOL} ${ctx.command}: ${describeRestored(restored, ctx.target.serial, after)}`);
   return restored.size > 0;
 }
 
 const DETAILED_FINDINGS = new Set(['Xcode', 'simulator runtime', 'Android SDK', 'emulator image', 'Java 17']);
 
-function deviceTarget(deps: EnvDeps, config: MobileConfig, lane: Lane, options: UpOptions): Target {
+function deviceTarget(deps: EnvDeps, config: MobileConfig, lane: Lane, options: Pick<UpOptions, 'platform'>): Target {
   const claimed = lane.device;
   if (!claimed) throw new Error(`lane ${lane.id} holds no device`);
   if (claimed.platform !== config.platform) {
@@ -425,6 +475,69 @@ function deviceTarget(deps: EnvDeps, config: MobileConfig, lane: Lane, options: 
   }
   if (!deps.sim) throw new UsageError('this machine has no iOS simulators', 'run up on a Mac with Xcode installed');
   return { platform: 'ios', sim: deps.sim, udid: claimed.id };
+}
+
+async function onLaneDevice<T>(
+  deps: EnvDeps,
+  lane: Lane,
+  config: MobileConfig,
+  work: (ctx: DeviceCtx) => Promise<T>,
+): Promise<T> {
+  const state = stateDir(deps.env);
+  const registry = Registry.open({
+    dir: state,
+    processes: deps.processes,
+    ports: deps.ports,
+    devices: deps.devices,
+    clock: deps.clock,
+  });
+  try {
+    const dir = laneDir(state, lane.id);
+    return await work({
+      command: 'device reset-app',
+      deps,
+      registry,
+      ref: { id: lane.id, token: lane.token },
+      lane,
+      config,
+      dir,
+      env: laneEnvironment(deps.env, lane, config, dir),
+      target: deviceTarget(deps, config, lane, {}),
+    });
+  } finally {
+    registry.close();
+  }
+}
+
+/**
+ * Launches the app on the lane's device as `up` launches it, for a lane `up` brought up, and says how. On an emulator,
+ * reverse rules an adb transport reset dropped during the launch are put back and the app is launched once more.
+ */
+export function relaunchApp(deps: EnvDeps, lane: Lane, config: MobileConfig): Promise<string> {
+  return onLaneDevice(deps, lane, config, async ctx => {
+    const launched = await launch(ctx);
+    const wanted = deviceNetwork(ctx);
+    if (!(await keepDeviceNetwork(ctx, wanted, 'launch'))) return launched;
+    const again = await launch(ctx);
+    await keepDeviceNetwork(ctx, wanted, 'relaunch');
+    return `${again}, a second time, so the app loads its bundle over the reverse rules put back after the first`;
+  });
+}
+
+/**
+ * Runs the project's signin hook on the lane's device as `up` runs it after the launch, putting back on an emulator
+ * the reverse rules an adb transport reset dropped meanwhile; null without a hook.
+ */
+export function signInApp(deps: EnvDeps, lane: Lane, config: MobileConfig): Promise<HookRun | null> {
+  return onLaneDevice(deps, lane, config, async ctx => {
+    const run = await signIn(ctx);
+    if (run) await keepDeviceNetwork(ctx, deviceNetwork(ctx), 'signin');
+    return run;
+  });
+}
+
+async function signIn(ctx: DeviceCtx): Promise<HookRun | null> {
+  return hook(ctx, 'signin', await driverVariables(ctx.deps, ctx.config, ctx.lane, ctx.dir));
 }
 
 interface Booted {
@@ -464,7 +577,7 @@ async function deviceSteps(
 
   await serviceSteps(ctx, run);
 
-  const wanted = target.platform === 'android' ? reversePorts(config, lane) : new Map<number, number>();
+  const wanted = deviceNetwork(ctx);
   if (target.platform === 'android') {
     await run.step(
       'device network',
@@ -520,7 +633,7 @@ async function deviceSteps(
   if (config.hooks.signin) {
     await run.step(
       'signin',
-      async () => hook(ctx, 'signin', await driverVariables(deps, config, lane, dir)),
+      () => signIn(ctx),
       () => 'done',
     );
     await keepDeviceNetwork(ctx, wanted, 'signin');
@@ -609,7 +722,7 @@ function describeShared(started: readonly SharedStarted[]): string {
   return started.map(s => `${s.name} ${SHARED_OUTCOMES[s.outcome]}`).join(', ');
 }
 
-async function sharedStep(ctx: Ctx, run: Run, platforms: readonly ProjectPlatform[]): Promise<void> {
+async function sharedStep(ctx: Ctx, run: Run, platforms: readonly ProjectPlatform[], checkVars: CheckVariables): Promise<void> {
   const { deps, registry, config } = ctx;
   const needed = sharedNeedsOfPlatforms(config, platforms);
   const bringUp = () => {
@@ -617,8 +730,8 @@ async function sharedStep(ctx: Ctx, run: Run, platforms: readonly ProjectPlatfor
     const log = (line: string) => {
       deps.log(`${TOOL} up: shared: ${line}`);
     };
-    const env = hookEnvironment(deps.env, {}, resourceVariables(config));
-    return startSharedForLane({ env, clock: deps.clock, log }, registry, ctx.ref, needed);
+    const env = hookEnvironment(deps.env, {}, [...resourceVariables(config), BRINGING_UP_ENV]);
+    return startSharedForLane({ env, clock: deps.clock, log, readyEnv: checkVars }, registry, ctx.ref, needed);
   };
   if (config.shared.length > 0) await run.step('shared', bringUp, describeShared);
   else await bringUp();
@@ -643,6 +756,23 @@ function describeClaim(o: LaneOutcome): string {
   return `${o.created ? 'claimed lane' : 'reusing lane'} ${lane.id}: ${what}`;
 }
 
+/**
+ * Whether the record's stamp still names the build on the lane's device: an earlier up of this same wake wrote it for
+ * the device the lane holds, or the lane held that device from before this run's claim to after it, so no other lane
+ * could install on it meanwhile.
+ */
+function keepsStamp(
+  stamp: AppStamp,
+  before: Lane | null,
+  woken: WakeHandle | null,
+  lane: Lane,
+  ofWake: AppStamp | undefined,
+): boolean {
+  if (lane.device?.id !== stamp.device) return false;
+  if (ofWake !== undefined && sameStamp(stamp, ofWake)) return true;
+  return woken === null && before?.id === lane.id && before.device?.id === stamp.device;
+}
+
 function refuseAppLane(lane: Lane, record: UpRecord | null): void {
   const platforms = upPlatforms(record);
   const held = [
@@ -661,7 +791,63 @@ function refuseAppLane(lane: Lane, record: UpRecord | null): void {
   );
 }
 
-export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> {
+/**
+ * What the checks `up` runs while it brings the lane up get, as its hooks do: its mark, and OWNER_PROCESS for an owner
+ * that is a process, so an `agentlane exec` in one goes straight into the lane. A shared service's start gets neither,
+ * since the server it starts outlives the up.
+ */
+type CheckVariables = Readonly<Record<string, string>>;
+
+/** How far an `up` got, for noting how it ended: the process running it, the platform it brings up, and its lane's folder. */
+interface Attempt {
+  me: ProcessIdentity | undefined;
+  platform: ProjectPlatform | null;
+  dir: string | null;
+}
+
+/** The folder of the caller's lane in the folder `up` runs for, read without the registry's write lock; null with none. */
+function ownLaneDir(deps: EnvDeps, options: UpOptions): string | null {
+  const state = stateDir(deps.env);
+  const owner = resolveOwner(deps.env, deps.processes, deps.selfPid);
+  const id = readLaneId(state, owner, resolveFolder(options.worktree ?? deps.cwd).worktree, TOUCH_WAIT_MS);
+  return id === null ? null : laneDir(state, id);
+}
+
+export async function up(deps: EnvDeps, options: UpOptions): Promise<UpResult> {
+  const attempt: Attempt = {
+    me: identityOf(deps.processes, process.pid),
+    platform: options.app === false ? null : (options.platform ?? null),
+    dir: null,
+  };
+  let result: UpResult;
+  try {
+    result = await attemptUp(deps, options, attempt);
+  } catch (error) {
+    noteFailed(deps, options, attempt);
+    throw error;
+  }
+  if (attempt.dir !== null && attempt.platform !== null) {
+    upEnded(attempt.dir, attempt.platform, attempt.me, result.doctor.ok, deps.clock.now());
+  }
+  return result;
+}
+
+/**
+ * Notes on the caller's lane that this up for its platform failed, so `exec --platform` brings it up again, also when
+ * it failed before its claim. Leaves the lane's record as it is when it can't be read or written.
+ */
+function noteFailed(deps: EnvDeps, options: UpOptions, attempt: Attempt): void {
+  const { platform } = attempt;
+  if (platform === null) return;
+  try {
+    const dir = attempt.dir ?? ownLaneDir(deps, options);
+    if (dir !== null) upEnded(dir, platform, attempt.me, false, deps.clock.now());
+  } catch {
+    return;
+  }
+}
+
+async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): Promise<UpResult> {
   const { deps, forgetDeviceStates } = rememberAnswers(given);
   const started = deps.clock.now();
   const run = new Run(deps);
@@ -675,9 +861,17 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
     );
   }
   const config = withApp ? forPlatform(located, options.platform ?? located.platform) : withoutApp(located);
+  attempt.platform = config.platform;
   const mobile = asMobile(config);
   const folder = resolveFolder(start);
   const backend = mobile ? deps.devices[mobile.platform] : undefined;
+  const state = stateDir(deps.env);
+  const owner = resolveOwner(deps.env, deps.processes, deps.selfPid);
+  const { me } = attempt;
+  const marked: Record<string, string> = me
+    ? { [BRINGING_UP_ENV]: bringUpMark({ state, owner, worktree: folder.worktree }, me) }
+    : {};
+  const checkVars: CheckVariables = { ...ownerPin(owner), ...marked };
 
   await run.step(
     'preflight',
@@ -685,7 +879,12 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
       const found = await toolchainFindings(config, { env: deps.env, toolchain: deps.toolchain, backend }, true);
       const failed = found.findings.find(f => !f.ok);
       if (failed) throw new Unmet(failed, deps.clock.now() - started);
-      const project = await projectFindings(config, 'claim', hookEnvironment(deps.env, {}, resourceVariables(config)), true);
+      const project = await projectFindings(
+        config,
+        'claim',
+        hookEnvironment(deps.env, checkVars, resourceVariables(config)),
+        true,
+      );
       const unmet = project.find(f => !f.ok);
       if (unmet) throw new Unmet(unmet, deps.clock.now() - started);
       return [...found.findings, ...project];
@@ -698,7 +897,6 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
       : new UsageError('this machine has no iOS simulators', 'run up on a Mac with Xcode installed');
   }
 
-  const state = stateDir(deps.env);
   const registryConfig = withProjectBlocks(loadConfig(state), projectBlocks(config), config.file);
   const registry = Registry.open({
     dir: state,
@@ -709,11 +907,14 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
     clock: deps.clock,
     ...(deps.pollMs !== undefined ? { pollMs: deps.pollMs } : {}),
     ...(deps.passBy ? { sweepSoon: deps.passBy } : {}),
+    onWait: wait => {
+      deps.log(`${TOOL} up: ${describeWait(wait)}`);
+    },
   });
   let woken: WakeHandle | null = null;
   const entry: LaneEntry = { stateDir: state, processes: deps.processes, clock: deps.clock };
   try {
-    const owner = resolveOwner(deps.env, deps.processes, deps.selfPid);
+    const runEnv: NodeJS.ProcessEnv = { ...deps.env, ...marked };
     const before = options.waking ? null : registry.takeBack(owner, folder.worktree);
     if (before) {
       if (!withApp) refuseAppLane(before, readUpRecord(laneDir(state, before.id)));
@@ -773,20 +974,29 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
       bundleId: mobile?.app.bundleId ?? previous?.bundleId ?? null,
       launch: mobile?.app.launch ?? previous?.launch ?? null,
       pinned: previous?.pinned ?? false,
+      ...(previous?.reversed === undefined ? {} : { reversed: previous.reversed }),
+      ...(mobile === null && previous?.installed !== undefined ? { installed: previous.installed } : {}),
+      ...(previous?.app === undefined ? {} : { app: previous.app }),
+      ...(previous?.appStamp !== undefined && keepsStamp(previous.appStamp, before, woken, lane, options.stampOfWake)
+        ? { appStamp: previous.appStamp }
+        : {}),
+      ...upStarting(previous, config.platform, me),
       updatedAt: deps.clock.now(),
     });
+    attempt.dir = dir;
     pruneEndedLaneFiles(state, registry.keptLaneIds(deps.clock.now() - LANE_FILES_KEEP_MS), deps.clock.now(), deps.env);
     const ctx: Ctx = {
+      command: 'up',
       deps,
       registry,
       ref: { id: lane.id, token: lane.token },
       lane,
       config,
       dir,
-      env: laneEnvironment(deps.env, lane, config, dir),
+      env: laneEnvironment(runEnv, lane, config, dir),
     };
     const device: DeviceCtx | null = mobile && target ? { ...ctx, config: mobile, target } : null;
-    const beforeResources: Ctx = { ...ctx, env: laneEnvironment(deps.env, { ...lane, resources: [] }, config, dir) };
+    const beforeResources: Ctx = { ...ctx, env: laneEnvironment(runEnv, { ...lane, resources: [] }, config, dir) };
 
     const approval =
       target?.platform === 'ios' && mobile?.app.scheme
@@ -834,11 +1044,15 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
     const booting = bootingWithSetup ?? (target ? startBoot(target) : null);
     try {
       registry.followResourceNeeds(ctx.ref, config.resources);
-      await sharedStep(ctx, run, platforms);
+      await sharedStep(ctx, run, platforms, checkVars);
       if (config.resources.length > 0 && !options.waking) {
-        const made = await run.step('resources', () => createResources(ctx, ctx.lane), describeResources);
+        const made = await run.step(
+          'resources',
+          () => createResources({ ...ctx, deps: { ...deps, env: runEnv } }, ctx.lane),
+          describeResources,
+        );
         ctx.lane = made.lane;
-        ctx.env = laneEnvironment(deps.env, made.lane, config, dir);
+        ctx.env = laneEnvironment(runEnv, made.lane, config, dir);
         if (device) {
           device.lane = made.lane;
           device.env = ctx.env;
@@ -870,6 +1084,7 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
           ownerState: 'alive',
           folder: folder.worktree,
           installed: readUpRecord(dir)?.installed,
+          readyEnv: checkVars,
         }),
       report => (report.ok ? 'ready' : `${String(report.checks.filter(c => !c.ok).length)} check(s) failed`),
     );

@@ -452,9 +452,11 @@ function laneUp(dir: string, id: string, binary: string): { end: () => void } {
     maestroShim({
       maestro: binary,
       device: 'UDID',
+      platform: 'ios',
       laneId: id,
       evidence: path.join(lane, 'evidence'),
       runs: path.join(lane, 'runs'),
+      loans: path.join(lane, 'loans'),
     }),
     { mode: 0o755 },
   );

@@ -9,7 +9,7 @@ import { describeStart } from '../../src/processes.ts';
 import { formatTime } from '../../src/registry/format.ts';
 import { databasePath } from '../../src/registry/paths.ts';
 import { SHARED_IDLE_MS, SHARED_STOP_RETRY_MS } from '../../src/registry/shared.ts';
-import type { LaneRef, ProcessState } from '../../src/registry/types.ts';
+import type { LaneRef, PoolDeviceStatus, ProcessState } from '../../src/registry/types.ts';
 import { sharedLog, startSharedForLane, stopUnneededShared } from '../../src/up/shared.ts';
 import { tempDir } from '../support/fakes.ts';
 import { parkNow, world, type World } from '../support/world.ts';
@@ -349,6 +349,69 @@ test('status prints no shared service line when there are none', async () => {
   try {
     await sharedLane(w, 'a');
     assert.doesNotMatch(await run(w, 'status'), /shared service/);
+  } finally {
+    w.close();
+  }
+});
+
+test('status, status --json and lanes --json show each borrowed simulator with the lane it was lent for and its run, and the memory line counts it', async () => {
+  const w = world();
+  try {
+    const a = (await w.registry().claim(w.request(w.procs.owner(), w.folder('a')))).lane;
+    const exec = w.procs.spawn('exec');
+    const lent = w.registry({ self: exec }).borrow({ id: a.id, token: a.token }, 2).devices;
+    assert.equal(lent.length, 2);
+
+    const text = await run(w, 'status');
+    assert.match(text, /^pool: 3 of 5 simulators, 0 of 5 emulators; claimed and borrowed devices use 12 of 20 GB;/m);
+    for (const d of lent) {
+      assert.match(
+        text,
+        new RegExp(
+          `^  ${d.name}  iPhone 17, iOS 26\\.5  ${d.id}  borrowed for lane ${a.id} by pid ${String(exec.pid)}  unknown$`,
+          'm',
+        ),
+      );
+    }
+    for (const command of [
+      ['status', '--json'],
+      ['lanes', '--json'],
+    ] as const) {
+      const report = JSON.parse(await run(w, command[0], [command[1]])) as { version: number; pool: PoolDeviceStatus[] };
+      assert.equal(report.version, 2);
+      assert.deepEqual(
+        report.pool
+          .filter(d => d.borrow !== null)
+          .map(d => [d.name, d.id, d.laneId, d.borrow?.lane, d.borrow?.pid, d.borrow?.holder])
+          .sort(),
+        lent.map(d => [d.name, d.id, null, a.id, exec.pid, 'running']).sort(),
+      );
+      assert.ok(report.pool.every(d => d.borrow === null || d.state !== 'creating'));
+    }
+
+    w.procs.kill(exec.pid);
+    assert.match(
+      await run(w, 'status'),
+      new RegExp(
+        `^  ${lent[0]?.name ?? ''}  .* borrowed for lane ${a.id} by pid ${String(exec.pid)}, which has ended: the next claim, borrow or release on this Mac, or the sweep, takes it back  unknown$`,
+        'm',
+      ),
+    );
+    const report = JSON.parse(await run(w, 'lanes', ['--json'])) as { pool: PoolDeviceStatus[] };
+    assert.deepEqual(
+      report.pool.filter(d => d.borrow !== null).map(d => d.borrow?.holder),
+      ['gone', 'gone'],
+    );
+  } finally {
+    w.close();
+  }
+});
+
+test('status with nothing borrowed keeps its memory line as it was', async () => {
+  const w = world();
+  try {
+    await w.registry().claim(w.request(w.procs.owner(), w.folder('a')));
+    assert.match(await run(w, 'status'), /^pool: 1 of 5 simulators, 0 of 5 emulators; claimed devices use 4 of 20 GB;/m);
   } finally {
     w.close();
   }

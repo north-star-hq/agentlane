@@ -73,11 +73,13 @@ npx agentlane up --no-app
 npx agentlane exec -- pnpm test
 ```
 
+`npx agentlane exec --no-app -- pnpm test` does both in one call when the folder has no lane yet.
+
 It runs the preflight with only the checks that need no device or browser, the preconditions that name no platform, setup, the `shared` step with the shared services the resources need, the resources, and doctor. It claims no device, browser or port, and builds, starts and launches nothing. The commands then run under `exec`, which gives them the resources' values.
 
 - A project that declares no resources is refused, since there is no data to bring up.
 - `--no-app` can't be used with `--platform`, `--no-cache`, `--refresh-cache` or `--timeout`, since it builds nothing and waits for no simulator.
-- In a folder whose lane already has the app, `--no-app` is refused, and `exec` gives the command the resources' values there.
+- In a folder whose lane already has the app, `--no-app` is refused, and `exec`, with or without `--no-app`, gives the command the resources' values there.
 - A plain `up` later in the same folder adds the app to the lane, with the same data.
 
 A data-only lane parks and wakes like any other: waking starts its shared services again. `doctor` checks its lane, its resources and its shared services, and `restart` refuses, since it runs no service.
@@ -106,6 +108,10 @@ An agent's shell commands often start with a fresh environment, so `exec` is the
 ```sh
 npx agentlane exec -- npx playwright test
 ```
+
+With no lane in the folder, `exec` brings one up first, as `up` does with its defaults, and runs the command once doctor passes. `up`'s steps and doctor go to stderr, so stdout carries only the command's output. When `up` ends not ready, `exec` exits as `up` would and the command doesn't run. The lane stays up after the command, as after `up`. When one agent or session runs two `exec` calls at once in a folder with no lane, they bring up one lane and both commands run in it, or, when that `up` fails or ends not ready, neither does. An `exec` that the `up`'s own hooks or resources run goes straight into the lane, and so does one that a command under `exec` runs, with an agent above them or none. When an `exec` is killed during its `up`, as by Ctrl-C or an agent's timeout, the next `exec` finishes that `up` before its command runs. So a project's scripts can run their commands under `exec` whether or not anyone ran `up` first. With no `agentlane.json` in the folder or above it, `exec` refuses with exit 3.
+
+`--platform` and `--no-app` go before `--` and mean what they mean for `up`: `exec --platform web -- npx playwright test` brings up the web app, and `exec --no-app -- pnpm test` the project's data alone, with no simulator, browser or build. On a lane that is already up, `exec` runs the command in it as it is, and `--no-app` changes nothing there. On a lane not yet up for the platform, or whose last `up` for it failed or ended not ready, `exec --platform` first does what `up --platform` does there, such as adding the web app to a lane brought up with `--no-app`, and refuses where `up` would. On a lane up and ready for that platform, the command runs at once with its variables. `--devices` gives the command more simulators or emulators from the pool while it runs, as [More devices for one command](devices.md#more-devices-for-one-command) describes.
 
 `exec` brings a [parked](lanes.md#parking) lane back before the command starts, and counts as a call on the lane once a minute while the command runs. The command reads what was piped to `exec`, and a Ctrl-C in the terminal reaches it. `exec` exits with the command's exit code.
 

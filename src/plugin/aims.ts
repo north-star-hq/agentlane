@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { envName, TOOL } from '../name.ts';
+import { EXEC_VALUE_OPTIONS } from '../up/exec-args.ts';
 import type { Word } from './shell.ts';
 import { splitCommands } from './shell.ts';
 
@@ -458,7 +459,7 @@ class Interpreter {
       return;
     }
     if (head === TOOL && args[0]?.text === 'exec') {
-      this.command(args.slice(skipOptions(args, 1, new Set())), scope);
+      this.command(args.slice(skipOptions(args, 1, EXEC_VALUE_OPTIONS)), scope);
     }
   }
 

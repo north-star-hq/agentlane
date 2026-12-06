@@ -40,8 +40,17 @@ export interface EnvDeps {
   parentPid?: () => number;
   /** How often `exec` checks that its caller is still there while its command runs; CALLER_POLL_MS when absent. */
   callerPollMs?: number;
-  /** How long `exec` gives the processes of a command whose caller is gone to end after SIGTERM before SIGKILL; STOP_GRACE_MS when absent. */
+  /**
+   * How long `exec` gives a command's processes to end after SIGTERM before it sends SIGKILL: those of a command whose
+   * caller is gone, and under `exec --devices` those still in the command's process group when the command ends, before
+   * exec gives the borrowed simulators back, or when exec itself ends; STOP_GRACE_MS when absent.
+   */
   stopGraceMs?: number;
+  /**
+   * How long `exec --devices` waits on a busy registry to borrow and to give back simulators; when absent, BORROW_WAIT_MS
+   * to borrow and the registry's own wait to give back.
+   */
+  lockWaitMs?: number;
   selfPid?: number;
   onCancel?: (cancel: () => void) => () => void;
   /** Starts the sweep when it has work, as every command does at its start; a claim calls it when it finds work for it. */

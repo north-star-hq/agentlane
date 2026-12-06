@@ -3,7 +3,7 @@ import type { ProcessIdentity, ProcessTable } from '../processes.ts';
 
 export type LockAttempt = { acquired: true } | { acquired: false; holder: ProcessIdentity | undefined };
 
-function readHolder(file: string): ProcessIdentity | undefined {
+export function readHolder(file: string): ProcessIdentity | undefined {
   try {
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<ProcessIdentity>;
     return typeof parsed.pid === 'number' && typeof parsed.start === 'string'

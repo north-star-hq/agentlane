@@ -7,6 +7,7 @@ import { deviceRecordingMarked } from '../evidence/files.ts';
 import { evidenceDir } from '../hooks/env.ts';
 import type { Platform } from '../devices/backend.ts';
 import type { LaunchMode, ProjectPlatform } from '../project/config.ts';
+import { identityOf, type ProcessIdentity, type ProcessTable } from '../processes.ts';
 import { lanesRoot } from '../registry/paths.ts';
 import { HISTORY_KEEP_MS } from '../registry/registry.ts';
 
@@ -28,7 +29,119 @@ export interface UpRecord {
   reversed?: number[];
   /** The iOS build `up` installed last, so doctor can tell when another build replaced it. */
   installed?: InstalledBuild;
+  /**
+   * The file `up` last installed the app from on the lane's device: the build's output or the build cache's copy of it.
+   * Absent when the app there came from elsewhere, as with no build hook, or a build hook that installs it and no output.
+   */
+  app?: string;
+  /** `app` as `up` installed it, and the device it installed it on, so exec can tell a build made there since. */
+  appStamp?: AppStamp;
+  /** The platforms whose last `up` has not ended ready. Absent from a record an older version wrote. */
+  unready?: Unready[];
   updatedAt: number;
+}
+
+/**
+ * A platform whose last `up` has not ended ready: while `by` is set, that up is running in `by`'s process, or that
+ * process ended before it did; without `by`, that up failed or ended not ready.
+ */
+export interface Unready {
+  platform: ProjectPlatform;
+  by?: ProcessIdentity;
+}
+
+function sameProcess(a: ProcessIdentity, b: ProcessIdentity): boolean {
+  return a.pid === b.pid && a.start === b.start;
+}
+
+/** The record's unready platforms as an `up` for `platform` starts in `by`'s process. */
+export function upStarting(
+  previous: UpRecord | null,
+  platform: ProjectPlatform | null,
+  by: ProcessIdentity | undefined,
+): Pick<UpRecord, 'unready'> {
+  const others = (previous?.unready ?? []).filter(u => u.platform !== platform);
+  const unready = platform === null ? others : [...others, by ? { platform, by } : { platform }];
+  return unready.length > 0 ? { unready } : {};
+}
+
+/**
+ * Notes how the `up` for `platform` that ran in `by`'s process ended: ready takes the platform out of the unready ones,
+ * anything else leaves it there with no process running it. An up for it that started since decides instead, as it ends.
+ */
+export function upEnded(
+  dir: string,
+  platform: ProjectPlatform,
+  by: ProcessIdentity | undefined,
+  ready: boolean,
+  now: number,
+): void {
+  const record = readUpRecord(dir);
+  if (!record) return;
+  const unready = record.unready ?? [];
+  const entry = unready.find(u => u.platform === platform);
+  if (entry?.by && !(by && sameProcess(entry.by, by))) return;
+  if (ready ? entry === undefined : entry !== undefined && entry.by === undefined) return;
+  const others = unready.filter(u => u.platform !== platform);
+  const next: UpRecord = { ...record, updatedAt: now };
+  const kept = ready ? others : [...others, { platform }];
+  if (kept.length > 0) next.unready = kept;
+  else delete next.unready;
+  writeUpRecord(dir, next);
+}
+
+/**
+ * Whether the last `up` for `platform` failed, ended not ready, or had its process end before it did; false while it
+ * runs, and for a record from an older version, which kept no such note.
+ */
+export function lastUpFailed(record: UpRecord, platform: ProjectPlatform, processes: ProcessTable): boolean {
+  const entry = (record.unready ?? []).find(u => u.platform === platform);
+  if (!entry) return false;
+  if (!entry.by) return true;
+  const now = identityOf(processes, entry.by.pid);
+  return now === undefined || !sameProcess(now, entry.by);
+}
+
+/** What tells a build apart from another written to the same path: its size and latest change. */
+export interface FileStamp {
+  size: number;
+  mtimeMs: number;
+}
+
+export interface AppStamp extends FileStamp {
+  /** The id of the simulator or emulator `up` installed the file on. */
+  device: string;
+}
+
+export function sameStamp(a: AppStamp, b: AppStamp): boolean {
+  return a.device === b.device && a.size === b.size && a.mtimeMs === b.mtimeMs;
+}
+
+/**
+ * The stamp of a file, or of a folder such as an iOS `.app` by every entry in it: the bytes of its files, and the
+ * latest change to any entry, which a file added or removed changes too. A link inside it counts as the link, not
+ * what it points to. Null when it can't be read.
+ */
+export function fileStamp(file: string): FileStamp | null {
+  try {
+    const top = fs.statSync(file);
+    if (!top.isDirectory()) return { size: top.size, mtimeMs: top.mtimeMs };
+    let size = 0;
+    let mtimeMs = top.mtimeMs;
+    const folders = [file];
+    for (let folder = folders.pop(); folder !== undefined; folder = folders.pop()) {
+      for (const name of fs.readdirSync(folder)) {
+        const entry = path.join(folder, name);
+        const stat = fs.lstatSync(entry);
+        if (stat.isFile()) size += stat.size;
+        if (stat.isDirectory()) folders.push(entry);
+        mtimeMs = Math.max(mtimeMs, stat.mtimeMs);
+      }
+    }
+    return { size, mtimeMs };
+  } catch {
+    return null;
+  }
 }
 
 const LANE_ID = /^[0-9a-f]{8}$/;

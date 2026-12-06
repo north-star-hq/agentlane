@@ -1,12 +1,13 @@
+import { TOOL } from '../name.ts';
 import { stateDir } from '../registry/paths.ts';
-import { Registry } from '../registry/registry.ts';
+import { describeWait, Registry } from '../registry/registry.ts';
 import type { EnvDeps } from './deps.ts';
-import { laneDir, readUpRecord, upPlatforms, wakeFolder } from './lane-files.ts';
-import { up, type UpOptions } from './up.ts';
+import { laneDir, readUpRecord, upPlatforms, wakeFolder, type AppStamp } from './lane-files.ts';
+import { up, UP_WAIT_MS, type UpOptions } from './up.ts';
 import type { LaneWaker } from './wake.ts';
 
 /** How long waking a lane waits for a pool device, as `up` does by default. */
-export const WAKE_WAIT_MS = 600_000;
+export const WAKE_WAIT_MS = UP_WAIT_MS;
 
 /**
  * Wakes a lane through the steps `up` takes, minus setup and resource creation, for each platform `up` brought it up
@@ -22,7 +23,11 @@ export function upWaker(deps: EnvDeps): LaneWaker {
       const wake: UpOptions = { setup: false, cacheMode: 'use', waitMs: WAKE_WAIT_MS, worktree: folder, waking: true };
       const platforms = upPlatforms(record);
       if (platforms.length === 0) await up({ ...deps, cwd: folder }, { ...wake, app: false });
-      for (const platform of platforms) await up({ ...deps, cwd: folder }, { ...wake, platform });
+      let stampOfWake: AppStamp | undefined;
+      for (const platform of platforms) {
+        await up({ ...deps, cwd: folder }, { ...wake, platform, stampOfWake });
+        stampOfWake = readUpRecord(laneDir(state, lane.id))?.appStamp;
+      }
       return;
     }
     const device = park.restarts.device;
@@ -34,6 +39,9 @@ export function upWaker(deps: EnvDeps): LaneWaker {
       devices: deps.devices,
       clock: deps.clock,
       ...(deps.pollMs !== undefined ? { pollMs: deps.pollMs } : {}),
+      onWait: wait => {
+        deps.log(`${TOOL}: ${describeWait(wait)}`);
+      },
     });
     try {
       await registry.claim({

@@ -2,7 +2,9 @@ import type { Clock } from '../clock.ts';
 import type { BackendDevice, DeviceBackend, Platform } from '../devices/backend.ts';
 import type { ProcessTable } from '../processes.ts';
 import type { RegistryConfig } from './config.ts';
+import { emulatorSerial } from './config.ts';
 import { readHold } from './holds.ts';
+import { allLeases } from './leases.ts';
 import { hostSession, isProven, judgeProcess, ownerState, worktreeState, type ProcessVerdict } from './owner.ts';
 import { readCheck, RETURN_WINDOW_MS } from './owner-checks.ts';
 import { readPark } from './parks.ts';
@@ -36,9 +38,12 @@ const RECENT_MS = 24 * 3_600_000;
 /** What a 0.5.x registry lacks of the shared services' records; status reads such a registry as having none. */
 const SHARED_ADDITIONS = ['shared_services', 'shared_needs', 'resources.repository', 'resources.needs'];
 
+/** What a registry only 0.6.4 or earlier has opened lacks of borrowed devices' records; status reads such a registry as having none. */
+const BORROW_ADDITIONS = ['device_leases.lane'];
+
 /** Whether status can read a registry that lacks `lacking` without upgrading it first. */
 export function readsAsIs(lacking: readonly string[]): boolean {
-  return lacking.every(a => SHARED_ADDITIONS.includes(a));
+  return lacking.every(a => SHARED_ADDITIONS.includes(a) || BORROW_ADDITIONS.includes(a));
 }
 
 function processState(verdict: ProcessVerdict): ProcessState {
@@ -67,9 +72,16 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
     .all()
     .map(row => loadLaneInfo(db, text(row, 'id')))
     .filter((c): c is LaneInfo => c !== null);
-  const table = sources.processes.startTimes(
-    lanes.flatMap(c => [...(c.owner.process ? [c.owner.process.pid] : []), ...c.processes.map(p => p.pid)]),
+  const lacking = store.lacking();
+  const borrows = new Map(
+    (lacking.some(a => BORROW_ADDITIONS.includes(a)) ? [] : allLeases(db))
+      .filter(l => l.work === 'borrow')
+      .map(l => [l.reservation, l]),
   );
+  const table = sources.processes.startTimes([
+    ...lanes.flatMap(c => [...(c.owner.process ? [c.owner.process.pid] : []), ...c.processes.map(p => p.pid)]),
+    ...[...borrows.values()].map(l => l.holder.pid),
+  ]);
   const listed = new Map<Platform, Map<string, BackendDevice> | null>();
   for (const backend of Object.values(sources.devices)) {
     if (db.prepare('SELECT 1 FROM devices WHERE platform = ? LIMIT 1').get(backend.platform) === undefined) continue;
@@ -128,6 +140,25 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
     .all()
     .map((row): PoolDeviceStatus => {
       const platform = text(row, 'platform') as Platform;
+      const lent = borrows.get(text(row, 'name'));
+      if (lent) {
+        return {
+          name: lent.name,
+          platform,
+          id: lent.id,
+          deviceTypeName: lent.deviceTypeName,
+          runtimeName: lent.runtimeName,
+          laneId: null,
+          state: stateOf(platform, lent.id),
+          borrow: {
+            lane: lent.lane ?? '',
+            pid: lent.holder.pid,
+            since: lent.since,
+            holder: processState(judgeProcess(lent.holder, table)),
+            serial: lent.consolePort === null ? null : emulatorSerial(lent.consolePort),
+          },
+        };
+      }
       const id = optText(row, 'device_id');
       return {
         name: text(row, 'name'),
@@ -137,6 +168,7 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
         runtimeName: text(row, 'runtime_name'),
         laneId: optText(row, 'claim_id'),
         state: id === null ? 'creating' : stateOf(platform, id),
+        borrow: null,
       };
     });
   report.queue = db
@@ -154,6 +186,6 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
     .all(now - RECENT_MS)
     .map(endedFromHistory);
   report.teardowns = pendingTeardowns(db);
-  if (!store.lacking().some(a => SHARED_ADDITIONS.includes(a))) report.shared = readShared(db, now);
+  if (!lacking.some(a => SHARED_ADDITIONS.includes(a))) report.shared = readShared(db, now);
   return report;
 }

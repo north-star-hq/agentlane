@@ -20,6 +20,14 @@ Once a lane is up, the calls an agent makes most often each take under a second:
 | Take a screenshot                  | 0.16 s        | 0.18 s  |
 | Click through `playwright-cli`     |               | 0.81 s  |
 
+A UI-test suite finishes sooner when `exec --devices` lends it more simulators:
+
+| A UI-test suite         | Wall time |
+| ----------------------- | --------- |
+| The lane's simulator    | 60 min    |
+| `exec --devices 2`      | 33 min    |
+| `exec --devices 3`      | 25 min    |
+
 [How these were measured](#how-these-were-measured) is at the end of the page, with every condition.
 
 ## A warm Maestro session
@@ -55,6 +63,12 @@ A pool device keeps what earlier lanes set up on it, such as the hygiene setting
 
 Speed for one agent matters less than not waiting for another. Each agent's lane has its own device or browser, its own ports and its own copy of the app, so three agents work at once instead of queueing for one simulator. Setup overlaps too: `up` boots the device while the project's setup hook runs. When the pool does fill, the next agent waits in a queue and gets the first device that frees, rather than failing.
 
+## More simulators for a test suite
+
+A lane holds one simulator, and a UI-test suite on one simulator takes as long as all its tests added up. `exec --devices 3` lends the suite two more simulators from the pool for as long as it runs, and a suite that splits its tests across them finishes in less than half the time. `exec` boots each borrowed simulator and applies the lane's capture hygiene, and `xcodebuild` installs the app on each. When the suite ends, `exec` shuts them down and puts them back in the pool for the next lane.
+
+It never waits for a simulator to free up. With none to spare, the suite runs on the lane's simulator as it would without `--devices`. [More devices for one command](devices.md#more-devices-for-one-command) has the details.
+
 ## How these were measured
 
 All on an Apple M4 Max with 48 GB of memory.
@@ -64,6 +78,7 @@ All on an Apple M4 Max with 48 GB of memory.
 - Booting an Android emulator, Quick Boot against a cold boot: two boots each of a Pixel 8 emulator on Android 36.
 - The warm lane's iOS simulator column: `agentlane bench` on the example app in the agentlane repository, two iPhone 17 simulators alternating, release 0.1.3 with the Maestro build agentlane installs (`2.11.0-agentenv.3`). The Mac was under memory pressure, so these are upper bounds.
 - The warm lane's Browser column: the same bench on the example's web app, Playwright 1.64.0 with Chrome for Testing, a 0.2.0 development build.
+- The UI-test suite: a private iOS app's XCUITest suite, 197 UI tests that run and 88 that skip themselves, plus 1,028 unit tests, run with `xcodebuild test-without-building` from a prebuilt build. On one simulator the script runs it as one destination; on two and three it passes one destination per simulator with `-parallel-testing-enabled YES -parallelize-tests-among-destinations`, and Xcode deals whole test classes to the simulators. Every run left out the same UI test class with `-skip-testing`, and in every run one UI test, the same one, failed, so `xcodebuild` and `exec` exited 65. Each figure is one run through `agentlane exec --devices 1`, `2` and `3` on a lane, on 2026-12-05, with a development build after 0.6.4, iPhone 17 Pro simulators on iOS 26.5 and Xcode 26.6 on macOS 26.2. Wall time runs from `exec` starting to its exit, so it includes preparing the borrowed simulators, pool simulators used before, booted and given the capture hygiene: 17 s for one and 31 s for two. It also includes shutting them down, 3 s and 7 s. Other agents' builds and test runs shared the Mac for the whole one-simulator run and the first 15 minutes of the two-simulator run, so those two figures are upper bounds. No other agent's build or simulator ran beside the three-simulator run.
 
 `bench/README.md` in the agentlane repository has the method, and `agentlane bench` runs it on your machine:
 

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { test } from 'node:test';
-import { callEngine, engineStatus, stopEngine } from '../../src/driver/client.ts';
+import { callEngine, engineFlows, engineStatus, stopEngine } from '../../src/driver/client.ts';
 import { messageOf } from '../../src/driver/errors.ts';
-import { enginePaths } from '../../src/driver/paths.ts';
+import { ENGINE_PROTOCOL, engineProtocol, enginePaths } from '../../src/driver/paths.ts';
 import { lockHolder } from '../../src/driver/lock.ts';
 import { RECORDED_STEPS_LIMIT } from '../../src/driver/session.ts';
 import { laneEvidence } from '../../src/evidence/evidence.ts';
@@ -585,3 +586,57 @@ test('a flow that meets an adb transport drop is not sent again, and fails with 
     assert.match(run.text ?? '', /not sent again \(unreachable\)[\s\S]*is not connected/);
     assert.equal(calls(world, 'run').length, 1);
   }));
+
+function sendRaw(socket: string, request: object): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const connection = net.connect(socket);
+    let data = '';
+    connection.setEncoding('utf8');
+    connection.on('data', (chunk: string) => {
+      data += chunk;
+    });
+    connection.on('error', reject);
+    connection.on('close', () => {
+      resolve(data);
+    });
+    connection.on('connect', () => {
+      connection.write(`${JSON.stringify(request)}\n`);
+    });
+  });
+}
+
+test(
+  'the engine names the flows it is running or has queued at once, not after them, and none when idle or stopped',
+  { timeout: 30_000 },
+  () =>
+    withWorld({ env: { FAKE_HANG_TOOL: 'run' } }, async world => {
+      assert.deepEqual(await engineFlows(world.stateDir, world.lane), [], 'no engine runs yet');
+      const warm = await callEngine(world.target(), { op: 'look', args: {} });
+      assert.equal(warm.ok, true, warm.error);
+      assert.deepEqual(await engineFlows(world.stateDir, world.lane), [], 'the engine is idle');
+      assert.equal(engineProtocol(enginePaths(world.stateDir, world.lane.id).lock), ENGINE_PROTOCOL);
+
+      const file = path.join(world.worktree, 'login.yaml');
+      fs.writeFileSync(file, 'appId: com.apple.Preferences\n---\n- tapOn:\n    id: com.apple.settings.general\n');
+      const started = Date.now();
+      const run = callEngine(world.target(), { op: 'run', args: { file } });
+      await until(() => calls(world, 'run').length === 1, 5000, 'the run to reach Maestro');
+      const queued = sendRaw(enginePaths(world.stateDir, world.lane.id).socket, {
+        op: 'run',
+        lane: { id: world.lane.id, token: world.lane.token },
+        args: { yaml: 'appId: com.apple.Preferences\n---\n- tapOn: About\n- back\n' },
+      });
+      await until(async () => (await engineFlows(world.stateDir, world.lane)).length === 2, 5000, 'the queued run');
+      const flows = await engineFlows(world.stateDir, world.lane);
+      assert.deepEqual(
+        flows.map(f => f.flow),
+        [file, 'a flow given as YAML, starting `- tapOn: About`'],
+      );
+      for (const f of flows) assert.ok(f.since >= started && f.since <= Date.now(), JSON.stringify(f));
+
+      assert.equal(await stopEngine(world.stateDir, world.lane, 15_000), true);
+      assert.equal((await run).interrupted, 'asked to stop');
+      assert.match(await queued, /"stopping":"asked to stop"/);
+      assert.deepEqual(await engineFlows(world.stateDir, world.lane), [], 'the engine has stopped');
+    }),
+);

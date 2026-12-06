@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { HOOK_LOCALE, hookLocale, laneVariables, hookEnvironment } from '../../src/hooks/env.ts';
+import { HOOK_LOCALE, hookLocale, laneEnvironment, laneVariables, hookEnvironment } from '../../src/hooks/env.ts';
 import { HookFailed, runHook } from '../../src/hooks/run.ts';
 import type { Lane } from '../../src/registry/types.ts';
 import { tempDir } from '../support/fakes.ts';
@@ -82,6 +82,21 @@ test("a hook's environment drops another lane's stale variables, keeps the setti
     AGENTLANE_JAVA_HOME: '/jdk',
     AGENTLANE_DEVICE: 'NEW',
   });
+});
+
+test("a command run for a lane names the lane's owner in AGENTLANE_OWNER_PROCESS when it is a process, and never the caller's", () => {
+  const inherited = { PATH: '/bin', AGENTLANE_OWNER_PROCESS: '77:an outer shell', AGENTLANE_OWNER_PID: '42' };
+  const shell = laneEnvironment(inherited, LANE, null, null);
+  assert.equal(shell.AGENTLANE_OWNER_PROCESS, '1:x');
+  assert.equal(shell.AGENTLANE_OWNER_PID, '42');
+  const agent = laneEnvironment(
+    inherited,
+    { ...LANE, owner: { kind: 'claude', process: { pid: 5, start: 'y' }, sessionId: 's', threadId: null } },
+    null,
+    null,
+  );
+  assert.equal(agent.AGENTLANE_OWNER_PROCESS, undefined);
+  assert.equal(hookEnvironment(inherited, {}).AGENTLANE_OWNER_PROCESS, undefined);
 });
 
 test('hooks run in C.UTF-8 on Linux, which glibc always has, and in en_US.UTF-8 on macOS, which has no C.UTF-8', () => {

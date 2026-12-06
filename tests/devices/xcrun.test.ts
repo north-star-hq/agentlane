@@ -13,7 +13,9 @@ import {
   parseLocationLog,
   parseLogTimestamp,
   parsePlistBoolean,
+  parseSpringBoardLog,
   parseStatusBar,
+  SPRINGBOARD_LOG_PREDICATE,
   statusBarPinned,
   type Exec,
   type ExecResult,
@@ -292,4 +294,55 @@ test('launch passes the app its arguments after the bundle id', async () => {
   const { exec, calls } = scripted([]);
   await createXcrunTools({ exec }).launch(UDID, 'dev.example.app', ['--initialUrl', 'http://localhost:8090']);
   assert.deepEqual(calls.map(argv), [`xcrun simctl launch ${UDID} dev.example.app --initialUrl http://localhost:8090`]);
+});
+
+test('reset-app removes the app, resets the keychain and restarts SpringBoard with SIGTERM, each on the given simulator', async () => {
+  const { exec, calls } = scripted([]);
+  const tools = createXcrunTools({ exec });
+  await tools.uninstallApp(UDID, 'dev.example.app');
+  await tools.resetKeychain(UDID);
+  await tools.restartSpringBoard(UDID);
+  assert.deepEqual(calls.map(argv), [
+    `xcrun simctl uninstall ${UDID} dev.example.app`,
+    `xcrun simctl keychain ${UDID} reset`,
+    `xcrun simctl spawn ${UDID} launchctl kill SIGTERM user/foreground/com.apple.SpringBoard`,
+  ]);
+});
+
+function springBoardEvent(timestamp: string, eventMessage: string): string {
+  return JSON.stringify({
+    timestamp,
+    eventMessage,
+    processImagePath: '/System/Library/CoreServices/SpringBoard.app/SpringBoard',
+  });
+}
+
+const SIGTERM_START = 'SpringBoard starting up after exiting with <RBSProcessExitStatus| domain:signal(2) code:SIGTERM(15)>.';
+
+test('parseSpringBoardLog reads how the last SpringBoard ended and when the new one could launch apps, since the given time', () => {
+  const log = [
+    'Filtering the log data using "process == \\"SpringBoard\\" AND eventMessage CONTAINS \\"Startup transition completed\\""',
+    springBoardEvent('2026-12-05 14:00:00.100000-0500', '[com.apple.SpringBoard:Workspace] Startup transition completed.'),
+    springBoardEvent('2026-12-05 14:07:26.810000-0500', SIGTERM_START),
+    springBoardEvent('2026-12-05 14:07:28.042000-0500', '[com.apple.SpringBoard:Workspace] Startup transition completed.'),
+    springBoardEvent(
+      '2026-12-05 14:07:29.000000-0500',
+      'SpringBoard starting up after exiting with <RBSProcessExitStatus| domain:signal(2) code:SIGKILL(9)>.',
+    ),
+  ].join('\n');
+  assert.deepEqual(parseSpringBoardLog(log, new Date('2026-12-05T19:07:25.700Z')), [
+    { kind: 'exited', at: new Date('2026-12-05T19:07:26.810Z'), signal: 'SIGTERM' },
+    { kind: 'ready', at: new Date('2026-12-05T19:07:28.042Z') },
+    { kind: 'exited', at: new Date('2026-12-05T19:07:29.000Z'), signal: 'SIGKILL' },
+  ]);
+});
+
+test('readSpringBoardEvents asks SpringBoard through the simulator log since the given time', async () => {
+  const { exec, calls } = scripted([() => ({ stdout: springBoardEvent('2026-12-05 14:07:26.810000-0500', SIGTERM_START) })]);
+  const events = await createXcrunTools({ exec }).readSpringBoardEvents(UDID, new Date('2026-12-05T19:07:25.700Z'));
+  assert.deepEqual(events, [{ kind: 'exited', at: new Date('2026-12-05T19:07:26.810Z'), signal: 'SIGTERM' }]);
+  const args = calls[0]?.args ?? [];
+  assert.deepEqual(args.slice(0, 5), ['simctl', 'spawn', UDID, 'log', 'show']);
+  assert.deepEqual(args.slice(-4), ['--style', 'ndjson', '--predicate', SPRINGBOARD_LOG_PREDICATE]);
+  assert.match(SPRINGBOARD_LOG_PREDICATE, /^process == "SpringBoard" AND /);
 });

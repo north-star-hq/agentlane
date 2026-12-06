@@ -3,7 +3,7 @@ import { ENV_PREFIX, envName } from '../name.ts';
 import type { ProjectConfig } from '../project/config.ts';
 import { BUILT_IN_SERVICE_TYPES, WEB_PLATFORM } from '../project/schema.ts';
 import { USER_TEMP_ENV } from '../driver/paths.ts';
-import { OWNER_PID_ENV } from '../registry/owner.ts';
+import { OWNER_PID_ENV, ownerPin } from '../registry/owner.ts';
 import { STATE_DIR_ENV } from '../registry/paths.ts';
 import type { LaneInfo } from '../registry/types.ts';
 
@@ -20,13 +20,30 @@ export const LAUNCH_ARGS_ENV = envName('LAUNCH_ARGS');
 export const LANE_TOKEN_ENV = envName('LANE_TOKEN');
 export const WEB_URL_ENV = envName('WEB_URL');
 export const EVIDENCE_ENV = envName('EVIDENCE');
+/**
+ * For a command under `exec --devices`: the devices it has, the lane's own first, separated by commas, each as
+ * AGENTLANE_DEVICE names the lane's own: a simulator's UDID or an emulator's adb serial.
+ */
+export const DEVICES_ENV = envName('DEVICES');
+/** For a command under `exec --devices`: the id of the run's loan, which the lane's maestro checks is still live. */
+export const LOAN_ENV = envName('LOAN');
+/**
+ * For a command under `exec --devices`: the file `up` installed the lane's app from, a simulator's app bundle or an
+ * emulator's APK, for the command to install on the devices it borrowed.
+ */
+export const APP_ENV = envName('APP');
+/**
+ * Set for what `up` runs: the process running it and the owner and folder of the lane it brings up, so an
+ * `agentlane exec` that a hook, resource or service of that `up` runs goes straight into the lane.
+ */
+export const BRINGING_UP_ENV = envName('BRINGING_UP');
 
 /** Where a lane keeps recordings, traces, screenshots and logs taken on demand or on failure; it outlives the lane. */
 export function evidenceDir(logsDir: string): string {
   return path.join(logsDir, 'evidence');
 }
 
-const SETTINGS = new Set([STATE_DIR_ENV, USER_TEMP_ENV, OWNER_PID_ENV, JAVA_HOME_ENV]);
+const SETTINGS = new Set([STATE_DIR_ENV, USER_TEMP_ENV, OWNER_PID_ENV, JAVA_HOME_ENV, BRINGING_UP_ENV]);
 
 export function portVariable(service: string): string {
   return envName(`${service.toUpperCase().replaceAll('-', '_')}_PORT`);
@@ -67,6 +84,12 @@ export function laneVariables(
   return vars;
 }
 
+/** On a lane that holds an emulator, ANDROID_SERIAL naming it, so `adb` with no `-s` and Gradle's device tasks stay on it. */
+export function emulatorSerial(lane: Pick<LaneInfo, 'device'>): Record<string, string> {
+  const device = lane.device;
+  return device?.platform === 'android' && device.serial !== null ? { ANDROID_SERIAL: device.serial } : {};
+}
+
 /** Every variable the config's resources export, which a lane's commands never take from the caller's environment. */
 export function resourceVariables(config: ProjectConfig | null): string[] {
   return config ? config.resources.flatMap(r => r.exports) : [];
@@ -86,7 +109,11 @@ export function hookEnvironment(
   return { ...env, ...vars, LANG: HOOK_LOCALE, LC_ALL: HOOK_LOCALE };
 }
 
-/** The environment of a command run for a lane: its variables, and none of its resources' names from the caller. */
+/**
+ * The environment of a command run for a lane: its variables, ANDROID_SERIAL on a lane that holds an emulator,
+ * OWNER_PROCESS naming the lane's owner when that is a process with no agent behind it, and none of its resources'
+ * names from the caller.
+ */
 export function laneEnvironment(
   base: NodeJS.ProcessEnv,
   lane: LaneInfo & { token?: string },
@@ -94,5 +121,9 @@ export function laneEnvironment(
   logsDir: string | null,
   extra: Readonly<Record<string, string>> = {},
 ): NodeJS.ProcessEnv {
-  return hookEnvironment(base, { ...laneVariables(lane, config, logsDir), ...extra }, resourceVariables(config));
+  return hookEnvironment(
+    base,
+    { ...laneVariables(lane, config, logsDir), ...emulatorSerial(lane), ...ownerPin(lane.owner), ...extra },
+    resourceVariables(config),
+  );
 }

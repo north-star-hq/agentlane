@@ -2,9 +2,12 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Platform } from '../devices/backend.ts';
 import type { ProcessIdentity } from '../processes.ts';
 import type { Row } from './store.ts';
-import { int, optInt, text } from './store.ts';
+import { int, optInt, optText, text } from './store.ts';
 
 export type DeviceWork = 'shutdown' | 'delete';
+
+/** What a lease's holder is doing with the device: shutting it down, deleting it, or running on it as a borrower. */
+export type LeaseWork = DeviceWork | 'borrow';
 
 export interface DeviceLease {
   reservation: string;
@@ -16,9 +19,12 @@ export interface DeviceLease {
   runtime: string;
   runtimeName: string;
   createdAt: number;
-  work: DeviceWork;
+  work: LeaseWork;
   holder: ProcessIdentity;
   consolePort: number | null;
+  /** The lane a borrowed device was lent for; null for a device being shut down or deleted. */
+  lane: string | null;
+  since: number;
 }
 
 export type LeaseOutcome = 'present' | 'gone' | 'undeletable';
@@ -59,8 +65,8 @@ function insertLease(db: DatabaseSync, lease: DeviceLease, keeper: ProcessIdenti
   );
   db.prepare(
     `INSERT INTO device_leases (reservation, name, platform, device_id, device_type, device_type_name, runtime, runtime_name,
-       created_at, work, holder_pid, holder_start, since, console_port)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       created_at, work, holder_pid, holder_start, since, console_port, lane)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     lease.reservation,
     lease.name,
@@ -76,16 +82,19 @@ function insertLease(db: DatabaseSync, lease: DeviceLease, keeper: ProcessIdenti
     lease.holder.start,
     now,
     lease.consolePort,
+    lease.lane,
   );
-  return lease;
+  return { ...lease, since: now };
 }
 
 export interface LeaseTerms {
   reservation: string;
-  work: DeviceWork;
+  work: LeaseWork;
   holder: ProcessIdentity;
   keeper: ProcessIdentity | null;
   consolePort: number | null;
+  /** The lane a borrow is for; leave it out for work on the device. */
+  lane?: string;
   now: number;
 }
 
@@ -108,6 +117,8 @@ export function leaseDevice(db: DatabaseSync, name: string, terms: LeaseTerms): 
       work: terms.work,
       holder: terms.holder,
       consolePort: terms.consolePort,
+      lane: terms.lane ?? null,
+      since: terms.now,
     },
     terms.keeper,
     terms.now,
@@ -123,7 +134,14 @@ export function handOver(db: DatabaseSync, lease: DeviceLease, terms: LeaseTerms
   removeLease(db, lease);
   return insertLease(
     db,
-    { ...lease, reservation: terms.reservation, work: terms.work, holder: terms.holder, consolePort: terms.consolePort },
+    {
+      ...lease,
+      reservation: terms.reservation,
+      work: terms.work,
+      holder: terms.holder,
+      consolePort: terms.consolePort,
+      lane: terms.lane ?? null,
+    },
     terms.keeper,
     terms.now,
   );
@@ -140,9 +158,11 @@ function leaseOf(row: Row): DeviceLease {
     runtime: text(row, 'runtime'),
     runtimeName: text(row, 'runtime_name'),
     createdAt: int(row, 'created_at'),
-    work: text(row, 'work') as DeviceWork,
+    work: text(row, 'work') as LeaseWork,
     holder: { pid: int(row, 'holder_pid'), start: text(row, 'holder_start') },
     consolePort: optInt(row, 'console_port'),
+    lane: optText(row, 'lane'),
+    since: int(row, 'since'),
   };
 }
 
@@ -150,12 +170,22 @@ export function allLeases(db: DatabaseSync): DeviceLease[] {
   return db.prepare('SELECT * FROM device_leases ORDER BY since, reservation').all().map(leaseOf);
 }
 
-export function leaseReservations(db: DatabaseSync): Map<string, DeviceWork> {
+/** The devices `holder` has borrowed and not given back, oldest first. */
+export function borrowsOf(db: DatabaseSync, holder: ProcessIdentity): DeviceLease[] {
+  return db
+    .prepare(
+      `SELECT * FROM device_leases WHERE work = 'borrow' AND holder_pid = ? AND holder_start = ? ORDER BY since, reservation`,
+    )
+    .all(holder.pid, holder.start)
+    .map(leaseOf);
+}
+
+export function leaseReservations(db: DatabaseSync): Map<string, LeaseWork> {
   return new Map(
     db
       .prepare('SELECT reservation, work FROM device_leases')
       .all()
-      .map(r => [text(r, 'reservation'), text(r, 'work') as DeviceWork]),
+      .map(r => [text(r, 'reservation'), text(r, 'work') as LeaseWork]),
   );
 }
 

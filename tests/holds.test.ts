@@ -131,6 +131,7 @@ test('a held lane is not parked at the park cutoff nor while the hold lasts, and
       outcomes: [],
       held: [a.lane.id],
       reaps: [],
+      recovered: [],
       alive: [],
       recorders: [],
       shared: [],

@@ -62,6 +62,8 @@ export interface DoctorInput {
   installed?: InstalledBuild | undefined;
   /** How the lane is parked; null or absent while it is awake. */
   park?: ParkStatus | null | undefined;
+  /** Variables the shared services' ready checks get, when `up` runs this doctor: its mark and its owner's pin. */
+  readyEnv?: Readonly<Record<string, string>> | undefined;
 }
 
 function variantCheck(verdict: VariantVerdict, expected: string): DoctorCheck {
@@ -327,7 +329,7 @@ export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<Docto
   }
   if (!config || !lane || mismatch) return finish(lane, checks);
   checks.push(...resourceChecks(config, lane));
-  checks.push(...(await sharedChecks(deps, config, lane)));
+  checks.push(...(await sharedChecks(deps, config, lane, input.readyEnv ?? {})));
   if (config.platform === null) return finish(lane, checks);
   const tools = deps.browser ?? realBrowserTools;
   if (hasBrowser(lane)) checks.push(...(await browserChecks(tools, stateDir(deps.env), lane, deps.env)));
@@ -433,12 +435,21 @@ async function serviceChecks(deps: EnvDeps, config: ProjectConfig, lane: LaneInf
   return checks;
 }
 
-async function sharedReady(deps: EnvDeps, spec: SharedServiceConfig): Promise<DoctorCheck> {
+async function sharedReady(
+  deps: EnvDeps,
+  spec: SharedServiceConfig,
+  readyEnv: Readonly<Record<string, string>>,
+): Promise<DoctorCheck> {
   const name = `shared ${spec.name}`;
   const fix = `${UP} (it starts ${spec.name})`;
   const timeoutMs = Math.min(spec.timeoutMs, SHARED_READY_RUN_MAX_MS);
   try {
-    const run = await runCheck(spec.ready, { cwd: spec.cwd, env: hookEnvironment(deps.env, {}), timeoutMs, ownGroup: true });
+    const run = await runCheck(spec.ready, {
+      cwd: spec.cwd,
+      env: hookEnvironment(deps.env, readyEnv),
+      timeoutMs,
+      ownGroup: true,
+    });
     if (run.code === 0) return { name, ok: true, detail: `running: its ready passes (${spec.ready})`, fix: '' };
     const how =
       run.code !== null
@@ -453,13 +464,18 @@ async function sharedReady(deps: EnvDeps, spec: SharedServiceConfig): Promise<Do
   }
 }
 
-async function sharedChecks(deps: EnvDeps, config: ProjectConfig, lane: LaneInfo): Promise<DoctorCheck[]> {
+async function sharedChecks(
+  deps: EnvDeps,
+  config: ProjectConfig,
+  lane: LaneInfo,
+  readyEnv: Readonly<Record<string, string>>,
+): Promise<DoctorCheck[]> {
   const checks: DoctorCheck[] = [];
   for (const name of readLaneNeeds(stateDir(deps.env), lane.id)) {
     const spec = config.shared.find(s => s.name === name);
     checks.push(
       spec
-        ? await sharedReady(deps, spec)
+        ? await sharedReady(deps, spec, readyEnv)
         : {
             name: `shared ${name}`,
             ok: false,

@@ -8,7 +8,7 @@ import type { Platform } from '../src/devices/backend.ts';
 import { EMULATOR_NAME_PREFIX, POOL_NAME_PREFIX } from '../src/name.ts';
 import { identityOf, systemProcesses } from '../src/processes.ts';
 import type { RegistryConfig } from '../src/registry/config.ts';
-import { DEVICE_MEMORY_MB, poolCap } from '../src/registry/config.ts';
+import { DEFAULT_CONFIG, DEVICE_MEMORY_MB, emulatorPorts, poolCap } from '../src/registry/config.ts';
 import type { Owner } from '../src/registry/owner.ts';
 import type { Step } from '../src/registry/registry.ts';
 import { Registry, STEPS } from '../src/registry/registry.ts';
@@ -20,7 +20,8 @@ import { runSweep } from '../src/up/sweep.ts';
 import { FakeDevices, tempDir } from './support/fakes.ts';
 import { parkNow } from './support/world.ts';
 import type { ClaimerPlan, SlowDevices, StressOp } from './support/stress-plan.ts';
-import { EXIT_REFUSED, runClaimer } from './support/stress-plan.ts';
+import type { ClaimerExit } from './support/stress-plan.ts';
+import { barrierOpen, barrierReady, EXIT_REFUSED, runClaimer, sharedRegistry, startClaimer } from './support/stress-plan.ts';
 import { openRegistryReadOnly, readRegistry } from './support/registry-read.ts';
 import type { SharedClaimerPlan } from './support/shared-claimer.ts';
 import type { SharedHolderPlan } from './support/shared-holder.ts';
@@ -796,4 +797,332 @@ const SHARED_SEEDS = [7, 8, 9];
 
 test(`stress: ${String(SHARED_CLAIMERS + SHARED_DOOMED_CLAIMERS)} lanes in separate processes wake and park around one shared service while the sweep stops it, and holders die mid-start and mid-stop: its start and stop never overlap, and every start returns with it running`, async () => {
   for (const seed of SHARED_SEEDS) await runSharedSeed(seed);
+});
+
+const RACE_ROUNDS = Number(process.env.STRESS_BORROW_ROUNDS ?? 12);
+
+interface RaceTally {
+  borrowed: number;
+  claimed: number;
+  refused: number;
+}
+
+async function borrowRace(round: number, tally: RaceTally): Promise<void> {
+  const spare = 1 + (round % 2);
+  const borrowers = 1 + ((round >> 1) % 2);
+  const claimers = 1 + ((round >> 2) % 2);
+  const s = sharedRegistry({
+    ...DEFAULT_CONFIG,
+    poolSize: 1 + spare,
+    blocks: { metro: { first: 48600, last: 48609 }, api: { first: 48700, last: 48709 } },
+  });
+  const where = `borrow race round ${String(round)} (${String(spare)} free, ${String(borrowers)} borrowers, ${String(claimers)} claimers)`;
+  try {
+    const request = (name: string) => ({
+      owner: s.owner,
+      worktree: s.folder(name),
+      projectRoot: s.folder(name),
+      services: [
+        { name: 'metro', type: 'metro' },
+        { name: 'api', type: 'api' },
+      ],
+      device: { platform: 'ios' as const },
+      waitMs: 0,
+    });
+    const a = (await s.registry().claim(request('a'))).lane;
+    for (let i = 0; i < spare; i++) await s.registry().claim(request(`free-${String(i)}`));
+    for (let i = 0; i < spare; i++) s.registry().releaseOwn(s.owner, s.folder(`free-${String(i)}`));
+    const free = s
+      .registry()
+      .status()
+      .pool.filter(d => d.laneId === null)
+      .map(d => d.id ?? '');
+    assert.equal(free.length, spare, where);
+
+    const start = path.join(s.stateDir, '..', 'start');
+    const finish = path.join(s.stateDir, '..', 'finish');
+    for (const dir of [start, finish]) fs.mkdirSync(dir, { recursive: true });
+    const plans = [
+      ...Array.from({ length: borrowers }, (_, i): StressOp[] => [
+        { kind: 'barrier', dir: start },
+        { kind: 'pause', ms: ((round + i) % 4) * 3 },
+        { kind: 'borrow', lane: { id: a.id, token: a.token }, count: spare },
+        { kind: 'barrier', dir: finish },
+      ]),
+      ...Array.from({ length: claimers }, (_, i): StressOp[] => [
+        { kind: 'barrier', dir: start },
+        {
+          kind: 'claim',
+          worktree: s.folder(`claimer-${String(i)}`),
+          platform: 'ios',
+          device: 'iPhone 17',
+          strict: false,
+          boot: false,
+          waitMs: 0,
+        },
+        { kind: 'barrier', dir: finish },
+      ]),
+    ];
+    const running = plans.map(ops => startClaimer(s.plan(ops)));
+    const ended = new Set<number>();
+    running.forEach((r, i) => void r.exited.then(() => ended.add(i)));
+    const reached = async (dir: string, what: string) => {
+      const deadline = Date.now() + 30_000;
+      while (!running.every((r, i) => ended.has(i) || fs.existsSync(barrierReady(dir, r.pid)))) {
+        if (Date.now() > deadline) throw new Error(`${where}: not every contestant reached ${what}`);
+        await new Promise(resolve => setTimeout(resolve, 5));
+      }
+    };
+    await reached(start, 'the start');
+    fs.writeFileSync(barrierOpen(start), '');
+    await reached(finish, 'the finish');
+    const recorded = readRegistry(s.stateDir, db => ({
+      claimed: db
+        .prepare('SELECT device_id FROM devices WHERE claim_id IS NOT NULL')
+        .all()
+        .map(r => String(r.device_id)),
+      leases: db
+        .prepare('SELECT device_id, holder_pid, lane FROM device_leases')
+        .all()
+        .map(r => ({ id: String(r.device_id), pid: Number(r.holder_pid), lane: String(r.lane) })),
+    }));
+    fs.writeFileSync(barrierOpen(finish), '');
+    const exits: ClaimerExit[] = await Promise.all(running.map(r => r.exited));
+
+    const lent = new Map<number, string[]>();
+    const claimed: string[] = [];
+    exits.forEach((exit, i) => {
+      const detail = `${where}, contestant ${String(i)}: code ${String(exit.code)} signal ${String(exit.signal)}\n${exit.stdout}${exit.stderr}`;
+      const pid = running[i]?.pid ?? 0;
+      if (i < borrowers) {
+        assert.equal(exit.code, 0, detail);
+        const line = /^borrowed (.*)$/m.exec(exit.stdout)?.[1];
+        assert.ok(line, detail);
+        const { ids } = JSON.parse(line) as { ids: string[] };
+        lent.set(pid, ids);
+        tally.borrowed += ids.length;
+        return;
+      }
+      const won = /^claimed (.*)$/m.exec(exit.stdout)?.[1];
+      if (won) {
+        assert.equal(exit.code, 0, detail);
+        claimed.push((JSON.parse(won) as { device: string }).device);
+        tally.claimed += 1;
+      } else {
+        assert.equal(exit.code, EXIT_REFUSED, detail);
+        tally.refused += 1;
+      }
+    });
+
+    const given = [...[...lent.values()].flat(), ...claimed];
+    assert.deepEqual([...given].sort(), [...free].sort(), `${where}: each free simulator went to exactly one contestant`);
+    assert.deepEqual(
+      recorded.claimed.filter(id => recorded.leases.some(l => l.id === id)),
+      [],
+      `${where}: no simulator is both claimed and lent`,
+    );
+    for (const [pid, ids] of lent) {
+      assert.deepEqual(
+        recorded.leases
+          .filter(l => l.pid === pid)
+          .map(l => l.id)
+          .sort(),
+        [...ids].sort(),
+        `${where}: borrower ${String(pid)}'s leases`,
+      );
+    }
+    assert.ok(
+      recorded.leases.every(l => l.lane === a.id),
+      where,
+    );
+    assert.equal(s.sims.all().length, 1 + spare, `${where}: nothing was created past the pool`);
+  } finally {
+    s.close();
+  }
+}
+
+test(`stress: in ${String(RACE_ROUNDS)} rounds, borrowers and claimers in separate processes race for the pool's last free simulators: each goes to exactly one of them, and none is both lent and claimed`, async () => {
+  const started = Date.now();
+  const tally: RaceTally = { borrowed: 0, claimed: 0, refused: 0 };
+  for (let round = 0; round < RACE_ROUNDS; round++) await borrowRace(round, tally);
+  console.log(
+    `borrow race: ${String(RACE_ROUNDS)} rounds; simulators lent ${String(tally.borrowed)}, claimed ${String(tally.claimed)}; claims refused ${String(tally.refused)}; ${String(Date.now() - started)} ms`,
+  );
+});
+
+/**
+ * One round of emulator borrowers and claimers released together against one lane's spare emulators, with only `pairs`
+ * console and adb port pairs left that no lane holds and nothing listens on: each lent or claimed emulator takes one.
+ */
+async function emulatorBorrowRace(round: number, tally: RaceTally): Promise<void> {
+  const spare = 1 + (round % 2);
+  const pairs = 1 + ((round >> 1) % 2);
+  const borrowers = 1 + ((round >> 2) % 2);
+  const claimers = 1 + ((round >> 3) % 2);
+  const s = sharedRegistry({
+    ...DEFAULT_CONFIG,
+    emulatorPoolSize: 1 + spare,
+    blocks: { metro: { first: 48600, last: 48609 }, api: { first: 48700, last: 48709 } },
+  });
+  const where = `emulator borrow race round ${String(round)} (${String(spare)} free, ${String(pairs)} port pairs, ${String(borrowers)} borrowers, ${String(claimers)} claimers)`;
+  try {
+    const request = (name: string) => ({
+      owner: s.owner,
+      worktree: s.folder(name),
+      projectRoot: s.folder(name),
+      services: [
+        { name: 'metro', type: 'metro' },
+        { name: 'api', type: 'api' },
+      ],
+      device: { platform: 'android' as const },
+      waitMs: 0,
+    });
+    const a = (await s.registry().claim(request('a'))).lane;
+    for (let i = 0; i < spare; i++) await s.registry().claim(request(`free-${String(i)}`));
+    for (let i = 0; i < spare; i++) s.registry().releaseOwn(s.owner, s.folder(`free-${String(i)}`));
+    const free = s
+      .registry()
+      .status()
+      .pool.filter(d => d.platform === 'android' && d.laneId === null)
+      .map(d => d.id ?? '');
+    assert.equal(free.length, spare, where);
+    const open = [5560, 5556].slice(0, pairs);
+    const listening = emulatorPorts().filter(p => !open.some(c => p === c || p === c + 1));
+
+    const start = path.join(s.stateDir, '..', 'start');
+    const finish = path.join(s.stateDir, '..', 'finish');
+    for (const dir of [start, finish]) fs.mkdirSync(dir, { recursive: true });
+    const plans = [
+      ...Array.from({ length: borrowers }, (_, i): StressOp[] => [
+        { kind: 'barrier', dir: start },
+        { kind: 'pause', ms: ((round + i) % 4) * 3 },
+        { kind: 'borrow', lane: { id: a.id, token: a.token }, count: spare },
+        { kind: 'barrier', dir: finish },
+      ]),
+      ...Array.from({ length: claimers }, (_, i): StressOp[] => [
+        { kind: 'barrier', dir: start },
+        { kind: 'pause', ms: ((round + i + 2) % 4) * 3 },
+        {
+          kind: 'claim',
+          worktree: s.folder(`claimer-${String(i)}`),
+          platform: 'android',
+          device: 'pixel_8',
+          strict: false,
+          boot: false,
+          waitMs: 0,
+        },
+        { kind: 'barrier', dir: finish },
+      ]),
+    ];
+    const running = plans.map(ops => startClaimer({ ...s.plan(ops), listening }));
+    const ended = new Set<number>();
+    running.forEach((r, i) => void r.exited.then(() => ended.add(i)));
+    const reached = async (dir: string, what: string) => {
+      const deadline = Date.now() + 30_000;
+      while (!running.every((r, i) => ended.has(i) || fs.existsSync(barrierReady(dir, r.pid)))) {
+        if (Date.now() > deadline) throw new Error(`${where}: not every contestant reached ${what}`);
+        await new Promise(resolve => setTimeout(resolve, 5));
+      }
+    };
+    await reached(start, 'the start');
+    fs.writeFileSync(barrierOpen(start), '');
+    await reached(finish, 'the finish');
+    const recorded = readRegistry(s.stateDir, db => ({
+      claimed: db
+        .prepare('SELECT device_id FROM devices WHERE claim_id IS NOT NULL')
+        .all()
+        .map(r => String(r.device_id)),
+      lanePorts: db
+        .prepare("SELECT port FROM ports WHERE service = 'emulator'")
+        .all()
+        .map(r => Number(r.port)),
+      leases: db
+        .prepare('SELECT device_id, holder_pid, lane, console_port FROM device_leases')
+        .all()
+        .map(r => ({ id: String(r.device_id), pid: Number(r.holder_pid), lane: String(r.lane), port: Number(r.console_port) })),
+    }));
+    fs.writeFileSync(barrierOpen(finish), '');
+    const exits: ClaimerExit[] = await Promise.all(running.map(r => r.exited));
+
+    const lent = new Map<number, string[]>();
+    const claimed: string[] = [];
+    exits.forEach((exit, i) => {
+      const detail = `${where}, contestant ${String(i)}: code ${String(exit.code)} signal ${String(exit.signal)}\n${exit.stdout}${exit.stderr}`;
+      const pid = running[i]?.pid ?? 0;
+      if (i < borrowers) {
+        assert.equal(exit.code, 0, detail);
+        const line = /^borrowed (.*)$/m.exec(exit.stdout)?.[1];
+        assert.ok(line, detail);
+        const { ids, serials } = JSON.parse(line) as { ids: string[]; serials: string[] };
+        assert.ok(
+          serials.every(serial => open.some(p => serial === `emulator-${String(p)}`)),
+          detail,
+        );
+        lent.set(pid, ids);
+        tally.borrowed += ids.length;
+        return;
+      }
+      const won = /^claimed (.*)$/m.exec(exit.stdout)?.[1];
+      if (won) {
+        assert.equal(exit.code, 0, detail);
+        const got = JSON.parse(won) as { device: string; serial: string };
+        assert.ok(
+          open.some(p => got.serial === `emulator-${String(p)}`),
+          detail,
+        );
+        claimed.push(got.device);
+        tally.claimed += 1;
+      } else {
+        assert.equal(exit.code, EXIT_REFUSED, detail);
+        tally.refused += 1;
+      }
+    });
+
+    const given = [...[...lent.values()].flat(), ...claimed];
+    assert.equal(
+      given.length,
+      Math.min(spare, pairs),
+      `${where}: every emulator or pair that could go went: ${given.join(', ')}`,
+    );
+    assert.equal(new Set(given).size, given.length, `${where}: no emulator went to two contestants`);
+    assert.ok(
+      given.every(id => free.includes(id)),
+      `${where}: only the spare emulators went`,
+    );
+    assert.deepEqual(
+      recorded.claimed.filter(id => recorded.leases.some(l => l.id === id)),
+      [],
+      `${where}: no emulator is both claimed and lent`,
+    );
+    const held = [...recorded.lanePorts, ...recorded.leases.map(l => l.port)];
+    assert.equal(new Set(held).size, held.length, `${where}: each console port pair is held once: ${held.join(', ')}`);
+    for (const [pid, ids] of lent) {
+      assert.deepEqual(
+        recorded.leases
+          .filter(l => l.pid === pid)
+          .map(l => l.id)
+          .sort(),
+        [...ids].sort(),
+        `${where}: borrower ${String(pid)}'s leases`,
+      );
+    }
+    assert.ok(
+      recorded.leases.every(l => l.lane === a.id),
+      where,
+    );
+    assert.equal(s.emulators.all().length, 1 + spare, `${where}: nothing was created past the pool`);
+  } finally {
+    s.close();
+  }
+}
+
+const EMULATOR_RACE_ROUNDS = Math.max(RACE_ROUNDS, 16);
+
+test(`stress: in ${String(EMULATOR_RACE_ROUNDS)} rounds, emulator borrowers and claimers in separate processes race for the last free emulators and console port pairs: each goes to exactly one of them`, async () => {
+  const started = Date.now();
+  const tally: RaceTally = { borrowed: 0, claimed: 0, refused: 0 };
+  for (let round = 0; round < EMULATOR_RACE_ROUNDS; round++) await emulatorBorrowRace(round, tally);
+  console.log(
+    `emulator borrow race: ${String(EMULATOR_RACE_ROUNDS)} rounds; emulators lent ${String(tally.borrowed)}, claimed ${String(tally.claimed)}; claims refused ${String(tally.refused)}; ${String(Date.now() - started)} ms`,
+  );
 });

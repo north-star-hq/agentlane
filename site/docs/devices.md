@@ -1,7 +1,7 @@
 ---
 title: "Simulators and emulators"
 short: "A pool of simulators and emulators, one per lane."
-summary: "A mobile lane holds one iOS simulator or Android emulator from a pool shared by every project on the machine. `claim` picks the newest iPhone and iOS runtime by default, or `pixel_8` and the newest system image on Android. Capture hygiene sets the location, the appearance and the keyboard so screenshots are stable, and `prune` deletes the devices no lane holds."
+summary: "A mobile lane holds one iOS simulator or Android emulator from a pool shared by every project on the machine. `claim` picks the newest iPhone and iOS runtime by default, or `pixel_8` and the newest system image on Android. Capture hygiene sets the location, the appearance and the keyboard so screenshots are stable, `exec --devices` lends one command more simulators or emulators while it runs, and `prune` deletes the devices no lane holds."
 ---
 
 ## The pool
@@ -55,6 +55,125 @@ On a simulator, `up` also approves the app's URL scheme (`app.scheme`) before bo
 
 Your app's own first-run screens, such as onboarding, a what's-new sheet or a permission prompt, are the project's to clear. The run skill names each one and how the `signin` or `launch` hook clears it.
 
+## More devices for one command
+
+A UI-test suite that splits its tests across simulators or emulators finishes sooner on several than on the lane's one. `exec --devices` lends a command more of them from the pool for as long as it runs:
+
+```sh
+npx agentlane exec --devices 3 -- ./scripts/ui-tests.sh
+```
+
+`--devices` is the number of devices the command wants, the lane's own included: simulators on an iOS lane, emulators on an Android lane. `exec` borrows the rest from the pool: free devices of the lane's own device type and runtime first, then new ones while the pool has room and the memory budget allows. For an emulator, that is the AVD's device profile and system image. It takes what it can get at once and never waits for more, so the command always runs, on the lane's own device alone when the pool has none to spare or another lane is waiting for one. `exec` boots each borrowed simulator or emulator and applies the lane's [capture hygiene](#capture-hygiene) to it. It installs no app and starts no driver there. `xcodebuild` and Gradle's connected tests install the app on each device they test on, but Maestro doesn't, so a shard that runs Maestro flows on a borrowed device installs the lane's build there first, as the script below does.
+
+Each borrowed emulator needs a console and adb port pair of its own in 5554-5585, the only ports a running adb server scans. `exec` boots it on a pair that no lane, other borrowed emulator or other process holds, and keeps that pair until it gives the emulator back, so free pairs can also limit how many it gets. It then applies the lane's hygiene and the lane's `adb reverse` rules, so the emulator reaches the lane's bundler and servers at the same `localhost` ports as the lane's own. An emulator loses its reverse rules when its adb connection resets, so `exec` puts back the rules missing on the lane's own emulator before the command, and again after it ends, once the emulator answers and as long as the lane still holds it.
+
+The command gets `AGENTLANE_DEVICES`, its devices separated by commas with the lane's own first, each named as `AGENTLANE_DEVICE` names the lane's own: a simulator by its UDID, an emulator by its adb serial, such as `emulator-5582`. `AGENTLANE_DEVICE` stays the lane's own. The command also gets `AGENTLANE_APP`, the file `up` installed the lane's app from, for installing on the borrowed devices: the `.app` folder on iOS, the `.apk` on Android. That is the build hook's `output`, or the build cache's copy of it when `up` served the build from the cache. `AGENTLANE_APP` is unset, and `exec` says why, when `up` knows no file it installed the app from: the project has no build hook, or its build hook installs the app itself and `up` ran it, with no `output` in the config, or `up` last ran from an older version, which recorded no file. Set `app.output`, or `app.android.output` for Android, to the file the build hook writes, and run `up`. `up` reads `output` only with a build hook, so a project with no build hook needs one first: a hook that builds the app, or copies it from where the project's own build puts it, to the file `output` names. `AGENTLANE_APP` is also unset once that file is gone, or has changed since `up` installed it, as after a build outside `up`, so the borrowed devices never get a build other than the one the lane's own runs. Run `up` again to install the new build on the lane's own. `exec` says on stderr how many devices the command got and why not more:
+
+```text
+agentlane exec: the command has 2 of the 3 simulators it asked for in AGENTLANE_DEVICES: the lane's own and 1 borrowed from the pool until it ends (agentlane-pool-4f2a9c), because no other iPhone 17, iOS 26.5 simulator is free, and the pool has no room for another: 5 of at most 5 simulators
+```
+
+Which tests run on which device is the test tool's choice. A script written for several devices reads the ids, gives each its share of the tests, and waits for all of them. Under `exec` without `--devices`, `AGENTLANE_DEVICES` is unset, so this one runs every test on the lane's own device, `AGENTLANE_DEVICE`. With neither set, as outside `exec`, it fails rather than pass with no tests run:
+
+```sh title="scripts/ui-tests.sh"
+#!/bin/sh
+devices=${AGENTLANE_DEVICES:-${AGENTLANE_DEVICE-}}
+if [ -z "$devices" ]; then
+  echo "no device to test on: run this under agentlane exec" >&2
+  exit 1
+fi
+set -- $(printf %s "$devices" | tr , ' ')
+pids=''
+tree() {
+  for pid in "$@"; do
+    echo "$pid"
+    tree $(pgrep -P "$pid")
+  done
+}
+stop() {
+  kill $(tree $pids) 2>/dev/null
+  exit "$1"
+}
+trap 'stop 130' INT
+trap 'stop 143' TERM
+trap 'stop 129' HUP
+shard=0
+for udid in "$@"; do
+  ./scripts/ui-test-shard.sh "$udid" "$shard" "$#" &
+  pids="$pids $!"
+  shard=$((shard + 1))
+done
+failed=0
+for pid in $pids; do wait "$pid" || failed=1; done
+exit "$failed"
+```
+
+The traps stop each shard and every process below it, such as a test tool it runs through a wrapper, when the script is interrupted or stopped. `sh` starts background jobs with Ctrl-C ignored, so they would otherwise run on.
+
+Each shard gets a device's id, its own number and the number of shards. This one runs its share of the Maestro flows in `.maestro`, the `.yaml` and `.yml` files other than Maestro's `config.yaml`, and fails when the suite has no flows, so a script run from the wrong folder doesn't pass. A borrowed device keeps the apps on it, and their data, from the last run that used it, and an emulator keeps them through its quick-boot snapshot too. So on a borrowed device the shard first removes the app, which `app` names by its bundle id or package name, when the device has it, and fails when it can't remove it. Then it installs the lane's build from `AGENTLANE_APP` with the installer for that kind of file, and fails when there is none to install. Each run then starts there with the app's files, preferences and saved state gone. A simulator's keychain stays, though, so an app that keeps a sign-in in the keychain finds it there still. A shard that needs that gone too runs `xcrun simctl keychain "$device" reset` before the install, which deletes every app's keychain items on that simulator. The shard leaves the lane's own device alone, which already runs that build, so the app there keeps running. For a clean app there too, run `agentlane device reset-app` before the suite:
+
+```sh title="scripts/ui-test-shard.sh"
+#!/bin/sh
+device=$1 shard=$2 shards=$3
+app=com.example.shop
+set --
+found=0
+for flow in .maestro/*.yaml .maestro/*.yml; do
+  case "$flow" in
+    .maestro/config.yaml | .maestro/config.yml) continue ;;
+  esac
+  if [ ! -f "$flow" ]; then continue; fi
+  if [ $((found % shards)) -eq "$shard" ]; then set -- "$@" "$flow"; fi
+  found=$((found + 1))
+done
+if [ "$found" -eq 0 ]; then
+  echo "no Maestro flows in .maestro" >&2
+  exit 1
+fi
+if [ "$#" -eq 0 ]; then exit 0; fi
+if [ "$device" != "$AGENTLANE_DEVICE" ]; then
+  case "${AGENTLANE_APP-}" in
+    *.app)
+      if xcrun simctl get_app_container "$device" "$app" >/dev/null 2>&1; then
+        xcrun simctl uninstall "$device" "$app" || exit
+      fi
+      xcrun simctl install "$device" "$AGENTLANE_APP" || exit
+      ;;
+    *.apk)
+      if adb -s "$device" shell pm list packages "$app" | grep -qx "package:$app"; then
+        adb -s "$device" uninstall "$app" >/dev/null || exit
+      fi
+      adb -s "$device" install "$AGENTLANE_APP" || exit
+      ;;
+    *)
+      echo "AGENTLANE_APP names no .app or .apk to install on $device" >&2
+      exit 1
+      ;;
+  esac
+fi
+exec maestro --udid "$device" test "$@"
+```
+
+On an Android lane each shard gets an emulator's adb serial, which Maestro takes with `--udid`. Under `exec` on an Android lane, and in its `signin` hook, `adb` is the SDK's. There, and in the lane's other hooks and its services, `ANDROID_SERIAL` names the lane's own emulator, so `adb` with no `-s` and Gradle's connected tests use that one. A shard that runs Gradle's connected tests sets `ANDROID_SERIAL` to its own serial, and Gradle installs the app and runs them on that emulator alone.
+
+On Android, a flow's `launchApp` with no `permissions:` makes Maestro copy the whole app from the emulator to the Mac. A busy emulator, such as one just booted for a borrow, sometimes drops that connection, and the flow fails with `device offline`. The reset also drops that emulator's `adb reverse` rules, so its later flows can't reach the lane's servers either. `exec` puts the rules back on the lane's own emulator when the command ends, and a borrowed one goes back to the pool without them. Give `launchApp` the permissions the app needs, such as `permissions: { notifications: allow }`.
+
+With the pool full, the same script gets one id, the lane's own, and runs every test there as one shard. A script that counts the ids should run the whole suite on that one device, as it would without `--devices`. It should not switch on its test tool's own parallel mode there instead.
+
+While the command runs, the borrowed devices count as the lane's. The lane's agent can aim `simctl` commands at a borrowed simulator, and `adb -s` commands at a borrowed emulator. The `maestro` the command runs takes `--udid` naming one for as long as the loan lasts. An `agentlane exec` that the command runs on the same lane passes `AGENTLANE_DEVICES` on to its own command, and `AGENTLANE_APP` while it still names the lane's build, saying why when it drops it, and borrows and gives back nothing itself. Once the loan has ended, it passes on the lane's own id alone. The [guard](guard.md) denies the borrowed devices to every other lane's agent until they are back in the pool, even after the lane that borrowed them is released. Once an emulator is back, its serial belongs to whichever lane runs an emulator on that port pair next. `status` lists each borrowed device with the lane and the `exec` that borrowed it, and an emulator with its adb serial. A borrow belongs to that `exec`, not to the lane: the lane still holds one device, and releasing it gives back nothing the command borrowed.
+
+An agent's guard is the agentlane its own project has installed. A project on the same Mac that still has agentlane 0.6.4 or older can't see borrowed devices, so its guard lets its agents aim at them. Its `claim` and `status` leave them alone. From 0.5.0 on, its claims never take a borrowed emulator's port pair. An older one's claim can, in the seconds before the borrowed emulator opens its ports, and one of the two emulators then fails to boot. Update agentlane in every project whose agents share the Mac with `exec --devices`.
+
+With borrowed devices, the command runs in a process session of its own, and `exec` passes Ctrl-C, SIGTERM and SIGHUP, as from a terminal that closes, to the command's process group. When the command ends, however it ends, `exec` stops each process still running in that group, with SIGTERM and then SIGKILL 5 seconds later, and says on stderr which ones it stopped. Only then does it shut the borrowed devices down and put them back in the pool, freeing each emulator's port pair. If `exec` itself is killed with SIGKILL, the command's process group is stopped the same way, and the next claim or borrow on the Mac, or the sweep, takes the devices back.
+
+`exec` stops the command's process group and nothing outside it. A worker that moves into a process group of its own, such as one GNU `timeout` starts without `--foreground`, a background job of a script with `set -m`, or a detached child, is not stopped, and can keep running after the devices are given back. A borrowed emulator's serial can name another lane's emulator once it is back, so such a worker's `adb -s` can reach that lane's emulator. Wrap shards in `timeout --foreground` rather than plain `timeout`, and start them from a process that waits for them, as the script above does. Either way, the lane's `maestro` refuses a device once it has been given back, since its loan has ended.
+
+In its session the command has no controlling terminal. `/dev/tty` doesn't open, Ctrl-Z stops `exec` while the command runs on, and the command doesn't see the terminal resize. Give a command that would prompt its answers in flags or a file. A command that needs the terminal keeps it under `exec` without `--devices`, and under `exec --devices` when nothing was borrowed.
+
+The memory budget counts 4000 MB per simulator and 3400 MB per emulator, and a simulator running a UI-test suite was measured using 5.2 to 6.0 GiB. Three busy simulators can need more memory than the budget allows for, so lower `memoryBudgetGB`, `poolSize` or `emulatorPoolSize` on a Mac that swaps during a run.
+
+`--devices` is refused, with exit 2, on a lane with no simulator or emulator, such as a web lane or one with the project's data alone.
+
 ## Device controls
 
 Settings that aren't taps are commands, on the lane's own device:
@@ -66,9 +185,32 @@ npx agentlane device appearance dark
 npx agentlane device push com.example.shop payload.json
 npx agentlane device clipboard set "SAVE20"
 npx agentlane device open "shop://orders/42"
+npx agentlane device reset-app
 ```
 
 On an emulator, `location clear`, `push` and `clipboard` have no adb equivalent and refuse with the reason. `permission` there takes the package name and grants the Android permissions behind the service that the app declares. A grant before the app asks keeps its prompt from appearing at all.
+
+### A clean start for the app
+
+`device reset-app` gives the app a clean start on the lane's simulator or emulator in seconds, without erasing the device. Use it before a test that needs the app as it is on first launch, such as a test of state restoration on a simulator other tests have used. On a simulator it:
+
+1. Stops the app, and waits until it is gone.
+2. Removes it and installs the same build again, so its data, preferences and saved state go, and `doctor` still finds the build `up` installed.
+3. Resets the simulator's keychain. That deletes every app's keychain items on the simulator, not only yours.
+4. Restarts SpringBoard while the app is stopped, so SpringBoard gives the app a new scene, and waits until SpringBoard can launch apps again.
+5. Sets the location again, and launches the app as `up` does, with the bundler pin and dials `up` keeps in the app's preferences.
+6. Runs the project's `signin` hook, as `up` does after its launch, when the project has one.
+
+On an emulator it:
+
+1. Stops the app.
+2. Clears its data with `pm clear`, so its files, preferences and caches go. That also takes back its runtime permissions, including any that `device permission grant` gave it. `up` grants none, so `reset-app` grants none back, and a test that needs one grants it again afterwards.
+3. Launches the app as `up` does: the dev client through its link, a `bundler-pin` app over the `adb reverse` rule `up` put in place, or the `launch` hook, each with the dials as intent extras.
+4. Runs the project's `signin` hook, as `up` does after its launch, when the project has one.
+
+It prints what it did and how long it took. Afterwards the app is as `up` leaves it, and `doctor` reads as it did before. On a simulator, a `reset-app` stopped after it removes the app and before it installs it again, as by Ctrl-C, leaves the app removed. The next `up` installs it again when the project has a build hook. Without one, put back the copy of the build `reset-app` keeps in a `reset-app-` folder inside the lane's log folder, which `AGENTLANE_LOGS` names: `agentlane exec -- sh -c 'xcrun simctl install "$AGENTLANE_DEVICE" "$AGENTLANE_LOGS"/reset-app-*/*.app'`, then `agentlane up` launches it.
+
+`reset-app` refuses while the driver runs a flow from `agentlane run` or the MCP `run` tool, and names the flow. It can't see a test run or a flow started any other way, such as an XCUITest run under `agentlane exec -- xcodebuild test` or a flow under `agentlane exec -- maestro test`, so run it before those start, never beside them: the app would be stopped and started clean in the middle of the run.
 
 ## Pruning the pool
 
