@@ -23,18 +23,16 @@ import { resolveFolder } from '../registry-cli.ts';
 import type { LanePark } from '../registry/parks.ts';
 import type { ClaimedDevice, Lane, LaneRef } from '../registry/types.ts';
 import type { ServiceSystem } from '../services/system.ts';
-import { configPlatform, laneDir, readUpRecord } from './lane-files.ts';
+import { configPlatform, laneDir, readUpRecord, type UpRecord } from './lane-files.ts';
 import type { EnvDeps } from './deps.ts';
 import { reversePorts } from './doctor.ts';
 import {
-  copyLaneApp,
   deviceNoun,
   firstLine,
   inheritedDevices,
   lendDevices,
   refuseDevicesBefore,
   refuseDevicesOn,
-  type AppCopy,
   type DeviceSetup,
   type Lending,
 } from './exec-devices.ts';
@@ -163,6 +161,17 @@ async function restoreAfterCommand(
   await restoreDeviceNetwork(deps, network, 'while the command ran', 'after the command');
 }
 
+/** The file `up` installed the lane's app from, for AGENTLANE_APP, or why the command gets none. */
+function laneApp(record: UpRecord | null, lane: Lane): { file: string } | { why: string } {
+  const file = record?.app;
+  if (file === undefined) {
+    return {
+      why: `up didn't install the lane's app from a file, as it does from a build hook's app.${lane.device?.platform ?? 'ios'}.output`,
+    };
+  }
+  return fs.existsSync(file) ? { file } : { why: `${file}, the build up installed, is gone; ${CLI} up builds it again` };
+}
+
 /**
  * ANDROID_SERIAL for a command on a lane with an emulator: the lane's own, so `adb` with no `-s` and Gradle's device
  * tasks stay on it, or the caller's when it names one of the command's own emulators, as a shard's does.
@@ -222,8 +231,8 @@ export interface ExecOptions {
   door?: Door;
   /**
    * The simulators or emulators the command wants, the lane's own included: exec borrows the rest from the pool for as
-   * long as the command runs, takes what it can get at once, and sets AGENTLANE_DEVICES, and AGENTLANE_APP to a copy of
-   * the build on the lane's own device. Refused on a lane with no device.
+   * long as the command runs, takes what it can get at once, and sets AGENTLANE_DEVICES, and AGENTLANE_APP to the file
+   * `up` installed the lane's app from. Refused on a lane with no device.
    */
   devices?: number;
 }
@@ -316,29 +325,28 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   const stopTouching = keepTouching(site, ref, `exec: ${command}`, deps.heartbeatMs);
   let lending: Lending | null = null;
   let ending: Ending | null = null;
-  let app: AppCopy | null = null;
+  const app = laneApp(record, lane);
   try {
     let commandDevices: readonly string[] = [];
     if (devices !== undefined) {
-      app = await copyLaneApp(deps, lane, mobile, dir);
+      if ('why' in app) deps.log(`${TOOL} exec: the command gets no ${APP_ENV}, because ${app.why}`);
       lending = await lendDevices(deps, state, lane, devices, deviceSetup(config, mobile, lane));
       if (lending.kind === 'stopped') return lending.code;
       env = {
         ...env,
         [DEVICES_ENV]: lending.ids.join(','),
         ...(lending.loan === null ? {} : { [LOAN_ENV]: lending.loan }),
-        ...(app === null ? {} : { [APP_ENV]: app.path }),
+        ...('file' in app ? { [APP_ENV]: app.file } : {}),
       };
       commandDevices = lending.ids;
     } else {
       const outer = inheritedDevices(deps, state, lane);
       if (outer) {
-        const outerApp = deps.env[APP_ENV];
         env = {
           ...env,
           [DEVICES_ENV]: outer.devices.join(','),
           ...(outer.loan === null ? {} : { [LOAN_ENV]: outer.loan }),
-          ...(outerApp === undefined ? {} : { [APP_ENV]: outerApp }),
+          ...('file' in app && deps.env[APP_ENV] === app.file ? { [APP_ENV]: app.file } : {}),
         };
         commandDevices = outer.devices;
       }
@@ -350,7 +358,6 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
     if (network && answered && ending !== null) await restoreAfterCommand(deps, network, state, ref, `exec: ${command}`);
     stopTouching();
     if (lending?.kind === 'lent') lending.giveBack(ending !== null && (ending.kind === 'caller-gone' || ending.hungUp));
-    app?.remove();
   }
   if (ending.kind === 'caller-gone') return CALLER_GONE_EXIT;
   const { code } = ending;

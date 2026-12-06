@@ -28,6 +28,11 @@ export interface UpRecord {
   reversed?: number[];
   /** The iOS build `up` installed last, so doctor can tell when another build replaced it. */
   installed?: InstalledBuild;
+  /**
+   * The file `up` last installed the app from on the lane's device: the build's output or the build cache's copy of it.
+   * Absent when the app there came from elsewhere, as with no build hook, or a build hook that installs it and no output.
+   */
+  app?: string;
   updatedAt: number;
 }
 

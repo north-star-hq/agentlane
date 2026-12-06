@@ -14,7 +14,7 @@ import type { Lane, LaneStatus, PoolDeviceStatus } from '../../src/registry/type
 import { realServiceSystem } from '../../src/services/system.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import type { EnvDeps } from '../../src/up/deps.ts';
-import { laneDir } from '../../src/up/lane-files.ts';
+import { laneDir, readUpRecord } from '../../src/up/lane-files.ts';
 import { up } from '../../src/up/up.ts';
 import { FakeAdb } from '../devices/fake-adb.ts';
 import type { ExecRunPlan } from '../support/exec-runner.ts';
@@ -733,7 +733,7 @@ test("the devices page's scripts install the lane's build on every shard's devic
 });
 
 test(
-  "under exec --devices 3 on an Android lane, the devices page's scripts install the lane's build from AGENTLANE_APP with the SDK's adb on every emulator, then run each shard's flows through the lane's maestro, and exec deletes the copy once the command ends",
+  "under exec --devices 3 on an Android lane, the devices page's scripts install the APK up installed, from AGENTLANE_APP, with the SDK's adb, then run each shard's flows through the lane's maestro, and nothing is pulled from the lane's emulator",
   LIMIT,
   async t => {
     const { w, own } = await laneUp(t, { ...ANDROID, driver: {} });
@@ -744,12 +744,10 @@ test(
     fs.writeFileSync(maestro, FAKE_MAESTRO, { mode: 0o755 });
     const ownAdb = w.emulators.get(own);
     assert.ok(ownAdb);
-    const [apk] = await ownAdb.installedApk(BUNDLE);
-    assert.ok(apk, "up installed the app on the lane's emulator");
     const state = path.join(w.root, 'tools');
     const base = w.deps();
     const ran = await exec(
-      { ...base, env: { ...base.env, AGENTLANE_MAESTRO: maestro, [STATE_ENV]: state, [BUILD_ENV]: `apk ${apk}` } },
+      { ...base, env: { ...base.env, AGENTLANE_MAESTRO: maestro, [STATE_ENV]: state, [BUILD_ENV]: BUNDLE } },
       [
         '--devices',
         '3',
@@ -765,15 +763,60 @@ test(
     assert.equal(first, own);
     assert.equal(ids.length, 3);
     assert.deepEqual(toolsRecord(state), {
-      installed: { [first]: `apk ${apk}`, [second]: `apk ${apk}`, [third]: `apk ${apk}` },
+      installed: { [first]: BUNDLE, [second]: BUNDLE, [third]: BUNDLE },
       ran: { [first]: ['.maestro/a.yaml'], [second]: ['.maestro/b.yaml'], [third]: ['.maestro/c.yaml'] },
     });
-    const copy = w.read('app.out');
-    assert.equal(path.basename(copy), `${BUNDLE}.apk`);
-    assert.ok(copy.startsWith(`${laneDir(w.state, lanes(w)[0]?.id ?? '')}${path.sep}`), copy);
-    assert.equal(fs.existsSync(copy), false, 'the copy outlived exec');
-    assert.ok(ownAdb.calls.includes(`pull ${apk}`), "the build came from the lane's own emulator");
+    assert.equal(w.read('app.out'), path.join(w.project, 'build', 'app.apk'), 'the build output up installed');
+    assert.deepEqual(
+      ownAdb.calls.filter(c => c.startsWith('pull ')),
+      [],
+      "something was pulled from the lane's emulator",
+    );
     allBack(w, [second, third]);
+  },
+);
+
+test(
+  "AGENTLANE_APP names the APK up installed the lane's app from, its build output and then the build cache's copy, and is unset, with exec saying why, once that file is gone or when up installed none from a file",
+  LIMIT,
+  async t => {
+    const { w, own } = await laneUp(t);
+    const appOf = async (): Promise<string> => {
+      w.lines.length = 0;
+      const ran = await exec(w.deps(), ['--devices', '1', '--', 'sh', '-c', 'printf %s "${AGENTLANE_APP-unset}" > app.out']);
+      assert.equal(ran.code, 0, w.lines.join('\n'));
+      return w.read('app.out');
+    };
+    const without = (why: RegExp) => {
+      assert.ok(
+        w.lines.some(l => l.startsWith('agentlane exec: the command gets no AGENTLANE_APP, because ') && why.test(l)),
+        w.lines.join('\n'),
+      );
+    };
+    assert.equal(await appOf(), path.join(w.project, 'build', 'app.apk'));
+
+    const again = await up(w.deps(), { ...OPTIONS, platform: 'android' });
+    const build = again.build;
+    assert.ok(build?.source === 'cache', w.lines.join('\n'));
+    const cached = await appOf();
+    assert.equal(cached, build.output);
+    assert.equal(fs.readFileSync(cached, 'utf8'), BUNDLE);
+
+    fs.rmSync(cached);
+    assert.equal(await appOf(), 'unset');
+    without(new RegExp(`because ${cached}, the build up installed, is gone; \\S+ up builds it again$`));
+
+    w.write({ ...ANDROID, hooks: { launch: ANDROID.hooks.launch } });
+    const installed = await up(w.deps(), { ...OPTIONS, platform: 'android' });
+    assert.equal(installed.build?.source, 'installed', w.lines.join('\n'));
+    assert.equal(await appOf(), 'unset');
+    without(/because up didn't install the lane's app from a file, as it does from a build hook's app\.android\.output$/);
+    assert.equal(readUpRecord(laneDir(w.state, installed.lane.id))?.app, undefined);
+    assert.deepEqual(
+      w.emulators.get(own)?.calls.filter(c => c.startsWith('pull ')),
+      [],
+      "something was pulled from the lane's emulator",
+    );
   },
 );
 
@@ -941,7 +984,7 @@ test(
 );
 
 test(
-  "inside exec --devices on an Android lane, a plain exec on the same lane passes on AGENTLANE_APP, and keeps an ANDROID_SERIAL naming one of the command's emulators but gives any other the lane's own",
+  "inside exec --devices on an Android lane, a plain exec on the same lane passes on AGENTLANE_APP while it names the lane's build, and keeps an ANDROID_SERIAL naming one of the command's emulators but gives any other the lane's own",
   LIMIT,
   async t => {
     const { w, own } = await laneUp(t);
@@ -961,14 +1004,15 @@ test(
       'printf %s "$ANDROID_SERIAL" > outer.serial',
       `ANDROID_SERIAL="$2" ${inner}`,
       `ANDROID_SERIAL=emulator-9998 ${inner}`,
+      `AGENTLANE_APP=/elsewhere/other.apk ${inner}`,
     ].join('\n');
     const ran = await exec(w.deps(), ['--devices', '2', '--', 'sh', '-c', outer]);
     assert.equal(ran.code, 0, `${w.lines.join('\n')}\n${w.read('inner.err')}`);
     const [, lent = ''] = deviceIds(w);
     const app = w.read('app.out');
-    assert.ok(app !== '', w.lines.join('\n'));
+    assert.equal(app, path.join(w.project, 'build', 'app.apk'), w.lines.join('\n'));
     assert.equal(w.read('outer.serial'), own);
-    assert.deepEqual(w.read('inner.env').trim().split('\n'), [`${app}|${lent}`, `${app}|${own}`]);
+    assert.deepEqual(w.read('inner.env').trim().split('\n'), [`${app}|${lent}`, `${app}|${own}`, `|${own}`]);
     allBack(w, [lent]);
   },
 );

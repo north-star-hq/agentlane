@@ -331,11 +331,7 @@ test("--devices 1 borrows nothing and gives the command the lane's own UDID in A
   assert.equal(ran.code, 0, w.lines.join('\n'));
   assert.deepEqual(deviceIds(w), [lane.device?.id]);
   assert.deepEqual(summaries(w), [`${SUMMARY}1 simulator in AGENTLANE_DEVICES: the lane's own`]);
-  assert.deepEqual(
-    sim.calls.slice(callsBefore),
-    [`appContainer ${lane.device?.id ?? ''} ${BUNDLE}`],
-    "no simulator was touched: the lane's own was asked only where its app is, to copy the build into AGENTLANE_APP",
-  );
+  assert.deepEqual(sim.calls.slice(callsBefore), [], 'no simulator was touched');
   assert.equal(fs.readFileSync(backendOf(w).journal, 'utf8'), journalBefore, 'no simulator was created or shut down');
 });
 
@@ -1289,10 +1285,10 @@ test(
 );
 
 test(
-  "under exec --devices 3, the devices page's scripts install the lane's build from AGENTLANE_APP on every simulator, then run each shard's flows through the lane's maestro, and exec deletes the copy once the command ends",
+  "under exec --devices 3, the devices page's scripts install the app bundle up installed, from AGENTLANE_APP, on every simulator, then run each shard's flows through the lane's maestro, and nothing is read from the lane's simulator",
   LIMIT,
   async t => {
-    const { w, deps, lane } = await laneUp(t, { ...LEAN, driver: {} });
+    const { w, sim, deps, lane } = await laneUp(t, { ...LEAN, driver: {} });
     writePageScripts(w.project);
     writeFlows(w.project, ['a.yaml', 'b.yaml', 'c.yaml']);
     const bin = path.join(w.root, 'fake-bin');
@@ -1309,6 +1305,7 @@ test(
       [STATE_ENV]: state,
       [BUILD_ENV]: BUNDLE,
     };
+    const callsBefore = sim.calls.length;
     const ran = await exec(deps({ env }), [
       '--devices',
       '3',
@@ -1326,10 +1323,31 @@ test(
       installed: { [first]: BUNDLE, [second]: BUNDLE, [third]: BUNDLE },
       ran: { [first]: ['.maestro/a.yaml'], [second]: ['.maestro/b.yaml'], [third]: ['.maestro/c.yaml'] },
     });
-    const copy = w.read('app.out');
-    assert.equal(path.basename(copy), 'Fake.app');
-    assert.ok(copy.startsWith(`${laneDir(w.state, lane.id)}${path.sep}`), copy);
-    assert.equal(fs.existsSync(copy), false, 'the copy outlived exec');
+    assert.equal(w.read('app.out'), path.join(w.project, 'build', 'Fake.app'), 'the build output up installed');
+    assert.deepEqual(
+      sim.calls.slice(callsBefore).filter(c => c.startsWith('appContainer ')),
+      [],
+      "exec read the app off the lane's simulator",
+    );
     allBack(w, [second, third]);
+  },
+);
+
+test(
+  "AGENTLANE_APP names the app bundle up installed the lane's app from: its build output, then the build cache's copy",
+  LIMIT,
+  async t => {
+    const { w, deps } = await laneUp(t);
+    const appOf = async (): Promise<string> => {
+      const ran = await exec(deps(), ['--devices', '1', '--', 'sh', '-c', 'printf %s "${AGENTLANE_APP-unset}" > app.out']);
+      assert.equal(ran.code, 0, w.lines.join('\n'));
+      return w.read('app.out');
+    };
+    assert.equal(await appOf(), path.join(w.project, 'build', 'Fake.app'));
+    const again = await up(deps(), OPTIONS);
+    const build = again.build;
+    assert.ok(build?.source === 'cache', w.lines.join('\n'));
+    assert.equal(await appOf(), build.output);
+    assert.equal(path.basename(build.output), 'Fake.app');
   },
 );

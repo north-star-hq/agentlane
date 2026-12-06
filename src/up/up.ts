@@ -34,7 +34,7 @@ import { pinBundler } from '../devices/bundler.ts';
 import { requireBooted, requireInstalled } from '../devices/common.ts';
 import { dialDefaults, writeDialDefaults } from '../devices/dial.ts';
 import { applyHygiene } from '../devices/hygiene.ts';
-import { readIosBundle } from '../devices/variant.ts';
+import { readIosBundle, type InstalledBuild } from '../devices/variant.ts';
 import { ensureSchemeApproval, launchApp, launchDevClient, rebootDevice } from '../devices/launch.ts';
 import type { SimTools } from '../devices/tools.ts';
 import { laneEnvironment, laneVariables, hookEnvironment, LAUNCH_ARGS_ENV, resourceVariables, webUrl } from '../hooks/env.ts';
@@ -245,13 +245,23 @@ async function requireAppOnDevice(target: Target, bundleId: string): Promise<voi
   else await requireAppInstalled(target.adb, bundleId);
 }
 
-async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> {
+/** What the build step did, and the file it installed the app from: its output or the build cache's copy. */
+interface BuildStep {
+  summary: BuildSummary;
+  app: string | null;
+}
+
+async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildStep> {
   const { config, target } = ctx;
   const { bundleId, output } = config.app;
-  const install = installer(target);
+  let app: string | null = null;
+  const install = async (file: string): Promise<void> => {
+    await installer(target)(file);
+    app = file;
+  };
   if (!config.hooks.build) {
     await requireAppOnDevice(target, bundleId);
-    return { source: 'installed', reason: 'no-build-hook' };
+    return { summary: { source: 'installed', reason: 'no-build-hook' }, app };
   }
   const env = config.app.platform === 'android' ? await androidBuildEnvironment(ctx.env, ctx.deps.toolchain) : ctx.env;
   const build = async (): Promise<string> => {
@@ -266,12 +276,12 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
   const cacheConfig = config.buildCache;
   if (!cacheConfig) {
     await build();
-    return { source: 'build', reason: 'no-cache-config' };
+    return { summary: { source: 'build', reason: 'no-cache-config' }, app };
   }
   const cache = new BuildCache({ dir: await cacheDirFor(config.dir), config: cacheConfig });
   const builder = identityOf(ctx.deps.processes, process.pid);
   const digests: FileDigests = new Map();
-  return cachedBuild({
+  const summary = await cachedBuild({
     cache,
     variant: config.app.variant,
     worktree: ctx.lane.worktree,
@@ -305,6 +315,7 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
         }
       : {}),
   });
+  return { summary, app };
 }
 
 function describeBuild(result: BuildSummary): string {
@@ -521,14 +532,25 @@ async function deviceSteps(
     `${TOOL} up: boot: ${lane.device?.name ?? udid} ${booted.detail}${approval?.changed ? `, ${config.app.scheme ?? ''}:// approved before boot` : ''} (${seconds(booted.ms)}${setup ? ', alongside setup' : ''})`,
   );
 
-  const build = await run.step('build', () => buildApp(ctx, options.cacheMode), describeBuild);
+  const { summary: build, app } = await run.step(
+    'build',
+    () => buildApp(ctx, options.cacheMode),
+    step => describeBuild(step.summary),
+  );
+  let installed: InstalledBuild | undefined;
   if (target.platform === 'ios' && build.source !== 'installed') {
     const container = await target.sim.appContainer(udid, config.app.bundleId);
     const sha256 = container === undefined ? undefined : readIosBundle(container).sha256;
-    const record = readUpRecord(dir);
-    if (record && sha256 !== undefined) {
-      writeUpRecord(dir, { ...record, installed: { variant: config.app.variant, sha256 }, updatedAt: deps.clock.now() });
-    }
+    if (sha256 !== undefined) installed = { variant: config.app.variant, sha256 };
+  }
+  const record = readUpRecord(dir);
+  if (record && (app !== null || installed !== undefined)) {
+    writeUpRecord(dir, {
+      ...record,
+      ...(app === null ? {} : { app }),
+      ...(installed === undefined ? {} : { installed }),
+      updatedAt: deps.clock.now(),
+    });
   }
 
   await serviceSteps(ctx, run);
@@ -846,6 +868,7 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
       launch: mobile?.app.launch ?? previous?.launch ?? null,
       pinned: previous?.pinned ?? false,
       ...(previous?.reversed === undefined ? {} : { reversed: previous.reversed }),
+      ...(mobile === null && previous?.app !== undefined ? { app: previous.app } : {}),
       updatedAt: deps.clock.now(),
     });
     pruneEndedLaneFiles(state, registry.keptLaneIds(deps.clock.now() - LANE_FILES_KEEP_MS), deps.clock.now(), deps.env);
