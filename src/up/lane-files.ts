@@ -36,6 +36,8 @@ export interface UpRecord {
   app?: string;
   /** `app` as `up` installed it, and the device it installed it on, so exec can tell a build made there since. */
   appStamp?: AppStamp;
+  /** The file `up` last installed the app from when it then found no `bundleId` on the lane's device; `app` is then absent. */
+  appNotFound?: { file: string; bundleId: string };
   /** The platforms whose last `up` has not ended ready. Absent from a record an older version wrote. */
   unready?: Unready[];
   updatedAt: number;
@@ -111,6 +113,8 @@ export interface FileStamp {
 export interface AppStamp extends FileStamp {
   /** The id of the simulator or emulator `up` installed the file on. */
   device: string;
+  /** The app the file is a build of. Absent from a stamp an older version wrote. */
+  bundleId?: string;
 }
 
 export function sameStamp(a: AppStamp, b: AppStamp): boolean {

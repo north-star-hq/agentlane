@@ -9,8 +9,10 @@ import {
   DeviceCommandError,
   execCommand,
   LOCATION_LOG_PREDICATE,
+  LOCATION_SIMULATION_LOG_PREDICATE,
   parseDevices,
   parseLocationLog,
+  parseLocationSimulationLog,
   parseLogTimestamp,
   parsePlistBoolean,
   parseSpringBoardLog,
@@ -50,12 +52,13 @@ interface Call {
   command: string;
   args: readonly string[];
   input: string | undefined;
+  timeoutMs?: number | undefined;
 }
 
 function scripted(responses: ((call: Call) => Partial<ExecResult> | undefined)[]): { exec: Exec; calls: Call[] } {
   const calls: Call[] = [];
   const exec: Exec = (command, args, options) => {
-    const call = { command, args, input: options?.input };
+    const call = { command, args, input: options?.input, timeoutMs: options?.timeoutMs };
     calls.push(call);
     for (const respond of responses) {
       const result = respond(call);
@@ -71,6 +74,43 @@ const argv = (call: Call) => [call.command, ...call.args].join(' ');
 test('execCommand returns the exit code of a command that exits without reading its input', async () => {
   const result = await execCommand(process.execPath, ['-e', 'process.exit(3)'], { input: 'x'.repeat(8 * 1024 * 1024) });
   assert.equal(result.code, 3);
+});
+
+test('execCommand ends a command that outlasts its timeout and returns at once, though a process it started still holds its output', async () => {
+  const started = Date.now();
+  const result = await execCommand('/bin/sh', ['-c', 'sleep 3 & echo partial; sleep 3'], { timeoutMs: 200 });
+  assert.deepEqual([result.code, result.stderr], [1, 'did not finish within 0.2 s']);
+  assert.ok(Date.now() - started < 1500, `returned after ${String(Date.now() - started)} ms`);
+});
+
+test('execCommand keeps what a command that outlasts its timeout printed to stderr, after saying it did not finish', async () => {
+  const result = await execCommand('/bin/sh', ['-c', 'echo first >&2; echo stalled here >&2; exec sleep 3'], {
+    timeoutMs: 200,
+  });
+  assert.deepEqual([result.code, result.stderr], [1, 'did not finish within 0.2 s, after it printed: first\nstalled here']);
+  assert.equal(
+    new DeviceCommandError('sh', [], result).message,
+    'sh exited 1: did not finish within 0.2 s, after it printed: first\nstalled here',
+  );
+});
+
+test('execCommand keeps the timeout and the end of the stderr in the error of a command that printed more than the error holds', async () => {
+  const result = await execCommand(
+    '/bin/sh',
+    ['-c', 'head -c 5000 /dev/zero | tr "\\0" a >&2; echo " the end" >&2; exec sleep 3'],
+    {
+      timeoutMs: 200,
+    },
+  );
+  const message = new DeviceCommandError('sh', [], result).message;
+  assert.match(message, /^sh exited 1: did not finish within 0\.2 s, after it printed: a+ the end$/);
+});
+
+test('execCommand reports a command whose output outgrows its buffer as that, not as a timeout', async () => {
+  const result = await execCommand('/bin/sh', ['-c', 'head -c 67108865 /dev/zero'], { timeoutMs: 60_000 });
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /maxBuffer/);
+  assert.doesNotMatch(result.stderr, /did not finish/);
 });
 
 test('parseStatusBar reads the fields simctl status_bar list prints', () => {
@@ -345,4 +385,49 @@ test('readSpringBoardEvents asks SpringBoard through the simulator log since the
   assert.deepEqual(args.slice(0, 5), ['simctl', 'spawn', UDID, 'log', 'show']);
   assert.deepEqual(args.slice(-4), ['--style', 'ndjson', '--predicate', SPRINGBOARD_LOG_PREDICATE]);
   assert.match(SPRINGBOARD_LOG_PREDICATE, /^process == "SpringBoard" AND /);
+});
+
+function logLine(timestamp: string, process: string, eventMessage: string): string {
+  return JSON.stringify({ timestamp, eventMessage, processImagePath: `/usr/libexec/${process}` });
+}
+
+/** What the simulator log held as one XCTest run ended on iOS 26.5, then a `simctl location set`, then a `clear`. */
+const SIMULATION_LOG = [
+  'Filtering the log data using "process == \\"locationd\\""',
+  logLine('2026-12-06 11:31:52.165713-0500', 'locationd', '{"msg":"received daemon-side request to stop location simulation"}'),
+  logLine(
+    '2026-12-06 11:33:17.982702-0500',
+    'testmanagerd',
+    'Test process connection invalidated or interrupted, closing test session <XCTestSession: 0x102a64540> pid 9832.',
+  ),
+  logLine('2026-12-06 11:33:17.983012-0500', 'testmanagerd', 'Tearing down <XCTestSession: 0x102a64540> pid 9832.'),
+  logLine('2026-12-06 11:33:17.984012-0500', 'locationd', '{"msg":"received daemon-side request to stop location simulation"}'),
+  logLine('2026-12-06 11:34:00.088711-0500', 'locationd', '{"msg":"received daemon-side request to stop location simulation"}'),
+  logLine('2026-12-06 11:34:00.088847-0500', 'locationd', '{"msg":"received daemon-side request to start location simulation"}'),
+  logLine('2026-12-06 11:34:02.198192-0500', 'locationd', '{"msg":"received daemon-side request to stop location simulation"}'),
+  '{"count":7,"finished":1}',
+].join('\n');
+
+test('parseLocationSimulationLog reads locationd stopping and starting the simulated location and XCTest sessions ending, since the given time', () => {
+  const at = (iso: string) => new Date(iso);
+  assert.deepEqual(parseLocationSimulationLog(SIMULATION_LOG, at('2026-12-06T16:33:00.000Z')), [
+    { kind: 'test-session-ended', at: at('2026-12-06T16:33:17.982Z') },
+    { kind: 'test-session-ended', at: at('2026-12-06T16:33:17.983Z') },
+    { kind: 'stopped', at: at('2026-12-06T16:33:17.984Z') },
+    { kind: 'stopped', at: at('2026-12-06T16:34:00.088Z') },
+    { kind: 'started', at: at('2026-12-06T16:34:00.088Z') },
+    { kind: 'stopped', at: at('2026-12-06T16:34:02.198Z') },
+  ]);
+});
+
+test('readLocationSimulation asks locationd and testmanagerd through the simulator log since the given time', async () => {
+  const { exec, calls } = scripted([() => ({ stdout: SIMULATION_LOG })]);
+  const events = await createXcrunTools({ exec }).readLocationSimulation(UDID, new Date('2026-12-06T16:34:01.000Z'), 7000);
+  assert.deepEqual(events, [{ kind: 'stopped', at: new Date('2026-12-06T16:34:02.198Z') }]);
+  const [call] = calls;
+  assert.ok(call);
+  assert.equal(call.timeoutMs, 7000);
+  assert.deepEqual(call.args.slice(0, 5), ['simctl', 'spawn', UDID, 'log', 'show']);
+  assert.deepEqual(call.args.slice(-4), ['--style', 'ndjson', '--predicate', LOCATION_SIMULATION_LOG_PREDICATE]);
+  assert.match(LOCATION_SIMULATION_LOG_PREDICATE, /^\(process == "locationd" AND .*\) OR \(process == "testmanagerd" AND /);
 });

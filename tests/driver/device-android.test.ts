@@ -13,7 +13,7 @@ import { Registry } from '../../src/registry/registry.ts';
 import type { Lane } from '../../src/registry/types.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import type { EnvDeps } from '../../src/up/deps.ts';
-import { laneDir } from '../../src/up/lane-files.ts';
+import { laneDir, readUpRecord } from '../../src/up/lane-files.ts';
 import { relaunchApp, signInApp, up } from '../../src/up/up.ts';
 import { FakeAdb } from '../devices/fake-adb.ts';
 import { driverWorld, until, type DriverWorld } from '../support/driver-world.ts';
@@ -404,17 +404,77 @@ test('a step of reset-app that fails on an emulator says what failed, what state
   assert.equal(adb.running.has(BUNDLE), true);
 });
 
-test('reset-app on an emulator without the app refuses before it stops or clears anything, and names up as the fix', async t => {
+test('reset-app on an emulator without the app installs the APK up installed, launches it as up does, and leaves doctor as up did', async t => {
   const e = await upEmulator(t);
+  const before = await doctor(e.w);
+  assert.deepEqual(failing(before), []);
   e.adb.installed.delete(BUNDLE);
   const from = e.adb.calls.length;
+
+  const c = resetCli(e);
+  assert.equal(await c.device('reset-app'), 0, c.err.join(''));
+
+  const apk = path.join(e.w.project, 'build', 'app.apk');
+  assert.deepEqual(e.adb.calls.slice(from), [`install ${apk}`, `force-stop ${BUNDLE}`, DEV_CLIENT_START]);
+  assert.equal(e.adb.running.has(BUNDLE), true);
+  const after = await doctor(e.w);
+  assert.deepEqual(failing(after), []);
+  assert.deepEqual(details(after), details(before));
+  assert.match(
+    c.out.join(''),
+    new RegExp(
+      `^Reset com\\.example\\.fake on ${escapeRegex(e.lane.device?.name ?? '')} in \\d+\\.\\d s:\\n` +
+        `  it was not installed, so installed the build up had installed, ${escapeRegex(apk)}\\n` +
+        `  dev client opened with ${escapeRegex(DEV_CLIENT_START)}\\n$`,
+    ),
+  );
+});
+
+for (const [missing, spoil, said] of [
+  [
+    'its APK gone',
+    (e: Emulator) => {
+      fs.rmSync(path.join(e.w.project, 'build', 'app.apk'));
+    },
+    '<apk>, the build up installed, is gone. node_modules/.bin/agentlane up builds it again',
+  ],
+  [
+    'its APK changed since',
+    (e: Emulator) => {
+      fs.appendFileSync(path.join(e.w.project, 'build', 'app.apk'), '\n');
+    },
+    "<apk> has changed since up installed it on the lane's emulator. node_modules/.bin/agentlane up installs the new build there",
+  ],
+] as const) {
+  test(`reset-app on an emulator without the app and with ${missing} refuses before touching the emulator, saying why and that up fixes it`, async t => {
+    const e = await upEmulator(t);
+    e.adb.installed.delete(BUNDLE);
+    spoil(e);
+    const from = e.adb.calls.length;
+    const c = resetCli(e);
+    assert.equal(await c.device('reset-app'), 1);
+    assert.equal(
+      c.err.join(''),
+      `agentlane: com.example.fake is not installed on ${e.serial}, and there is no build reset-app can trust to install: ${said.replace('<apk>', path.join(e.w.project, 'build', 'app.apk'))}\n`,
+    );
+    assert.deepEqual(e.adb.calls.slice(from), []);
+  });
+}
+
+test('when the APK fails to install on an emulator without the app, reset-app says the app was missing, and runs again once it can', async t => {
+  const e = await upEmulator(t);
+  e.adb.installed.delete(BUNDLE);
+  e.adb.failing.set('install', new Error('adb broke'));
   const c = resetCli(e);
   assert.equal(await c.device('reset-app'), 1);
   assert.equal(
     c.err.join(''),
-    `agentlane: com.example.fake is not installed on ${e.serial}, so there is no app to start clean. node_modules/.bin/agentlane up installs it\n`,
+    "agentlane: reset-app failed installing the lane's build: adb broke. com.example.fake was missing before reset-app ran; run node_modules/.bin/agentlane device reset-app again\n",
   );
-  assert.deepEqual(e.adb.calls.slice(from), []);
+  e.adb.failing.delete('install');
+  const again = resetCli(e);
+  assert.equal(await again.device('reset-app'), 0, again.err.join(''));
+  assert.equal(e.adb.running.has(BUNDLE), true);
 });
 
 test('reset-app on an emulator refuses when the config now names another package than the one up installed, before touching the emulator', async t => {
@@ -432,6 +492,50 @@ test('reset-app on an emulator refuses when the config now names another package
     ),
   );
   assert.deepEqual(e.adb.calls.slice(from), []);
+});
+
+for (const [how, cacheMode, failed] of [
+  ['whose build failed', 'no-cache', /the build hook exited 1/],
+  ["that installed the build cache's build of the package before", 'use', /com\.example\.other is not installed/],
+] as const) {
+  test(`after the config names another package and an up ${how}, reset-app on an emulator refuses to install the APK of the package before, before touching the emulator`, async t => {
+    const e = await upEmulator(t);
+    const other = 'com.example.other';
+    e.w.write({ ...ANDROID, hooks: { ...HOOKS, build: 'exit 1' }, app: { ...ANDROID.app, bundleId: other } });
+    await assert.rejects(up(e.w.deps(), { ...OPTIONS, platform: 'android', cacheMode }), failed);
+    const record = readUpRecord(laneDir(e.w.state, e.lane.id));
+    assert.equal(record?.bundleId, other);
+    let why: string;
+    if (cacheMode === 'use') {
+      const installed = record.appNotFound?.file ?? '';
+      assert.deepEqual([record.app, record.appNotFound?.bundleId], [undefined, other]);
+      assert.ok(fs.existsSync(installed), 'up installed no file of the package before');
+      why = `up installed ${installed} on the lane's emulator last, and then didn't find ${other} there`;
+    } else {
+      assert.equal(record.appStamp?.bundleId, BUNDLE);
+      const stale = record.app ?? '';
+      assert.ok(fs.existsSync(stale), 'up left no file of the package before to trust');
+      why = `${stale} is the build of ${BUNDLE} up installed, and the lane's app is ${other} now`;
+    }
+    const from = e.adb.calls.length;
+
+    const c = resetCli(e);
+    assert.equal(await c.device('reset-app'), 1, c.out.join(''));
+    assert.equal(
+      c.err.join(''),
+      `agentlane: ${other} is not installed on ${e.serial}, and there is no build reset-app can trust to install: ${why}. node_modules/.bin/agentlane up installs ${other}\n`,
+    );
+    assert.deepEqual(e.adb.calls.slice(from), []);
+  });
+}
+
+test('reset-app on an emulator with the app installed and the APK up installed gone clears its data as it did before', async t => {
+  const e = await upEmulator(t);
+  fs.rmSync(path.join(e.w.project, 'build', 'app.apk'));
+  const from = e.adb.calls.length;
+  const c = resetCli(e);
+  assert.equal(await c.device('reset-app'), 0, c.err.join(''));
+  assert.deepEqual(e.adb.calls.slice(from), [...RESET_CALLS, `force-stop ${BUNDLE}`, DEV_CLIENT_START]);
 });
 
 test('reset-app refuses an emulator lane up never brought up for Android, before touching the emulator', async t => {

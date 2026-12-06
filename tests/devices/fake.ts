@@ -1,7 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import type { Appearance, Coordinate, DeviceInfo, SimTools, SpringBoardEvent, StatusBarFields } from '../../src/devices/index.ts';
+import type {
+  Appearance,
+  Coordinate,
+  DeviceInfo,
+  LocationSimulationEvent,
+  SimTools,
+  SpringBoardEvent,
+  StatusBarFields,
+} from '../../src/devices/index.ts';
 
 export const UDID = 'FC2D4835-7AE5-4CEC-B354-DFE87A10A760';
 export const OTHER_UDID = '06F68A96-4A55-41A4-B4F7-651DB85173BB';
@@ -28,6 +36,8 @@ interface Device {
   apps: Map<string, App>;
   keychain: Set<string>;
   springBoard: SpringBoardEvent[];
+  /** What locationd and testmanagerd log about the simulated location. */
+  locationSimulation: LocationSimulationEvent[];
   /** The apps running at each SpringBoard restart. */
   restarts: string[][];
 }
@@ -56,6 +66,8 @@ export class FakeSim implements SimTools {
   readonly plists = new Map<string, Map<string, string>>();
   readonly devices = new Map<string, Device>();
   locationLagMs = 0;
+  /** How long reading the simulator log for its simulated location takes. */
+  simulationReadMs = 0;
   lostLocationSets = 0;
   heardElsewhere: Coordinate | undefined;
   crashesOnLaunch = false;
@@ -78,6 +90,7 @@ export class FakeSim implements SimTools {
       apps: new Map(),
       keychain: new Set(),
       springBoard: [],
+      locationSimulation: [],
       restarts: [],
     };
     this.devices.set(udid, device);
@@ -129,6 +142,7 @@ export class FakeSim implements SimTools {
   setLocation(udid: string, at: Coordinate): Promise<void> {
     this.call('setLocation', udid, at);
     const device = this.booted(udid);
+    this.logSimulation(device, 'stopped', 'started');
     if (this.lostLocationSets > 0) this.lostLocationSets -= 1;
     else if (!this.faults.has('location'))
       device.location = { coordinate: { ...at }, visibleAt: this.clock + this.locationLagMs };
@@ -142,6 +156,34 @@ export class FakeSim implements SimTools {
     const visible =
       location !== undefined && location.visibleAt <= this.clock && since.getTime() <= (location.heardAt ?? this.clock);
     return Promise.resolve(visible ? { ...location.coordinate } : undefined);
+  }
+
+  readLocationSimulation(udid: string, since: Date, timeoutMs: number): Promise<LocationSimulationEvent[]> {
+    this.call('readLocationSimulation', udid, since.toISOString(), timeoutMs);
+    if (this.simulationReadMs > timeoutMs) {
+      return Promise.reject(new Error(`log show did not finish within ${String(timeoutMs / 1000)} s`));
+    }
+    return Promise.resolve(
+      this.booted(udid).locationSimulation.filter(event => event.at >= since && event.at.getTime() <= this.clock),
+    );
+  }
+
+  /** Ends an XCTest session on the simulator, which stops its simulated location, as one does on iOS 26.5. */
+  endTestSession(udid = UDID): void {
+    const device = this.booted(udid);
+    this.logSimulation(device, 'test-session-ended', 'stopped');
+    delete device.location;
+  }
+
+  /** Stops the simulated location, as `simctl location clear` does. */
+  clearLocation(udid = UDID): void {
+    const device = this.booted(udid);
+    this.logSimulation(device, 'stopped');
+    delete device.location;
+  }
+
+  private logSimulation(device: Device, ...kinds: LocationSimulationEvent['kind'][]): void {
+    for (const kind of kinds) device.locationSimulation.push({ kind, at: new Date(this.clock) });
   }
 
   readHardwareKeyboard(udid: string): Promise<boolean | undefined> {

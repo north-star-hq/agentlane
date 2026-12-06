@@ -14,7 +14,7 @@ import {
   type ControlTools,
 } from './devices/controls.ts';
 import { DeviceStateError, requireBooted } from './devices/common.ts';
-import { resetAndroidApp, resetApp } from './devices/reset-app.ts';
+import { resetAndroidApp, resetApp, type UpBuild } from './devices/reset-app.ts';
 import type { HookRun } from './hooks/run.ts';
 import type { SimTools } from './devices/tools.ts';
 import { createXcrunTools, DeviceCommandError } from './devices/xcrun.ts';
@@ -57,7 +57,8 @@ import { formatTime } from './registry/format.ts';
 import { NotClaimed, Refusal, UsageError } from './registry/refusal.ts';
 import { touchLane } from './registry/touch.ts';
 import type { Lane } from './registry/types.ts';
-import { laneDir, readUpRecord, upPlatforms } from './up/lane-files.ts';
+import { laneDir, readUpRecord, upPlatforms, type UpRecord } from './up/lane-files.ts';
+import { upAppFile, upInstallsFix } from './up/up-app.ts';
 import { SWEEP_INTERVAL_MS } from './up/sweep.ts';
 import { enterLane, type LaneWaker } from './up/wake.ts';
 import { groupUsage, helpOf, type UsageGroup } from './usage.ts';
@@ -839,7 +840,7 @@ async function refuseWhileFlowsRun(resolved: CallerLane, underIt: string): Promi
   );
 }
 
-function laneAppConfig(stateDir: string, lane: Lane, platform: Platform): MobileConfig {
+function laneAppConfig(stateDir: string, lane: Lane, platform: Platform): { config: MobileConfig; record: UpRecord } {
   const name = PLATFORM_NAME[platform];
   const record = readUpRecord(laneDir(stateDir, lane.id));
   if (!record || !upPlatforms(record).includes(platform)) {
@@ -856,14 +857,15 @@ function laneAppConfig(stateDir: string, lane: Lane, platform: Platform): Mobile
   if (config.app.bundleId !== record.bundleId) {
     throw new DriverError(
       `${record.config} now names the app ${config.app.bundleId}, and up brought lane ${lane.id} up with ${record.bundleId ?? 'no app'}, so reset-app would reset an app the lane didn't install`,
-      `${CLI} up   (it installs ${config.app.bundleId}; reset-app starts it clean after that)`,
+      `${upInstallsFix(config, config.app.bundleId)}; reset-app starts it clean after that`,
     );
   }
-  return config;
+  return { config, record };
 }
 
 interface LaneApp {
   config: MobileConfig;
+  upBuild: () => UpBuild;
   launch: () => Promise<string>;
   signIn?: () => Promise<string>;
 }
@@ -873,7 +875,7 @@ async function laneApp(deps: DriverCliDeps, resolved: CallerLane, platform: Plat
   const { lane, stateDir } = resolved;
   await refuseWhileFlowsRun(resolved, underIt);
   const { relaunch, signIn } = deps;
-  const config = laneAppConfig(stateDir, lane, platform);
+  const { config, record } = laneAppConfig(stateDir, lane, platform);
   if (!relaunch || (config.hooks.signin && !signIn)) {
     throw new DriverError(
       "this agentlane process can't launch the lane's app and sign in, so it can't reset it",
@@ -882,6 +884,10 @@ async function laneApp(deps: DriverCliDeps, resolved: CallerLane, platform: Plat
   }
   return {
     config,
+    upBuild: () => {
+      const build = upAppFile(record, lane, config);
+      return 'file' in build ? build : { why: build.why, fix: build.fix ?? upInstallsFix(config, 'it') };
+    },
     launch: () => relaunch(lane, config),
     ...(config.hooks.signin && signIn
       ? {
@@ -894,6 +900,10 @@ async function laneApp(deps: DriverCliDeps, resolved: CallerLane, platform: Plat
   };
 }
 
+function installedMissing(file: string): string {
+  return `it was not installed, so installed the build up had installed, ${file}`;
+}
+
 function resetTook(pkg: string, device: string, ms: number): string {
   return `Reset ${pkg} on ${device} in ${(ms / 1000).toFixed(1)} s:`;
 }
@@ -904,6 +914,7 @@ async function resetLaneApp(deps: DriverCliDeps, resolved: CallerLane, sim: SimT
   const report = await resetApp(sim, {
     udid,
     bundleId,
+    upBuild: app.upBuild,
     hygiene: app.config.hygiene,
     scratch: laneDir(resolved.stateDir, resolved.lane.id),
     launch: app.launch,
@@ -920,7 +931,9 @@ async function resetLaneApp(deps: DriverCliDeps, resolved: CallerLane, sim: SimT
       : [];
   return [
     resetTook(bundleId, resolved.lane.device?.name ?? udid, report.ms),
-    `  stopped it, removed it and installed its build (${report.build}) again; reset the simulator's keychain`,
+    report.installedMissing === undefined
+      ? `  stopped it, removed it and installed its build (${report.build}) again; reset the simulator's keychain`
+      : `  ${installedMissing(report.installedMissing)}; reset the simulator's keychain`,
     `  restarted SpringBoard, which could launch apps ${(report.readyMs / 1000).toFixed(1)} s later`,
     ...killed,
     `  ${location}`,
@@ -934,12 +947,15 @@ async function resetLaneAndroidApp(deps: DriverCliDeps, resolved: CallerLane, ad
   const { bundleId } = app.config.app;
   const report = await resetAndroidApp(adb, {
     pkg: bundleId,
+    upBuild: app.upBuild,
     launch: app.launch,
     ...(app.signIn ? { signIn: app.signIn } : {}),
   });
   return [
     resetTook(bundleId, resolved.lane.device?.name ?? adb.serial, report.ms),
-    '  stopped it and cleared its data with pm clear, which also took back its runtime permissions (up grants none)',
+    report.installedMissing === undefined
+      ? '  stopped it and cleared its data with pm clear, which also took back its runtime permissions (up grants none)'
+      : `  ${installedMissing(report.installedMissing)}`,
     `  ${report.launched}`,
     ...(report.signedIn === undefined ? [] : [`  ${report.signedIn}`]),
   ].join('\n');

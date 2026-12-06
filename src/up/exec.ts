@@ -9,6 +9,8 @@ import { keepFailureEvidence } from '../browser/evidence.ts';
 import { realBrowserTools } from '../browser/tools.ts';
 import { adbTools } from '../devices/adb.ts';
 import { describeRestored, restoreReverse } from '../devices/android.ts';
+import { setHygieneLocation, stoppedByTestSession, type HygieneOptions } from '../devices/hygiene.ts';
+import type { SimTools } from '../devices/tools.ts';
 import { APP_ENV, DEVICES_ENV, laneEnvironment, LOAN_ENV, webUrl } from '../hooks/env.ts';
 import { CLI, TOOL } from '../name.ts';
 import type { MobileConfig, ProjectConfig, ProjectPlatform } from '../project/config.ts';
@@ -23,7 +25,7 @@ import { resolveFolder } from '../registry-cli.ts';
 import type { LanePark } from '../registry/parks.ts';
 import type { ClaimedDevice, Lane, LaneRef } from '../registry/types.ts';
 import type { ServiceSystem } from '../services/system.ts';
-import { configPlatform, fileStamp, laneDir, readUpRecord, type UpRecord } from './lane-files.ts';
+import { configPlatform, laneDir, readUpRecord, upPlatforms, type UpRecord } from './lane-files.ts';
 import type { EnvDeps } from './deps.ts';
 import { reversePorts } from './doctor.ts';
 import {
@@ -40,6 +42,7 @@ import {
 } from './exec-devices.ts';
 import { driverVariables } from './maestro-env.ts';
 import { throughDoor, type Door, type LaneSeat } from './exec-up.ts';
+import { untrustedReason, upAppFile } from './up-app.ts';
 import { enterLane } from './wake.ts';
 import { upWaker } from './waker.ts';
 
@@ -148,6 +151,33 @@ function laneNow(deps: EnvDeps, state: string, ref: LaneRef, action: string): La
 }
 
 /**
+ * Whether the lane still holds `device` as it did, by id and serial; false, saying it `left` the device as the command
+ * left it, when the registry can't be read.
+ */
+function holdsDevice(
+  deps: EnvDeps,
+  state: string,
+  ref: LaneRef,
+  action: string,
+  device: ClaimedDevice,
+  left: string,
+  log: (line: string) => void = deps.log,
+): () => boolean {
+  return () => {
+    let held: Lane | null;
+    try {
+      held = laneNow(deps, state, ref, action);
+    } catch (error) {
+      log(
+        `${TOOL} exec: ${left} as the command left it, because whether lane ${ref.id} still holds it can't be read (${firstLine(error)})`,
+      );
+      return false;
+    }
+    return held?.device?.id === device.id && held.device.serial === device.serial;
+  };
+}
+
+/**
  * After the command: puts back the rules missing on the lane's emulator, waiting for it to answer, but only while the
  * lane still holds it, before the wait and again once it answers, since a released lane's emulator serial can name
  * another lane's emulator next.
@@ -159,18 +189,7 @@ async function restoreAfterCommand(
   ref: LaneRef,
   action: string,
 ): Promise<void> {
-  const stillHeld = (): boolean => {
-    let held: Lane | null;
-    try {
-      held = laneNow(deps, state, ref, action);
-    } catch (error) {
-      deps.log(
-        `${TOOL} exec: left adb reverse on ${network.serial} as the command left it, because whether lane ${ref.id} still holds it can't be read (${firstLine(error)})`,
-      );
-      return false;
-    }
-    return held?.device?.id === network.device.id && held.device.serial === network.serial;
-  };
+  const stillHeld = holdsDevice(deps, state, ref, action, network.device, `left adb reverse on ${network.serial}`);
   if (!stillHeld()) return;
   let rules: Map<number, number> | null;
   try {
@@ -182,32 +201,72 @@ async function restoreAfterCommand(
   await restoreDeviceNetwork(deps, network, 'while the command ran', 'after the command', stillHeld);
 }
 
-/** The file `up` installed the lane's app from, for AGENTLANE_APP, as long as it is unchanged since; or why there is none. */
-function laneApp(record: UpRecord | null, lane: Lane, mobile: MobileConfig | null): { file: string } | { why: string } {
-  const file = record?.app;
-  if (file === undefined) {
-    if (mobile?.hooks.build && mobile.app.output !== null) {
-      return {
-        why: `no record names the file up installed the lane's app from, as when up ran from an older ${TOOL}; ${CLI} up with this version records it`,
-      };
-    }
-    return {
-      why: `up didn't install the lane's app from a file, as it does from a build hook's app.${lane.device?.platform ?? 'ios'}.output`,
-    };
-  }
-  const now = fileStamp(file);
-  if (now === null) return { why: `${file}, the build up installed, is gone; ${CLI} up builds it again` };
-  const installed = record?.appStamp;
-  const there = `the lane's ${deviceNoun(lane)}`;
-  if (installed === undefined || installed.device !== lane.device?.id) {
-    return { why: `nothing records which build of ${file} up installed on ${there}; ${CLI} up installs it again` };
-  }
-  if (installed.size !== now.size || installed.mtimeMs !== now.mtimeMs) {
-    return { why: `${file} has changed since up installed it on ${there}; ${CLI} up installs the new build there` };
-  }
-  return { file };
+/**
+ * An `xcodebuild test-without-building` that ran no test ended its XCTest session 2.5 s after it started at the soonest
+ * (Xcode 26.6, iOS 26.5).
+ */
+const SHORTEST_TEST_RUN_MS = 1000;
+const LOCATION_WINDOW_MS = 60_000;
+const LOCATION_READ_TIMEOUT_MS = 10_000;
+
+/** The lane's own simulator and the hygiene `up` gave it, whose simulated location `exec` sets again after the command. */
+interface DeviceLocation {
+  sim: SimTools;
+  device: ClaimedDevice;
+  hygiene: HygieneOptions;
 }
 
+function deviceLocation(deps: EnvDeps, mobile: MobileConfig | null, lane: Lane, record: UpRecord | null): DeviceLocation | null {
+  const device = lane.device;
+  if (!deps.sim || device?.platform !== 'ios' || mobile?.platform !== 'ios') return null;
+  if (!upPlatforms(record).includes('ios')) return null;
+  return { sim: deps.sim, device, hygiene: mobile.hygiene };
+}
+
+/**
+ * After the command: sets the hygiene location on the lane's simulator again when an XCTest session that ended in the
+ * last LOCATION_WINDOW_MS of the command, such as a test run's, stopped its simulated location, as long as the simulator
+ * is booted and the lane still holds it. A command shorter than SHORTEST_TEST_RUN_MS ran no test, and costs nothing here.
+ * Says nothing when `quiet`, as the caller is gone or hung up.
+ */
+async function restoreLocationAfterCommand(
+  deps: EnvDeps,
+  location: DeviceLocation,
+  ran: { start: Date; end: Date },
+  state: string,
+  ref: LaneRef,
+  action: string,
+  quiet: boolean,
+): Promise<void> {
+  if (ran.end.getTime() - ran.start.getTime() < SHORTEST_TEST_RUN_MS) return;
+  const { sim, device } = location;
+  const udid = device.id;
+  const log = quiet ? () => undefined : deps.log;
+  const since = new Date(Math.max(ran.start.getTime(), ran.end.getTime() - LOCATION_WINDOW_MS));
+  const fix = `if ${CLI} doctor's hygiene line warns, ${CLI} up sets it again`;
+  let stopped: boolean;
+  try {
+    if ((await sim.device(udid))?.state !== 'Booted') return;
+    stopped = stoppedByTestSession(await sim.readLocationSimulation(udid, since, LOCATION_READ_TIMEOUT_MS));
+  } catch (error) {
+    log(
+      `${TOOL} exec: could not read whether the command stopped the simulated location on ${udid} (${firstLine(error)}); ${fix}`,
+    );
+    return;
+  }
+  if (!stopped) return;
+  if (!holdsDevice(deps, state, ref, action, device, `left the simulated location on ${udid}`, log)()) return;
+  try {
+    const report = await setHygieneLocation(sim, udid, location.hygiene);
+    log(
+      `${TOOL} exec: set the simulated location on ${udid} back to ${report.wanted}, which an XCTest session that ended while the command ran had stopped${report.unconfirmed ? `; locationd has not reported it back yet, as it reports a location only while an app is receiving one` : ''}`,
+    );
+  } catch (error) {
+    log(
+      `${TOOL} exec: could not set the simulated location on ${udid} back after an XCTest session that ended while the command ran stopped it (${firstLine(error)}); ${CLI} up sets it again`,
+    );
+  }
+}
 /**
  * The command's ANDROID_SERIAL on a lane that holds an emulator: the lane's own, as its hooks get, unless the command is
  * an exec run inside a live loan of the lane's and the caller's names one of the loan's emulators, as a shard's does.
@@ -264,6 +323,8 @@ interface Exited {
   kind: 'exited';
   code: number;
   hungUp: boolean;
+  /** False for a command that could not start. */
+  started: boolean;
 }
 
 type Ending = Exited | { kind: 'caller-gone' };
@@ -345,6 +406,7 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   const mobile = deviceConfig(config, lane);
   let env = laneEnvironment(deps.env, lane, config, dir, await driverVariables(deps, config, lane, dir, problem));
   const network = deviceNetwork(mobile, lane, dir);
+  const location = deviceLocation(deps, mobile, lane, record);
   const answered = network ? await restoreDeviceNetwork(deps, network, 'since the last command', 'before the command') : false;
   const browser = hasBrowser(lane)
     ? await laneBrowser({
@@ -369,6 +431,7 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   }
   const stopTouching = keepTouching(site, ref, `exec: ${command}`, deps.heartbeatMs);
   let lending: Lending | null = null;
+  let commandStart: Date | null = null;
   let ending: Ending | null = null;
   try {
     let outer: Inherited | null = null;
@@ -376,8 +439,8 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
       lending = await lendDevices(deps, state, lane, devices, deviceSetup(config, mobile, lane));
       if (lending.kind === 'stopped') return lending.code;
       if (lending.loan !== null) refuseLostDevice(lane, readLane(state, ref, deps.lockWaitMs ?? BORROW_WAIT_MS));
-      const app = laneApp(readUpRecord(dir), lane, mobile);
-      if ('why' in app) deps.log(`${TOOL} exec: the command gets no ${APP_ENV}, because ${app.why}`);
+      const app = upAppFile(readUpRecord(dir), lane, mobile);
+      if ('why' in app) deps.log(`${TOOL} exec: the command gets no ${APP_ENV}, because ${untrustedReason(app)}`);
       env = {
         ...env,
         [DEVICES_ENV]: lending.ids.join(','),
@@ -387,11 +450,12 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
     } else {
       outer = inheritedDevices(deps, state, lane);
       if (outer) {
-        const app = laneApp(readUpRecord(dir), lane, mobile);
+        const app = upAppFile(readUpRecord(dir), lane, mobile);
         const inherited = deps.env[APP_ENV];
         const kept = 'file' in app && inherited === app.file;
         if (inherited !== undefined && !kept) {
-          const why = 'why' in app ? app.why : `${inherited} is not the file up installed the lane's app from, ${app.file}`;
+          const why =
+            'why' in app ? untrustedReason(app) : `${inherited} is not the file up installed the lane's app from, ${app.file}`;
           deps.log(`${TOOL} exec: the command gets no ${APP_ENV}, because ${why}`);
         }
         env = {
@@ -404,11 +468,17 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
     }
     env = withAndroidSerial(env, deps.env, lane, outer);
     const lent = lending?.kind === 'lent' && lending.loan !== null ? `${deviceNoun(lane)}s` : null;
+    commandStart = location?.sim.now() ?? null;
     ending = await run(deps, caller, command, args, env, lent);
   } finally {
+    const quiet = ending !== null && (ending.kind === 'caller-gone' || ending.hungUp);
     if (network && answered && ending !== null) await restoreAfterCommand(deps, network, state, ref, `exec: ${command}`);
+    if (location && commandStart && ending !== null && (ending.kind === 'caller-gone' || ending.started)) {
+      const ran = { start: commandStart, end: location.sim.now() };
+      await restoreLocationAfterCommand(deps, location, ran, state, ref, `exec: ${command}`, quiet);
+    }
     stopTouching();
-    if (lending?.kind === 'lent') lending.giveBack(ending !== null && (ending.kind === 'caller-gone' || ending.hungUp));
+    if (lending?.kind === 'lent') lending.giveBack(quiet);
   }
   if (ending.kind === 'caller-gone') return CALLER_GONE_EXIT;
   const { code } = ending;
@@ -496,7 +566,7 @@ function unrunnable(command: string, env: NodeJS.ProcessEnv, cwd: string): Unrun
 
 function cannotRun(deps: EnvDeps, refused: Unrunnable): Exited {
   deps.log(`${TOOL} exec: ${refused.why}`);
-  return { kind: 'exited', code: refused.code, hungUp: false };
+  return { kind: 'exited', code: refused.code, hungUp: false, started: false };
 }
 
 /**
@@ -567,7 +637,12 @@ function run(
       done();
       const ended: Promise<Ending> = stopping
         ? stopping.then(() => ({ kind: 'caller-gone' }))
-        : Promise.resolve({ kind: 'exited', code: code ?? 128 + (signal ? os.constants.signals[signal] : 0), hungUp });
+        : Promise.resolve({
+            kind: 'exited',
+            code: code ?? 128 + (signal ? os.constants.signals[signal] : 0),
+            hungUp,
+            started: true,
+          });
       if (!session) {
         ended.then(resolve, reject);
         return;

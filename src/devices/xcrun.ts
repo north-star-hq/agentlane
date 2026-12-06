@@ -2,7 +2,15 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-import type { Appearance, Coordinate, DeviceInfo, SimTools, SpringBoardEvent, StatusBarFields } from './tools.ts';
+import type {
+  Appearance,
+  Coordinate,
+  DeviceInfo,
+  LocationSimulationEvent,
+  SimTools,
+  SpringBoardEvent,
+  StatusBarFields,
+} from './tools.ts';
 
 export interface ExecResult {
   code: number;
@@ -10,9 +18,19 @@ export interface ExecResult {
   stderr: string;
 }
 
-export type Exec = (command: string, args: readonly string[], options?: { input?: string }) => Promise<ExecResult>;
+/**
+ * `timeoutMs` ends the command early, as exited 1 with stderr saying so, followed by the end of what it printed to
+ * stderr; COMMAND_TIMEOUT_MS when absent.
+ */
+export type Exec = (
+  command: string,
+  args: readonly string[],
+  options?: { input?: string; timeoutMs?: number },
+) => Promise<ExecResult>;
 
 const COMMAND_TIMEOUT_MS = 180_000;
+const DETAIL_KEPT = 2000;
+const TIMED_OUT_STDERR_KEPT = DETAIL_KEPT - 200;
 const SIMULATOR_DOMAIN = 'com.apple.iphonesimulator';
 const PLIST_BUDDY = '/usr/libexec/PlistBuddy';
 /** UIKit sets this when it shows the slide-to-type intro over the first software keyboard, and skips the intro while it holds true (iOS 26.5). */
@@ -25,7 +43,7 @@ export class DeviceCommandError extends Error {
   readonly result: ExecResult;
 
   constructor(command: string, args: readonly string[], result: ExecResult) {
-    const detail = (result.stderr || result.stdout).trim().slice(-2000);
+    const detail = (result.stderr || result.stdout).trim().slice(-DETAIL_KEPT);
     super(`${[command, ...args].join(' ')} exited ${String(result.code)}${detail ? `: ${detail}` : ''}`);
     this.command = command;
     this.result = result;
@@ -34,11 +52,18 @@ export class DeviceCommandError extends Error {
 
 export const execCommand: Exec = (command, args, options) =>
   new Promise(resolve => {
+    const timeoutMs = options?.timeoutMs ?? COMMAND_TIMEOUT_MS;
     const child = execFile(
       command,
       [...args],
-      { encoding: 'utf8', timeout: COMMAND_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 },
+      { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 },
       (error, stdout, stderr) => {
+        if (error?.killed) {
+          const printed = stderr.trim().slice(-TIMED_OUT_STDERR_KEPT);
+          const timedOut = `did not finish within ${String(timeoutMs / 1000)} s`;
+          resolve({ code: 1, stdout, stderr: printed ? `${timedOut}, after it printed: ${printed}` : timedOut });
+          return;
+        }
         const code = error === null ? 0 : typeof error.code === 'number' ? error.code : 1;
         resolve({ code, stdout, stderr: error !== null && !stderr ? error.message : stderr });
       },
@@ -104,6 +129,45 @@ export function parseLocationLog(ndjson: string, since: Date): Coordinate | unde
 }
 
 /**
+ * locationd logs each request to stop or start its simulated location, `simctl location set` making one of each. When an
+ * XCTest session ends, testmanagerd logs it and, a millisecond or so later, asks locationd to stop the simulation, even
+ * while another session, such as Maestro's runner, goes on (iOS 26.5, Xcode 26.6).
+ */
+const SIMULATION_STOPPED = 'received daemon-side request to stop location simulation';
+const SIMULATION_STARTED = 'received daemon-side request to start location simulation';
+const TEST_SESSION_TORN_DOWN = 'Tearing down <XCTestSession';
+const TEST_SESSION_CLOSED = 'closing test session <XCTestSession';
+
+export const LOCATION_SIMULATION_LOG_PREDICATE = `(process == "locationd" AND (eventMessage CONTAINS "${SIMULATION_STOPPED}" OR eventMessage CONTAINS "${SIMULATION_STARTED}")) OR (process == "testmanagerd" AND (eventMessage CONTAINS "${TEST_SESSION_TORN_DOWN}" OR eventMessage CONTAINS "${TEST_SESSION_CLOSED}"))`;
+
+function simulationEventKind(message: string): LocationSimulationEvent['kind'] | undefined {
+  if (message.includes(SIMULATION_STOPPED)) return 'stopped';
+  if (message.includes(SIMULATION_STARTED)) return 'started';
+  if (message.includes(TEST_SESSION_TORN_DOWN) || message.includes(TEST_SESSION_CLOSED)) return 'test-session-ended';
+  return undefined;
+}
+
+/** The events in time order; a stop and a start logged in the same millisecond keep the order the log gives them. */
+export function parseLocationSimulationLog(ndjson: string, since: Date): LocationSimulationEvent[] {
+  const events: LocationSimulationEvent[] = [];
+  for (const line of ndjson.split('\n')) {
+    if (!line.trim().startsWith('{')) continue;
+    let event: { timestamp?: unknown; eventMessage?: unknown };
+    try {
+      event = JSON.parse(line) as typeof event;
+    } catch {
+      continue;
+    }
+    if (typeof event.timestamp !== 'string' || typeof event.eventMessage !== 'string') continue;
+    const at = parseLogTimestamp(event.timestamp);
+    const kind = simulationEventKind(event.eventMessage);
+    if (!at || !kind || at < since) continue;
+    events.push({ kind, at });
+  }
+  return events.sort((a, b) => a.at.getTime() - b.at.getTime());
+}
+
+/**
  * SpringBoard queues the apps it is asked to open until it logs `Startup transition completed.`, and a SpringBoard
  * started by launchd logs how the one before it ended (iOS 26.5).
  */
@@ -159,13 +223,18 @@ export interface XcrunToolsOptions {
 export function createXcrunTools(options: XcrunToolsOptions = {}): SimTools {
   const exec = options.exec ?? execCommand;
 
-  async function run(command: string, args: readonly string[], input?: string): Promise<string> {
-    const result = await exec(command, args, input === undefined ? undefined : { input });
+  async function run(
+    command: string,
+    args: readonly string[],
+    options?: { input?: string; timeoutMs?: number },
+  ): Promise<string> {
+    const result = await exec(command, args, options);
     if (result.code !== 0) throw new DeviceCommandError(command, args, result);
     return result.stdout;
   }
 
-  const simctl = (args: readonly string[], input?: string) => run('xcrun', ['simctl', ...args], input);
+  const simctl = (args: readonly string[], options?: { input?: string; timeoutMs?: number }) =>
+    run('xcrun', ['simctl', ...args], options);
 
   async function exportSimulatorPrefs(): Promise<string | undefined> {
     const result = await exec('defaults', ['export', SIMULATOR_DOMAIN, '-']);
@@ -180,9 +249,10 @@ export function createXcrunTools(options: XcrunToolsOptions = {}): SimTools {
     throw new DeviceCommandError('xcrun', args, result);
   }
 
-  function logSince(udid: string, since: Date, predicate: string): Promise<string> {
+  function logSince(udid: string, since: Date, predicate: string, timeoutMs?: number): Promise<string> {
     const seconds = Math.max(1, Math.ceil((Date.now() - since.getTime()) / 1000) + 1);
-    return simctl(['spawn', udid, 'log', 'show', '--last', `${String(seconds)}s`, '--style', 'ndjson', '--predicate', predicate]);
+    const args = ['spawn', udid, 'log', 'show', '--last', `${String(seconds)}s`, '--style', 'ndjson', '--predicate', predicate];
+    return simctl(args, timeoutMs === undefined ? undefined : { timeoutMs });
   }
 
   async function readPlistString(file: string, key: string): Promise<string | undefined> {
@@ -207,6 +277,10 @@ export function createXcrunTools(options: XcrunToolsOptions = {}): SimTools {
 
     async readLocation(udid, since) {
       return parseLocationLog(await logSince(udid, since, LOCATION_LOG_PREDICATE), since);
+    },
+
+    async readLocationSimulation(udid, since, timeoutMs) {
+      return parseLocationSimulationLog(await logSince(udid, since, LOCATION_SIMULATION_LOG_PREDICATE, timeoutMs), since);
     },
 
     async readHardwareKeyboard(udid) {
@@ -234,7 +308,7 @@ export function createXcrunTools(options: XcrunToolsOptions = {}): SimTools {
       const updated = await run(
         'plutil',
         ['-replace', 'ConnectHardwareKeyboard', '-bool', connected ? 'YES' : 'NO', '-o', '-', '-'],
-        current,
+        { input: current },
       );
       await run('defaults', ['write', SIMULATOR_DOMAIN, 'DevicePreferences', '-dict-add', udid, updated]);
     },

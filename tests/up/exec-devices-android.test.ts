@@ -1068,6 +1068,30 @@ test(
 );
 
 test(
+  'after the config names another package and an up whose build hook fails, exec --devices gives no AGENTLANE_APP, the APK of the package before, and says why',
+  LIMIT,
+  async t => {
+    const { w, lane } = await laneUp(t);
+    const output = path.join(w.project, 'build', 'app.apk');
+    const other = 'com.example.other';
+    w.write({ ...ANDROID, app: { ...ANDROID.app, bundleId: other }, hooks: { ...ANDROID.hooks, build: 'exit 3' } });
+    await assert.rejects(up(w.deps(), { ...OPTIONS, platform: 'android', cacheMode: 'no-cache' }), /the build hook exited 3/);
+    const record = readUpRecord(laneDir(w.state, lane.id));
+    assert.deepEqual([record?.bundleId, record?.app], [other, output]);
+    w.lines.length = 0;
+    const ran = await exec(w.deps(), ['--devices', '1', '--', 'sh', '-c', 'printf %s "${AGENTLANE_APP-unset}" > app.out']);
+    assert.equal(ran.code, 0, w.lines.join('\n'));
+    assert.equal(w.read('app.out'), 'unset');
+    assert.deepEqual(
+      w.lines.filter(l => l.includes('AGENTLANE_APP')),
+      [
+        `agentlane exec: the command gets no AGENTLANE_APP, because ${output} is the build of ${BUNDLE} up installed, and the lane's app is ${other} now; node_modules/.bin/agentlane up installs ${other}`,
+      ],
+    );
+  },
+);
+
+test(
   'a lane parked while another lane installed its own build on the emulator, then given that emulator back by an up that fails before its install, gives exec --devices no AGENTLANE_APP, and exec says why',
   LIMIT,
   async t => {
@@ -1342,6 +1366,11 @@ test(
       w.lines.join('\n'),
     );
     assert.equal(lentAdb.reverseRules.size, 0, 'the borrowed emulator, given back, got its rules back');
+    assert.deepEqual(
+      w.sim.calls.filter(c => c.startsWith('readLocationSimulation')),
+      [],
+      'exec read no simulator log on an Android lane',
+    );
     allBack(w, [lent]);
   },
 );
