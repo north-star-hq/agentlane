@@ -283,6 +283,35 @@ test('reset-app on an emulator whose launch hook starts the app runs the hook ag
   assert.match(c.out.join(''), /\n {2}the launch hook ran\n$/);
 });
 
+test("on an emulator lane, up's setup, build and launch hooks and reset-app's launch hook get the lane's emulator in ANDROID_SERIAL, whatever the caller's names", async t => {
+  const w = world(t);
+  const record = (name: string) => `printf '%s\\n' "\${ANDROID_SERIAL-unset}" >> ${name}.serial`;
+  w.write({
+    ...ANDROID,
+    app: { ...ANDROID.app, launch: 'hook' },
+    hooks: {
+      ...HOOKS,
+      setup: `${record('setup')} && ${HOOKS.setup}`,
+      build: `${record('build')} && ${HOOKS.build}`,
+      launch: record('launch'),
+    },
+  });
+  const base = w.deps();
+  const caller: EnvDeps = { ...base, env: { ...base.env, ANDROID_SERIAL: 'emulator-9998' } };
+  const result = await up(caller, { ...OPTIONS, platform: 'android' });
+  const serial = result.lane.device?.serial ?? '';
+  const adb = w.emulators.get(serial);
+  assert.ok(adb, w.lines.join('\n'));
+  assert.deepEqual(
+    ['setup', 'build', 'launch'].map(hook => w.read(`${hook}.serial`)),
+    [`${serial}\n`, `${serial}\n`, `${serial}\n`],
+  );
+
+  const c = resetCli({ w, lane: result.lane, serial, adb }, caller);
+  assert.equal(await c.device('reset-app'), 0, c.err.join(''));
+  assert.equal(w.read('launch.serial'), `${serial}\n${serial}\n`);
+});
+
 test("reset-app on an emulator runs the project's signin hook after the launch, with the lane's environment, as up does", async t => {
   const e = await upEmulator(t, { hooks: { ...HOOKS, signin: SIGNIN } });
   const upEnvironment = e.w.read('signin.env');

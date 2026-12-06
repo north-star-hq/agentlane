@@ -81,6 +81,12 @@ export function laneVariables(
   return vars;
 }
 
+/** On a lane that holds an emulator, ANDROID_SERIAL naming it, so `adb` with no `-s` and Gradle's device tasks stay on it. */
+export function emulatorSerial(lane: Pick<LaneInfo, 'device'>): Record<string, string> {
+  const device = lane.device;
+  return device?.platform === 'android' && device.serial !== null ? { ANDROID_SERIAL: device.serial } : {};
+}
+
 /** Every variable the config's resources export, which a lane's commands never take from the caller's environment. */
 export function resourceVariables(config: ProjectConfig | null): string[] {
   return config ? config.resources.flatMap(r => r.exports) : [];
@@ -100,7 +106,10 @@ export function hookEnvironment(
   return { ...env, ...vars, LANG: HOOK_LOCALE, LC_ALL: HOOK_LOCALE };
 }
 
-/** The environment of a command run for a lane: its variables, and none of its resources' names from the caller. */
+/**
+ * The environment of a command run for a lane: its variables, ANDROID_SERIAL on a lane that holds an emulator, and none
+ * of its resources' names from the caller.
+ */
 export function laneEnvironment(
   base: NodeJS.ProcessEnv,
   lane: LaneInfo & { token?: string },
@@ -108,5 +117,9 @@ export function laneEnvironment(
   logsDir: string | null,
   extra: Readonly<Record<string, string>> = {},
 ): NodeJS.ProcessEnv {
-  return hookEnvironment(base, { ...laneVariables(lane, config, logsDir), ...extra }, resourceVariables(config));
+  return hookEnvironment(
+    base,
+    { ...laneVariables(lane, config, logsDir), ...emulatorSerial(lane), ...extra },
+    resourceVariables(config),
+  );
 }
