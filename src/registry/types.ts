@@ -234,7 +234,7 @@ export interface PoolBorrow {
   /** The process that borrowed it; it gives the device back when its run ends. */
   pid: number;
   since: number;
-  /** gone once that process has ended without giving it back: the next claim or release on this Mac takes it back. */
+  /** gone once that process has ended without giving it back: the next claim, borrow or release on this Mac, or the sweep, takes it back. */
   holder: ProcessState;
   /** The adb serial a lent emulator runs as, on the console port held for it until it is given back; null for a simulator. */
   serial: string | null;

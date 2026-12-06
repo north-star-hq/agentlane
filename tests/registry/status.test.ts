@@ -393,7 +393,7 @@ test('status, status --json and lanes --json show each borrowed simulator with t
     assert.match(
       await run(w, 'status'),
       new RegExp(
-        `^  ${lent[0]?.name ?? ''}  .* borrowed for lane ${a.id} by pid ${String(exec.pid)}, which has ended: the next claim or release takes it back  unknown$`,
+        `^  ${lent[0]?.name ?? ''}  .* borrowed for lane ${a.id} by pid ${String(exec.pid)}, which has ended: the next claim, borrow or release on this Mac, or the sweep, takes it back  unknown$`,
         'm',
       ),
     );
