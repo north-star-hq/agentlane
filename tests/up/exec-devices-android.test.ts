@@ -23,11 +23,13 @@ import { up } from '../../src/up/up.ts';
 import { FakeAdb } from '../devices/fake-adb.ts';
 import type { ExecRunPlan } from '../support/exec-runner.ts';
 import {
+  blockUninstall,
   BUILD_ENV,
   FAKE_ADB,
   FAKE_MAESTRO,
   FAKE_XCRUN,
   pageScript,
+  placeApp,
   READY_ENV,
   STATE_ENV,
   toolsRecord,
@@ -707,6 +709,10 @@ interface PageLane {
   shard?: string;
   /** Which device variables the command gets: both, as under exec --devices; AGENTLANE_DEVICE alone, as under exec; or none. */
   ids?: 'both' | 'own' | 'none';
+  /** The borrowed devices that have the app from their last use. */
+  had?: readonly string[];
+  /** The devices whose uninstall fails. */
+  stuck?: readonly string[];
 }
 
 const PAGE_BUILD = 'the lane build';
@@ -742,6 +748,8 @@ function runPageScripts(
   }
   const app = lane.app === undefined ? built : lane.app;
   const state = path.join(dir, 'state');
+  for (const device of lane.had ?? []) placeApp(state, device, shardApp());
+  for (const device of lane.stuck ?? []) blockUninstall(state, device);
   const ran = spawnSync('./scripts/ui-tests.sh', [], {
     cwd: dir,
     encoding: 'utf8',
@@ -777,7 +785,7 @@ test("the devices page's scripts install the lane's build from AGENTLANE_APP on 
   ] as const) {
     const [own = '', second = '', third = ''] = devices;
     const suite = ['a.yaml', 'sign in.yaml', 'config.yaml', 'd.yml', 'e.yaml'];
-    const full = runPageScripts(platform, devices, suite);
+    const full = runPageScripts(platform, devices, suite, { had: [second] });
     assert.equal(full.status, 0, `${platform}: ${full.stderr}`);
     assert.deepEqual(
       full.record,
@@ -791,7 +799,7 @@ test("the devices page's scripts install the lane's build from AGENTLANE_APP on 
       },
       platform,
     );
-    assert.deepEqual(full.removed, { [second]: [shardApp()], [third]: [shardApp()] }, platform);
+    assert.deepEqual(full.removed, { [second]: [shardApp()] }, `${platform}: the shard removes the app where it is, and only there`);
 
     const short = runPageScripts(platform, devices, ['a.yaml', 'b.yml']);
     assert.equal(short.status, 0, `${platform}: ${short.stderr}`);
@@ -835,6 +843,24 @@ test("the devices page's scripts install the lane's build from AGENTLANE_APP on 
     assert.equal(skipped.status, 1, `${platform}: the fake maestro ran flows on a device with no app`);
     assert.match(skipped.stderr, /maestro: the app is not installed on /, platform);
     assert.deepEqual(skipped.record.ran, { [own]: ['.maestro/a.yaml', '.maestro/d.yml'] }, platform);
+  }
+});
+
+test("the devices page's shard fails, running no flows there, on a borrowed device that won't let the app it had from its last use go", () => {
+  for (const [platform, devices] of [
+    ['ios', ['A1B2C3D4-0000-0000-0000-000000000001', 'A1B2C3D4-0000-0000-0000-000000000002', 'A1B2C3D4-0000-0000-0000-000000000003']],
+    ['android', ['emulator-5584', 'emulator-5582', 'emulator-5580']],
+  ] as const) {
+    const [own = '', second = '', third = ''] = devices;
+    const stuck = runPageScripts(platform, devices, ['a.yaml', 'b.yaml', 'c.yaml'], { had: [second, third], stuck: [third] });
+    assert.equal(stuck.status, 1, `${platform}: the suite passed on an app with the data of its last run`);
+    assert.match(stuck.stderr, new RegExp(`could not be removed from ${third}$`, 'm'), platform);
+    assert.deepEqual(
+      stuck.record,
+      { installed: { [second]: PAGE_BUILD }, ran: { [own]: ['.maestro/a.yaml'], [second]: ['.maestro/b.yaml'] } },
+      platform,
+    );
+    assert.deepEqual(stuck.removed, { [second]: [shardApp()] }, platform);
   }
 });
 
