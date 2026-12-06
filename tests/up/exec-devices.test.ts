@@ -325,6 +325,57 @@ test("--devices 1 borrows nothing and gives the command the lane's own UDID in A
 });
 
 test(
+  'a command file that is not executable exits 126, and one not there 127, saying which, before anything is borrowed; an empty or relative PATH folder is read from the working directory',
+  LIMIT,
+  async t => {
+    const { w, sim, deps } = await laneUp(t);
+    const callsBefore = sim.calls.length;
+    const journalBefore = fs.readFileSync(backendOf(w).journal, 'utf8');
+    const writes = '#!/bin/sh\nprintf %s "$AGENTLANE_DEVICES" > devices.out\n';
+    fs.mkdirSync(path.join(w.project, 'scripts'));
+    const script = path.join(w.project, 'scripts', 'ui-tests.sh');
+    fs.writeFileSync(script, writes, { mode: 0o644 });
+    const tool = path.join(w.project, 'tools', 'ui-tests');
+    fs.mkdirSync(path.dirname(tool));
+    fs.writeFileSync(tool, writes, { mode: 0o644 });
+    const base = w.deps().env.PATH ?? '';
+    const withPath = (PATH: string) => deps({ env: { ...w.deps().env, PATH } });
+
+    for (const [command, over, code, why] of [
+      ['./scripts/ui-tests.sh', deps(), 126, `./scripts/ui-tests.sh: permission denied, because ${script} is not executable`],
+      ['ui-tests', withPath(`tools:${base}`), 126, `ui-tests: permission denied, because ${tool} is not executable`],
+      ['scripts/', deps(), 126, `scripts/: permission denied, because ${path.join(w.project, 'scripts')} is not a file`],
+      ['no-such-tool', deps(), 127, 'no-such-tool: command not found'],
+    ] as const) {
+      for (const devices of [['--devices', '3'], []]) {
+        w.lines.length = 0;
+        const ran = await exec(over, [...devices, '--', command]);
+        assert.equal(ran.code, code, `${command} ${devices.join(' ')}`);
+        assert.deepEqual(w.lines, [`agentlane exec: ${why}`], `${command} ${devices.join(' ')}`);
+      }
+    }
+    assert.equal(fs.existsSync(path.join(w.project, 'devices.out')), false, 'a command ran');
+    assert.deepEqual(sim.calls.slice(callsBefore), [], 'a simulator was touched');
+    assert.equal(fs.readFileSync(backendOf(w).journal, 'utf8'), journalBefore, 'a simulator was created or shut down');
+    assert.deepEqual(borrowed(w), []);
+
+    fs.chmodSync(tool, 0o755);
+    fs.writeFileSync(path.join(w.project, 'here-tests'), writes, { mode: 0o755 });
+    for (const [command, PATH] of [
+      ['ui-tests', `tools:${base}`],
+      ['here-tests', `:${base}`],
+    ] as const) {
+      fs.rmSync(path.join(w.project, 'devices.out'), { force: true });
+      const ran = await exec(withPath(PATH), ['--devices', '2', '--', command]);
+      assert.equal(ran.code, 0, w.lines.join('\n'));
+      const [, lent] = deviceIds(w);
+      assert.ok(lent, `${command} ran on the lane's own alone`);
+      allBack(w, [lent]);
+    }
+  },
+);
+
+test(
   'a borrowed simulator that does not boot, or whose hygiene does not take, goes back at once and the command runs on the rest',
   LIMIT,
   async t => {

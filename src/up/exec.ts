@@ -114,7 +114,13 @@ function endedOrReplaced(recorded: ProcessInfo, now: Standing | undefined): bool
   return now === undefined || (now.start !== recorded.start && now.ppid !== recorded.ppid);
 }
 
-type Ending = { kind: 'exited'; code: number; hungUp: boolean } | { kind: 'caller-gone' };
+interface Exited {
+  kind: 'exited';
+  code: number;
+  hungUp: boolean;
+}
+
+type Ending = Exited | { kind: 'caller-gone' };
 
 export interface ExecOptions {
   /**
@@ -208,6 +214,10 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
     : null;
   if (browser) env = { ...env, ...browser.vars };
 
+  if (devices !== undefined) {
+    const refused = unrunnable(command, env, deps.cwd);
+    if (refused) return cannotRun(deps, refused).code;
+  }
   const stopTouching = keepTouching(site, ref, `exec: ${command}`, deps.heartbeatMs);
   let lending: Lending | null = null;
   let ending: Ending | null = null;
@@ -241,23 +251,62 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   return code;
 }
 
-function notFound(deps: EnvDeps, command: string): Ending {
-  deps.log(`${TOOL} exec: ${command}: command not found`);
-  return { kind: 'exited', code: 127, hungUp: false };
+/** Why a command can't start, with the code a shell exits with for it: 127 when it isn't there, 126 when it can't run. */
+interface Unrunnable {
+  code: 126 | 127;
+  why: string;
 }
 
-/** Whether `spawn` would find `command`, as a path from `cwd` or as a name on PATH. */
-function findsCommand(command: string, env: NodeJS.ProcessEnv, cwd: string): boolean {
-  const runnable = (file: string) => {
-    try {
-      fs.accessSync(file, fs.constants.X_OK);
-      return fs.statSync(file).isFile();
-    } catch {
-      return false;
-    }
-  };
-  if (command.includes('/')) return runnable(path.resolve(cwd, command));
-  return (env.PATH ?? '').split(path.delimiter).some(dir => dir !== '' && runnable(path.join(dir, command)));
+const DEFAULT_PATH = '/usr/bin:/bin';
+
+function statOf(file: string): fs.Stats | null {
+  try {
+    return fs.statSync(file);
+  } catch {
+    return null;
+  }
+}
+
+function executable(file: string): boolean {
+  try {
+    fs.accessSync(file, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Why `command` would not start from `cwd`, found as a shell finds it: as a path from `cwd` when it has a slash, and
+ * otherwise as the first executable file of that name in a PATH folder, an empty or relative one taken from `cwd`. Null
+ * when it would start.
+ */
+function unrunnable(command: string, env: NodeJS.ProcessEnv, cwd: string): Unrunnable | null {
+  const missing: Unrunnable = { code: 127, why: `${command}: command not found` };
+  const denied = (file: string, stat: fs.Stats): Unrunnable => ({
+    code: 126,
+    why: `${command}: permission denied, because ${file} is ${stat.isFile() ? 'not executable' : 'not a file'}`,
+  });
+  if (command.includes('/')) {
+    const file = path.resolve(cwd, command);
+    const stat = statOf(file);
+    if (!stat) return missing;
+    return stat.isFile() && executable(file) ? null : denied(file, stat);
+  }
+  let first: Unrunnable | null = null;
+  for (const dir of (env.PATH ?? DEFAULT_PATH).split(path.delimiter)) {
+    const file = path.resolve(cwd, dir, command);
+    const stat = statOf(file);
+    if (!stat?.isFile()) continue;
+    if (executable(file)) return null;
+    first ??= denied(file, stat);
+  }
+  return first ?? missing;
+}
+
+function cannotRun(deps: EnvDeps, refused: Unrunnable): Exited {
+  deps.log(`${TOOL} exec: ${refused.why}`);
+  return { kind: 'exited', code: refused.code, hungUp: false };
 }
 
 /**
@@ -275,7 +324,6 @@ function run(
   apart: boolean,
 ): Promise<Ending> {
   if (caller.gone()) return Promise.resolve({ kind: 'caller-gone' });
-  if (apart && !findsCommand(command, env, deps.cwd)) return Promise.resolve(notFound(deps, command));
   const graceMs = deps.stopGraceMs ?? STOP_GRACE_MS;
   return new Promise((resolve, reject) => {
     const child = apart
@@ -313,8 +361,16 @@ function run(
     child.once('error', error => {
       done();
       session?.close();
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') resolve(notFound(deps, command));
-      else reject(error);
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'EACCES') {
+        reject(error);
+        return;
+      }
+      const fallback: Unrunnable =
+        code === 'ENOENT'
+          ? { code: 127, why: `${command}: command not found` }
+          : { code: 126, why: `${command}: permission denied` };
+      resolve(cannotRun(deps, unrunnable(command, env, deps.cwd) ?? fallback));
     });
     child.once(session ? 'exit' : 'close', (code: number | null, signal: NodeJS.Signals | null) => {
       done();
