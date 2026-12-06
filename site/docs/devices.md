@@ -192,10 +192,14 @@ On an emulator, `location clear`, `push` and `clipboard` have no adb equivalent 
 
 ### A clean start for the app
 
-`device reset-app` gives the app a clean start on the lane's simulator or emulator in seconds, without erasing the device. Use it before a test that needs the app as it is on first launch, such as a test of state restoration on a simulator other tests have used. On a simulator it:
+`device reset-app` gives the app a clean start on the lane's simulator or emulator in seconds, without erasing the device. Use it before a test that needs the app as it is on first launch, such as a test of state restoration on a simulator other tests have used.
+
+`reset-app` starts from the app installed on the device, so the app has to be installed when it runs: it refuses when it isn't, and `up` installs it. A script that removes the app itself installs it again before `reset-app`, with `up` or by installing the lane's build, or leaves the removing to `reset-app`.
+
+On a simulator it:
 
 1. Stops the app, and waits until it is gone.
-2. Removes it and installs the same build again, so its data, preferences and saved state go, and `doctor` still finds the build `up` installed.
+2. Copies the build installed on the simulator, removes the app and installs that copy again, so its data, preferences and saved state go, and `doctor` still finds the build `up` installed.
 3. Resets the simulator's keychain. That deletes every app's keychain items on the simulator, not only yours.
 4. Restarts SpringBoard while the app is stopped, so SpringBoard gives the app a new scene, and waits until SpringBoard can launch apps again.
 5. Sets the location again, and launches the app as `up` does, with the bundler pin and dials `up` keeps in the app's preferences.
