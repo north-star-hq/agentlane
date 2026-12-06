@@ -9,6 +9,7 @@ import { UsageError } from '../../src/registry/refusal.ts';
 import { runRegistryCommand } from '../../src/registry-cli.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
+import { laneDir, readUpRecord } from '../../src/up/lane-files.ts';
 import { up } from '../../src/up/up.ts';
 import { alive, CONFIG, failures, OPTIONS, until, WEB, world, type World } from '../support/up-world.ts';
 
@@ -141,6 +142,39 @@ test('a project with both apps brings up the web app without a device, and the s
   assert.equal(mobile.lane.id, web.lane.id);
   assert.equal(mobile.lane.device?.platform, 'ios');
   assert.equal(mobile.url, `http://localhost:${String(WEB)}/`);
+});
+
+test('a lane up for iOS and then the web keeps in its record the build up installed and the file it came from, so doctor --platform ios still tells that build', async t => {
+  const w = world(t);
+  setUp(w, {
+    ...CONFIG,
+    web: { service: 'site' },
+    services: { ...CONFIG.services, site: SITE },
+    hooks: {
+      ...CONFIG.hooks,
+      build:
+        "mkdir -p build/Fake.app && printf com.example.fake > build/Fake.app/bundle-id && printf '<plist><dict><key>CFBundleExecutable</key><string>Fake</string></dict></plist>' > build/Fake.app/Info.plist && echo debug > build/Fake.app/Fake && touch build/Fake.app/Fake.debug.dylib",
+      signin: `if [ "$AGENTLANE_PLATFORM" = web ]; then printf '%s' '${LOGIN}' > "$AGENTLANE_STORAGE_STATE"; else ${CONFIG.hooks.signin}; fi`,
+    },
+  });
+  const mobile = await up(w.deps(), OPTIONS);
+  assert.equal(mobile.doctor.ok, true, failures(mobile));
+  const dir = laneDir(w.state, mobile.lane.id);
+  const before = readUpRecord(dir);
+  assert.ok(before?.installed, 'up recorded no installed build');
+  assert.equal(before.app, path.join(w.project, 'build', 'Fake.app'));
+  const web = await up(w.deps(), { ...OPTIONS, platform: 'web' });
+  assert.equal(web.doctor.ok, true, failures(web));
+  const after = readUpRecord(dir);
+  assert.equal(after?.platform, 'web');
+  assert.deepEqual([after.installed, after.app], [before.installed, before.app]);
+  const out: string[] = [];
+  assert.equal(await runUpCommand('doctor', ['--json', '--platform', 'ios'], w.deps(), text => out.push(text)), 0, out.join(''));
+  const checks = (JSON.parse(out.join('')) as { checks: { name: string; detail: string }[] }).checks;
+  assert.match(
+    checks.find(c => c.name === 'app variant')?.detail ?? '',
+    /^Debug: the build up installed \(Fake sha256 [0-9a-f]{12}\)$/,
+  );
 });
 
 test('a service the config marks for the mobile platforms is neither claimed, started, checked nor restartable for the web app, and the mobile up on the same lane starts it', async t => {

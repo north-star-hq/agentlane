@@ -868,6 +868,7 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
       launch: mobile?.app.launch ?? previous?.launch ?? null,
       pinned: previous?.pinned ?? false,
       ...(previous?.reversed === undefined ? {} : { reversed: previous.reversed }),
+      ...(mobile === null && previous?.installed !== undefined ? { installed: previous.installed } : {}),
       ...(mobile === null && previous?.app !== undefined ? { app: previous.app } : {}),
       updatedAt: deps.clock.now(),
     });
