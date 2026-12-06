@@ -232,14 +232,14 @@ async function prepareEmulators(
       try {
         await backend.boot(device.id, port);
       } catch (error) {
-        throw new Error(`${device.name} did not boot (${firstLine(error)})`, { cause: error });
+        throw new Error(`${labelOf(device)} did not boot (${firstLine(error)})`, { cause: error });
       }
       const adb = adbTools(deps, device.serial);
       try {
         if (setup.reverse.size > 0) await ensureReverse(adb, setup.reverse);
         await applyAndroidHygiene(adb, setup.hygiene);
       } catch (error) {
-        throw new Error(`${device.name}: ${firstLine(error)}`, { cause: error });
+        throw new Error(`${labelOf(device)}: ${firstLine(error)}`, { cause: error });
       }
     }),
   );
@@ -264,6 +264,10 @@ const NO_TOOLS: Readonly<Record<Platform, string>> = {
   android: 'this machine has no Android emulator tools',
 };
 
+function labelOf(device: ClaimedDevice): string {
+  return device.serial === null ? device.name : `${device.name} as ${device.serial}`;
+}
+
 function describe(noun: string, asked: number, kept: readonly ClaimedDevice[], reasons: readonly string[]): string {
   const got = kept.length + 1;
   const head =
@@ -273,7 +277,7 @@ function describe(noun: string, asked: number, kept: readonly ClaimedDevice[], r
   const which =
     kept.length === 0
       ? "the lane's own"
-      : `the lane's own and ${String(kept.length)} borrowed from the pool until it ends (${kept.map(d => d.name).join(', ')})`;
+      : `the lane's own and ${String(kept.length)} borrowed from the pool until it ends (${kept.map(labelOf).join(', ')})`;
   return `${head}: ${which}${reasons.length > 0 ? `, because ${reasons.join('; ')}` : ''}`;
 }
 

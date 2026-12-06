@@ -143,6 +143,16 @@ function avdOn(w: World, serial: string): string {
   return id;
 }
 
+/** The adb serial the AVD `id` was last booted as, by the fake emulator backend's journal. */
+function serialBooted(w: World, id: string): string {
+  const port = journal(w)
+    .map(line => new RegExp(`^boot ${id} on (\\d+)$`).exec(line)?.[1])
+    .filter((p): p is string => p !== undefined)
+    .at(-1);
+  assert.ok(port, `${id} was never booted`);
+  return `emulator-${port}`;
+}
+
 /** Each emulator lent as one of `serials` was stopped through adb on that serial and is back in the pool: free, lent to no one, not running. */
 function allBack(w: World, serials: readonly string[]): void {
   assert.deepEqual(borrowed(w), [], 'status shows no borrow');
@@ -193,7 +203,7 @@ test(
       );
     }
     assert.equal(w.driverStarts.length, startsBefore, 'no driver was started');
-    const names = lent.map(serial => avdOn(w, serial));
+    const names = lent.map(serial => `${avdOn(w, serial)} as ${serial}`);
     assert.deepEqual(summaries(w), [
       `${SUMMARY}3 emulators in AGENTLANE_DEVICES: the lane's own and 2 borrowed from the pool until it ends (${names.join(', ')})`,
     ]);
@@ -216,7 +226,7 @@ test(
     assert.ok(spare);
     assert.deepEqual(more, []);
     assert.deepEqual(summaries(w), [
-      `${SUMMARY}2 of the 3 emulators it asked for in AGENTLANE_DEVICES: the lane's own and 1 borrowed from the pool until it ends (${avdOn(w, spare)}), because no other ${lane.device?.deviceTypeName ?? ''}, ${lane.device?.runtimeName ?? ''} emulator is free, and the pool has no room for another: 2 of at most 2 emulators`,
+      `${SUMMARY}2 of the 3 emulators it asked for in AGENTLANE_DEVICES: the lane's own and 1 borrowed from the pool until it ends (${avdOn(w, spare)} as ${spare}), because no other ${lane.device?.deviceTypeName ?? ''}, ${lane.device?.runtimeName ?? ''} emulator is free, and the pool has no room for another: 2 of at most 2 emulators`,
     ]);
     allBack(w, [spare]);
   },
@@ -347,7 +357,7 @@ test(
     assert.ok(kept && failed);
     assert.deepEqual(more, []);
     assert.deepEqual(summaries(w), [
-      `${SUMMARY}2 of the 3 emulators it asked for in AGENTLANE_DEVICES: the lane's own and 1 borrowed from the pool until it ends (${avdOn(w, kept)}), because ${String(failed)} did not boot (boot failed (fake))`,
+      `${SUMMARY}2 of the 3 emulators it asked for in AGENTLANE_DEVICES: the lane's own and 1 borrowed from the pool until it ends (${avdOn(w, kept)} as ${kept}), because ${String(failed)} as ${serialBooted(w, String(failed))} did not boot (boot failed (fake))`,
     ]);
     assert.deepEqual(
       lentAtSummary.map(d => d.id),
@@ -372,7 +382,7 @@ test(
     assert.match(
       line,
       new RegExp(
-        `^${SUMMARY}1 of the 2 emulators it asked for in AGENTLANE_DEVICES: the lane's own, because agentlane-emu-\\S+: capture hygiene did not take on `,
+        `^${SUMMARY}1 of the 2 emulators it asked for in AGENTLANE_DEVICES: the lane's own, because agentlane-emu-\\S+ as emulator-\\d+: capture hygiene did not take on `,
       ),
     );
     assert.deepEqual(borrowed(w), []);
