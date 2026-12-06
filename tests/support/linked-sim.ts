@@ -1,7 +1,13 @@
+import fs from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { DeviceInfo } from '../../src/devices/tools.ts';
 import { FakeSim } from '../devices/fake.ts';
 import type { FakeDevices } from './fakes.ts';
+
+/** Resolves once `file` exists. */
+export async function untilFile(file: string): Promise<void> {
+  while (!fs.existsSync(file)) await sleep(20);
+}
 
 /**
  * A fake simulator tool over the same devices as the pool's fake backend, as xcrun's simctl and the registry's share one
@@ -15,6 +21,8 @@ export class LinkedSim extends FakeSim {
   bootMs = 0;
   /** Called as each boot starts. */
   booting: ((udid: string) => void) | null = null;
+  /** A file each boot waits for once it has started, before it takes bootMs. */
+  bootGate: string | null = null;
 
   constructor(backend: FakeDevices) {
     super();
@@ -33,6 +41,7 @@ export class LinkedSim extends FakeSim {
 
   override async boot(udid: string): Promise<void> {
     this.booting?.(udid);
+    if (this.bootGate !== null) await untilFile(this.bootGate);
     if (this.bootMs > 0) await sleep(this.bootMs);
     if (this.failBoots > 0) {
       this.failBoots -= 1;

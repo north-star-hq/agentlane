@@ -636,6 +636,42 @@ for (const [signal, code, group] of [
 }
 
 test(
+  'a lane released while exec --devices boots the borrowed simulators gets no command: exec gives them all back, says why, and exits 3',
+  LIMIT,
+  async t => {
+    const { w, sim, deps, lane } = await laneUp(t);
+    const started = path.join(w.root, 'boot-started');
+    sim.bootGate = path.join(w.root, 'boot-gate');
+    sim.booting = () => {
+      fs.writeFileSync(started, '');
+    };
+    const ran = exec(deps(), ['--devices', '3', '--', ...record(0)]);
+    await until(() => fs.existsSync(started), 30_000);
+    const lent = borrowed(w).map(d => d.id ?? '');
+    assert.equal(lent.length, 2, w.lines.join('\n'));
+    const owner = identityOf(systemProcesses, process.pid);
+    assert.ok(owner);
+    const registry = Registry.open({ dir: w.state, processes: systemProcesses, ports: tcpProbe, devices: deps().devices });
+    try {
+      registry.release({ id: lane.id, token: lane.token }, { kind: 'process', process: owner, sessionId: null, threadId: null });
+    } finally {
+      registry.close();
+    }
+    fs.writeFileSync(sim.bootGate, '');
+    assert.equal((await ran).code, 3, w.lines.join('\n'));
+    assert.ok(
+      w.lines.includes(
+        `agentlane: lane ${lane.id} no longer holds its simulator ${lane.device?.name ?? ''}, which it gave back while exec prepared the borrowed simulators, so exec gave those back too and the command did not run\n` +
+          'to recover: run the command under node_modules/.bin/agentlane exec again, which brings the lane up first',
+      ),
+      w.lines.join('\n'),
+    );
+    assert.equal(fs.existsSync(path.join(w.project, 'devices.out')), false, 'the command ran');
+    allBack(w, lent);
+  },
+);
+
+test(
   'exec stopped by SIGTERM while it boots the borrowed simulators gives them back and never runs the command',
   LIMIT,
   async t => {
