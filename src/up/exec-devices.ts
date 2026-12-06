@@ -13,7 +13,7 @@ import { Registry } from '../registry/registry.ts';
 import type { ClaimedDevice, Lane } from '../registry/types.ts';
 import type { EnvDeps } from './deps.ts';
 import { laneDir } from './lane-files.ts';
-import { endLoan, liveLoan, loansDir, newLoanId, writeLoan, type Loan } from './loans.ts';
+import { endLoan, liveLoan, loansDir, newLoanId, writeLoan } from './loans.ts';
 import { bootDevice } from './up.ts';
 
 /** `--devices`'s value: the simulators the command wants, the lane's own included. */
@@ -335,10 +335,22 @@ export async function lendDevices(deps: EnvDeps, state: string, lane: Lane, aske
   }
 }
 
-/** The loan a command under an outer `exec --devices` on this lane runs with, while it is live; null otherwise. */
-export function inheritedLoan(deps: EnvDeps, state: string, lane: Lane): Loan | null {
+/** The simulators an outer `exec --devices` on the lane gave the command, and the id of their loan; null for none. */
+export interface Inherited {
+  devices: string[];
+  loan: string | null;
+}
+
+/**
+ * What a plain exec run by a command under an outer `exec --devices` on this lane passes on to its own command: the
+ * outer loan's simulators while that loan lives, and otherwise the lane's own. Null when no outer exec on this lane
+ * started the command.
+ */
+export function inheritedDevices(deps: EnvDeps, state: string, lane: Lane): Inherited | null {
+  if (lane.device?.platform !== 'ios') return null;
+  const own = lane.device.id;
   const id = deps.env[LOAN_ENV];
-  if (id === undefined || lane.device?.platform !== 'ios') return null;
-  const loan = liveLoan(loansDir(laneDir(state, lane.id)), id, deps.system);
-  return loan?.devices[0] === lane.device.id ? loan : null;
+  const loan = id === undefined ? null : liveLoan(loansDir(laneDir(state, lane.id)), id, deps.system);
+  if (loan?.devices[0] === own) return { devices: loan.devices, loan: loan.id };
+  return deps.env[DEVICES_ENV]?.split(',')[0] === own ? { devices: [own], loan: null } : null;
 }

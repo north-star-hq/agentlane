@@ -913,7 +913,41 @@ test(
       ).code,
       0,
     );
-    assert.equal(fs.readFileSync(late, 'utf8'), '|', 'an exec under a loan that has ended passes neither on');
+    assert.equal(
+      fs.readFileSync(late, 'utf8'),
+      `${ids[0] ?? ''}|`,
+      "an exec under a loan that has ended passes on the lane's own UDID alone",
+    );
+  },
+);
+
+test(
+  "inside exec --devices with the pool full, or --devices 1, a plain exec on the same lane gives its command the lane's own UDID in AGENTLANE_DEVICES",
+  LIMIT,
+  async t => {
+    const { w, deps, lane } = await laneUp(t);
+    setPoolSize(w, 1);
+    const plan: ExecRunPlan = {
+      cwd: w.project,
+      devices: backendOf(w).dir,
+      avds: path.join(w.root, 'avds'),
+      args: ['--', 'sh', '-c', `printf '%s|%s' "\${AGENTLANE_DEVICES-}" "\${AGENTLANE_LOAN-}" > inner.env`],
+    };
+    const planFile = path.join(w.root, 'inner-plan.json');
+    fs.writeFileSync(planFile, JSON.stringify(plan));
+    const outer = [
+      `printf '%s|%s' "\${AGENTLANE_DEVICES-}" "\${AGENTLANE_LOAN-}" > outer.env`,
+      `'${process.execPath}' '${RUNNER}' '${planFile}' 2> inner.err`,
+    ].join('\n');
+    const own = lane.device?.id ?? '';
+    for (const asked of ['3', '1']) {
+      for (const file of ['outer.env', 'inner.env']) fs.rmSync(path.join(w.project, file), { force: true });
+      const ran = await exec(deps(), ['--devices', asked, '--', 'sh', '-c', outer]);
+      assert.equal(ran.code, 0, `${w.lines.join('\n')}\n${w.read('inner.err')}`);
+      assert.equal(w.read('outer.env'), `${own}|`, `--devices ${asked}: the outer command`);
+      assert.equal(w.read('inner.env'), `${own}|`, `--devices ${asked}: the inner command`);
+    }
+    assert.deepEqual(borrowed(w), []);
   },
 );
 

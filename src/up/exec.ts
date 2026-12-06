@@ -27,7 +27,7 @@ import { configPlatform, laneDir, readUpRecord } from './lane-files.ts';
 import type { EnvDeps } from './deps.ts';
 import { reversePorts } from './doctor.ts';
 import {
-  inheritedLoan,
+  inheritedDevices,
   lendDevices,
   refuseDevicesBefore,
   refuseDevicesOn,
@@ -227,8 +227,10 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
       if (lending.kind === 'stopped') return lending.code;
       env = { ...env, [DEVICES_ENV]: lending.ids.join(','), ...(lending.loan === null ? {} : { [LOAN_ENV]: lending.loan }) };
     } else {
-      const outer = inheritedLoan(deps, state, lane);
-      if (outer) env = { ...env, [DEVICES_ENV]: outer.devices.join(','), [LOAN_ENV]: outer.id };
+      const outer = inheritedDevices(deps, state, lane);
+      if (outer) {
+        env = { ...env, [DEVICES_ENV]: outer.devices.join(','), ...(outer.loan === null ? {} : { [LOAN_ENV]: outer.loan }) };
+      }
     }
     ending = await run(deps, caller, command, args, env, lending?.kind === 'lent' && lending.loan !== null);
   } finally {
