@@ -13,7 +13,7 @@ import { tcpProbe } from '../../src/registry/ports.ts';
 import { Registry } from '../../src/registry/registry.ts';
 import type { Lane } from '../../src/registry/types.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
-import { laneDir } from '../../src/up/lane-files.ts';
+import { laneDir, readUpRecord, writeUpRecord, type UpRecord } from '../../src/up/lane-files.ts';
 import { relaunchApp, signInApp, up } from '../../src/up/up.ts';
 import { until } from '../support/driver-world.ts';
 import { fakeDriver, olderEngine } from '../support/lane-engine.ts';
@@ -99,6 +99,19 @@ const failing = (checks: Check[]) => checks.filter(c => !c.ok).map(c => `${c.nam
 const warned = (checks: Check[]) => checks.filter(c => c.warning).map(c => `${c.name}: ${c.detail}`);
 const detail = (checks: Check[], name: string) => checks.find(c => c.name === name)?.detail ?? `no ${name} check`;
 const names = (calls: string[]) => calls.map(call => call.split(' ')[0]);
+function editRecord(w: World, lane: Lane, edit: (record: UpRecord) => UpRecord): void {
+  const dir = laneDir(w.state, lane.id);
+  const record = readUpRecord(dir);
+  assert.ok(record, 'up wrote no record');
+  writeUpRecord(dir, edit(record));
+}
+
+function forgetApp(record: UpRecord): UpRecord {
+  const next = { ...record };
+  delete next.app;
+  delete next.appStamp;
+  return next;
+}
 const scratchLeft = (w: World, lane: Lane) =>
   fs.readdirSync(laneDir(w.state, lane.id)).filter(name => name.startsWith('reset-app-'));
 
@@ -361,6 +374,141 @@ test('reset-app refuses when the config now names another app than the one up in
   );
   assert.deepEqual(w.sim.mutations().slice(mutationsFrom), []);
   assert.ok(w.sim.get(udid).apps.has(other));
+});
+
+test('with the app missing, reset-app installs the build up installed, gives it the rest of a clean start, and leaves doctor as up did', async t => {
+  const { w, lane, udid } = await upLane(t);
+  const before = await doctor(w);
+  assert.deepEqual(failing(before), []);
+  await w.sim.uninstallApp(udid, BUNDLE);
+  const device = w.sim.get(udid);
+  device.keychain.add('com.example.fake: session');
+  const mutationsFrom = w.sim.mutations().length;
+
+  const c = cli(w);
+  assert.equal(await c.device('reset-app'), 0, c.err.join(''));
+
+  const output = path.join(w.project, 'build', 'Fake.app');
+  const mutations = w.sim.mutations().slice(mutationsFrom);
+  assert.equal(mutations[0], `installApp ${udid} ${output}`);
+  assert.deepEqual(names(mutations), [...RESET_STEPS.slice(2), 'terminate', 'launch']);
+  assert.equal(device.apps.get(BUNDLE)?.running, true);
+  assert.deepEqual([...device.keychain], []);
+  assert.deepEqual(scratchLeft(w, lane), []);
+
+  const after = await doctor(w);
+  assert.deepEqual(failing(after), []);
+  assert.deepEqual(warned(after), warned(before));
+  assert.equal(detail(after, 'app variant'), detail(before, 'app variant'));
+  assert.equal(detail(after, 'hygiene'), detail(before, 'hygiene'));
+  assert.match(
+    c.out.join(''),
+    new RegExp(
+      `^Reset com\\.example\\.fake on ${lane.device?.name ?? ''} in \\d+\\.\\d s:\\n` +
+        `  it was not installed, so installed the build up had installed, ${escapeRegex(output)}; reset the simulator's keychain\\n` +
+        '  restarted SpringBoard, which could launch apps 3\\.0 s later\\n' +
+        '  set the location to 37\\.3349,-122\\.009 again\\n' +
+        '  dev client launched with [^\\n]+\\n$',
+    ),
+  );
+});
+
+test('with the app missing and a build that will not install, reset-app says the app was missing, and runs again once it can', async t => {
+  const { w, udid } = await upLane(t);
+  await w.sim.uninstallApp(udid, BUNDLE);
+  w.sim.failing.set('installApp', new Error('simctl install exited 1: no space'));
+  const c = cli(w);
+  assert.equal(await c.device('reset-app'), 1);
+  assert.equal(
+    c.err.join(''),
+    "agentlane: reset-app failed installing the lane's build: simctl install exited 1: no space. com.example.fake was missing before reset-app ran; run node_modules/.bin/agentlane device reset-app again\n",
+  );
+  assert.equal(w.sim.get(udid).apps.has(BUNDLE), false);
+  w.sim.failing.delete('installApp');
+  const again = cli(w);
+  assert.equal(await again.device('reset-app'), 0, again.err.join(''));
+  assert.equal(w.sim.get(udid).apps.get(BUNDLE)?.running, true);
+});
+
+for (const [missing, spoil, said] of [
+  [
+    'no file up recorded, as from an older version',
+    (w: World, lane: Lane) => {
+      editRecord(w, lane, forgetApp);
+    },
+    "no record names the file up installed the lane's app from, as when up ran from an older agentlane. node_modules/.bin/agentlane up with this version records it",
+  ],
+  [
+    'no file up installed it from',
+    (w: World, lane: Lane) => {
+      w.write({ ...CONFIG, hooks: HOOKS, app: { ...CONFIG.app, output: undefined } });
+      editRecord(w, lane, forgetApp);
+    },
+    "up didn't install the lane's app from a file, as it does from a build hook's app.ios.output. node_modules/.bin/agentlane up installs it",
+  ],
+  [
+    'the file gone',
+    (w: World) => {
+      fs.rmSync(path.join(w.project, 'build', 'Fake.app'), { recursive: true });
+    },
+    `${path.join('<project>', 'build', 'Fake.app')}, the build up installed, is gone. node_modules/.bin/agentlane up builds it again`,
+  ],
+  [
+    'the file changed since',
+    (w: World) => {
+      fs.appendFileSync(path.join(w.project, 'build', 'Fake.app', 'Fake'), 'rebuilt\n');
+    },
+    `${path.join('<project>', 'build', 'Fake.app')} has changed since up installed it on the lane's simulator. node_modules/.bin/agentlane up installs the new build there`,
+  ],
+  [
+    'the file touched since',
+    (w: World) => {
+      const later = new Date(Date.now() + 60_000);
+      fs.utimesSync(path.join(w.project, 'build', 'Fake.app', 'Fake'), later, later);
+    },
+    `${path.join('<project>', 'build', 'Fake.app')} has changed since up installed it on the lane's simulator. node_modules/.bin/agentlane up installs the new build there`,
+  ],
+  [
+    'the file recorded for another device',
+    (w: World, lane: Lane) => {
+      editRecord(w, lane, record => ({
+        ...record,
+        ...(record.appStamp ? { appStamp: { ...record.appStamp, device: 'another' } } : {}),
+      }));
+    },
+    `nothing records which build of ${path.join('<project>', 'build', 'Fake.app')} up installed on the lane's simulator. node_modules/.bin/agentlane up installs it again`,
+  ],
+] as const) {
+  test(`with the app missing and ${missing}, reset-app refuses before touching the simulator, saying why and that up fixes it`, async t => {
+    const { w, lane, udid } = await upLane(t);
+    await w.sim.uninstallApp(udid, BUNDLE);
+    spoil(w, lane);
+    const mutationsFrom = w.sim.mutations().length;
+    const c = cli(w);
+    assert.equal(await c.device('reset-app'), 1, c.out.join(''));
+    assert.equal(
+      c.err.join(''),
+      `agentlane: com.example.fake is not installed on ${udid}, and there is no build reset-app can trust to install: ${said.replaceAll('<project>', w.project)}\n`,
+    );
+    assert.deepEqual(w.sim.mutations().slice(mutationsFrom), []);
+  });
+}
+
+test('with the app missing, reset-app still refuses first when the config names another app than up installed', async t => {
+  const { w, lane, udid } = await upLane(t);
+  await w.sim.uninstallApp(udid, BUNDLE);
+  const other = 'com.example.other';
+  w.write({ ...CONFIG, hooks: HOOKS, app: { ...CONFIG.app, bundleId: other } });
+  const mutationsFrom = w.sim.mutations().length;
+  const c = cli(w);
+  assert.equal(await c.device('reset-app'), 1, c.out.join(''));
+  assert.match(
+    c.err.join(''),
+    new RegExp(
+      `now names the app ${escapeRegex(other)}, and up brought lane ${lane.id} up with ${escapeRegex(BUNDLE)}, so reset-app`,
+    ),
+  );
+  assert.deepEqual(w.sim.mutations().slice(mutationsFrom), []);
 });
 
 test('reset-app refuses a lane up never brought up for iOS, before touching its simulator', async t => {

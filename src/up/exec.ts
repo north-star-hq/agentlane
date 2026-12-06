@@ -23,7 +23,7 @@ import { resolveFolder } from '../registry-cli.ts';
 import type { LanePark } from '../registry/parks.ts';
 import type { ClaimedDevice, Lane, LaneRef } from '../registry/types.ts';
 import type { ServiceSystem } from '../services/system.ts';
-import { configPlatform, fileStamp, laneDir, readUpRecord, type UpRecord } from './lane-files.ts';
+import { configPlatform, laneDir, readUpRecord } from './lane-files.ts';
 import type { EnvDeps } from './deps.ts';
 import { reversePorts } from './doctor.ts';
 import {
@@ -40,6 +40,7 @@ import {
 } from './exec-devices.ts';
 import { driverVariables } from './maestro-env.ts';
 import { throughDoor, type Door, type LaneSeat } from './exec-up.ts';
+import { untrustedReason, upAppFile } from './up-app.ts';
 import { enterLane } from './wake.ts';
 import { upWaker } from './waker.ts';
 
@@ -180,32 +181,6 @@ async function restoreAfterCommand(
   }
   if (rules && [...network.wanted].every(([devicePort, hostPort]) => rules.get(devicePort) === hostPort)) return;
   await restoreDeviceNetwork(deps, network, 'while the command ran', 'after the command', stillHeld);
-}
-
-/** The file `up` installed the lane's app from, for AGENTLANE_APP, as long as it is unchanged since; or why there is none. */
-function laneApp(record: UpRecord | null, lane: Lane, mobile: MobileConfig | null): { file: string } | { why: string } {
-  const file = record?.app;
-  if (file === undefined) {
-    if (mobile?.hooks.build && mobile.app.output !== null) {
-      return {
-        why: `no record names the file up installed the lane's app from, as when up ran from an older ${TOOL}; ${CLI} up with this version records it`,
-      };
-    }
-    return {
-      why: `up didn't install the lane's app from a file, as it does from a build hook's app.${lane.device?.platform ?? 'ios'}.output`,
-    };
-  }
-  const now = fileStamp(file);
-  if (now === null) return { why: `${file}, the build up installed, is gone; ${CLI} up builds it again` };
-  const installed = record?.appStamp;
-  const there = `the lane's ${deviceNoun(lane)}`;
-  if (installed === undefined || installed.device !== lane.device?.id) {
-    return { why: `nothing records which build of ${file} up installed on ${there}; ${CLI} up installs it again` };
-  }
-  if (installed.size !== now.size || installed.mtimeMs !== now.mtimeMs) {
-    return { why: `${file} has changed since up installed it on ${there}; ${CLI} up installs the new build there` };
-  }
-  return { file };
 }
 
 /**
@@ -376,8 +351,8 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
       lending = await lendDevices(deps, state, lane, devices, deviceSetup(config, mobile, lane));
       if (lending.kind === 'stopped') return lending.code;
       if (lending.loan !== null) refuseLostDevice(lane, readLane(state, ref, deps.lockWaitMs ?? BORROW_WAIT_MS));
-      const app = laneApp(readUpRecord(dir), lane, mobile);
-      if ('why' in app) deps.log(`${TOOL} exec: the command gets no ${APP_ENV}, because ${app.why}`);
+      const app = upAppFile(readUpRecord(dir), lane, mobile);
+      if ('why' in app) deps.log(`${TOOL} exec: the command gets no ${APP_ENV}, because ${untrustedReason(app)}`);
       env = {
         ...env,
         [DEVICES_ENV]: lending.ids.join(','),
@@ -387,11 +362,12 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
     } else {
       outer = inheritedDevices(deps, state, lane);
       if (outer) {
-        const app = laneApp(readUpRecord(dir), lane, mobile);
+        const app = upAppFile(readUpRecord(dir), lane, mobile);
         const inherited = deps.env[APP_ENV];
         const kept = 'file' in app && inherited === app.file;
         if (inherited !== undefined && !kept) {
-          const why = 'why' in app ? app.why : `${inherited} is not the file up installed the lane's app from, ${app.file}`;
+          const why =
+            'why' in app ? untrustedReason(app) : `${inherited} is not the file up installed the lane's app from, ${app.file}`;
           deps.log(`${TOOL} exec: the command gets no ${APP_ENV}, because ${why}`);
         }
         env = {
