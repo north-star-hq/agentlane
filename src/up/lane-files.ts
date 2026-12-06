@@ -51,7 +51,8 @@ export interface AppStamp extends FileStamp {
 
 /**
  * The stamp of a file, or of a folder such as an iOS `.app` by every entry in it: the bytes of its files, and the
- * latest change to any entry, which a file added or removed changes too. Null when it can't be read.
+ * latest change to any entry, which a file added or removed changes too. A link inside it counts as the link, not
+ * what it points to. Null when it can't be read.
  */
 export function fileStamp(file: string): FileStamp | null {
   try {
@@ -59,10 +60,15 @@ export function fileStamp(file: string): FileStamp | null {
     if (!top.isDirectory()) return { size: top.size, mtimeMs: top.mtimeMs };
     let size = 0;
     let mtimeMs = top.mtimeMs;
-    for (const entry of fs.readdirSync(file, { recursive: true, withFileTypes: true })) {
-      const stat = fs.lstatSync(path.join(entry.parentPath, entry.name));
-      if (stat.isFile()) size += stat.size;
-      mtimeMs = Math.max(mtimeMs, stat.mtimeMs);
+    const folders = [file];
+    for (let folder = folders.pop(); folder !== undefined; folder = folders.pop()) {
+      for (const name of fs.readdirSync(folder)) {
+        const entry = path.join(folder, name);
+        const stat = fs.lstatSync(entry);
+        if (stat.isFile()) size += stat.size;
+        if (stat.isDirectory()) folders.push(entry);
+        mtimeMs = Math.max(mtimeMs, stat.mtimeMs);
+      }
     }
     return { size, mtimeMs };
   } catch {
