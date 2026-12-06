@@ -153,7 +153,7 @@ test('without session variables the owner is a claude or codex ancestor, else th
   assert.throws(() => resolveOwner({}, chain([[900, 1, 'node']]), 900), UsageError);
 });
 
-test("an agent started under a shell-owned call owns its own calls, not the shell whose pin it inherited", () => {
+test('an agent started under a shell-owned call owns its own calls, not the shell whose pin it inherited', () => {
   const table = chain([
     [900, 880, 'node /x/agentlane exec -- true'],
     [880, 860, '/bin/zsh -c agentlane exec -- true'],
@@ -168,7 +168,17 @@ test("an agent started under a shell-owned call owns its own calls, not the shel
     sessionId: 'inner',
     threadId: null,
   });
-  assert.equal(resolveOwner({ ...pin, CLAUDE_PID: '860' }, chain([[900, 1, 'node /x/agentlane hook'], [860, 1, 'zsh']]), 900).kind, 'claude');
+  assert.equal(
+    resolveOwner(
+      { ...pin, CLAUDE_PID: '860' },
+      chain([
+        [900, 1, 'node /x/agentlane hook'],
+        [860, 1, 'zsh'],
+      ]),
+      900,
+    ).kind,
+    'claude',
+  );
   assert.equal(resolveOwner({ ...pin, CODEX_THREAD_ID: 'thread-9' }, chain([[900, 1, 'node']]), 900).kind, 'codex');
 });
 

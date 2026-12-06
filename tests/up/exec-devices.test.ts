@@ -683,7 +683,14 @@ test(
     });
     const go = path.join(w.root, 'go');
     const out = path.join(w.project, 'devices.out');
-    const ran = exec(deps(), ['--devices', '3', '--', 'sh', '-c', `printf %s "$AGENTLANE_DEVICES" > devices.out; ${untilGate(go)}`]);
+    const ran = exec(deps(), [
+      '--devices',
+      '3',
+      '--',
+      'sh',
+      '-c',
+      `printf %s "$AGENTLANE_DEVICES" > devices.out; ${untilGate(go)}`,
+    ]);
     await until(() => fs.existsSync(out), BORROW_WAIT_MS + 10_000).catch(() =>
       assert.fail(`the command did not start while the registry was locked:\n${w.lines.join('\n')}`),
     );

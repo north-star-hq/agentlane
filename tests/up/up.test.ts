@@ -892,7 +892,10 @@ test("on a lane a process owns, up's services and the one restart starts again n
   const me = identityOf(systemProcesses, process.pid);
   assert.ok(me);
   assert.equal(first.lane.owner.process?.pid, me.pid);
-  assert.deepEqual(w.read('owner.env').trim().split('\n'), Array(2).fill(`AGENTLANE_OWNER_PROCESS=${String(me.pid)}:${me.start}`));
+  assert.deepEqual(
+    w.read('owner.env').trim().split('\n'),
+    Array(2).fill(`AGENTLANE_OWNER_PROCESS=${String(me.pid)}:${me.start}`),
+  );
 });
 
 test('restarting the bundler of a bundler-pin app keeps the pin valid', async t => {

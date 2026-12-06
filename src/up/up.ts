@@ -722,12 +722,7 @@ function describeShared(started: readonly SharedStarted[]): string {
   return started.map(s => `${s.name} ${SHARED_OUTCOMES[s.outcome]}`).join(', ');
 }
 
-async function sharedStep(
-  ctx: Ctx,
-  run: Run,
-  platforms: readonly ProjectPlatform[],
-  checkVars: CheckVariables,
-): Promise<void> {
+async function sharedStep(ctx: Ctx, run: Run, platforms: readonly ProjectPlatform[], checkVars: CheckVariables): Promise<void> {
   const { deps, registry, config } = ctx;
   const needed = sharedNeedsOfPlatforms(config, platforms);
   const bringUp = () => {
@@ -884,7 +879,12 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       const found = await toolchainFindings(config, { env: deps.env, toolchain: deps.toolchain, backend }, true);
       const failed = found.findings.find(f => !f.ok);
       if (failed) throw new Unmet(failed, deps.clock.now() - started);
-      const project = await projectFindings(config, 'claim', hookEnvironment(deps.env, checkVars, resourceVariables(config)), true);
+      const project = await projectFindings(
+        config,
+        'claim',
+        hookEnvironment(deps.env, checkVars, resourceVariables(config)),
+        true,
+      );
       const unmet = project.find(f => !f.ok);
       if (unmet) throw new Unmet(unmet, deps.clock.now() - started);
       return [...found.findings, ...project];

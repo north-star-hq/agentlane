@@ -258,7 +258,7 @@ const ROWS: Row[] = [
     expect: otherAndroid,
   },
   {
-    name: "adb -s \"$ANDROID_SERIAL\" under exec is the serial the caller's shell expands",
+    name: 'adb -s "$ANDROID_SERIAL" under exec is the serial the caller\'s shell expands',
     command: 'agentlane exec -- adb -s "$ANDROID_SERIAL" shell ls',
     expect: otherAndroid,
     env: { ANDROID_SERIAL: 'emulator-5554' },
@@ -387,7 +387,7 @@ test('guard: a session with no simulator of its own is told to claim one', () =>
   assert.match(verdict.reason, /agentlane up {3}\(or agentlane claim: get a simulator of your own/);
 });
 
-test('guard: adb naming no device under exec is told to name the lane\'s emulator', () => {
+test("guard: adb naming no device under exec is told to name the lane's emulator", () => {
   const verdict = guard('agentlane exec -- adb install app.apk', {}, context());
   assert.equal(verdict.allow, false);
   assert.ok(

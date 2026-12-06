@@ -3274,9 +3274,7 @@ export function readLaneId(dir: string, owner: Owner, worktree: string, lockWait
   const store = Store.openToRead(dir, lockWaitMs);
   if (!store) return null;
   try {
-    const row = store.db
-      .prepare('SELECT id FROM claims WHERE owner_key = ? AND worktree = ?')
-      .get(ownerKey(owner), worktree);
+    const row = store.db.prepare('SELECT id FROM claims WHERE owner_key = ? AND worktree = ?').get(ownerKey(owner), worktree);
     return row ? text(row, 'id') : null;
   } finally {
     store.close();

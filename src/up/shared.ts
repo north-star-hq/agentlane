@@ -243,7 +243,8 @@ async function attemptStart(
   commands: SharedCommands,
   place: Place,
 ): Promise<'found-running' | 'started' | null> {
-  if ((await answers(deps, commands, place, commands.timeoutMs)).ok) return registry.finishSharedStart(key) ? 'found-running' : null;
+  if ((await answers(deps, commands, place, commands.timeoutMs)).ok)
+    return registry.finishSharedStart(key) ? 'found-running' : null;
   deps.log?.(`starting shared service ${key.name}: ${commands.start}   (log: ${place.log})`);
   const where = place.moved ? `\nit ran in ${place.cwd}, since its folder ${commands.cwd} is gone` : '';
   const failed = (problem: string, detail: string): SharedServiceFailed => {

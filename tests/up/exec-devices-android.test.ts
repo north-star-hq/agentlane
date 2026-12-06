@@ -799,7 +799,11 @@ test("the devices page's scripts install the lane's build from AGENTLANE_APP on 
       },
       platform,
     );
-    assert.deepEqual(full.removed, { [second]: [shardApp()] }, `${platform}: the shard removes the app where it is, and only there`);
+    assert.deepEqual(
+      full.removed,
+      { [second]: [shardApp()] },
+      `${platform}: the shard removes the app where it is, and only there`,
+    );
 
     const short = runPageScripts(platform, devices, ['a.yaml', 'b.yml']);
     assert.equal(short.status, 0, `${platform}: ${short.stderr}`);
@@ -848,7 +852,10 @@ test("the devices page's scripts install the lane's build from AGENTLANE_APP on 
 
 test("the devices page's shard fails, running no flows there, on a borrowed device that won't let the app it had from its last use go", () => {
   for (const [platform, devices] of [
-    ['ios', ['A1B2C3D4-0000-0000-0000-000000000001', 'A1B2C3D4-0000-0000-0000-000000000002', 'A1B2C3D4-0000-0000-0000-000000000003']],
+    [
+      'ios',
+      ['A1B2C3D4-0000-0000-0000-000000000001', 'A1B2C3D4-0000-0000-0000-000000000002', 'A1B2C3D4-0000-0000-0000-000000000003'],
+    ],
     ['android', ['emulator-5584', 'emulator-5582', 'emulator-5580']],
   ] as const) {
     const [own = '', second = '', third = ''] = devices;

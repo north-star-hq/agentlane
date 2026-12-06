@@ -584,9 +584,21 @@ test(
       JSON.stringify({
         web: {},
         services: { site: { type: 'web', start: 'exit 1', ready: { kind: 'http', path: '/' } } },
-        shared: { db: { start: `env > '${started}'; touch '${running}'`, stop: `rm -f '${running}'`, ready: `test -f '${running}' && ${nested}`, timeoutSeconds: 8 } },
+        shared: {
+          db: {
+            start: `env > '${started}'; touch '${running}'`,
+            stop: `rm -f '${running}'`,
+            ready: `test -f '${running}' && ${nested}`,
+            timeoutSeconds: 8,
+          },
+        },
         resources: {
-          appdb: { create: 'echo "DATABASE_URL=file:db" >> "$AGENTLANE_EXPORTS"', exports: ['DATABASE_URL'], teardown: 'true', needs: ['db'] },
+          appdb: {
+            create: 'echo "DATABASE_URL=file:db" >> "$AGENTLANE_EXPORTS"',
+            exports: ['DATABASE_URL'],
+            teardown: 'true',
+            needs: ['db'],
+          },
         },
       }),
     );
@@ -597,7 +609,11 @@ test(
     const lines = fs.readFileSync(seen, 'utf8').trim().split('\n');
     assert.ok(lines.length >= 2, `the ready check ran at the start and in doctor: ${lines.join(', ')}`);
     assert.deepEqual(new Set(lines), new Set([lane.id]));
-    assert.doesNotMatch(fs.readFileSync(started, 'utf8'), /^AGENTLANE_(BRINGING_UP|OWNER_PROCESS)=/m, 'the shared server keeps the mark');
+    assert.doesNotMatch(
+      fs.readFileSync(started, 'utf8'),
+      /^AGENTLANE_(BRINGING_UP|OWNER_PROCESS)=/m,
+      'the shared server keeps the mark',
+    );
     const release = cliRun(project, state, ['release']);
     assert.equal(release.status, 0, `${release.stdout}${release.stderr}`);
   },
@@ -882,7 +898,7 @@ test(
     const ran = await asShell(project, state, '$CLI exec --no-app -- ./claude');
     assert.equal(ran.code, 0, ran.out);
     const [shellLane, agentLane] = ['shell.out', 'agent.out'].map(file => fs.readFileSync(path.join(project, file), 'utf8'));
-    assert.notEqual(agentLane, shellLane, 'the agent ran in the shell\'s lane');
+    assert.notEqual(agentLane, shellLane, "the agent ran in the shell's lane");
     const said = fs.readFileSync(path.join(project, 'session-end.err'), 'utf8');
     assert.match(said, new RegExp(`releasing 1 lane\\(s\\) of claude pid \\d+ in the background: ${agentLane ?? ''} `), said);
     await until(() => !lanes({ state }).some(l => l.id === agentLane), 30_000).catch(() =>
@@ -970,7 +986,11 @@ function execApart(t: TestContext, w: World, args: string[]): { stderr: () => st
   const plan: ExecRunPlan = { env: w.deps().env, cwd: w.project, devices: ios.dir, avds: path.join(w.root, 'avds'), args };
   const file = path.join(w.root, `plan-${String(Date.now())}-${String(Math.random()).slice(2)}.json`);
   fs.writeFileSync(file, JSON.stringify(plan));
-  const child = spawn(process.execPath, [RUNNER, file], { env: process.env, detached: true, stdio: ['ignore', 'ignore', 'pipe'] });
+  const child = spawn(process.execPath, [RUNNER, file], {
+    env: process.env,
+    detached: true,
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
   t.after(() => {
     signalGroupOf(child.pid, 'SIGKILL');
   });
@@ -984,7 +1004,8 @@ test(
   LIMIT,
   async t => {
     const w = world(t);
-    const signin = 'echo signin >> signin.log; if [ -f hold ]; then touch signin-held; while [ ! -f gate ]; do sleep 0.05; done; fi';
+    const signin =
+      'echo signin >> signin.log; if [ -f hold ]; then touch signin-held; while [ ! -f gate ]; do sleep 0.05; done; fi';
     w.write({ ...CONFIG, hooks: { ...CONFIG.hooks, setup: 'mkdir -p node_modules && echo setup >> setup.log', signin } });
     const ios = w.deps().devices.ios;
     assert.ok(ios instanceof FakeDevices);
