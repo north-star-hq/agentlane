@@ -33,7 +33,7 @@ Newest first.
 
 ### Sharing a Mac with 0.6.4 and older
 
-Each project installs its own agentlane, and all of them work on one registry. Older versions never hand out, shut down or delete a simulator lent to a run while the run lives, and once it has died they shut it down and put it back. But 0.6.4 and older read a lent simulator as one being created: their `status` shows it with no UDID and leaves its memory out, and their guard lets another lane's agent aim at it. A lane's driver that an older agentlane started has to be stopped with `driver stop` before `device reset-app` can run there.
+Each project installs its own agentlane, and all of them work on one registry. Older versions never hand out, shut down or delete a device lent to a run while the run lives. Once the run has died, 0.5.0 and newer shut it down and put it back; 0.4.1 and older leave it for a newer version's claim, borrow or sweep to take back. But 0.6.4 and older read a lent simulator as one being created: their `status` shows it with no UDID and leaves its memory out, and their guard lets another lane's agent aim at it. A lane's driver that an older agentlane started has to be stopped with `driver stop` before `device reset-app` can run there.
 
 From 0.5.0, older versions read the console port a borrowed emulator holds, so their claims never hand out its port pair while it is lent. 0.4.1 and older don't: a claim of theirs in the seconds before the borrowed emulator opens its ports can take the same pair, and one of the two emulators then fails to boot.
 
