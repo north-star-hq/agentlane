@@ -36,13 +36,27 @@ export const STATE_ENV = 'PAGE_TOOLS_STATE';
 export const BUILD_ENV = 'PAGE_TOOLS_BUILD';
 export const READY_ENV = 'PAGE_TOOLS_READY';
 
+/** The lines of a fake tool's `uninstall`: it adds the app id to `$PAGE_TOOLS_STATE/uninstalled/<device>` and drops what it installed there. */
+function uninstalls(device: string, app: string): string {
+  return `mkdir -p "$${STATE_ENV}/uninstalled"
+  printf '%s\\n' "${app}" >> "$${STATE_ENV}/uninstalled/${device}"
+  rm -f "$${STATE_ENV}/installed/${device}"
+  exit 0`;
+}
+
 /**
  * `adb -s <serial> install [-r] <apk>` that writes the APK's text to `$PAGE_TOOLS_STATE/installed/<serial>`, and fails
- * when the APK isn't there.
+ * when the APK isn't there; `adb -s <serial> uninstall <package>` as `uninstalls` says.
  */
 export const FAKE_ADB = `#!/bin/sh
-if [ "$1" != -s ] || [ "$3" != install ]; then exit 1; fi
+if [ "$1" != -s ]; then exit 1; fi
 device=$2
+case "$3" in
+  install) ;;
+  uninstall)
+  ${uninstalls('$device', '$4')} ;;
+  *) exit 1 ;;
+esac
 shift 3
 if [ "$1" = -r ]; then shift; fi
 if [ ! -f "$1" ]; then echo "adb: $1: no such APK" >&2; exit 1; fi
@@ -52,10 +66,17 @@ cat "$1" > "$${STATE_ENV}/installed/$device"
 
 /**
  * `xcrun simctl install <udid> <app>` that writes the text of the app's bundle-id file to
- * `$PAGE_TOOLS_STATE/installed/<udid>`, and fails when the app isn't there.
+ * `$PAGE_TOOLS_STATE/installed/<udid>`, and fails when the app isn't there; `xcrun simctl uninstall <udid> <bundle id>`
+ * as `uninstalls` says.
  */
 export const FAKE_XCRUN = `#!/bin/sh
-if [ "$1" != simctl ] || [ "$2" != install ]; then exit 1; fi
+if [ "$1" != simctl ]; then exit 1; fi
+case "$2" in
+  install) ;;
+  uninstall)
+  ${uninstalls('$3', '$4')} ;;
+  *) exit 1 ;;
+esac
 if [ ! -f "$4/bundle-id" ]; then echo "xcrun: $4 is not an app" >&2; exit 1; fi
 mkdir -p "$${STATE_ENV}/installed"
 cat "$4/bundle-id" > "$${STATE_ENV}/installed/$3"
@@ -92,6 +113,14 @@ export interface ToolsRecord {
 
 function files(dir: string): string[] {
   return fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+}
+
+/** The app ids the fake test tools removed from each device, in order. */
+export function uninstalled(state: string): Record<string, string[]> {
+  const dir = path.join(state, 'uninstalled');
+  return Object.fromEntries(
+    files(dir).map(name => [name, fs.readFileSync(path.join(dir, name), 'utf8').split('\n').filter(Boolean)]),
+  );
 }
 
 export function toolsRecord(state: string): ToolsRecord {

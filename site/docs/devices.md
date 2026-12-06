@@ -73,11 +73,16 @@ The command gets `AGENTLANE_DEVICES`, its devices separated by commas with the l
 agentlane exec: the command has 2 of the 3 simulators it asked for in AGENTLANE_DEVICES: the lane's own and 1 borrowed from the pool until it ends (agentlane-pool-4f2a9c), because no other iPhone 17, iOS 26.5 simulator is free, and the pool has no room for another: 5 of at most 5 simulators
 ```
 
-Which tests run on which device is the test tool's choice. A script written for several devices reads the ids, gives each its share of the tests, and waits for all of them:
+Which tests run on which device is the test tool's choice. A script written for several devices reads the ids, gives each its share of the tests, and waits for all of them. Under `exec` without `--devices`, `AGENTLANE_DEVICES` is unset, so this one runs every test on the lane's own device, `AGENTLANE_DEVICE`. With neither set, as outside `exec`, it fails rather than pass with no tests run:
 
 ```sh title="scripts/ui-tests.sh"
 #!/bin/sh
-set -- $(printf %s "$AGENTLANE_DEVICES" | tr , ' ')
+devices=${AGENTLANE_DEVICES:-${AGENTLANE_DEVICE-}}
+if [ -z "$devices" ]; then
+  echo "no device to test on: run this under agentlane exec" >&2
+  exit 1
+fi
+set -- $(printf %s "$devices" | tr , ' ')
 pids=''
 tree() {
   for pid in "$@"; do
@@ -105,11 +110,12 @@ exit "$failed"
 
 The traps stop each shard and every process below it, such as a test tool it runs through a wrapper, when the script is interrupted or stopped. `sh` starts background jobs with Ctrl-C ignored, so they would otherwise run on.
 
-Each shard gets a device's id, its own number and the number of shards. This one runs its share of the Maestro flows in `.maestro`, the `.yaml` and `.yml` files other than Maestro's `config.yaml`, and fails when the suite has no flows, so a script run from the wrong folder doesn't pass. On a borrowed device it first installs the lane's build from `AGENTLANE_APP`, with the installer for that kind of file, and fails when there is none to install. It leaves the lane's own device alone, which already runs that build, so the app there keeps running:
+Each shard gets a device's id, its own number and the number of shards. This one runs its share of the Maestro flows in `.maestro`, the `.yaml` and `.yml` files other than Maestro's `config.yaml`, and fails when the suite has no flows, so a script run from the wrong folder doesn't pass. A borrowed device keeps the apps on it, and their data, from the last run that used it, and an emulator keeps them through its quick-boot snapshot too. So on a borrowed device the shard first removes the app, which `app` names by its bundle id or package name, then installs the lane's build from `AGENTLANE_APP` with the installer for that kind of file, and fails when there is none to install. Each run then starts with a clean app there. The shard leaves the lane's own device alone, which already runs that build, so the app there keeps running. For a clean app there too, run `agentlane device reset-app` before the suite:
 
 ```sh title="scripts/ui-test-shard.sh"
 #!/bin/sh
 device=$1 shard=$2 shards=$3
+app=com.example.shop
 set --
 found=0
 for flow in .maestro/*.yaml .maestro/*.yml; do
@@ -127,8 +133,14 @@ fi
 if [ "$#" -eq 0 ]; then exit 0; fi
 if [ "$device" != "$AGENTLANE_DEVICE" ]; then
   case "${AGENTLANE_APP-}" in
-    *.app) xcrun simctl install "$device" "$AGENTLANE_APP" ;;
-    *.apk) adb -s "$device" install -r "$AGENTLANE_APP" ;;
+    *.app)
+      xcrun simctl uninstall "$device" "$app"
+      xcrun simctl install "$device" "$AGENTLANE_APP"
+      ;;
+    *.apk)
+      adb -s "$device" uninstall "$app" >/dev/null 2>&1
+      adb -s "$device" install "$AGENTLANE_APP"
+      ;;
     *)
       echo "AGENTLANE_APP names no .app or .apk to install on $device" >&2
       exit 1
@@ -192,7 +204,7 @@ On an emulator it:
 3. Launches the app as `up` does: the dev client through its link, a `bundler-pin` app over the `adb reverse` rule `up` put in place, or the `launch` hook, each with the dials as intent extras.
 4. Runs the project's `signin` hook, as `up` does after its launch, when the project has one.
 
-It prints what it did and how long it took. Afterwards the app is as `up` leaves it, and `doctor` reads as it did before.
+It prints what it did and how long it took. Afterwards the app is as `up` leaves it, and `doctor` reads as it did before. On a simulator, a `reset-app` stopped after it removes the app and before it installs it again, as by Ctrl-C, leaves the app removed until the next `up`, which installs it again.
 
 `reset-app` refuses while the driver runs a flow from `agentlane run` or the MCP `run` tool, and names the flow. It can't see a test run or a flow started any other way, such as an XCUITest run under `agentlane exec -- xcodebuild test` or a flow under `agentlane exec -- maestro test`, so run it before those start, never beside them: the app would be stopped and started clean in the middle of the run.
 
