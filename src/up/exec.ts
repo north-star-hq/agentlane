@@ -225,6 +225,7 @@ export const CALLER_POLL_MS = 1000;
 export const CALLER_START_CHECK_MS = 10_000;
 export const STOP_GRACE_MS = 5000;
 const STOP_CHECK_MS = 100;
+const EXITING_SETTLE_MS = 300;
 const CALLER_GONE_EXIT = 128 + os.constants.signals.SIGHUP;
 
 interface Caller {
@@ -573,7 +574,10 @@ function sessionScript(graceMs: number): string {
 
 interface Session {
   signal: (signal: NodeJS.Signals) => void;
-  /** Ends every process of the session, the watcher last; the pids, other than the watcher's, it found running. */
+  /**
+   * Ends every process of the session, the watcher last; the pids, other than the watcher's, still running when it
+   * signalled them, once those already on their way out have had a moment to go.
+   */
   stop: (graceMs: number) => Promise<number[]>;
   close: () => void;
 }
@@ -616,7 +620,12 @@ function sessionOf(system: ServiceSystem, child: ChildProcess): Session {
         await Promise.race([known, new Promise(resolve => setTimeout(resolve, WATCHER_WAIT_MS).unref())]);
       }
       const others = () => members()?.filter(pid => pid !== watcher);
-      const found = others() ?? [];
+      let found = others() ?? [];
+      const settled = Date.now() + EXITING_SETTLE_MS;
+      while (found.length > 0 && Date.now() < settled) {
+        await sleep(STOP_CHECK_MS);
+        found = others() ?? found;
+      }
       let left = found;
       if (found.length > 0) {
         if (leads) system.signalGroup(pgid, 'SIGTERM');

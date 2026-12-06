@@ -586,6 +586,56 @@ test(
 );
 
 test(
+  'exec on an Android lane stops a process the command left running and names it among the borrowed emulators, and does not count one the command had already stopped',
+  LIMIT,
+  async t => {
+    const { w } = await laneUp(t);
+    t.after(() => {
+      for (const pid of pidsIn(path.join(w.project, 'worker.pid'))) signalProcess(pid, 'SIGKILL');
+    });
+    const leaves = execApart(t, w, [
+      '--devices',
+      '2',
+      '--',
+      'sh',
+      '-c',
+      'printf %s "$AGENTLANE_DEVICES" > devices.out; sleep 30 & echo $! > worker.pid; exit 4',
+    ]);
+    assert.deepEqual(await leaves.ended, { code: 4, signal: null }, leaves.stderr());
+    const worker = Number(w.read('worker.pid'));
+    assert.equal(alive(worker), false, 'the worker was stopped');
+    allBack(w, deviceIds(w).slice(1));
+    assert.match(
+      leaves.stderr(),
+      new RegExp(
+        `^agentlane exec: stopped 1 process the command left running \\(pid ${String(worker)}\\) before giving back the borrowed emulators$`,
+        'm',
+      ),
+    );
+
+    fs.rmSync(path.join(w.project, 'devices.out'));
+    const stopsItsOwn = execApart(t, w, [
+      '--devices',
+      '2',
+      '--',
+      'sh',
+      '-c',
+      [
+        'printf %s "$AGENTLANE_DEVICES" > devices.out',
+        `sh -c 'trap "sleep 0.1; exit 0" TERM; while :; do sleep 0.01; done' &`,
+        'echo $! > worker.pid',
+        'sleep 0.3',
+        'kill $!',
+        'exit 4',
+      ].join('\n'),
+    ]);
+    assert.deepEqual(await stopsItsOwn.ended, { code: 4, signal: null }, stopsItsOwn.stderr());
+    allBack(w, deviceIds(w).slice(1));
+    assert.doesNotMatch(stopsItsOwn.stderr(), /left running/);
+  },
+);
+
+test(
   'when exec on an Android lane is killed by SIGKILL, its command stops, and the next claim takes back the emulators it borrowed, stopped, and their port pairs',
   LIMIT,
   async t => {
