@@ -24,6 +24,10 @@ export class FakeAdb implements AdbTools {
   readonly data = new Map<string, Map<string, string>>();
   readonly failing = new Map<string, Error>();
   stickyNight = false;
+  /** The adb server's id for its connection to the emulator; a transport reset gives a new one. */
+  transport = 1;
+  /** How many times the transport id was read. */
+  transportReads = 0;
 
   constructor(serial: string) {
     this.serial = serial;
@@ -33,6 +37,16 @@ export class FakeAdb implements AdbTools {
     this.calls.push(line);
   }
 
+  /** What an adb transport reset does to the emulator: a new connection, without the reverse rules adb kept on the old one. */
+  resetTransport(): void {
+    this.transport += 1;
+    this.reverseRules.clear();
+  }
+
+  transportId(): Promise<string | null> {
+    this.transportReads += 1;
+    return Promise.resolve(this.booted ? String(this.transport) : null);
+  }
   bootCompleted(): Promise<boolean> {
     return Promise.resolve(this.booted);
   }
