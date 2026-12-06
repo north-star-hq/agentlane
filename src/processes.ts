@@ -21,7 +21,6 @@ const LSTART = String.raw`[A-Z][a-z]{2} [A-Z][a-z]{2} +\d{1,2} \d{2}:\d{2}:\d{2}
 const START_LINE = new RegExp(String.raw`^\s*(\d+)\s+(${LSTART})\s*$`);
 const RUNNING_LINE = new RegExp(String.raw`^\s*(\d+)\s+(\S+)\s+(${LSTART})\s*$`);
 const PARENTED_LINE = new RegExp(String.raw`^\s*(\d+)\s+(\d+)\s+(\S+)\s+(${LSTART})\s*$`);
-const LISTED_LINE = new RegExp(String.raw`^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(${LSTART})\s*$`);
 const INFO_LINE = new RegExp(String.raw`^\s*(\d+)\s+(\d+)\s+(${LSTART})\s?(.*)$`);
 const START_ONLY = new RegExp(`^${LSTART}$`);
 
@@ -39,9 +38,8 @@ export function startMs(start: string): number {
   return START_ONLY.test(normal) ? Date.parse(describeStart(normal)) : Number.NaN;
 }
 
-function ps(columns: string, pids: readonly number[] | 'all'): string[] | undefined {
-  const which = pids === 'all' ? ['-A'] : ['-p', pids.join(',')];
-  const result = spawnSync('ps', ['-o', columns, ...which], {
+function ps(columns: string, pids: readonly number[]): string[] | undefined {
+  const result = spawnSync('ps', ['-o', columns, '-p', pids.join(',')], {
     encoding: 'utf8',
     env: { PATH: `${process.env.PATH ?? ''}:/bin:/usr/bin`, LC_ALL: 'C', TZ: 'UTC' },
     timeout: 10_000,
@@ -108,27 +106,6 @@ export function runningWithParents(pids: readonly number[]): ReadonlyMap<number,
     if (!m[3].startsWith('Z')) table.set(Number(m[1]), { ppid: Number(m[2]), start: normalizeStart(m[4]) });
   }
   return table;
-}
-
-/** A running process as a listing of every process shows it. */
-export interface Listed extends Standing {
-  pid: number;
-  pgid: number;
-}
-
-/** Every running process, with its parent, its process group and its start time, in one listing; a zombie is not running. */
-export function allRunning(): Listed[] | undefined {
-  const lines = ps('pid=,ppid=,pgid=,stat=,lstart=', 'all');
-  if (!lines) return undefined;
-  const listed: Listed[] = [];
-  for (const line of lines) {
-    const m = LISTED_LINE.exec(line);
-    if (!m?.[1] || !m[2] || !m[3] || !m[4] || !m[5]) return undefined;
-    if (!m[4].startsWith('Z')) {
-      listed.push({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), start: normalizeStart(m[5]) });
-    }
-  }
-  return listed;
 }
 
 export const systemProcesses: ProcessTable = {

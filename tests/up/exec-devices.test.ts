@@ -619,17 +619,14 @@ while :; do
 done
 `;
 
-/**
- * Starts one shard per simulator in AGENTLANE_DEVICES, the first with `first` as its second argument, as the devices
- * page's script does; `through` is the command each runs under, such as one that moves it to a process group of its own.
- */
-function shards(first = '', through = ''): string {
+/** Starts one shard per simulator in AGENTLANE_DEVICES, the first with `first` as its second argument, as the devices page's script does. */
+function shards(first = ''): string {
   return [
     'echo $$ > command.pid',
     'printf %s "$AGENTLANE_DEVICES" > devices.out',
     'n=0',
     'for udid in $(printf %s "$AGENTLANE_DEVICES" | tr , " "); do',
-    `  if [ "$n" = 0 ]; then ${through}./scripts/shard.sh "$udid" '${first}' & else ${through}./scripts/shard.sh "$udid" & fi`,
+    `  if [ "$n" = 0 ]; then ./scripts/shard.sh "$udid" '${first}' & else ./scripts/shard.sh "$udid" & fi`,
     '  n=$((n + 1))',
     'done',
   ].join('\n');
@@ -740,64 +737,6 @@ for (const [name, command, stop, code, extra] of [
       await nothingLeft(sharded, lent);
     },
   );
-}
-
-/** Starts the command it is given in a session of its own, as Node's `detached` does, and exits a second later. */
-const DETACH = `import { spawn } from 'node:child_process';
-const [command = '', ...args] = process.argv.slice(2);
-spawn(command, args, { detached: true, stdio: 'ignore' }).unref();
-setTimeout(() => undefined, 1000);
-`;
-
-/** How often exec looks at the command's processes, for a command that ends by itself, and how long it runs on. */
-const LOOK_MS = 100;
-const SEEN_MS = 1000;
-
-for (const [shape, script, through] of [
-  ['shards each in a process group of its own, as GNU timeout puts its child', '', `perl -e 'setpgrp(0,0); exec @ARGV or die' `],
-  ['shards of a script with set -m, whose background jobs each get a process group', 'set -m\n', ''],
-  [
-    'shards a Node process starts detached, in a session of their own, and leaves',
-    '',
-    `'${process.execPath}' scripts/detach.mjs `,
-  ],
-] as const) {
-  for (const [stop, command, signal, code, extra] of [
-    ['Ctrl-C to exec', `trap 'exit 7' INT\n${script}${shards('', through)}\nwait`, 'group', 7, {}],
-    [
-      'SIGTERM to exec alone, with one that ignores SIGTERM',
-      `${script}${shards('stubborn', through)}\nwait`,
-      'exec',
-      143,
-      { stopGraceMs: 1000 },
-    ],
-    [
-      'the command exiting while they run',
-      `${script}${shards('', through)}\nuntil [ -f worker.pids ] && [ "$(wc -l < worker.pids)" -ge "$n" ]; do sleep 0.05; done\nsleep ${String(SEEN_MS / 1000)}\nexit 4`,
-      null,
-      4,
-      { callerPollMs: LOOK_MS },
-    ],
-  ] as const) {
-    test(`with ${shape}, after ${stop}, exec stops every shard before it gives the simulators back`, LIMIT, async t => {
-      const sharded = await shardedLane(t);
-      const { w, log } = sharded;
-      fs.writeFileSync(path.join(w.project, 'scripts', 'detach.mjs'), DETACH);
-      const run = execApart(t, w, ['--devices', '3', '--', 'sh', '-c', command], { env: sharded.env, ...extra });
-      const lent = await commandRunning(w, run);
-      assert.equal(lent.length, 2, run.stderr());
-      await until(() => new Set(linesOf(log).map(l => l.split(' ')[2])).size === 3, 20_000).catch(() =>
-        assert.fail(`the shards never ran maestro on all three:\n${run.stderr()}`),
-      );
-      if (signal !== null) {
-        assert.ok(signal === 'group' ? signalGroupOf(run.child.pid, 'SIGINT') : signalProcess(run.child.pid, 'SIGTERM'));
-      }
-      assert.deepEqual(await run.ended, { code, signal: null }, run.stderr());
-      allBack(w, lent);
-      assert.match(run.stderr(), LEFT_RUNNING);
-      await nothingLeft(sharded, lent);
-    });
-  }
 }
 
 test(

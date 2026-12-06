@@ -27,8 +27,6 @@ export interface ExecRunPlan {
   shutdownMs?: number;
   shuttingDown?: string;
   stopGraceMs?: number;
-  /** How often exec looks at its caller, and at the processes of a command with borrowed simulators. */
-  callerPollMs?: number;
 }
 
 const plan = JSON.parse(fs.readFileSync(process.argv[2] ?? '', 'utf8')) as ExecRunPlan;
@@ -71,7 +69,6 @@ process.exitCode = await runUpCommand(
     startDriver: () => Promise.resolve(),
     clock: systemClock,
     ...(plan.stopGraceMs === undefined ? {} : { stopGraceMs: plan.stopGraceMs }),
-    ...(plan.callerPollMs === undefined ? {} : { callerPollMs: plan.callerPollMs }),
   },
   text => process.stdout.write(text),
 );

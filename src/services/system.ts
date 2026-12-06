@@ -2,8 +2,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isAlive } from '../driver/exec.ts';
-import type { Listed, ProcessTable, Standing } from '../processes.ts';
-import { allRunning, runningStartTimes, runningWithParents, systemProcesses } from '../processes.ts';
+import type { ProcessTable, Standing } from '../processes.ts';
+import { runningStartTimes, runningWithParents, systemProcesses } from '../processes.ts';
 
 export interface Descendant {
   pid: number;
@@ -16,8 +16,6 @@ export interface ServiceSystem {
   running(pids: readonly number[]): ReadonlyMap<number, string> | undefined;
   /** The parent pids and start times of those of `pids` still running, by pid, in one listing; a zombie is not running. */
   runningWithParents(pids: readonly number[]): ReadonlyMap<number, Standing> | undefined;
-  /** Every running process, with its parent, process group and start time, in one listing; a zombie is not running. */
-  allRunning(): readonly Listed[] | undefined;
   /** Whether `pid` names a process, asked with signal 0, which starts no process; a zombie still names one. */
   exists(pid: number): boolean;
   spawnGroup(command: string, options: { cwd: string; env: NodeJS.ProcessEnv; log: string }): number;
@@ -122,7 +120,6 @@ export const realServiceSystem: ServiceSystem = {
   processes: systemProcesses,
   running: runningStartTimes,
   runningWithParents,
-  allRunning,
   exists: isAlive,
 
   spawnGroup(command, options) {
