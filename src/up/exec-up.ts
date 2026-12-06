@@ -13,7 +13,7 @@ import { NotClaimed, Refusal } from '../registry/refusal.ts';
 import { Registry } from '../registry/registry.ts';
 import type { Lane } from '../registry/types.ts';
 import type { EnvDeps } from './deps.ts';
-import { endedReady, laneDir, readUpRecord, upPlatforms } from './lane-files.ts';
+import { laneDir, lastUpFailed, readUpRecord, upPlatforms } from './lane-files.ts';
 import { LANE_WAIT_MS } from './wake.ts';
 
 /** Whose lane, in which folder, under which state folder. */
@@ -126,12 +126,15 @@ function laneNow(deps: EnvDeps, seat: LaneSeat): Lane | null {
   }
 }
 
-/** Whether the lane will do for a command that asks for `platform`: any lane when it asks for none, else one up ready for it. */
-function covers(seat: LaneSeat, lane: Lane | null, platform: ProjectPlatform | undefined): boolean {
+/**
+ * Whether the lane will do for a command that asks for `platform`: any lane when it asks for none, else one up for it
+ * whose last up for it has not failed or ended not ready. One whose up for it still runs, as in a wake, will do.
+ */
+function covers(deps: EnvDeps, seat: LaneSeat, lane: Lane | null, platform: ProjectPlatform | undefined): boolean {
   if (lane === null) return false;
   if (platform === undefined) return true;
   const record = readUpRecord(laneDir(seat.state, lane.id));
-  return record !== null && upPlatforms(record).includes(platform) && endedReady(record, platform);
+  return record !== null && upPlatforms(record).includes(platform) && !lastUpFailed(record, platform, deps.processes);
 }
 
 interface BringUpMark extends ProcessIdentity {
@@ -267,7 +270,7 @@ async function inTurn(deps: EnvDeps, seat: LaneSeat, door: Door, underway: boole
     const lane = laneNow(deps, seat);
     const platform = door.platform ?? null;
     const redo = !waited && unfinished(last, door.platform);
-    if (!redo && covers(seat, lane, door.platform)) {
+    if (!redo && covers(deps, seat, lane, door.platform)) {
       if (!waited) writeOutcome(seat, { by: turn.me, fresh: false, platform, end: { code: null, said: [] } });
       return { kind: 'enter', changed: true };
     }
@@ -299,7 +302,7 @@ export async function throughDoor(deps: EnvDeps, seat: LaneSeat, held: Lane | nu
   if (insideBringUp(deps, seat)) return { kind: 'enter', changed: false };
   const key = seatKey(seat);
   const underway = bringing.has(key) || liveHolder(seatFile(seat, 'lock'), deps.processes) !== undefined;
-  if (covers(seat, held, door.platform)) {
+  if (covers(deps, seat, held, door.platform)) {
     if (!unfinished(readOutcome(seat), door.platform)) return { kind: 'enter', changed: false };
   } else if (held === null && findProjectConfig(deps.cwd) === null) {
     throw new NotClaimed(

@@ -208,6 +208,7 @@ test("reset-app runs the project's signin hook after the launch, with the lane's
   const { w, lane, udid } = await upLane(t, { hooks: { ...HOOKS, signin: SIGNIN } });
   const upEnvironment = w.read('signin.env');
   assert.match(upEnvironment, new RegExp(`^AGENTLANE_DEVICE=${udid}$`, 'm'));
+  assert.match(upEnvironment, new RegExp(`^AGENTLANE_OWNER_PROCESS=${String(process.pid)}:.+$`, 'm'));
   fs.rmSync(path.join(w.project, 'signin.env'));
   const from = w.sim.calls.length;
   const mutationsFrom = w.sim.mutations().length;

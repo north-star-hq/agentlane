@@ -3254,6 +3254,33 @@ function browserServices(request: LaneRequest): ServiceRequest[] {
     : [debug];
 }
 
+/**
+ * Lane `ref` as the registry has it, read without taking its write lock, so a writer holding the lock doesn't hold the
+ * read back; null once the lane has ended, or when there is no registry of this format to read.
+ */
+export function readLane(dir: string, ref: LaneRef, lockWaitMs = DEFAULT_LOCK_WAIT_MS): Lane | null {
+  const store = Store.openToRead(dir, lockWaitMs);
+  if (!store) return null;
+  try {
+    const lane = loadLane(store.db, ref.id);
+    return lane?.token === ref.token ? lane : null;
+  } finally {
+    store.close();
+  }
+}
+
+/** The id of `owner`'s lane in `worktree`, read as `readLane` reads; null when it holds none there. */
+export function readLaneId(dir: string, owner: Owner, worktree: string, lockWaitMs = DEFAULT_LOCK_WAIT_MS): string | null {
+  const store = Store.openToRead(dir, lockWaitMs);
+  if (!store) return null;
+  try {
+    const row = store.db.prepare('SELECT id FROM claims WHERE owner_key = ? AND worktree = ?').get(ownerKey(owner), worktree);
+    return row ? text(row, 'id') : null;
+  } finally {
+    store.close();
+  }
+}
+
 /** The shared services lane `laneId` needs, by name, as its record says; read without upgrading the registry. */
 export function readLaneNeeds(dir: string, laneId: string, lockWaitMs = DEFAULT_LOCK_WAIT_MS): string[] {
   const store = Store.openToRead(dir, lockWaitMs);

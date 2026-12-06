@@ -110,7 +110,7 @@ exit "$failed"
 
 The traps stop each shard and every process below it, such as a test tool it runs through a wrapper, when the script is interrupted or stopped. `sh` starts background jobs with Ctrl-C ignored, so they would otherwise run on.
 
-Each shard gets a device's id, its own number and the number of shards. This one runs its share of the Maestro flows in `.maestro`, the `.yaml` and `.yml` files other than Maestro's `config.yaml`, and fails when the suite has no flows, so a script run from the wrong folder doesn't pass. A borrowed device keeps the apps on it, and their data, from the last run that used it, and an emulator keeps them through its quick-boot snapshot too. So on a borrowed device the shard first removes the app, which `app` names by its bundle id or package name, then installs the lane's build from `AGENTLANE_APP` with the installer for that kind of file, and fails when there is none to install. Each run then starts with a clean app there. The shard leaves the lane's own device alone, which already runs that build, so the app there keeps running. For a clean app there too, run `agentlane device reset-app` before the suite:
+Each shard gets a device's id, its own number and the number of shards. This one runs its share of the Maestro flows in `.maestro`, the `.yaml` and `.yml` files other than Maestro's `config.yaml`, and fails when the suite has no flows, so a script run from the wrong folder doesn't pass. A borrowed device keeps the apps on it, and their data, from the last run that used it, and an emulator keeps them through its quick-boot snapshot too. So on a borrowed device the shard first removes the app, which `app` names by its bundle id or package name, when the device has it, and fails when it can't remove it. Then it installs the lane's build from `AGENTLANE_APP` with the installer for that kind of file, and fails when there is none to install. Each run then starts there with the app's files, preferences and saved state gone. A simulator's keychain stays, though, so an app that keeps a sign-in in the keychain finds it there still. A shard that needs that gone too runs `xcrun simctl keychain "$device" reset` before the install, which deletes every app's keychain items on that simulator. The shard leaves the lane's own device alone, which already runs that build, so the app there keeps running. For a clean app there too, run `agentlane device reset-app` before the suite:
 
 ```sh title="scripts/ui-test-shard.sh"
 #!/bin/sh
@@ -134,23 +134,27 @@ if [ "$#" -eq 0 ]; then exit 0; fi
 if [ "$device" != "$AGENTLANE_DEVICE" ]; then
   case "${AGENTLANE_APP-}" in
     *.app)
-      xcrun simctl uninstall "$device" "$app"
-      xcrun simctl install "$device" "$AGENTLANE_APP"
+      if xcrun simctl get_app_container "$device" "$app" >/dev/null 2>&1; then
+        xcrun simctl uninstall "$device" "$app" || exit
+      fi
+      xcrun simctl install "$device" "$AGENTLANE_APP" || exit
       ;;
     *.apk)
-      adb -s "$device" uninstall "$app" >/dev/null 2>&1
-      adb -s "$device" install "$AGENTLANE_APP"
+      if adb -s "$device" shell pm list packages "$app" | grep -qx "package:$app"; then
+        adb -s "$device" uninstall "$app" >/dev/null || exit
+      fi
+      adb -s "$device" install "$AGENTLANE_APP" || exit
       ;;
     *)
       echo "AGENTLANE_APP names no .app or .apk to install on $device" >&2
       exit 1
       ;;
-  esac || exit
+  esac
 fi
 exec maestro --udid "$device" test "$@"
 ```
 
-On an Android lane each shard gets an emulator's adb serial, which Maestro takes with `--udid`. Under `exec` on an Android lane, and in its `signin` hook, `adb` is the SDK's, and `ANDROID_SERIAL` names the lane's own emulator, so `adb` with no `-s` and Gradle's connected tests use that one. A shard that runs Gradle's connected tests sets `ANDROID_SERIAL` to its own serial, and Gradle installs the app and runs them on that emulator alone.
+On an Android lane each shard gets an emulator's adb serial, which Maestro takes with `--udid`. Under `exec` on an Android lane, and in its `signin` hook, `adb` is the SDK's. There, and in the lane's other hooks and its services, `ANDROID_SERIAL` names the lane's own emulator, so `adb` with no `-s` and Gradle's connected tests use that one. A shard that runs Gradle's connected tests sets `ANDROID_SERIAL` to its own serial, and Gradle installs the app and runs them on that emulator alone.
 
 On Android, a flow's `launchApp` with no `permissions:` makes Maestro copy the whole app from the emulator to the Mac. A busy emulator, such as one just booted for a borrow, sometimes drops that connection, and the flow fails with `device offline`. The reset also drops that emulator's `adb reverse` rules, so its later flows can't reach the lane's servers either. `exec` puts the rules back on the lane's own emulator when the command ends, and a borrowed one goes back to the pool without them. Give `launchApp` the permissions the app needs, such as `permissions: { notifications: allow }`.
 
@@ -204,7 +208,7 @@ On an emulator it:
 3. Launches the app as `up` does: the dev client through its link, a `bundler-pin` app over the `adb reverse` rule `up` put in place, or the `launch` hook, each with the dials as intent extras.
 4. Runs the project's `signin` hook, as `up` does after its launch, when the project has one.
 
-It prints what it did and how long it took. Afterwards the app is as `up` leaves it, and `doctor` reads as it did before. On a simulator, a `reset-app` stopped after it removes the app and before it installs it again, as by Ctrl-C, leaves the app removed until the next `up`, which installs it again.
+It prints what it did and how long it took. Afterwards the app is as `up` leaves it, and `doctor` reads as it did before. On a simulator, a `reset-app` stopped after it removes the app and before it installs it again, as by Ctrl-C, leaves the app removed. The next `up` installs it again when the project has a build hook. Without one, put back the copy of the build `reset-app` keeps in a `reset-app-` folder inside the lane's log folder, which `AGENTLANE_LOGS` names: `agentlane exec -- sh -c 'xcrun simctl install "$AGENTLANE_DEVICE" "$AGENTLANE_LOGS"/reset-app-*/*.app'`, then `agentlane up` launches it.
 
 `reset-app` refuses while the driver runs a flow from `agentlane run` or the MCP `run` tool, and names the flow. It can't see a test run or a flow started any other way, such as an XCUITest run under `agentlane exec -- xcodebuild test` or a flow under `agentlane exec -- maestro test`, so run it before those start, never beside them: the app would be stopped and started clean in the middle of the run.
 

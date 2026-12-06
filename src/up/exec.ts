@@ -14,10 +14,10 @@ import { CLI, TOOL } from '../name.ts';
 import type { MobileConfig, ProjectConfig, ProjectPlatform } from '../project/config.ts';
 import { asMobile, findProjectConfig, loadLaneConfig } from '../project/config.ts';
 import type { ProcessInfo, Standing } from '../processes.ts';
-import { describeOwner, ownerPin, resolveOwner, sessionChain } from '../registry/owner.ts';
+import { describeOwner, resolveOwner, sessionChain } from '../registry/owner.ts';
 import { stateDir } from '../registry/paths.ts';
 import { NotClaimed, Refusal, UsageError } from '../registry/refusal.ts';
-import { Registry } from '../registry/registry.ts';
+import { readLane, Registry } from '../registry/registry.ts';
 import { keepTouching, laneHasEnded, recordCall, TOUCH_WAIT_MS, touchLane } from '../registry/touch.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import type { LanePark } from '../registry/parks.ts';
@@ -27,6 +27,7 @@ import { configPlatform, fileStamp, laneDir, readUpRecord, type UpRecord } from 
 import type { EnvDeps } from './deps.ts';
 import { reversePorts } from './doctor.ts';
 import {
+  BORROW_WAIT_MS,
   deviceNoun,
   firstLine,
   inheritedDevices,
@@ -127,23 +128,14 @@ async function restoreDeviceNetwork(
   }
 }
 
-/**
- * The lane as the registry has it now, touched for `action`; null once it has ended. Throws when the registry stays
- * busy for `lockWaitMs`, or with null for the registry's own wait.
- */
-function laneNow(
-  deps: EnvDeps,
-  state: string,
-  ref: LaneRef,
-  action: string,
-  lockWaitMs: number | null = TOUCH_WAIT_MS,
-): Lane | null {
+/** The lane as the registry has it now, touched for `action`; null once it has ended. Throws when the registry stays busy. */
+function laneNow(deps: EnvDeps, state: string, ref: LaneRef, action: string): Lane | null {
   const registry = Registry.open({
     dir: state,
     processes: deps.processes,
     ports: deps.ports,
     clock: deps.clock,
-    ...(lockWaitMs === null ? {} : { lockWaitMs }),
+    lockWaitMs: TOUCH_WAIT_MS,
   });
   try {
     return registry.touch(ref, action);
@@ -351,10 +343,7 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   touchLane(site, ref, `exec: ${command}`);
   const { config, problem } = lenientConfig(record?.config ?? findProjectConfig(deps.cwd), platform, deps.log);
   const mobile = deviceConfig(config, lane);
-  let env = laneEnvironment(deps.env, lane, config, dir, {
-    ...ownerPin(owner),
-    ...(await driverVariables(deps, config, lane, dir, problem)),
-  });
+  let env = laneEnvironment(deps.env, lane, config, dir, await driverVariables(deps, config, lane, dir, problem));
   const network = deviceNetwork(mobile, lane, dir);
   const answered = network ? await restoreDeviceNetwork(deps, network, 'since the last command', 'before the command') : false;
   const browser = hasBrowser(lane)
@@ -386,7 +375,7 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
     if (devices !== undefined) {
       lending = await lendDevices(deps, state, lane, devices, deviceSetup(config, mobile, lane));
       if (lending.kind === 'stopped') return lending.code;
-      refuseLostDevice(lane, laneNow(deps, state, ref, `exec: ${command}`, null));
+      if (lending.loan !== null) refuseLostDevice(lane, readLane(state, ref, deps.lockWaitMs ?? BORROW_WAIT_MS));
       const app = laneApp(readUpRecord(dir), lane, mobile);
       if ('why' in app) deps.log(`${TOOL} exec: the command gets no ${APP_ENV}, because ${app.why}`);
       env = {

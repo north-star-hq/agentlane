@@ -2,18 +2,28 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { test } from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+import { test, type TestContext } from 'node:test';
+import { systemClock } from '../../src/clock.ts';
 import { systemProcesses } from '../../src/processes.ts';
+import { databasePath } from '../../src/registry/paths.ts';
+import { tcpProbe } from '../../src/registry/ports.ts';
 import { readRegistryStatus } from '../../src/registry/registry.ts';
 import type { LaneStatus } from '../../src/registry/types.ts';
+import { realServiceSystem } from '../../src/services/system.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import type { EnvDeps } from '../../src/up/deps.ts';
-import { laneDir } from '../../src/up/lane-files.ts';
+import { laneDir, lastCallFile } from '../../src/up/lane-files.ts';
+import { runSweep } from '../../src/up/sweep.ts';
 import { up } from '../../src/up/up.ts';
-import { tempDir, untilGate } from '../support/fakes.ts';
+import type { ExecRunPlan } from '../support/exec-runner.ts';
+import { FakeDevices, tempDir, untilGate } from '../support/fakes.ts';
+import { LinkedSim } from '../support/linked-sim.ts';
+import { signalGroupOf } from '../support/signals.ts';
 import { CONFIG, OPTIONS, until, WEB, world, type World } from '../support/up-world.ts';
 
 const CLI = path.resolve(import.meta.dirname, '..', '..', 'src', 'cli.ts');
+const RUNNER = path.join(import.meta.dirname, '..', 'support', 'exec-runner.ts');
 const LIMIT = { timeout: 60_000 };
 
 function lanes(w: { state: string }): LaneStatus[] {
@@ -556,6 +566,60 @@ test(
 );
 
 test(
+  "a shared service's ready check that runs agentlane exec while an exec brings the lane up from nothing goes straight into that lane, at the start and in doctor",
+  LIMIT,
+  async () => {
+    const root = fs.realpathSync(tempDir('exec-up'));
+    const project = path.join(root, 'repo');
+    const state = path.join(root, 'state');
+    fs.mkdirSync(project);
+    fs.mkdirSync(state);
+    assert.equal(spawnSync('git', ['init', '-q', project]).status, 0);
+    const running = path.join(root, 'db-running');
+    const started = path.join(root, 'start.env');
+    const seen = path.join(root, 'ready.out');
+    const nested = `'${process.execPath}' '${CLI}' exec --no-app -- sh -c 'printf "%s\\n" "$AGENTLANE_LANE" >> "${seen}"'`;
+    fs.writeFileSync(
+      path.join(project, 'agentlane.json'),
+      JSON.stringify({
+        web: {},
+        services: { site: { type: 'web', start: 'exit 1', ready: { kind: 'http', path: '/' } } },
+        shared: {
+          db: {
+            start: `env > '${started}'; touch '${running}'`,
+            stop: `rm -f '${running}'`,
+            ready: `test -f '${running}' && ${nested}`,
+            timeoutSeconds: 8,
+          },
+        },
+        resources: {
+          appdb: {
+            create: 'echo "DATABASE_URL=file:db" >> "$AGENTLANE_EXPORTS"',
+            exports: ['DATABASE_URL'],
+            teardown: 'true',
+            needs: ['db'],
+          },
+        },
+      }),
+    );
+    const ran = await cliExec(project, state, ['--no-app', '--', 'sh', '-c', 'printf %s "$AGENTLANE_LANE" > lane.out']);
+    assert.equal(ran.code, 0, ran.stderr);
+    const lane = only({ state });
+    assert.equal(fs.readFileSync(path.join(project, 'lane.out'), 'utf8'), lane.id);
+    const lines = fs.readFileSync(seen, 'utf8').trim().split('\n');
+    assert.ok(lines.length >= 2, `the ready check ran at the start and in doctor: ${lines.join(', ')}`);
+    assert.deepEqual(new Set(lines), new Set([lane.id]));
+    assert.doesNotMatch(
+      fs.readFileSync(started, 'utf8'),
+      /^AGENTLANE_(BRINGING_UP|OWNER_PROCESS)=/m,
+      'the shared server keeps the mark',
+    );
+    const release = cliRun(project, state, ['release']);
+    assert.equal(release.status, 0, `${release.stdout}${release.stderr}`);
+  },
+);
+
+test(
   'two agentlane exec processes at once with no lane whose up ends not ready: neither command runs, both exit 1, and the one that waited prints the doctor table it waited on',
   LIMIT,
   async () => {
@@ -820,6 +884,33 @@ test(
 );
 
 test(
+  "an agent started under a shell's exec gets a lane of its own, and its session end releases that lane alone",
+  LIMIT,
+  async () => {
+    const agent = [
+      '#!/bin/sh',
+      'printf %s "$AGENTLANE_LANE" > shell.out',
+      `$CLI exec --no-app -- sh -c 'printf %s "$AGENTLANE_LANE" > agent.out'`,
+      `echo '{"session_id":"session-1","reason":"other"}' | $CLI hook session-end 2> session-end.err`,
+      '',
+    ].join('\n');
+    const { project, state } = shellProject('true', { claude: agent });
+    const ran = await asShell(project, state, '$CLI exec --no-app -- ./claude');
+    assert.equal(ran.code, 0, ran.out);
+    const [shellLane, agentLane] = ['shell.out', 'agent.out'].map(file => fs.readFileSync(path.join(project, file), 'utf8'));
+    assert.notEqual(agentLane, shellLane, "the agent ran in the shell's lane");
+    const said = fs.readFileSync(path.join(project, 'session-end.err'), 'utf8');
+    assert.match(said, new RegExp(`releasing 1 lane\\(s\\) of claude pid \\d+ in the background: ${agentLane ?? ''} `), said);
+    await until(() => !lanes({ state }).some(l => l.id === agentLane), 30_000).catch(() =>
+      assert.fail(`the agent's lane was not released:\n${said}`),
+    );
+    const left = only({ state });
+    assert.equal(left.id, shellLane);
+    assert.equal(left.owner.kind, 'process');
+  },
+);
+
+test(
   'exec --platform ios on a lane whose up for iOS failed brings it up again before its command runs, until an up for it ends ready',
   LIMIT,
   async t => {
@@ -847,6 +938,29 @@ test(
 );
 
 test(
+  'exec --platform ios after an up for iOS that failed before its claim brings the lane up again before its command runs',
+  LIMIT,
+  async t => {
+    const w = world(t);
+    w.write(CONFIG);
+    assert.equal((await up(w.deps(), OPTIONS)).doctor.ok, true, w.lines.join('\n'));
+    const gate = { name: 'the gate is open', run: 'test -f open', fix: 'touch open', before: 'claim' };
+    w.write({ ...CONFIG, preconditions: [...CONFIG.preconditions, gate] });
+    await assert.rejects(up(w.deps(), OPTIONS), /the gate is open/);
+    fs.writeFileSync(path.join(w.project, 'open'), '');
+    w.lines.length = 0;
+    const ran = await exec(w, ['--platform', 'ios', '--', 'touch', 'ran']);
+    assert.equal(ran.code, 0, w.lines.join('\n'));
+    assert.ok(upSteps(w).includes('claim'), `exec ran the command without bringing the lane up again\n${w.lines.join('\n')}`);
+    assert.equal(fs.existsSync(path.join(w.project, 'ran')), true);
+
+    w.lines.length = 0;
+    assert.equal((await exec(w, ['--platform', 'ios', '--', 'true'])).code, 0, w.lines.join('\n'));
+    assert.deepEqual(upSteps(w), [], 'exec brought up a lane whose last up ended ready');
+  },
+);
+
+test(
   'an exec --platform that a hook of a plain up runs goes straight into the lane that up is bringing up for that platform',
   LIMIT,
   async t => {
@@ -862,5 +976,89 @@ test(
     assert.equal(w.read('setup.out'), result.lane.id);
     assert.doesNotMatch(w.read('inner.err'), /agentlane up: /, 'the hook brought the lane up again');
     assert.equal(only(w).id, result.lane.id);
+  },
+);
+
+/** Runs `agentlane exec <args>` in a process group of its own on the world's fake devices, killed with its group after the test. */
+function execApart(t: TestContext, w: World, args: string[]): { stderr: () => string; ended: Promise<number | null> } {
+  const ios = w.deps().devices.ios;
+  assert.ok(ios instanceof FakeDevices);
+  const plan: ExecRunPlan = { env: w.deps().env, cwd: w.project, devices: ios.dir, avds: path.join(w.root, 'avds'), args };
+  const file = path.join(w.root, `plan-${String(Date.now())}-${String(Math.random()).slice(2)}.json`);
+  fs.writeFileSync(file, JSON.stringify(plan));
+  const child = spawn(process.execPath, [RUNNER, file], {
+    env: process.env,
+    detached: true,
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  t.after(() => {
+    signalGroupOf(child.pid, 'SIGKILL');
+  });
+  let stderr = '';
+  child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
+  return { stderr: () => stderr, ended: new Promise(resolve => child.once('close', resolve)) };
+}
+
+test(
+  'an exec --platform ios arriving while another exec wakes the parked lane waits for the wake, then runs its command, bringing up nothing again',
+  LIMIT,
+  async t => {
+    const w = world(t);
+    const signin =
+      'echo signin >> signin.log; if [ -f hold ]; then touch signin-held; while [ ! -f gate ]; do sleep 0.05; done; fi';
+    w.write({ ...CONFIG, hooks: { ...CONFIG.hooks, setup: 'mkdir -p node_modules && echo setup >> setup.log', signin } });
+    const ios = w.deps().devices.ios;
+    assert.ok(ios instanceof FakeDevices);
+    const sim = new LinkedSim(ios);
+    const result = await up(w.deps({ sim }), OPTIONS);
+    assert.equal(result.doctor.ok, true, w.lines.join('\n'));
+    const { lane } = result;
+    const db = new DatabaseSync(databasePath(w.state), { timeout: 5000 });
+    try {
+      db.prepare("UPDATE claims SET last_used_at = ?, last_action = 'aged' WHERE id = ?").run(Date.now() - 31 * 60_000, lane.id);
+    } finally {
+      db.close();
+    }
+    const called = lastCallFile(laneDir(w.state, lane.id));
+    fs.rmSync(called, { force: true });
+    const report = await runSweep({
+      dir: w.state,
+      env: w.deps().env,
+      processes: systemProcesses,
+      system: realServiceSystem,
+      clock: systemClock,
+      devices: w.deps().devices,
+      ports: tcpProbe,
+      browser: w.browser,
+      sim,
+    });
+    assert.deepEqual(
+      report.outcomes.map(o => [o.kind, o.lane]),
+      [['parked', lane.id]],
+    );
+
+    fs.writeFileSync(path.join(w.project, 'hold'), '');
+    const waking = execApart(t, w, ['--', 'touch', 'a.out']);
+    await until(() => fs.existsSync(path.join(w.project, 'signin-held')), 30_000).catch(() =>
+      assert.fail(`the wake never reached its signin hook:\n${waking.stderr()}`),
+    );
+    const byWake = fs.readFileSync(called, 'utf8');
+    const second = execApart(t, w, ['--platform', 'ios', '--', 'touch', 'b.out']);
+    await until(() => fs.readFileSync(called, 'utf8') !== byWake, 30_000).catch(() =>
+      assert.fail(`the second exec never called on the lane:\n${second.stderr()}`),
+    );
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    const beforeGate = second.stderr();
+    fs.writeFileSync(path.join(w.project, 'gate'), '');
+    assert.deepEqual(await Promise.all([waking.ended, second.ended]), [0, 0], `${waking.stderr()}\n---\n${second.stderr()}`);
+    assert.doesNotMatch(beforeGate, /agentlane up: /, 'the second exec brought the lane up during the wake');
+    assert.doesNotMatch(second.stderr(), /agentlane up: /, 'the second exec brought the lane up after the wake');
+    assert.equal(only(w).id, lane.id);
+    assert.deepEqual(
+      ['signin.log', 'setup.log'].map(file => w.read(file).trim().split('\n').length),
+      [2, 1],
+      'signin hook runs, setup hook runs',
+    );
+    for (const file of ['a.out', 'b.out']) assert.ok(fs.existsSync(path.join(w.project, file)), `${file} is missing`);
   },
 );

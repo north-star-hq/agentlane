@@ -243,19 +243,37 @@ const ROWS: Row[] = [
     expect: otherIos,
   },
   {
-    name: 'adb with no selector under exec, on my lane with an emulator',
+    name: 'adb with no selector under exec is judged as written, on my lane with an emulator too',
     command: 'agentlane exec -- adb install app.apk',
-    expect: 'allow',
+    expect: otherAndroid,
   },
   {
-    name: 'adb with no selector under exec --devices, in a shell, on my lane with an emulator',
+    name: 'adb with no selector under exec --devices, in a shell, is judged as written',
     command: "agentlane exec --devices 2 -- sh -c 'adb shell pm clear com.example.app'",
-    expect: 'allow',
+    expect: otherAndroid,
   },
   {
-    name: 'exec sets ANDROID_SERIAL over the one before it',
+    name: 'an ANDROID_SERIAL set before exec is judged as the one adb gets',
     command: 'ANDROID_SERIAL=emulator-5554 agentlane exec -- adb shell ls',
-    expect: 'allow',
+    expect: otherAndroid,
+  },
+  {
+    name: 'adb -s "$ANDROID_SERIAL" under exec is the serial the caller\'s shell expands',
+    command: 'agentlane exec -- adb -s "$ANDROID_SERIAL" shell ls',
+    expect: otherAndroid,
+    env: { ANDROID_SERIAL: 'emulator-5554' },
+  },
+  {
+    name: 'adb with no selector under exec, after cd into a folder where my lane has an emulator, keeps the serial exec left',
+    command: "agentlane exec -- sh -c 'cd /w/mine && adb shell ls'",
+    expect: otherAndroid,
+    env: { ANDROID_SERIAL: 'emulator-5554' },
+    cwd: '/w/sibling',
+  },
+  {
+    name: "adb with no selector under another project's agentlane exec",
+    command: '/opt/old/node_modules/.bin/agentlane exec -- adb install app.apk',
+    expect: otherAndroid,
   },
   {
     name: 'ANDROID_SERIAL set inside exec',
@@ -369,10 +387,14 @@ test('guard: a session with no simulator of its own is told to claim one', () =>
   assert.match(verdict.reason, /agentlane up {3}\(or agentlane claim: get a simulator of your own/);
 });
 
-test("guard: adb naming no device under exec is a call on this session's lane with the emulator there", () => {
-  assert.deepEqual(
-    aimedOwnLanes('agentlane exec --devices 2 -- adb install app.apk', {}, context()).map(l => l.id),
-    [mineAndroid.id],
+test("guard: adb naming no device under exec is told to name the lane's emulator", () => {
+  const verdict = guard('agentlane exec -- adb install app.apk', {}, context());
+  assert.equal(verdict.allow, false);
+  assert.ok(
+    verdict.reason.includes(
+      'aim at your own emulator: emulator-5560 (adb -s <serial>; "$AGENTLANE_DEVICE" under node_modules/.bin/agentlane exec)',
+    ),
+    verdict.reason,
   );
 });
 

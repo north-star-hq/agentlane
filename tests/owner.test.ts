@@ -153,6 +153,68 @@ test('without session variables the owner is a claude or codex ancestor, else th
   assert.throws(() => resolveOwner({}, chain([[900, 1, 'node']]), 900), UsageError);
 });
 
+test('an agent started under a shell-owned call owns its own calls, not the shell whose pin it inherited', () => {
+  const table = chain([
+    [900, 880, 'node /x/agentlane exec -- true'],
+    [880, 860, '/bin/zsh -c agentlane exec -- true'],
+    [860, 700, 'claude'],
+    [700, 650, 'node /x/agentlane exec -- claude'],
+    [650, 1, '-zsh'],
+  ]);
+  const pin = { AGENTLANE_OWNER_PROCESS: '650:start-650' };
+  assert.deepEqual(resolveOwner({ ...pin, CLAUDE_CODE_SESSION_ID: 'inner' }, table, 900), {
+    kind: 'claude',
+    process: { pid: 860, start: 'start-860' },
+    sessionId: 'inner',
+    threadId: null,
+  });
+  assert.equal(
+    resolveOwner(
+      { ...pin, CLAUDE_PID: '860' },
+      chain([
+        [900, 1, 'node /x/agentlane hook'],
+        [860, 1, 'zsh'],
+      ]),
+      900,
+    ).kind,
+    'claude',
+  );
+  assert.equal(resolveOwner({ ...pin, CODEX_THREAD_ID: 'thread-9' }, chain([[900, 1, 'node']]), 900).kind, 'codex');
+});
+
+test("a user's AGENTLANE_OWNER_PID still comes before an agent, as in 0.6.4", () => {
+  const table = chain([
+    [900, 860, 'node /x/agentlane exec -- true'],
+    [860, 650, 'claude'],
+    [650, 1, '-zsh'],
+  ]);
+  assert.deepEqual(resolveOwner({ AGENTLANE_OWNER_PID: '650', AGENTLANE_OWNER_PROCESS: '860:start-860' }, table, 900), {
+    kind: 'process',
+    process: { pid: 650, start: 'start-650' },
+    sessionId: null,
+    threadId: null,
+  });
+});
+
+test('the automatic pin names its process by pid and start time: a pid that has ended, or now names another process, is refused', () => {
+  const table = chain([
+    [900, 880, 'node /x/agentlane exec -- true'],
+    [880, 1, 'sh -c ./service.sh'],
+    [650, 1, '-zsh'],
+  ]);
+  assert.deepEqual(resolveOwner({ AGENTLANE_OWNER_PROCESS: '650:start-650' }, table, 900).process, {
+    pid: 650,
+    start: 'start-650',
+  });
+  for (const pin of ['650:an earlier start', '651:start-651', '650', 'start-650', ':start-650']) {
+    assert.throws(
+      () => resolveOwner({ AGENTLANE_OWNER_PROCESS: pin }, table, 900),
+      (error: unknown) => error instanceof UsageError && /AGENTLANE_OWNER_PROCESS=.* has ended/.test(error.message),
+      pin,
+    );
+  }
+});
+
 test('a shell owner is pinned for the calls its lane runs, so a call from a script under it finds the same owner; an agent owner is not', () => {
   const terminal = chain([
     [900, 850, 'node /x/agentlane exec -- ./test.sh'],
@@ -161,7 +223,7 @@ test('a shell owner is pinned for the calls its lane runs, so a call from a scri
     [650, 900, 'sh ./test.sh'],
   ]);
   const owner = resolveOwner({}, terminal, 900);
-  assert.deepEqual(ownerPin(owner), { AGENTLANE_OWNER_PID: '850' });
+  assert.deepEqual(ownerPin(owner), { AGENTLANE_OWNER_PROCESS: '850:start-850' });
   assert.notEqual(ownerKey(resolveOwner({}, terminal, 700)), ownerKey(owner));
   assert.equal(ownerKey(resolveOwner(ownerPin(owner), terminal, 700)), ownerKey(owner));
 
