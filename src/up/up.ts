@@ -738,6 +738,11 @@ function describeClaim(o: LaneOutcome): string {
   return `${o.created ? 'claimed lane' : 'reusing lane'} ${lane.id}: ${what}`;
 }
 
+/** Whether the lane held `device` from before this run's claim to after it, so no other lane could install on it meanwhile. */
+function heldThrough(device: string, before: Lane | null, woken: WakeHandle | null, lane: Lane): boolean {
+  return woken === null && before?.id === lane.id && before.device?.id === device && lane.device?.id === device;
+}
+
 function refuseAppLane(lane: Lane, record: UpRecord | null): void {
   const platforms = upPlatforms(record);
   const held = [
@@ -873,8 +878,9 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
       pinned: previous?.pinned ?? false,
       ...(previous?.reversed === undefined ? {} : { reversed: previous.reversed }),
       ...(mobile === null && previous?.installed !== undefined ? { installed: previous.installed } : {}),
-      ...(previous?.app !== undefined && previous.appStamp !== undefined && previous.appStamp.device === lane.device?.id
-        ? { app: previous.app, appStamp: previous.appStamp }
+      ...(previous?.app === undefined ? {} : { app: previous.app }),
+      ...(previous?.appStamp !== undefined && heldThrough(previous.appStamp.device, before, woken, lane)
+        ? { appStamp: previous.appStamp }
         : {}),
       updatedAt: deps.clock.now(),
     });

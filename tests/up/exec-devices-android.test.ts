@@ -2,11 +2,14 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
+import { systemClock } from '../../src/clock.ts';
 import { DeviceBackendError } from '../../src/devices/backend.ts';
 import { DEFAULT_FIXTURE_LOCATION } from '../../src/devices/hygiene.ts';
 import { identityOf, systemProcesses, type ProcessIdentity } from '../../src/processes.ts';
 import { consolePortOf } from '../../src/registry/config.ts';
+import { databasePath } from '../../src/registry/paths.ts';
 import { tcpProbe } from '../../src/registry/ports.ts';
 import { runRegistryCommand } from '../../src/registry-cli.ts';
 import { readRegistryStatus, Registry } from '../../src/registry/registry.ts';
@@ -14,7 +17,8 @@ import type { Lane, LaneStatus, PoolDeviceStatus } from '../../src/registry/type
 import { realServiceSystem } from '../../src/services/system.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import type { EnvDeps } from '../../src/up/deps.ts';
-import { laneDir, readUpRecord } from '../../src/up/lane-files.ts';
+import { laneDir, lastCallFile, readUpRecord } from '../../src/up/lane-files.ts';
+import { runSweep } from '../../src/up/sweep.ts';
 import { up } from '../../src/up/up.ts';
 import { FakeAdb } from '../devices/fake-adb.ts';
 import type { ExecRunPlan } from '../support/exec-runner.ts';
@@ -922,6 +926,101 @@ test(
     assert.deepEqual(
       w.lines.filter(l => l.includes('AGENTLANE_APP')),
       [],
+    );
+  },
+);
+
+test(
+  'a lane parked while another lane installed its own build on the emulator, then given that emulator back by an up that fails before its install, gives exec --devices no AGENTLANE_APP, and exec says why',
+  LIMIT,
+  async t => {
+    const w = world(t);
+    setRegistryConfig(w, { emulatorPoolSize: 1 });
+    w.write(ANDROID);
+    const first = await up(w.deps(), { ...OPTIONS, platform: 'android' });
+    const avd = first.lane.device?.id;
+    assert.ok(avd);
+    const output = path.join(w.project, 'build', 'app.apk');
+    const dir = laneDir(w.state, first.lane.id);
+    assert.equal(readUpRecord(dir)?.appStamp?.device, avd);
+
+    const db = new DatabaseSync(databasePath(w.state), { timeout: 5000 });
+    try {
+      db.prepare("UPDATE claims SET last_used_at = ?, last_action = 'aged' WHERE id = ?").run(
+        Date.now() - 31 * 60_000,
+        first.lane.id,
+      );
+    } finally {
+      db.close();
+    }
+    fs.rmSync(lastCallFile(dir), { force: true });
+    const deps = w.deps();
+    const report = await runSweep({
+      dir: w.state,
+      env: deps.env,
+      processes: systemProcesses,
+      system: realServiceSystem,
+      clock: systemClock,
+      devices: deps.devices,
+      ports: tcpProbe,
+      browser: w.browser,
+    });
+    assert.deepEqual(
+      report.outcomes.map(o => [o.kind, o.lane]),
+      [['parked', first.lane.id]],
+    );
+
+    const other = path.join(w.root, 'other');
+    fs.mkdirSync(other);
+    assert.equal(spawnSync('git', ['init', '-q', other]).status, 0);
+    fs.writeFileSync(path.join(other, 'app.json'), '{"name":"fake"}\n');
+    fs.writeFileSync(
+      path.join(other, 'agentlane.json'),
+      JSON.stringify({
+        ...ANDROID,
+        hooks: { ...ANDROID.hooks, build: 'mkdir -p build && printf "com.example.fake other" > build/app.apk' },
+      }),
+    );
+    const second = await up(w.deps({ cwd: other }), { ...OPTIONS, platform: 'android' });
+    assert.equal(second.lane.device?.id, avd);
+    assert.deepEqual(
+      w.emulators.get(second.lane.device.serial ?? '')?.calls.filter(c => c.startsWith('install ')),
+      [`install ${path.join(other, 'build', 'app.apk')}`],
+    );
+    const out: string[] = [];
+    const released = await runRegistryCommand('release', [], {
+      env: deps.env,
+      cwd: other,
+      stdout: text => out.push(text),
+      stderr: text => out.push(text),
+      processes: systemProcesses,
+      ports: tcpProbe,
+      devices: deps.devices,
+      system: realServiceSystem,
+      adb: serial => w.emulators.get(serial) ?? new FakeAdb(serial),
+    });
+    assert.equal(released, 0, out.join(''));
+
+    w.write({ ...ANDROID, hooks: { ...ANDROID.hooks, build: 'exit 3' } });
+    await assert.rejects(
+      up(w.deps(), { ...OPTIONS, platform: 'android', cacheMode: 'no-cache', setup: false }),
+      /the build hook exited 3/,
+    );
+    const back = readRegistryStatus({ dir: w.state, processes: systemProcesses }).lanes.find(l => l.id === first.lane.id);
+    assert.equal(back?.device?.id, avd);
+    assert.equal(readUpRecord(dir)?.appStamp, undefined);
+    w.lines.length = 0;
+    const ran = await exec(w.deps(), ['--devices', '1', '--', 'sh', '-c', 'printf %s "${AGENTLANE_APP-unset}" > app.out']);
+    assert.equal(ran.code, 0, w.lines.join('\n'));
+    assert.equal(w.read('app.out'), 'unset');
+    assert.ok(
+      w.lines.some(
+        l =>
+          l.startsWith(
+            `agentlane exec: the command gets no AGENTLANE_APP, because nothing records which build of ${output} up installed on the lane's emulator; `,
+          ) && l.endsWith(' up installs it again'),
+      ),
+      w.lines.join('\n'),
     );
   },
 );
