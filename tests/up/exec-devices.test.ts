@@ -24,6 +24,7 @@ import {
   BUILD_ENV,
   FAKE_MAESTRO,
   FAKE_XCRUN,
+  READY_ENV,
   STATE_ENV,
   toolsRecord,
   writeFlows,
@@ -1285,7 +1286,7 @@ test(
 );
 
 test(
-  "under exec --devices 3, the devices page's scripts install the app bundle up installed, from AGENTLANE_APP, on every simulator, then run each shard's flows through the lane's maestro, and nothing is read from the lane's simulator",
+  "under exec --devices 3, the devices page's scripts install the app bundle up installed, from AGENTLANE_APP, on each borrowed simulator and not on the lane's own, then run each shard's flows through the lane's maestro, and nothing is read from the lane's simulator",
   LIMIT,
   async t => {
     const { w, sim, deps, lane } = await laneUp(t, { ...LEAN, driver: {} });
@@ -1304,6 +1305,7 @@ test(
       AGENTLANE_MAESTRO: maestro,
       [STATE_ENV]: state,
       [BUILD_ENV]: BUNDLE,
+      [READY_ENV]: lane.device?.id ?? '',
     };
     const callsBefore = sim.calls.length;
     const ran = await exec(deps({ env }), [
@@ -1320,7 +1322,7 @@ test(
     assert.equal(first, lane.device?.id);
     assert.equal(ids.length, 3);
     assert.deepEqual(toolsRecord(state), {
-      installed: { [first]: BUNDLE, [second]: BUNDLE, [third]: BUNDLE },
+      installed: { [second]: BUNDLE, [third]: BUNDLE },
       ran: { [first]: ['.maestro/a.yaml'], [second]: ['.maestro/b.yaml'], [third]: ['.maestro/c.yaml'] },
     });
     assert.equal(w.read('app.out'), path.join(w.project, 'build', 'Fake.app'), 'the build output up installed');
@@ -1349,5 +1351,59 @@ test(
     assert.ok(build?.source === 'cache', w.lines.join('\n'));
     assert.equal(await appOf(), build.output);
     assert.equal(path.basename(build.output), 'Fake.app');
+  },
+);
+
+test(
+  "on a lane up for iOS and then the web, exec --devices 3 runs the devices page's scripts as on an iOS lane: the app bundle up installed goes on each borrowed simulator and not on the lane's own, and every shard runs its flows",
+  LIMIT,
+  async t => {
+    const w = world(t);
+    fs.writeFileSync(path.join(w.project, 'site.mjs'), SITE_SERVER);
+    w.write({ ...LEAN, ...WEB_ONLY, driver: {} });
+    const sim = new LinkedSim(backendOf(w));
+    const deps = (over: Partial<EnvDeps> = {}) => w.deps({ sim, ...over });
+    for (const platform of ['ios', 'web'] as const) {
+      const brought = await up(deps(), { ...OPTIONS, platform });
+      assert.equal(brought.platform, platform, w.lines.join('\n'));
+    }
+    const own = lanes(w)[0]?.device?.id ?? '';
+    assert.notEqual(own, '', w.lines.join('\n'));
+    writePageScripts(w.project);
+    writeFlows(w.project, ['a.yaml', 'b.yaml', 'c.yml']);
+    const bin = path.join(w.root, 'fake-bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'xcrun'), FAKE_XCRUN, { mode: 0o755 });
+    const maestro = path.join(w.root, 'fake-maestro');
+    fs.writeFileSync(maestro, FAKE_MAESTRO, { mode: 0o755 });
+    const state = path.join(w.root, 'tools');
+    const base = deps();
+    const env = {
+      ...base.env,
+      PATH: `${bin}${path.delimiter}${base.env.PATH ?? ''}`,
+      AGENTLANE_MAESTRO: maestro,
+      [STATE_ENV]: state,
+      [BUILD_ENV]: BUNDLE,
+      [READY_ENV]: own,
+    };
+    w.lines.length = 0;
+    const ran = await exec(deps({ env }), [
+      '--devices',
+      '3',
+      '--',
+      'sh',
+      '-c',
+      'printf %s "$AGENTLANE_PLATFORM" > platform.out; printf %s "$AGENTLANE_DEVICES" > devices.out; exec ./scripts/ui-tests.sh',
+    ]);
+    assert.equal(ran.code, 0, w.lines.join('\n'));
+    assert.equal(w.read('platform.out'), 'web');
+    const [first = '', second = '', third = '', ...more] = deviceIds(w);
+    assert.equal(first, own);
+    assert.deepEqual(more, []);
+    assert.deepEqual(toolsRecord(state), {
+      installed: { [second]: BUNDLE, [third]: BUNDLE },
+      ran: { [first]: ['.maestro/a.yaml'], [second]: ['.maestro/b.yaml'], [third]: ['.maestro/c.yml'] },
+    });
+    allBack(w, [second, third]);
   },
 );

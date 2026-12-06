@@ -24,6 +24,7 @@ import {
   FAKE_MAESTRO,
   FAKE_XCRUN,
   pageScript,
+  READY_ENV,
   STATE_ENV,
   toolsRecord,
   writeFlows,
@@ -631,35 +632,44 @@ interface PageRun {
   record: ToolsRecord;
 }
 
+/** What a page run's lane gives its command: AGENTLANE_APP's file, or null to leave it unset, and the shard script. */
+interface PageLane {
+  app?: string | null;
+  shard?: string;
+}
+
+const PAGE_BUILD = 'the lane build';
+
 /**
  * Runs the devices page's ui-tests.sh, as printed, in a folder of its own with the given flows, on fake devices of
- * `platform` whose test tools record what they did: the shard script is the page's unless `shard` replaces it.
+ * `platform`, the first the lane's own, which runs the build already, whose test tools record what they did. Its
+ * AGENTLANE_PLATFORM says web, as on a lane brought up for a device and then the web.
  */
 function runPageScripts(
   platform: 'ios' | 'android',
   devices: readonly string[],
   flows: readonly string[],
-  shard?: string,
+  lane: PageLane = {},
 ): PageRun {
   const dir = tempDir('page-scripts');
-  writePageScripts(dir, shard);
+  writePageScripts(dir, lane.shard);
   writeFlows(dir, flows);
   const bin = path.join(dir, 'bin');
   fs.mkdirSync(bin);
   fs.writeFileSync(path.join(bin, 'adb'), FAKE_ADB, { mode: 0o755 });
   fs.writeFileSync(path.join(bin, 'xcrun'), FAKE_XCRUN, { mode: 0o755 });
   fs.writeFileSync(path.join(bin, 'maestro'), FAKE_MAESTRO, { mode: 0o755 });
-  const build = 'the lane build';
-  let app: string;
+  let built: string;
   if (platform === 'ios') {
-    app = path.join(dir, 'copy', 'Lane.app');
-    fs.mkdirSync(app, { recursive: true });
-    fs.writeFileSync(path.join(app, 'bundle-id'), build);
+    built = path.join(dir, 'build', 'Lane.app');
+    fs.mkdirSync(built, { recursive: true });
+    fs.writeFileSync(path.join(built, 'bundle-id'), PAGE_BUILD);
   } else {
-    app = path.join(dir, 'copy', 'com.example.lane.apk');
-    fs.mkdirSync(path.dirname(app));
-    fs.writeFileSync(app, build);
+    built = path.join(dir, 'build', 'com.example.lane.apk');
+    fs.mkdirSync(path.dirname(built));
+    fs.writeFileSync(built, PAGE_BUILD);
   }
+  const app = lane.app === undefined ? built : lane.app;
   const state = path.join(dir, 'state');
   const ran = spawnSync('./scripts/ui-tests.sh', [], {
     cwd: dir,
@@ -668,18 +678,18 @@ function runPageScripts(
       PATH: `${bin}:${process.env.PATH ?? ''}`,
       LC_ALL: 'C',
       [STATE_ENV]: state,
-      [BUILD_ENV]: build,
-      AGENTLANE_PLATFORM: platform,
+      [BUILD_ENV]: PAGE_BUILD,
+      [READY_ENV]: devices[0],
+      AGENTLANE_PLATFORM: 'web',
       AGENTLANE_DEVICE: devices[0],
       AGENTLANE_DEVICES: devices.join(','),
-      AGENTLANE_APP: app,
+      ...(app === null ? {} : { AGENTLANE_APP: app }),
     },
   });
   return { status: ran.status, stderr: ran.stderr, record: toolsRecord(state) };
 }
 
-test("the devices page's scripts install the lane's build on every shard's device before its share of the Maestro flows, take a flow with a space in its name as one, leave out config.yaml, and fail on a suite with no flows, on iOS and Android", () => {
-  const build = 'the lane build';
+test("the devices page's scripts install the lane's build from AGENTLANE_APP on each borrowed device, by its kind of file, whatever AGENTLANE_PLATFORM says, and not on the lane's own, then run each shard's share of the .yaml and .yml flows, a name with a space as one and config.yaml left out; a suite with no flows, or a borrowed shard with no build to install, fails", () => {
   for (const [platform, devices] of [
     [
       'ios',
@@ -688,52 +698,69 @@ test("the devices page's scripts install the lane's build on every shard's devic
     ['android', ['emulator-5584', 'emulator-5582', 'emulator-5580']],
   ] as const) {
     const [own = '', second = '', third = ''] = devices;
-    const suite = ['a.yaml', 'sign in.yaml', 'config.yaml', 'd.yaml', 'e.yaml'];
+    const suite = ['a.yaml', 'sign in.yaml', 'config.yaml', 'd.yml', 'e.yaml'];
     const full = runPageScripts(platform, devices, suite);
     assert.equal(full.status, 0, `${platform}: ${full.stderr}`);
     assert.deepEqual(
       full.record,
       {
-        installed: { [own]: build, [second]: build, [third]: build },
+        installed: { [second]: PAGE_BUILD, [third]: PAGE_BUILD },
         ran: {
-          [own]: ['.maestro/a.yaml', '.maestro/sign in.yaml'],
-          [second]: ['.maestro/d.yaml'],
-          [third]: ['.maestro/e.yaml'],
+          [own]: ['.maestro/a.yaml', '.maestro/d.yml'],
+          [second]: ['.maestro/e.yaml'],
+          [third]: ['.maestro/sign in.yaml'],
         },
       },
       platform,
     );
 
-    const short = runPageScripts(platform, devices, ['a.yaml', 'b.yaml']);
+    const short = runPageScripts(platform, devices, ['a.yaml', 'b.yml']);
     assert.equal(short.status, 0, `${platform}: ${short.stderr}`);
     assert.deepEqual(
       short.record,
       {
-        installed: { [own]: build, [second]: build },
-        ran: { [own]: ['.maestro/a.yaml'], [second]: ['.maestro/b.yaml'] },
+        installed: { [second]: PAGE_BUILD },
+        ran: { [own]: ['.maestro/a.yaml'], [second]: ['.maestro/b.yml'] },
       },
       `${platform}: a shard with no flows of its own installs and runs nothing`,
     );
 
-    for (const flows of [[], ['config.yaml'], ['a.yml']]) {
+    for (const flows of [[], ['config.yaml'], ['config.yml']]) {
       const none = runPageScripts(platform, devices, flows);
       assert.equal(none.status, 1, `${platform} ${flows.join(' ')}: a suite with no flows passed`);
       assert.match(none.stderr, /^no Maestro flows in \.maestro$/m, platform);
       assert.deepEqual(none.record, { installed: {}, ran: {} }, platform);
     }
 
+    for (const app of [null, '/elsewhere/build.zip']) {
+      const missing = runPageScripts(platform, devices, ['a.yaml', 'b.yaml', 'c.yaml'], { app });
+      assert.equal(missing.status, 1, `${platform} ${String(app)}: shards with nothing to install passed`);
+      for (const device of [second, third]) {
+        assert.match(
+          missing.stderr,
+          new RegExp(`^AGENTLANE_APP names no \\.app or \\.apk to install on ${device}$`, 'm'),
+          `${platform} ${String(app)}`,
+        );
+      }
+      assert.deepEqual(
+        missing.record,
+        { installed: {}, ran: { [own]: ['.maestro/a.yaml'] } },
+        `${platform} ${String(app)}: the lane's own shard still runs`,
+      );
+    }
+
     const shard = pageScript('ui-test-shard.sh');
-    const install = /^case "\$AGENTLANE_PLATFORM" in\n[\s\S]*?^esac \|\| exit\n/m;
+    const install = /^if \[ "\$device" != "\$AGENTLANE_DEVICE" \]; then\n[\s\S]*?^fi\n/m;
     assert.match(shard, install, 'the shard script installs the build');
-    const skipped = runPageScripts(platform, devices, suite, shard.replace(install, ''));
+    const skipped = runPageScripts(platform, devices, suite, { shard: shard.replace(install, '') });
     assert.equal(skipped.status, 1, `${platform}: the fake maestro ran flows on a device with no app`);
     assert.match(skipped.stderr, /maestro: the app is not installed on /, platform);
-    assert.deepEqual(skipped.record.ran, {}, platform);
+    assert.deepEqual(skipped.record.ran, { [own]: ['.maestro/a.yaml', '.maestro/d.yml'] }, platform);
   }
 });
 
 test(
-  "under exec --devices 3 on an Android lane, the devices page's scripts install the APK up installed, from AGENTLANE_APP, with the SDK's adb, then run each shard's flows through the lane's maestro, and nothing is pulled from the lane's emulator",
+  "under exec --devices 3 on an Android lane, the devices page's scripts install the APK up installed, from AGENTLANE_APP, with the SDK's adb on each borrowed emulator and not on the lane's own, then run each shard's flows through the lane's maestro, and nothing is pulled from the lane's emulator",
   LIMIT,
   async t => {
     const { w, own } = await laneUp(t, { ...ANDROID, driver: {} });
@@ -747,7 +774,7 @@ test(
     const state = path.join(w.root, 'tools');
     const base = w.deps();
     const ran = await exec(
-      { ...base, env: { ...base.env, AGENTLANE_MAESTRO: maestro, [STATE_ENV]: state, [BUILD_ENV]: BUNDLE } },
+      { ...base, env: { ...base.env, AGENTLANE_MAESTRO: maestro, [STATE_ENV]: state, [BUILD_ENV]: BUNDLE, [READY_ENV]: own } },
       [
         '--devices',
         '3',
@@ -763,7 +790,7 @@ test(
     assert.equal(first, own);
     assert.equal(ids.length, 3);
     assert.deepEqual(toolsRecord(state), {
-      installed: { [first]: BUNDLE, [second]: BUNDLE, [third]: BUNDLE },
+      installed: { [second]: BUNDLE, [third]: BUNDLE },
       ran: { [first]: ['.maestro/a.yaml'], [second]: ['.maestro/b.yaml'], [third]: ['.maestro/c.yaml'] },
     });
     assert.equal(w.read('app.out'), path.join(w.project, 'build', 'app.apk'), 'the build output up installed');
@@ -869,6 +896,59 @@ test(
       w.lines.join('\n'),
     );
     allBack(w, [lent]);
+  },
+);
+
+test(
+  "on a lane up for Android and then the web, exec --devices 3 runs the devices page's scripts as on an Android lane: the APK up installed goes on each borrowed emulator and not on the lane's own, and every shard runs its flows",
+  LIMIT,
+  async t => {
+    const w = world(t);
+    fs.writeFileSync(path.join(w.project, 'site.mjs'), SITE_SERVER);
+    w.write({
+      ...READY,
+      driver: {},
+      hooks: { setup: CONFIG.hooks.setup, build: ANDROID.hooks.build },
+      web: { service: 'site' },
+      services: {
+        ...CONFIG.services,
+        site: { type: 'web', start: 'exec node site.mjs', ready: { kind: 'http', path: '/health' }, timeoutSeconds: 10 },
+      },
+    });
+    for (const platform of ['android', 'web']) {
+      const brought = await exec(w.deps(), ['--platform', platform, '--', 'true']);
+      assert.equal(brought.code, 0, `${platform}: ${w.lines.join('\n')}`);
+    }
+    const own = lanes(w)[0]?.device?.serial ?? '';
+    writePageScripts(w.project);
+    writeFlows(w.project, ['a.yaml', 'b.yaml', 'c.yml']);
+    fs.writeFileSync(path.join(w.sdk, 'platform-tools', 'adb'), FAKE_ADB, { mode: 0o755 });
+    const maestro = path.join(w.root, 'fake-maestro');
+    fs.writeFileSync(maestro, FAKE_MAESTRO, { mode: 0o755 });
+    const state = path.join(w.root, 'tools');
+    const base = w.deps();
+    w.lines.length = 0;
+    const ran = await exec(
+      { ...base, env: { ...base.env, AGENTLANE_MAESTRO: maestro, [STATE_ENV]: state, [BUILD_ENV]: BUNDLE, [READY_ENV]: own } },
+      [
+        '--devices',
+        '3',
+        '--',
+        'sh',
+        '-c',
+        'printf %s "$AGENTLANE_PLATFORM" > platform.out; printf %s "$AGENTLANE_DEVICES" > devices.out; exec ./scripts/ui-tests.sh',
+      ],
+    );
+    assert.equal(ran.code, 0, w.lines.join('\n'));
+    assert.equal(w.read('platform.out'), 'web');
+    const [first = '', second = '', third = '', ...more] = deviceIds(w);
+    assert.equal(first, own);
+    assert.deepEqual(more, []);
+    assert.deepEqual(toolsRecord(state), {
+      installed: { [second]: BUNDLE, [third]: BUNDLE },
+      ran: { [first]: ['.maestro/a.yaml'], [second]: ['.maestro/b.yaml'], [third]: ['.maestro/c.yml'] },
+    });
+    allBack(w, [second, third]);
   },
 );
 

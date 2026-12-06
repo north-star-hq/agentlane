@@ -28,9 +28,13 @@ export function writeFlows(dir: string, names: readonly string[]): void {
   for (const name of names) fs.writeFileSync(path.join(dir, '.maestro', name), '- launchApp\n');
 }
 
-/** The environment the fake test tools read: the folder they keep what they did in, and the build each device needs. */
+/**
+ * The environment the fake test tools read: the folder they keep what they did in, the build each device needs, and the
+ * device that runs that build already, as the lane's own does.
+ */
 export const STATE_ENV = 'PAGE_TOOLS_STATE';
 export const BUILD_ENV = 'PAGE_TOOLS_BUILD';
+export const READY_ENV = 'PAGE_TOOLS_READY';
 
 /**
  * `adb -s <serial> install [-r] <apk>` that writes the APK's text to `$PAGE_TOOLS_STATE/installed/<serial>`, and fails
@@ -58,9 +62,9 @@ cat "$4/bundle-id" > "$${STATE_ENV}/installed/$3"
 `;
 
 /**
- * `maestro --udid <device> test [--debug-output <dir>] <flows...>` that fails unless the device has the build
- * $PAGE_TOOLS_BUILD installed, and otherwise appends each flow it was given to `$PAGE_TOOLS_STATE/ran/<device>`, one per
- * line.
+ * `maestro --udid <device> test [--debug-output <dir>] <flows...>` that fails unless the device is $PAGE_TOOLS_READY or
+ * has the build $PAGE_TOOLS_BUILD installed, and otherwise appends each flow it was given to
+ * `$PAGE_TOOLS_STATE/ran/<device>`, one per line.
  */
 export const FAKE_MAESTRO = `#!/bin/sh
 device=''
@@ -72,7 +76,7 @@ while [ "$#" -gt 0 ]; do
     *) break ;;
   esac
 done
-if [ "$(cat "$${STATE_ENV}/installed/$device" 2>/dev/null)" != "$${BUILD_ENV}" ]; then
+if [ "$device" != "$${READY_ENV}" ] && [ "$(cat "$${STATE_ENV}/installed/$device" 2>/dev/null)" != "$${BUILD_ENV}" ]; then
   echo "maestro: the app is not installed on $device" >&2
   exit 1
 fi
@@ -80,7 +84,7 @@ mkdir -p "$${STATE_ENV}/ran"
 for flow in "$@"; do printf '%s\\n' "$flow" >> "$${STATE_ENV}/ran/$device"; done
 `;
 
-/** What the fake test tools did: each device's installed build, and the flows run on it, in order. */
+/** What the fake test tools did: the build installed on each device they installed one on, and the flows run on each, in order. */
 export interface ToolsRecord {
   installed: Record<string, string>;
   ran: Record<string, string[]>;
