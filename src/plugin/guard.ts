@@ -84,7 +84,7 @@ function heldDevices(lanes: readonly LaneStatus[], pool: readonly PoolDeviceStat
     const lane = lanes.find(c => c.id === borrow.lane) ?? null;
     const { platform, name, state } = device;
     const lentTo = { pid: borrow.pid, lane: borrow.lane, since: borrow.since };
-    return [{ lane, device: { platform, id, name, serial: null, state, lentTo } }];
+    return [{ lane, device: { platform, id, name, serial: borrow.serial, state, lentTo } }];
   });
   return [...own, ...lent];
 }
