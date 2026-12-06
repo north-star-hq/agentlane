@@ -146,21 +146,24 @@ interface Borrowed {
   notes: string[];
 }
 
-function openRegistry(deps: EnvDeps, state: string): Registry {
+/** How long the borrow waits on a busy registry before it takes nothing, since the command has the lane's own device. */
+export const BORROW_WAIT_MS = 2000;
+
+function openRegistry(deps: EnvDeps, state: string, lockWaitMs: number | undefined = deps.lockWaitMs): Registry {
   return Registry.open({
     dir: state,
     processes: deps.processes,
     ports: deps.ports,
     devices: deps.devices,
     clock: deps.clock,
-    ...(deps.lockWaitMs === undefined ? {} : { lockWaitMs: deps.lockWaitMs }),
+    ...(lockWaitMs === undefined ? {} : { lockWaitMs }),
   });
 }
 
 async function borrowFor(deps: EnvDeps, state: string, lane: Lane, count: number): Promise<Borrowed> {
   const listening = lane.device?.platform === 'android' ? await deps.ports.listening(emulatorPorts()) : undefined;
   try {
-    const registry = openRegistry(deps, state);
+    const registry = openRegistry(deps, state, deps.lockWaitMs ?? BORROW_WAIT_MS);
     try {
       const got = registry.borrow({ id: lane.id, token: lane.token }, count, listening);
       return { devices: got.devices, reasons: got.short ? [got.short.reason] : [], notes: got.notes };

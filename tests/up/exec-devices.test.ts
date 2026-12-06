@@ -12,6 +12,7 @@ import { readRegistryStatus, Registry } from '../../src/registry/registry.ts';
 import type { Lane, LaneStatus, PoolDeviceStatus } from '../../src/registry/types.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import type { EnvDeps } from '../../src/up/deps.ts';
+import { BORROW_WAIT_MS } from '../../src/up/exec-devices.ts';
 import { systemClock } from '../../src/clock.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
 import { laneDir } from '../../src/up/lane-files.ts';
@@ -321,6 +322,88 @@ test("when the registry stays locked, --devices 2 runs the command on the lane's
     ),
   );
   assert.deepEqual(borrowed(w), []);
+});
+
+test(
+  "when the registry stays locked, the borrow waits for it no longer than BORROW_WAIT_MS, and the command runs on the lane's simulator",
+  LIMIT,
+  async t => {
+    const { w, deps, lane } = await laneUp(t);
+    const backend = backendOf(w);
+    const list = backend.list.bind(backend);
+    const locker = new DatabaseSync(databasePath(w.state));
+    backend.list = () => {
+      if (!locker.isTransaction) locker.exec('BEGIN IMMEDIATE');
+      return list();
+    };
+    const unlock = () => {
+      backend.list = list;
+      if (locker.isTransaction) locker.exec('ROLLBACK');
+    };
+    t.after(() => {
+      unlock();
+      locker.close();
+    });
+    const started = Date.now();
+    const ran = await exec(
+      deps({
+        log: line => {
+          w.lines.push(line);
+          if (line.startsWith(SUMMARY)) unlock();
+        },
+      }),
+      ['--devices', '2', '--', ...record(0)],
+    );
+    const took = Date.now() - started;
+    assert.equal(ran.code, 0, w.lines.join('\n'));
+    assert.ok(took < BORROW_WAIT_MS + 10_000, `exec took ${String(took)} ms`);
+    assert.deepEqual(deviceIds(w), [lane.device?.id]);
+    assert.match(
+      summaries(w)[0] ?? '',
+      new RegExp(
+        `^${SUMMARY}1 of the 2 simulators it asked for in AGENTLANE_DEVICES: the lane's own, because the registry in \\S+ stayed locked for ${String(BORROW_WAIT_MS / 1000)}s$`,
+      ),
+    );
+  },
+);
+
+test('giving the borrowed simulators back waits out a registry locked for longer than the borrow would wait', LIMIT, async t => {
+  const { w, deps } = await laneUp(t);
+  const ready = path.join(w.root, 'ready');
+  const locked = path.join(w.root, 'locked');
+  const holdMs = BORROW_WAIT_MS + 1500;
+  const ran = exec(deps(), [
+    '--devices',
+    '2',
+    '--',
+    'sh',
+    '-c',
+    `printf %s "$AGENTLANE_DEVICES" > devices.out; touch '${ready}'; while [ ! -f '${locked}' ]; do sleep 0.05; done`,
+  ]);
+  await until(() => fs.existsSync(ready), 30_000);
+  const holder = spawn(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `import fs from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+const db = new DatabaseSync(${JSON.stringify(databasePath(w.state))}, { timeout: 10000 });
+db.exec('BEGIN IMMEDIATE');
+fs.writeFileSync(${JSON.stringify(locked)}, '');
+setTimeout(() => { db.exec('ROLLBACK'); db.close(); }, ${String(holdMs)});`,
+    ],
+    { stdio: 'ignore' },
+  );
+  t.after(() => holder.kill('SIGKILL'));
+  assert.equal((await ran).code, 0, w.lines.join('\n'));
+  const lent = deviceIds(w).slice(1);
+  assert.equal(lent.length, 1, w.lines.join('\n'));
+  assert.deepEqual(
+    w.lines.filter(l => l.includes('could not give back')),
+    [],
+  );
+  allBack(w, lent);
 });
 
 test("--devices 1 borrows nothing and gives the command the lane's own UDID in AGENTLANE_DEVICES", LIMIT, async t => {
