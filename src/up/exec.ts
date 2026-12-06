@@ -182,9 +182,14 @@ async function restoreAfterCommand(
 }
 
 /** The file `up` installed the lane's app from, for AGENTLANE_APP, as long as it is unchanged since; or why there is none. */
-function laneApp(record: UpRecord | null, lane: Lane): { file: string } | { why: string } {
+function laneApp(record: UpRecord | null, lane: Lane, mobile: MobileConfig | null): { file: string } | { why: string } {
   const file = record?.app;
   if (file === undefined) {
+    if (mobile?.hooks.build && mobile.app.output !== null) {
+      return {
+        why: `no record names the file up installed the lane's app from, as when up ran from an older ${TOOL}; ${CLI} up with this version records it`,
+      };
+    }
     return {
       why: `up didn't install the lane's app from a file, as it does from a build hook's app.${lane.device?.platform ?? 'ios'}.output`,
     };
@@ -369,7 +374,7 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
     if (devices !== undefined) {
       lending = await lendDevices(deps, state, lane, devices, deviceSetup(config, mobile, lane));
       if (lending.kind === 'stopped') return lending.code;
-      const app = laneApp(readUpRecord(dir), lane);
+      const app = laneApp(readUpRecord(dir), lane, mobile);
       if ('why' in app) deps.log(`${TOOL} exec: the command gets no ${APP_ENV}, because ${app.why}`);
       env = {
         ...env,
@@ -380,12 +385,18 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
     } else {
       outer = inheritedDevices(deps, state, lane);
       if (outer) {
-        const app = laneApp(readUpRecord(dir), lane);
+        const app = laneApp(readUpRecord(dir), lane, mobile);
+        const inherited = deps.env[APP_ENV];
+        const kept = 'file' in app && inherited === app.file;
+        if (inherited !== undefined && !kept) {
+          const why = 'why' in app ? app.why : `${inherited} is not the file up installed the lane's app from, ${app.file}`;
+          deps.log(`${TOOL} exec: the command gets no ${APP_ENV}, because ${why}`);
+        }
         env = {
           ...env,
           [DEVICES_ENV]: outer.devices.join(','),
           ...(outer.loan === null ? {} : { [LOAN_ENV]: outer.loan }),
-          ...('file' in app && deps.env[APP_ENV] === app.file ? { [APP_ENV]: app.file } : {}),
+          ...(kept ? { [APP_ENV]: app.file } : {}),
         };
       }
     }

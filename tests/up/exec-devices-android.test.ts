@@ -17,7 +17,7 @@ import type { Lane, LaneStatus, PoolDeviceStatus } from '../../src/registry/type
 import { realServiceSystem } from '../../src/services/system.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import type { EnvDeps } from '../../src/up/deps.ts';
-import { laneDir, lastCallFile, readUpRecord } from '../../src/up/lane-files.ts';
+import { laneDir, lastCallFile, readUpRecord, writeUpRecord } from '../../src/up/lane-files.ts';
 import { runSweep } from '../../src/up/sweep.ts';
 import { up } from '../../src/up/up.ts';
 import { FakeAdb } from '../devices/fake-adb.ts';
@@ -868,10 +868,10 @@ test(
 );
 
 test(
-  "AGENTLANE_APP names the APK up installed the lane's app from, its build output and then the build cache's copy, and is unset, with exec saying why, once that file is gone or when up installed none from a file",
+  "AGENTLANE_APP names the APK up installed the lane's app from, its build output and then the build cache's copy, and is unset, with exec saying why, once that file is gone, when up installed none from a file, or when an older up recorded none",
   LIMIT,
   async t => {
-    const { w, own } = await laneUp(t);
+    const { w, own, lane } = await laneUp(t);
     const appOf = async (): Promise<string> => {
       w.lines.length = 0;
       const ran = await exec(w.deps(), ['--devices', '1', '--', 'sh', '-c', 'printf %s "${AGENTLANE_APP-unset}" > app.out']);
@@ -885,6 +885,18 @@ test(
       );
     };
     assert.equal(await appOf(), path.join(w.project, 'build', 'app.apk'));
+
+    const dir = laneDir(w.state, lane.id);
+    const record = readUpRecord(dir);
+    assert.ok(record);
+    const older = { ...record };
+    delete older.app;
+    delete older.appStamp;
+    writeUpRecord(dir, older);
+    assert.equal(await appOf(), 'unset');
+    without(
+      /because no record names the file up installed the lane's app from, as when up ran from an older agentlane; \S+ up with this version records it$/,
+    );
 
     const again = await up(w.deps(), { ...OPTIONS, platform: 'android' });
     const build = again.build;
@@ -1398,6 +1410,9 @@ test(
       `ANDROID_SERIAL="$2" ${inner}`,
       `ANDROID_SERIAL=emulator-9998 ${inner}`,
       `AGENTLANE_APP=/elsewhere/other.apk ${inner}`,
+      'mv "$AGENTLANE_APP" "$AGENTLANE_APP.moved"',
+      inner,
+      'mv "$AGENTLANE_APP.moved" "$AGENTLANE_APP"',
     ].join('\n');
     const ran = await exec(w.deps(), ['--devices', '2', '--', 'sh', '-c', outer]);
     assert.equal(ran.code, 0, `${w.lines.join('\n')}\n${w.read('inner.err')}`);
@@ -1405,7 +1420,17 @@ test(
     const app = w.read('app.out');
     assert.equal(app, path.join(w.project, 'build', 'app.apk'), w.lines.join('\n'));
     assert.equal(w.read('outer.serial'), own);
-    assert.deepEqual(w.read('inner.env').trim().split('\n'), [`${app}|${lent}`, `${app}|${own}`, `|${own}`]);
+    assert.deepEqual(w.read('inner.env').trim().split('\n'), [`${app}|${lent}`, `${app}|${own}`, `|${own}`, `|${own}`]);
+    assert.deepEqual(
+      w
+        .read('inner.err')
+        .split('\n')
+        .filter(l => l.includes('AGENTLANE_APP')),
+      [
+        `agentlane exec: the command gets no AGENTLANE_APP, because /elsewhere/other.apk is not the file up installed the lane's app from, ${app}`,
+        `agentlane exec: the command gets no AGENTLANE_APP, because ${app}, the build up installed, is gone; node_modules/.bin/agentlane up builds it again`,
+      ],
+    );
     allBack(w, [lent]);
   },
 );
