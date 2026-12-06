@@ -49,7 +49,7 @@ import {
 import type { HookRun } from '../hooks/run.ts';
 import { runHook } from '../hooks/run.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
-import { identityOf } from '../processes.ts';
+import { identityOf, type ProcessIdentity } from '../processes.ts';
 import type { HookName, MobileConfig, PlatformConfig, ProjectConfig, ProjectPlatform, ServiceConfig } from '../project/config.ts';
 import { asMobile, findProjectConfig, forPlatform, loadProjectConfig, withoutApp } from '../project/config.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
@@ -58,8 +58,8 @@ import { formatAge, shellQuote } from '../registry/format.ts';
 import { ownerPin, resolveOwner } from '../registry/owner.ts';
 import { stateDir } from '../registry/paths.ts';
 import { UsageError } from '../registry/refusal.ts';
-import { describeWait, Registry } from '../registry/registry.ts';
-import { keepTouching, recordCall } from '../registry/touch.ts';
+import { describeWait, readLaneId, Registry } from '../registry/registry.ts';
+import { keepTouching, recordCall, TOUCH_WAIT_MS } from '../registry/touch.ts';
 import type { Lane, LaneRef, LaneOutcome } from '../registry/types.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { explainInspection, inspectService } from '../services/services.ts';
@@ -68,11 +68,12 @@ import {
   LANE_FILES_KEEP_MS,
   laneDir,
   hookLog,
-  markReady,
   pruneEndedLaneFiles,
   readUpRecord,
   sameStamp,
+  upEnded,
   upPlatforms,
+  upStarting,
   writeUpRecord,
   type AppStamp,
   type FileStamp,
@@ -755,12 +756,6 @@ function describeClaim(o: LaneOutcome): string {
   return `${o.created ? 'claimed lane' : 'reusing lane'} ${lane.id}: ${what}`;
 }
 
-/** The record's unready platforms with `platform`, the one this `up` brings up, among them. */
-function unreadyWith(previous: UpRecord | null, platform: ProjectPlatform | null): Pick<UpRecord, 'unready'> {
-  const unready = [...new Set([...(previous?.unready ?? []), ...(platform === null ? [] : [platform])])];
-  return unready.length > 0 ? { unready } : {};
-}
-
 /**
  * Whether the record's stamp still names the build on the lane's device: an earlier up of this same wake wrote it for
  * the device the lane holds, or the lane held that device from before this run's claim to after it, so no other lane
@@ -796,7 +791,56 @@ function refuseAppLane(lane: Lane, record: UpRecord | null): void {
   );
 }
 
-export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> {
+/** How far an `up` got, for noting how it ended: the process running it, the platform it brings up, and its lane's folder. */
+interface Attempt {
+  me: ProcessIdentity | undefined;
+  platform: ProjectPlatform | null;
+  dir: string | null;
+}
+
+/** The folder of the caller's lane in the folder `up` runs for, read without the registry's write lock; null with none. */
+function ownLaneDir(deps: EnvDeps, options: UpOptions): string | null {
+  const state = stateDir(deps.env);
+  const owner = resolveOwner(deps.env, deps.processes, deps.selfPid);
+  const id = readLaneId(state, owner, resolveFolder(options.worktree ?? deps.cwd).worktree, TOUCH_WAIT_MS);
+  return id === null ? null : laneDir(state, id);
+}
+
+export async function up(deps: EnvDeps, options: UpOptions): Promise<UpResult> {
+  const attempt: Attempt = {
+    me: identityOf(deps.processes, process.pid),
+    platform: options.app === false ? null : (options.platform ?? null),
+    dir: null,
+  };
+  let result: UpResult;
+  try {
+    result = await attemptUp(deps, options, attempt);
+  } catch (error) {
+    noteFailed(deps, options, attempt);
+    throw error;
+  }
+  if (attempt.dir !== null && attempt.platform !== null) {
+    upEnded(attempt.dir, attempt.platform, attempt.me, result.doctor.ok, deps.clock.now());
+  }
+  return result;
+}
+
+/**
+ * Notes on the caller's lane that this up for its platform failed, so `exec --platform` brings it up again, also when
+ * it failed before its claim. Leaves the lane's record as it is when it can't be read or written.
+ */
+function noteFailed(deps: EnvDeps, options: UpOptions, attempt: Attempt): void {
+  const { platform } = attempt;
+  if (platform === null) return;
+  try {
+    const dir = attempt.dir ?? ownLaneDir(deps, options);
+    if (dir !== null) upEnded(dir, platform, attempt.me, false, deps.clock.now());
+  } catch {
+    return;
+  }
+}
+
+async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): Promise<UpResult> {
   const { deps, forgetDeviceStates } = rememberAnswers(given);
   const started = deps.clock.now();
   const run = new Run(deps);
@@ -810,6 +854,7 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
     );
   }
   const config = withApp ? forPlatform(located, options.platform ?? located.platform) : withoutApp(located);
+  attempt.platform = config.platform;
   const mobile = asMobile(config);
   const folder = resolveFolder(start);
   const backend = mobile ? deps.devices[mobile.platform] : undefined;
@@ -852,7 +897,7 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
   const entry: LaneEntry = { stateDir: state, processes: deps.processes, clock: deps.clock };
   try {
     const owner = resolveOwner(deps.env, deps.processes, deps.selfPid);
-    const me = identityOf(deps.processes, process.pid);
+    const { me } = attempt;
     const runEnv: NodeJS.ProcessEnv = {
       ...deps.env,
       ...ownerPin(owner),
@@ -923,9 +968,10 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
       ...(previous?.appStamp !== undefined && keepsStamp(previous.appStamp, before, woken, lane, options.stampOfWake)
         ? { appStamp: previous.appStamp }
         : {}),
-      ...unreadyWith(previous, config.platform),
+      ...upStarting(previous, config.platform, me),
       updatedAt: deps.clock.now(),
     });
+    attempt.dir = dir;
     pruneEndedLaneFiles(state, registry.keptLaneIds(deps.clock.now() - LANE_FILES_KEEP_MS), deps.clock.now(), deps.env);
     const ctx: Ctx = {
       command: 'up',
@@ -1029,7 +1075,6 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
         }),
       report => (report.ok ? 'ready' : `${String(report.checks.filter(c => !c.ok).length)} check(s) failed`),
     );
-    if (doctor.ok && config.platform !== null) markReady(dir, config.platform, deps.clock.now());
     return {
       lane: fresh,
       created: outcome.created,

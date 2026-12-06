@@ -7,6 +7,7 @@ import { deviceRecordingMarked } from '../evidence/files.ts';
 import { evidenceDir } from '../hooks/env.ts';
 import type { Platform } from '../devices/backend.ts';
 import type { LaunchMode, ProjectPlatform } from '../project/config.ts';
+import { identityOf, type ProcessIdentity, type ProcessTable } from '../processes.ts';
 import { lanesRoot } from '../registry/paths.ts';
 import { HISTORY_KEEP_MS } from '../registry/registry.ts';
 
@@ -35,29 +36,70 @@ export interface UpRecord {
   app?: string;
   /** `app` as `up` installed it, and the device it installed it on, so exec can tell a build made there since. */
   appStamp?: AppStamp;
-  /**
-   * The platforms the last `up` for each has not brought up ready: up adds its platform as it starts and takes it out
-   * once doctor passes, so one that failed, ended not ready or is still running stays. Absent from a record an older
-   * version wrote.
-   */
-  unready?: ProjectPlatform[];
+  /** The platforms whose last `up` has not ended ready. Absent from a record an older version wrote. */
+  unready?: Unready[];
   updatedAt: number;
 }
 
-/** Takes `platform` out of the record's unready ones, once an `up` for it has ended ready. */
-export function markReady(dir: string, platform: ProjectPlatform, now: number): void {
+/**
+ * A platform whose last `up` has not ended ready: while `by` is set, that up is running in `by`'s process, or that
+ * process ended before it did; without `by`, that up failed or ended not ready.
+ */
+export interface Unready {
+  platform: ProjectPlatform;
+  by?: ProcessIdentity;
+}
+
+function sameProcess(a: ProcessIdentity, b: ProcessIdentity): boolean {
+  return a.pid === b.pid && a.start === b.start;
+}
+
+/** The record's unready platforms as an `up` for `platform` starts in `by`'s process. */
+export function upStarting(
+  previous: UpRecord | null,
+  platform: ProjectPlatform | null,
+  by: ProcessIdentity | undefined,
+): Pick<UpRecord, 'unready'> {
+  const others = (previous?.unready ?? []).filter(u => u.platform !== platform);
+  const unready = platform === null ? others : [...others, by ? { platform, by } : { platform }];
+  return unready.length > 0 ? { unready } : {};
+}
+
+/**
+ * Notes how the `up` for `platform` that ran in `by`'s process ended: ready takes the platform out of the unready ones,
+ * anything else leaves it there with no process running it. An up for it that started since decides instead, as it ends.
+ */
+export function upEnded(
+  dir: string,
+  platform: ProjectPlatform,
+  by: ProcessIdentity | undefined,
+  ready: boolean,
+  now: number,
+): void {
   const record = readUpRecord(dir);
-  if (!record?.unready?.includes(platform)) return;
-  const unready = record.unready.filter(p => p !== platform);
+  if (!record) return;
+  const unready = record.unready ?? [];
+  const entry = unready.find(u => u.platform === platform);
+  if (entry?.by && !(by && sameProcess(entry.by, by))) return;
+  if (ready ? entry === undefined : entry !== undefined && entry.by === undefined) return;
+  const others = unready.filter(u => u.platform !== platform);
   const next: UpRecord = { ...record, updatedAt: now };
-  if (unready.length > 0) next.unready = unready;
+  const kept = ready ? others : [...others, { platform }];
+  if (kept.length > 0) next.unready = kept;
   else delete next.unready;
   writeUpRecord(dir, next);
 }
 
-/** Whether the last `up` for `platform` ended ready; true for a record from an older version, which kept no such note. */
-export function endedReady(record: UpRecord, platform: ProjectPlatform): boolean {
-  return !(record.unready ?? []).includes(platform);
+/**
+ * Whether the last `up` for `platform` failed, ended not ready, or had its process end before it did; false while it
+ * runs, and for a record from an older version, which kept no such note.
+ */
+export function lastUpFailed(record: UpRecord, platform: ProjectPlatform, processes: ProcessTable): boolean {
+  const entry = (record.unready ?? []).find(u => u.platform === platform);
+  if (!entry) return false;
+  if (!entry.by) return true;
+  const now = identityOf(processes, entry.by.pid);
+  return now === undefined || !sameProcess(now, entry.by);
 }
 
 /** What tells a build apart from another written to the same path: its size and latest change. */
