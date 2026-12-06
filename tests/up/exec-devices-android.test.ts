@@ -915,18 +915,23 @@ test(
         site: { type: 'web', start: 'exec node site.mjs', ready: { kind: 'http', path: '/health' }, timeoutSeconds: 10 },
       },
     });
+    const maestro = path.join(w.root, 'fake-maestro');
+    fs.writeFileSync(maestro, FAKE_MAESTRO, { mode: 0o755 });
+    const base = w.deps();
     for (const platform of ['android', 'web']) {
-      const brought = await exec(w.deps(), ['--platform', platform, '--', 'true']);
+      const brought = await exec({ ...base, env: { ...base.env, AGENTLANE_MAESTRO: maestro } }, [
+        '--platform',
+        platform,
+        '--',
+        'true',
+      ]);
       assert.equal(brought.code, 0, `${platform}: ${w.lines.join('\n')}`);
     }
     const own = lanes(w)[0]?.device?.serial ?? '';
     writePageScripts(w.project);
     writeFlows(w.project, ['a.yaml', 'b.yaml', 'c.yml']);
     fs.writeFileSync(path.join(w.sdk, 'platform-tools', 'adb'), FAKE_ADB, { mode: 0o755 });
-    const maestro = path.join(w.root, 'fake-maestro');
-    fs.writeFileSync(maestro, FAKE_MAESTRO, { mode: 0o755 });
     const state = path.join(w.root, 'tools');
-    const base = w.deps();
     w.lines.length = 0;
     const ran = await exec(
       { ...base, env: { ...base.env, AGENTLANE_MAESTRO: maestro, [STATE_ENV]: state, [BUILD_ENV]: BUNDLE, [READY_ENV]: own } },
