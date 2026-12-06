@@ -19,7 +19,7 @@ Newest first.
 
 ### Known issues
 
-- **`exec --devices` doesn't stop a worker that leaves the command's process group.** `exec` stops what is still in the command's process group before it gives the borrowed simulators back. A worker that moves into a group of its own, such as one GNU `timeout` starts without `--foreground`, a background job of a script with `set -m`, or a detached child, keeps running and can drive a simulator that is back in the pool. The lane's `maestro` refuses a given-back simulator, so a new Maestro run can't start there. Wrap shards in `timeout --foreground` and start them from a process that waits for them, as the devices page's script does.
+- **`exec --devices` doesn't stop a worker that leaves the command's process group.** `exec` stops what is still in the command's process group before it gives the borrowed simulators back. A worker that moves into a group of its own, such as one GNU `timeout` starts without `--foreground`, a background job of a script with `set -m`, or a detached child, keeps running and can drive a simulator that is back in the pool. A Maestro left running that way after its simulator shut down wrote 4.7 GB of connection errors to its debug output in the 14 seconds before it gave up. The lane's `maestro` refuses a given-back simulator, so a new Maestro run can't start there. Wrap shards in `timeout --foreground` and start them from a process that waits for them, as the devices page's script does.
 
 ### Sharing a Mac with 0.6.4 and older
 
