@@ -259,14 +259,18 @@ async function installedApp(ctx: DeviceCtx, bundleId: string): Promise<string> {
   return local;
 }
 
+async function appOnDevice(target: Target, bundleId: string): Promise<boolean> {
+  return target.platform === 'ios' ? target.sim.appInstalled(target.udid, bundleId) : target.adb.appInstalled(bundleId);
+}
+
 async function requireAppOnDevice(target: Target, bundleId: string): Promise<void> {
   if (target.platform === 'ios') await requireInstalled(target.sim, target.udid, bundleId);
   else await requireAppInstalled(target.adb, bundleId);
 }
 
 /**
- * Records in the lane's up record the file `up` just installed the lane's app from, or, given null, that the app on the
- * lane's device may have come from no file `up` knows.
+ * Records in the lane's up record the file `up` just installed the lane's app from, as a build of the app the config
+ * names, or, given null, that the app on the lane's device may have come from no file `up` knows.
  */
 function recordApp(ctx: DeviceCtx, installed: { file: string; stamp: FileStamp } | null): void {
   const record = readUpRecord(ctx.dir);
@@ -277,7 +281,7 @@ function recordApp(ctx: DeviceCtx, installed: { file: string; stamp: FileStamp }
   const device = ctx.lane.device?.id;
   if (installed && device !== undefined) {
     next.app = installed.file;
-    next.appStamp = { ...installed.stamp, device };
+    next.appStamp = { ...installed.stamp, device, bundleId: ctx.config.app.bundleId };
   }
   writeUpRecord(ctx.dir, next);
 }
@@ -288,7 +292,8 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
   const install = async (file: string): Promise<void> => {
     const stamp = fileStamp(file);
     await installer(target)(file);
-    recordApp(ctx, stamp === null ? null : { file, stamp });
+    if (stamp === null) recordApp(ctx, null);
+    else if (await appOnDevice(target, bundleId)) recordApp(ctx, { file, stamp });
   };
   if (!config.hooks.build) {
     recordApp(ctx, null);

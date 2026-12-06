@@ -469,6 +469,17 @@ for (const [missing, spoil, said] of [
     `${path.join('<project>', 'build', 'Fake.app')} has changed since up installed it on the lane's simulator. node_modules/.bin/agentlane up installs the new build there`,
   ],
   [
+    'a stamp from an older version, which names no app',
+    (w: World, lane: Lane) => {
+      editRecord(w, lane, record => {
+        const appStamp = record.appStamp && { ...record.appStamp };
+        delete appStamp?.bundleId;
+        return { ...record, ...(appStamp ? { appStamp } : {}) };
+      });
+    },
+    `nothing records which app ${path.join('<project>', 'build', 'Fake.app')} is a build of, as when up ran from an older agentlane. node_modules/.bin/agentlane up with this version records it`,
+  ],
+  [
     'the file recorded for another device',
     (w: World, lane: Lane) => {
       editRecord(w, lane, record => ({
@@ -510,6 +521,86 @@ test('with the app missing, reset-app still refuses first when the config names 
   );
   assert.deepEqual(w.sim.mutations().slice(mutationsFrom), []);
 });
+
+for (const [how, cacheMode, failed] of [
+  ['whose build failed', 'no-cache', /the build hook exited 1/],
+  ["that installed the build cache's build of the app before", 'use', /com\.example\.other is not installed/],
+] as const) {
+  test(`after the config names another app and an up ${how}, reset-app refuses to install the build of the app before, before touching the simulator`, async t => {
+    const { w, lane, udid } = await upLane(t);
+    const other = 'com.example.other';
+    w.write({ ...CONFIG, hooks: { ...HOOKS, build: 'exit 1' }, app: { ...CONFIG.app, bundleId: other } });
+    await assert.rejects(up(w.deps(), { ...OPTIONS, cacheMode }), failed);
+    const record = readUpRecord(laneDir(w.state, lane.id));
+    assert.equal(record?.bundleId, other);
+    assert.equal(record.appStamp?.bundleId, BUNDLE);
+    const stale = record.app ?? '';
+    assert.ok(fs.existsSync(stale), 'up left no file of the app before to trust');
+    const mutationsFrom = w.sim.mutations().length;
+
+    const c = cli(w);
+    assert.equal(await c.device('reset-app'), 1, c.out.join(''));
+    assert.equal(
+      c.err.join(''),
+      `agentlane: ${other} is not installed on ${udid}, and there is no build reset-app can trust to install: ${stale} is the build of ${BUNDLE} up installed, and the lane's app is ${other} now. node_modules/.bin/agentlane up installs ${other}\n`,
+    );
+    assert.deepEqual(w.sim.mutations().slice(mutationsFrom), []);
+    assert.equal(w.sim.get(udid).apps.has(other), false);
+  });
+}
+
+test('with the app missing on a lane whose project has no build hook, reset-app refuses with a fix that works: install the app the way the project does, then up', async t => {
+  const { w, lane, udid } = await upLane(t);
+  w.write({ ...CONFIG, hooks: { ...HOOKS, build: undefined } });
+  await up(w.deps(), OPTIONS);
+  assert.equal(readUpRecord(laneDir(w.state, lane.id))?.app, undefined);
+  await w.sim.uninstallApp(udid, BUNDLE);
+  const mutationsFrom = w.sim.mutations().length;
+
+  const c = cli(w);
+  assert.equal(await c.device('reset-app'), 1, c.out.join(''));
+  assert.equal(
+    c.err.join(''),
+    `agentlane: ${BUNDLE} is not installed on ${udid}, and there is no build reset-app can trust to install: up didn't install the lane's app from a file, as it does from a build hook's app.ios.output. up has no build hook to install it with, so install it the way the project does, then run node_modules/.bin/agentlane up\n`,
+  );
+  assert.deepEqual(w.sim.mutations().slice(mutationsFrom), []);
+  await assert.rejects(up(w.deps(), OPTIONS), new RegExp(`${escapeRegex(BUNDLE)} is not installed`));
+
+  await w.sim.installApp(udid, path.join(w.project, 'build', 'Fake.app'));
+  await up(w.deps(), OPTIONS);
+  const again = cli(w);
+  assert.equal(await again.device('reset-app'), 0, again.err.join(''));
+  assert.equal(w.sim.get(udid).apps.get(BUNDLE)?.running, true);
+});
+
+for (const [what, spoil] of [
+  [
+    'gone',
+    (w: World) => {
+      fs.rmSync(path.join(w.project, 'build', 'Fake.app'), { recursive: true });
+    },
+  ],
+  [
+    'rebuilt',
+    (w: World) => {
+      fs.appendFileSync(path.join(w.project, 'build', 'Fake.app', 'Fake'), 'rebuilt\n');
+    },
+  ],
+] as const) {
+  test(`with the app installed and the build up installed ${what}, reset-app starts the app clean from the build on the simulator, as it did before`, async t => {
+    const { w, udid } = await upLane(t);
+    spoil(w);
+    const mutationsFrom = w.sim.mutations().length;
+    const c = cli(w);
+    assert.equal(await c.device('reset-app'), 0, c.err.join(''));
+    assert.deepEqual(names(w.sim.mutations().slice(mutationsFrom)), [...RESET_STEPS, 'terminate', 'launch']);
+    assert.match(
+      c.out.join(''),
+      /\n {2}stopped it, removed it and installed its build \(Fake\.app\) again; reset the simulator's keychain\n/,
+    );
+    assert.equal(w.sim.get(udid).apps.get(BUNDLE)?.running, true);
+  });
+}
 
 test('reset-app refuses a lane up never brought up for iOS, before touching its simulator', async t => {
   const w = world(t);

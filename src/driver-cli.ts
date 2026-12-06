@@ -14,7 +14,7 @@ import {
   type ControlTools,
 } from './devices/controls.ts';
 import { DeviceStateError, requireBooted } from './devices/common.ts';
-import { resetAndroidApp, resetApp } from './devices/reset-app.ts';
+import { resetAndroidApp, resetApp, type UpBuild } from './devices/reset-app.ts';
 import type { HookRun } from './hooks/run.ts';
 import type { SimTools } from './devices/tools.ts';
 import { createXcrunTools, DeviceCommandError } from './devices/xcrun.ts';
@@ -58,7 +58,7 @@ import { NotClaimed, Refusal, UsageError } from './registry/refusal.ts';
 import { touchLane } from './registry/touch.ts';
 import type { Lane } from './registry/types.ts';
 import { laneDir, readUpRecord, upPlatforms, type UpRecord } from './up/lane-files.ts';
-import { upAppFile, type UpAppFile } from './up/up-app.ts';
+import { upAppFile, upInstallsFix } from './up/up-app.ts';
 import { SWEEP_INTERVAL_MS } from './up/sweep.ts';
 import { enterLane, type LaneWaker } from './up/wake.ts';
 import { groupUsage, helpOf, type UsageGroup } from './usage.ts';
@@ -865,7 +865,7 @@ function laneAppConfig(stateDir: string, lane: Lane, platform: Platform): { conf
 
 interface LaneApp {
   config: MobileConfig;
-  upBuild: () => UpAppFile;
+  upBuild: () => UpBuild;
   launch: () => Promise<string>;
   signIn?: () => Promise<string>;
 }
@@ -884,7 +884,10 @@ async function laneApp(deps: DriverCliDeps, resolved: CallerLane, platform: Plat
   }
   return {
     config,
-    upBuild: () => upAppFile(record, lane, config),
+    upBuild: () => {
+      const build = upAppFile(record, lane, config);
+      return 'file' in build ? build : { why: build.why, fix: build.fix ?? upInstallsFix(config, 'it') };
+    },
     launch: () => relaunch(lane, config),
     ...(config.hooks.signin && signIn
       ? {

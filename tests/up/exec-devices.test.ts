@@ -15,7 +15,7 @@ import type { EnvDeps } from '../../src/up/deps.ts';
 import { BORROW_WAIT_MS } from '../../src/up/exec-devices.ts';
 import { systemClock } from '../../src/clock.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
-import { lastCallFile, laneDir } from '../../src/up/lane-files.ts';
+import { lastCallFile, laneDir, readUpRecord } from '../../src/up/lane-files.ts';
 import { writeLoan } from '../../src/up/loans.ts';
 import { maestroShim } from '../../src/up/maestro-env.ts';
 import { runSweep } from '../../src/up/sweep.ts';
@@ -1523,6 +1523,33 @@ test(
     assert.ok(build?.source === 'cache', w.lines.join('\n'));
     assert.equal(await appOf(), build.output);
     assert.equal(path.basename(build.output), 'Fake.app');
+  },
+);
+
+test(
+  "after the config names another app and an up that installed the build cache's build of the app before, exec --devices gives no AGENTLANE_APP, and says why",
+  LIMIT,
+  async t => {
+    const { w, deps, lane } = await laneUp(t);
+    const other = 'com.example.other';
+    w.write({ ...NO_SERVICES_APP_NEVER_RUNNING, app: { ...NO_SERVICES_APP_NEVER_RUNNING.app, bundleId: other } });
+    const again = await up(deps(), OPTIONS);
+    assert.equal(again.build?.source, 'cache', w.lines.join('\n'));
+    const record = readUpRecord(laneDir(w.state, lane.id));
+    assert.equal(record?.bundleId, other);
+    const bundle = path.join(w.project, 'build', 'Fake.app');
+    assert.equal(record.app, bundle);
+
+    w.lines.length = 0;
+    const ran = await exec(deps(), ['--devices', '1', '--', 'sh', '-c', 'printf %s "${AGENTLANE_APP-unset}" > app.out']);
+    assert.equal(ran.code, 0, w.lines.join('\n'));
+    assert.equal(w.read('app.out'), 'unset');
+    assert.deepEqual(
+      w.lines.filter(l => l.includes('AGENTLANE_APP')),
+      [
+        `agentlane exec: the command gets no AGENTLANE_APP, because ${bundle} is the build of ${BUNDLE} up installed, and the lane's app is ${other} now; node_modules/.bin/agentlane up installs ${other}`,
+      ],
+    );
   },
 );
 

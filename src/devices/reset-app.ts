@@ -14,7 +14,7 @@ const STOP_POLL_MS = 100;
 const READY_POLL_MS = 500;
 
 /** The build `up` installed the app from, which reset-app installs when the app is missing; or why there is none to trust. */
-export type UpBuild = { file: string } | { why: string; fix?: string };
+export type UpBuild = { file: string } | { why: string; fix: string };
 
 export interface ResetAppOptions {
   udid: string;
@@ -124,7 +124,7 @@ function trustedBuild(upBuild: () => UpBuild, pkg: string, device: string): stri
   if ('file' in build) return build.file;
   throw new ResetAppError(
     `${pkg} is not installed on ${device}, and there is no build reset-app can trust to install: ${build.why}`,
-    build.fix ?? `${UP} installs it`,
+    build.fix,
   );
 }
 
