@@ -2,7 +2,7 @@
 
 Newest first.
 
-## Unreleased
+## 0.7.1
 
 `exec` sets the simulator's location again after a command's test run turns it off, and `device reset-app` installs the lane's build when the app is missing.
 
