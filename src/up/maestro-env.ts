@@ -212,11 +212,18 @@ function emulatorTools(env: NodeJS.ProcessEnv, lane: Lane): string | null {
   return sdk ? path.dirname(sdk.adb) : null;
 }
 
+/** On a lane whose emulator runs, ANDROID_SERIAL naming it, so `adb` with no `-s` and Gradle's device tasks stay on it. */
+function emulatorSerial(lane: Lane): Record<string, string> {
+  const device = lane.device;
+  return device?.platform === 'android' && device.serial !== null ? { ANDROID_SERIAL: device.serial } : {};
+}
+
 /**
  * What a hook or `exec` needs to run `maestro` on the lane's device: our Maestro build first on PATH, bound to the
  * device, JDK 17, the lane's runner token, and an adb: on a simulator one that fails fast, since Maestro lists adb
- * devices even when it drives iOS, and on an emulator the SDK's. When the lane can't have its own Maestro (an invalid
- * config, no `driver` block, no running device), the `maestro` first on PATH says why and runs nothing.
+ * devices even when it drives iOS, and on an emulator the SDK's, with ANDROID_SERIAL naming the emulator. When the lane
+ * can't have its own Maestro (an invalid config, no `driver` block, no running device), the `maestro` first on PATH
+ * says why and runs nothing.
  */
 export async function driverVariables(
   deps: Pick<EnvDeps, 'env' | 'toolchain' | 'log'>,
@@ -233,7 +240,7 @@ export async function driverVariables(
     fs.mkdirSync(bin, { recursive: true, mode: 0o700 });
     writeExecutable(path.join(bin, 'maestro'), refusingMaestro(lane.id, target.refusal));
     fs.rmSync(path.join(bin, 'adb'), { force: true });
-    return { PATH: [bin, ...(adb === null ? [] : [adb]), base].join(path.delimiter) };
+    return { PATH: [bin, ...(adb === null ? [] : [adb]), base].join(path.delimiter), ...emulatorSerial(lane) };
   }
   const { device, platform } = target;
   const java = await deps.toolchain.findJava17(deps.env);
@@ -266,5 +273,6 @@ export async function driverVariables(
     [RUNNER_TOKEN_ENV]: lane.token,
     MAESTRO_CLI_NO_ANALYTICS: '1',
     MAESTRO_DISABLE_UPDATE_CHECK: 'true',
+    ...emulatorSerial(lane),
   };
 }

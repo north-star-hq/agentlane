@@ -1064,6 +1064,29 @@ test(
 );
 
 test(
+  "a top-level exec --devices on an Android lane gives its command the lane's own emulator in ANDROID_SERIAL, even when the caller's names the emulator it borrows",
+  LIMIT,
+  async t => {
+    const { w, own } = await laneUp(t);
+    const probe = [
+      '--devices',
+      '2',
+      '--',
+      'sh',
+      '-c',
+      'printf %s "$AGENTLANE_DEVICES" > devices.out; printf %s "$ANDROID_SERIAL" > serial.out',
+    ];
+    assert.equal((await exec(w.deps(), probe)).code, 0, w.lines.join('\n'));
+    const [, lent = ''] = deviceIds(w);
+    const base = w.deps();
+    assert.equal((await exec({ ...base, env: { ...base.env, ANDROID_SERIAL: lent } }, probe)).code, 0, w.lines.join('\n'));
+    assert.deepEqual(deviceIds(w), [own, lent], 'the second run borrowed the emulator the caller named');
+    assert.equal(w.read('serial.out'), own);
+    allBack(w, [lent]);
+  },
+);
+
+test(
   "inside exec --devices on an Android lane, a plain exec on the same lane passes on AGENTLANE_APP while it names the lane's build, and keeps an ANDROID_SERIAL naming one of the command's emulators but gives any other the lane's own",
   LIMIT,
   async t => {

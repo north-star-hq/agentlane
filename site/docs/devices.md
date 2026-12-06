@@ -138,7 +138,7 @@ fi
 exec maestro --udid "$device" test "$@"
 ```
 
-On an Android lane each shard gets an emulator's adb serial, which Maestro takes with `--udid`. Under `exec` on an Android lane, `adb` is the SDK's, and `ANDROID_SERIAL` names the lane's own emulator, so `adb` with no `-s` and Gradle's connected tests use that one. A shard that runs Gradle's connected tests sets `ANDROID_SERIAL` to its own serial, and Gradle installs the app and runs them on that emulator alone.
+On an Android lane each shard gets an emulator's adb serial, which Maestro takes with `--udid`. Under `exec` on an Android lane, and in its `signin` hook, `adb` is the SDK's, and `ANDROID_SERIAL` names the lane's own emulator, so `adb` with no `-s` and Gradle's connected tests use that one. A shard that runs Gradle's connected tests sets `ANDROID_SERIAL` to its own serial, and Gradle installs the app and runs them on that emulator alone.
 
 On Android, a flow's `launchApp` with no `permissions:` makes Maestro copy the whole app from the emulator to the Mac. A busy emulator, such as one just booted for a borrow, sometimes drops that connection, and the flow fails with `device offline`. The reset also drops that emulator's `adb reverse` rules, so its later flows can't reach the lane's servers either. `exec` puts the rules back on the lane's own emulator when the command ends, and a borrowed one goes back to the pool without them. Give `launchApp` the permissions the app needs, such as `permissions: { notifications: allow }`.
 

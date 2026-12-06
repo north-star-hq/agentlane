@@ -395,7 +395,7 @@ test('a lane with no device, or an emulator that is not running, gets a maestro 
   }
 });
 
-test("under exec on an Android lane, adb is the SDK's and ANDROID_SERIAL is the lane's emulator, whatever the caller's said; on an iOS lane, adb is the stub that fails fast and ANDROID_SERIAL is unset", async t => {
+test("under exec and in the signin hook on an Android lane, adb is the SDK's and ANDROID_SERIAL is the lane's emulator, whatever the caller's said; on an iOS lane, adb is the stub that fails fast and ANDROID_SERIAL is unset", async t => {
   const probe = ['--', 'sh', '-c', 'command -v adb > adb.path; printf %s "${ANDROID_SERIAL-unset}" > serial.out'];
   const fake = path.join(tempDir('fake-maestro'), 'maestro');
   fs.writeFileSync(fake, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
@@ -404,15 +404,21 @@ test("under exec on an Android lane, adb is the SDK's and ANDROID_SERIAL is the 
     ...CONFIG,
     app: { ...CONFIG.app, launch: 'hook', android: { output: 'build/app.apk' } },
     services: {},
-    hooks: { build: 'mkdir -p build && printf com.example.fake > build/app.apk', launch: 'echo launched >> launch.log' },
+    hooks: {
+      build: 'mkdir -p build && printf com.example.fake > build/app.apk',
+      launch: 'echo launched >> launch.log',
+      signin: 'command -v adb > signin.adb; printf %s "${ANDROID_SERIAL-unset}" > signin.serial',
+    },
     preconditions: [],
     driver: {},
   });
-  const onAndroid = await up(android.deps(), { ...OPTIONS, platform: 'android' });
-  const serial = onAndroid.lane.device?.serial;
-  assert.ok(serial, android.lines.join('\n'));
   const base = android.deps();
   const caller = { ...base, env: { ...base.env, AGENTLANE_MAESTRO: fake, ANDROID_SERIAL: 'emulator-9998' } };
+  const onAndroid = await up(caller, { ...OPTIONS, platform: 'android' });
+  const serial = onAndroid.lane.device?.serial;
+  assert.ok(serial, android.lines.join('\n'));
+  assert.equal(android.read('signin.adb').trim(), path.join(android.sdk, 'platform-tools', 'adb'));
+  assert.equal(android.read('signin.serial'), serial);
   assert.equal(await runUpCommand('exec', probe, caller, () => undefined), 0, android.lines.join('\n'));
   assert.equal(android.read('adb.path').trim(), path.join(android.sdk, 'platform-tools', 'adb'));
   assert.equal(android.read('serial.out'), serial);

@@ -34,6 +34,7 @@ import {
   refuseDevicesBefore,
   refuseDevicesOn,
   type DeviceSetup,
+  type Inherited,
   type Lending,
 } from './exec-devices.ts';
 import { driverVariables } from './maestro-env.ts';
@@ -173,14 +174,22 @@ function laneApp(record: UpRecord | null, lane: Lane): { file: string } | { why:
 }
 
 /**
- * ANDROID_SERIAL for a command on a lane with an emulator: the lane's own, so `adb` with no `-s` and Gradle's device
- * tasks stay on it, or the caller's when it names one of the command's own emulators, as a shard's does.
+ * The command's ANDROID_SERIAL on a lane that holds an emulator: the lane's own, as its hooks get, unless the command is
+ * an exec run inside a live loan of the lane's and the caller's names one of the loan's emulators, as a shard's does.
  */
-function androidSerial(caller: NodeJS.ProcessEnv, lane: Lane, devices: readonly string[]): Record<string, string> {
-  const own = lane.device?.platform === 'android' ? lane.device.serial : null;
-  if (own === null) return {};
+function withAndroidSerial(
+  env: NodeJS.ProcessEnv,
+  caller: NodeJS.ProcessEnv,
+  lane: Lane,
+  outer: Inherited | null,
+): NodeJS.ProcessEnv {
+  if (lane.device?.platform !== 'android') return env;
   const asked = caller.ANDROID_SERIAL;
-  return { ANDROID_SERIAL: asked !== undefined && devices.includes(asked) ? asked : own };
+  const inLoan = outer !== null && outer.loan !== null;
+  const kept = inLoan && asked !== undefined && outer.devices.includes(asked) ? asked : lane.device.serial;
+  const next = { ...env };
+  delete next.ANDROID_SERIAL;
+  return kept === null ? next : { ...next, ANDROID_SERIAL: kept };
 }
 
 export const CALLER_POLL_MS = 1000;
@@ -327,7 +336,7 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   let ending: Ending | null = null;
   const app = laneApp(record, lane);
   try {
-    let commandDevices: readonly string[] = [];
+    let outer: Inherited | null = null;
     if (devices !== undefined) {
       if ('why' in app) deps.log(`${TOOL} exec: the command gets no ${APP_ENV}, because ${app.why}`);
       lending = await lendDevices(deps, state, lane, devices, deviceSetup(config, mobile, lane));
@@ -338,9 +347,8 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
         ...(lending.loan === null ? {} : { [LOAN_ENV]: lending.loan }),
         ...('file' in app ? { [APP_ENV]: app.file } : {}),
       };
-      commandDevices = lending.ids;
     } else {
-      const outer = inheritedDevices(deps, state, lane);
+      outer = inheritedDevices(deps, state, lane);
       if (outer) {
         env = {
           ...env,
@@ -348,10 +356,9 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
           ...(outer.loan === null ? {} : { [LOAN_ENV]: outer.loan }),
           ...('file' in app && deps.env[APP_ENV] === app.file ? { [APP_ENV]: app.file } : {}),
         };
-        commandDevices = outer.devices;
       }
     }
-    env = { ...env, ...androidSerial(deps.env, lane, commandDevices) };
+    env = withAndroidSerial(env, deps.env, lane, outer);
     const lent = lending?.kind === 'lent' && lending.loan !== null ? `${deviceNoun(lane)}s` : null;
     ending = await run(deps, caller, command, args, env, lent);
   } finally {
