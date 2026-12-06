@@ -107,6 +107,16 @@ Two repositories whose services have different `stop` commands get a server each
 
 Write `stop` so it reaches the server from any folder, since the stop runs in the folder of whichever clone recorded it. Docker Compose names a project after its folder unless told otherwise, so give it one: `docker compose -p shop down`.
 
+## Sharing a Mac with older versions
+
+Each project installs its own agentlane, and every version on the Mac works on one registry. agentlane 0.6.3 and older take each repository's record of a shared service for a server of its own. Their sweep counts only that repository's lanes, and stops the server 5 minutes after it finds the record running with none of them, while lanes in another checkout may still use it. Any process of theirs sweeps: an MCP server that started before its project upgraded, or any command an older install runs.
+
+agentlane 0.6.4 to 0.7.1 wrote every repository's record as running each time they started the server, the records of scratch clones that no lane used included. So about 5 minutes after each start, an older sweep stopped the server through one of those records under the lanes still using it, and did it again after the next start.
+
+From 0.7.2, a repository's record reads running only while a lane of that repository needs the server, or, once no lane anywhere needs it, for the one record the 5 minutes count from. The other records read stopped, and an older sweep leaves a stopped record alone. `status` and `lanes --json` show every record with the server's state.
+
+This holds once every checkout whose lanes use the server runs 0.7.2 or later: the main checkout, its worktrees and its clones. Projects that don't use the server can stay on older versions. Until then, a start by 0.6.4 to 0.7.1 writes every record running again, and a lane of 0.7.1 or older leaves its repository's record running when it parks or ends. The sweep of 0.7.2 writes those records stopped, and the sweep log names each. Each 0.7.2 MCP server looks for them every minute, and each 0.7.2 command as it starts. An older sweep still stops the server when no 0.7.2 sweep runs in the 5 minutes after.
+
 ## Tests that need only the data
 
 Tests that read a database need no device, browser or app. `up --no-app` brings up the project's data alone: it runs the preflight, setup, the shared services the resources need, and the resources, and claims no device, browser or port:
