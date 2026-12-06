@@ -75,6 +75,8 @@ The command gets `AGENTLANE_DEVICES`, its devices separated by commas with the l
 agentlane exec: the command has 2 of the 3 simulators it asked for in AGENTLANE_DEVICES: the lane's own and 1 borrowed from the pool until it ends (agentlane-pool-4f2a9c), because no other iPhone 17, iOS 26.5 simulator is free, and the pool has no room for another: 5 of at most 5 simulators
 ```
 
+An XCUITest script can hand every id to one `xcodebuild` run, a `-destination id=<udid>` for each. With more than one destination, `xcodebuild` prints no `Executed N tests` lines, as seen with Xcode 26.6, so count the run's tests from the result bundle it writes. Pass `-resultBundlePath <path>` to put the bundle where the script can find it; `xcrun xcresulttool get test-results summary --path <path>` then prints the result with the total, passed, failed and skipped counts as JSON, and `xcrun xcresulttool get test-results tests --path <path>` lists every test.
+
 Which tests run on which device is the test tool's choice. A script written for several devices reads the ids, gives each its share of the tests, and waits for all of them. Under `exec` without `--devices`, `AGENTLANE_DEVICES` is unset, so this one runs every test on the lane's own device, `AGENTLANE_DEVICE`. With neither set, as outside `exec`, it fails rather than pass with no tests run:
 
 ```sh title="scripts/ui-tests.sh"
