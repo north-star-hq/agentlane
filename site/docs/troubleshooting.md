@@ -48,7 +48,7 @@ On a slim Linux image, Chrome for Testing can't start without system libraries t
 agentlane downloads its Maestro build on first use. When that download can't run, such as behind a proxy, download the zip in a browser and install it from the file:
 
 ```sh
-npx agentlane driver install --from ~/Downloads/maestro-2.11.0-agentlane.1.zip
+npx agentlane driver install --from ~/Downloads/maestro-2.11.0-agentlane.2.zip
 ```
 
 `install` checks the zip's sha256 against the pinned one before it unpacks anything. On macOS, a zip a browser downloaded carries the `com.apple.quarantine` attribute, and `unzip` copies it onto every file it unpacks, which can make Gatekeeper block Maestro. `driver install --from` clears the attribute from what it unpacked, so there is nothing for you to do.
