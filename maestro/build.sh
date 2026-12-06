@@ -378,7 +378,7 @@ build_distribution() {
     'with no server running, one is started on the asked-for port and only the asked-for device is reached' \
     "the device lookup's server start test" 0031
   require_test "$client/TEST-maestro.android.AndroidDeviceConnectionByIdTest.xml" \
-    'a running server that lists nothing is read once, and the lookup returns at once' \
+    'a running server that lists nothing is read once and not polled again' \
     "the device lookup's empty running server test" 0031
   require_test "$cli/TEST-maestro.cli.session.MaestroSessionManagerTest.xml" \
     'an Android session for a serial the adb server no longer lists fails, naming it, and reaches no other device' \

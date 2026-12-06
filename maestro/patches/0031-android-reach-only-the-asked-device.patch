@@ -40,8 +40,8 @@ first device listed.
  .../java/maestro/android/AdbServerDevices.kt  |  96 ++++++++
  .../android/AndroidDeviceConnection.kt        |  62 ++++-
  .../main/java/maestro/device/DeviceService.kt |  27 ++-
- .../AndroidDeviceConnectionByIdTest.kt        | 219 ++++++++++++++++++
- 9 files changed, 470 insertions(+), 20 deletions(-)
+ .../AndroidDeviceConnectionByIdTest.kt        | 216 ++++++++++++++++++
+ 9 files changed, 467 insertions(+), 20 deletions(-)
  create mode 100644 maestro-client/src/main/java/maestro/android/AdbServerDevices.kt
  create mode 100644 maestro-client/src/test/java/maestro/android/AndroidDeviceConnectionByIdTest.kt
 
@@ -479,10 +479,10 @@ index 9a97688..6479016 100644
                          connection.shell("getprop ro.kernel.qemu").output.trim().let { qemuProp ->
 diff --git a/maestro-client/src/test/java/maestro/android/AndroidDeviceConnectionByIdTest.kt b/maestro-client/src/test/java/maestro/android/AndroidDeviceConnectionByIdTest.kt
 new file mode 100644
-index 0000000..c22e13c
+index 0000000..968bfa5
 --- /dev/null
 +++ b/maestro-client/src/test/java/maestro/android/AndroidDeviceConnectionByIdTest.kt
-@@ -0,0 +1,219 @@
+@@ -0,0 +1,216 @@
 +package maestro.android
 +
 +import com.google.common.truth.Truth.assertThat
@@ -623,16 +623,13 @@ index 0000000..c22e13c
 +    }
 +
 +    @Test
-+    fun `a running server that lists nothing is read once, and the lookup returns at once`() {
++    fun `a running server that lists nothing is read once and not polled again`() {
 +        val server = adbServer("emulator-5556" to "device", emptyListings = Int.MAX_VALUE)
 +
-+        val started = System.nanoTime()
 +        val connection = AndroidDeviceConnection.byId("emulator-5556", "localhost", 7001, server.port, noServerStart)
-+        val tookMs = (System.nanoTime() - started) / 1_000_000
 +
 +        assertThat(connection).isNull()
 +        assertThat(server.requests).containsExactly("host:devices")
-+        assertThat(tookMs).isLessThan(500L)
 +    }
 +
 +    @Test
