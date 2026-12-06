@@ -845,6 +845,7 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
       bundleId: mobile?.app.bundleId ?? previous?.bundleId ?? null,
       launch: mobile?.app.launch ?? previous?.launch ?? null,
       pinned: previous?.pinned ?? false,
+      ...(previous?.reversed === undefined ? {} : { reversed: previous.reversed }),
       updatedAt: deps.clock.now(),
     });
     pruneEndedLaneFiles(state, registry.keptLaneIds(deps.clock.now() - LANE_FILES_KEEP_MS), deps.clock.now(), deps.env);

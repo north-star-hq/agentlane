@@ -1,20 +1,23 @@
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import { adbTools } from '../devices/adb.ts';
 import { applyAndroidHygiene, ensureReverse } from '../devices/android.ts';
 import type { DeviceBackend, Platform } from '../devices/backend.ts';
 import { applyHygiene, type HygieneOptions } from '../devices/hygiene.ts';
 import { ensureSchemeApproval, type SchemeApprovalReport } from '../devices/launch.ts';
 import type { SimTools } from '../devices/tools.ts';
-import { DEVICES_ENV, LOAN_ENV } from '../hooks/env.ts';
+import { APP_ENV, DEVICES_ENV, LOAN_ENV } from '../hooks/env.ts';
 import { CLI, TOOL } from '../name.ts';
 import { identityOf } from '../processes.ts';
-import type { ProjectPlatform } from '../project/config.ts';
+import type { MobileConfig, ProjectPlatform } from '../project/config.ts';
 import { findProjectConfig, loadProjectConfig } from '../project/config.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
 import { consolePortOf, emulatorPorts } from '../registry/config.ts';
 import { Refusal, UsageError } from '../registry/refusal.ts';
 import { Registry } from '../registry/registry.ts';
 import type { ClaimedDevice, Lane } from '../registry/types.ts';
+import type { ServiceSystem } from '../services/system.ts';
 import type { EnvDeps } from './deps.ts';
 import { laneDir } from './lane-files.ts';
 import { endLoan, liveLoan, loansDir, newLoanId, writeLoan } from './loans.ts';
@@ -173,7 +176,7 @@ async function borrowFor(deps: EnvDeps, state: string, lane: Lane, count: number
   }
 }
 
-function firstLine(error: unknown): string {
+export function firstLine(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).split('\n')[0] ?? '';
 }
 
@@ -393,6 +396,88 @@ export async function lendDevices(deps: EnvDeps, state: string, lane: Lane, aske
     };
   } finally {
     if (!held) hold.release();
+  }
+}
+
+/** A copy of the build on the lane's own device, which a command under `exec --devices` installs on the others. */
+export interface AppCopy {
+  path: string;
+  remove: () => void;
+}
+
+const COPY_FOLDER = /^app-copy-(\d+)-/;
+
+/** Removes the copies made by an exec that has ended without removing its own, as one killed by SIGKILL does. */
+function removeLeftCopies(dir: string, system: ServiceSystem): void {
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const pid = Number(COPY_FOLDER.exec(name)?.[1]);
+    if (Number.isSafeInteger(pid) && pid > 0 && !system.exists(pid))
+      fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+  }
+}
+
+async function copyFromDevice(deps: EnvDeps, own: ClaimedDevice, bundleId: string, folder: string): Promise<string> {
+  if (own.platform === 'ios') {
+    if (!deps.sim) throw new Error(NO_TOOLS.ios);
+    const container = await deps.sim.appContainer(own.id, bundleId);
+    if (container === undefined) throw new Error(`${bundleId} is not installed on the lane's simulator ${own.name}`);
+    const copy = path.join(folder, path.basename(container));
+    await fs.promises.cp(container, copy, { recursive: true, mode: fs.constants.COPYFILE_FICLONE, verbatimSymlinks: true });
+    return copy;
+  }
+  if (own.serial === null) throw new Error(`the lane's emulator ${own.name} isn't running`);
+  const adb = adbTools(deps, own.serial);
+  const apks = await adb.installedApk(bundleId);
+  const [apk] = apks;
+  if (apk === undefined) throw new Error(`${bundleId} is not installed on the lane's emulator ${own.serial}`);
+  if (apks.length > 1) {
+    throw new Error(`${bundleId} is installed on ${own.serial} as ${String(apks.length)} APKs, and adb install takes one file`);
+  }
+  const copy = path.join(folder, `${bundleId}.apk`);
+  await adb.pull(apk, copy);
+  return copy;
+}
+
+/**
+ * For `exec --devices`: copies the build installed on the lane's own device into a folder of this exec's in the lane's
+ * folder, for the command to install on the devices it has, since `exec` installs none: a simulator's app bundle,
+ * cloned where the disk can, or an emulator's APK, pulled through adb. Null, with the reason on stderr, when there is
+ * none to copy; the command runs either way.
+ */
+export async function copyLaneApp(deps: EnvDeps, lane: Lane, config: MobileConfig | null, dir: string): Promise<AppCopy | null> {
+  const own = lane.device;
+  if (!own) return null;
+  const without = (why: string): null => {
+    deps.log(`${TOOL} exec: the command gets no ${APP_ENV}, because ${why}`);
+    return null;
+  };
+  if (!config) return without(`the config names no app for the lane's ${NOUN[own.platform]}`);
+  removeLeftCopies(dir, deps.system);
+  let folder: string;
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    folder = fs.mkdtempSync(path.join(dir, `app-copy-${String(process.pid)}-`));
+  } catch (error) {
+    return without(firstLine(error));
+  }
+  const remove = () => {
+    try {
+      fs.rmSync(folder, { recursive: true, force: true });
+    } catch {
+      return;
+    }
+  };
+  try {
+    return { path: await copyFromDevice(deps, own, config.app.bundleId, folder), remove };
+  } catch (error) {
+    remove();
+    return without(firstLine(error));
   }
 }
 

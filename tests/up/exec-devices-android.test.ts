@@ -12,12 +12,25 @@ import { readRegistryStatus, Registry } from '../../src/registry/registry.ts';
 import type { Lane, LaneStatus, PoolDeviceStatus } from '../../src/registry/types.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import type { EnvDeps } from '../../src/up/deps.ts';
+import { laneDir } from '../../src/up/lane-files.ts';
 import { up } from '../../src/up/up.ts';
 import { FakeAdb } from '../devices/fake-adb.ts';
 import type { ExecRunPlan } from '../support/exec-runner.ts';
+import {
+  BUILD_ENV,
+  FAKE_ADB,
+  FAKE_MAESTRO,
+  FAKE_XCRUN,
+  pageScript,
+  STATE_ENV,
+  toolsRecord,
+  writeFlows,
+  writePageScripts,
+  type ToolsRecord,
+} from '../support/page-scripts.ts';
 import { FakeDevices, tempDir } from '../support/fakes.ts';
 import { pidsIn, signalGroupOf, signalProcess } from '../support/signals.ts';
-import { alive, CONFIG, OPTIONS, until, world, type World } from '../support/up-world.ts';
+import { alive, BUNDLE, CONFIG, OPTIONS, until, world, type World } from '../support/up-world.ts';
 
 const LIMIT = { timeout: 60_000 };
 const RUNNER = path.join(import.meta.dirname, '..', 'support', 'exec-runner.ts');
@@ -610,29 +623,331 @@ test(
   },
 );
 
-const DEVICES_PAGE = path.join(import.meta.dirname, '..', '..', 'site', 'docs', 'devices.md');
+interface PageRun {
+  status: number | null;
+  stderr: string;
+  record: ToolsRecord;
+}
 
-test("the devices page's shard script runs its share of the Maestro flows on the emulator it is given, and nothing when it has none", () => {
-  const found = /```sh title="scripts\/ui-test-shard\.sh"\n([\s\S]*?)```/.exec(fs.readFileSync(DEVICES_PAGE, 'utf8'))?.[1];
-  assert.ok(found, 'the devices page has no scripts/ui-test-shard.sh');
-  const dir = tempDir('shard-script');
-  fs.mkdirSync(path.join(dir, '.maestro'));
-  for (const flow of ['a', 'b', 'c', 'd', 'e']) fs.writeFileSync(path.join(dir, '.maestro', `${flow}.yaml`), '');
-  fs.mkdirSync(path.join(dir, 'bin'));
-  fs.writeFileSync(path.join(dir, 'bin', 'maestro'), '#!/bin/sh\necho "$*" >> maestro.log\n', { mode: 0o755 });
-  const script = path.join(dir, 'ui-test-shard.sh');
-  fs.writeFileSync(script, found, { mode: 0o755 });
-  const env = { PATH: `${path.join(dir, 'bin')}:${process.env.PATH ?? ''}` };
-  for (const [serial, shard, shards] of [
-    ['emulator-5584', '0', '3'],
-    ['emulator-5582', '1', '3'],
-    ['emulator-5580', '5', '6'],
-  ] as const) {
-    const ran = spawnSync(script, [serial, shard, shards], { cwd: dir, env, encoding: 'utf8' });
-    assert.equal(ran.status, 0, ran.stderr);
+/**
+ * Runs the devices page's ui-tests.sh, as printed, in a folder of its own with the given flows, on fake devices of
+ * `platform` whose test tools record what they did: the shard script is the page's unless `shard` replaces it.
+ */
+function runPageScripts(
+  platform: 'ios' | 'android',
+  devices: readonly string[],
+  flows: readonly string[],
+  shard?: string,
+): PageRun {
+  const dir = tempDir('page-scripts');
+  writePageScripts(dir, shard);
+  writeFlows(dir, flows);
+  const bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'adb'), FAKE_ADB, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'xcrun'), FAKE_XCRUN, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'maestro'), FAKE_MAESTRO, { mode: 0o755 });
+  const build = 'the lane build';
+  let app: string;
+  if (platform === 'ios') {
+    app = path.join(dir, 'copy', 'Lane.app');
+    fs.mkdirSync(app, { recursive: true });
+    fs.writeFileSync(path.join(app, 'bundle-id'), build);
+  } else {
+    app = path.join(dir, 'copy', 'com.example.lane.apk');
+    fs.mkdirSync(path.dirname(app));
+    fs.writeFileSync(app, build);
   }
-  assert.deepEqual(fs.readFileSync(path.join(dir, 'maestro.log'), 'utf8').trim().split('\n'), [
-    '--udid emulator-5584 test .maestro/a.yaml .maestro/d.yaml',
-    '--udid emulator-5582 test .maestro/b.yaml .maestro/e.yaml',
-  ]);
+  const state = path.join(dir, 'state');
+  const ran = spawnSync('./scripts/ui-tests.sh', [], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: {
+      PATH: `${bin}:${process.env.PATH ?? ''}`,
+      LC_ALL: 'C',
+      [STATE_ENV]: state,
+      [BUILD_ENV]: build,
+      AGENTLANE_PLATFORM: platform,
+      AGENTLANE_DEVICE: devices[0],
+      AGENTLANE_DEVICES: devices.join(','),
+      AGENTLANE_APP: app,
+    },
+  });
+  return { status: ran.status, stderr: ran.stderr, record: toolsRecord(state) };
+}
+
+test("the devices page's scripts install the lane's build on every shard's device before its share of the Maestro flows, take a flow with a space in its name as one, leave out config.yaml, and fail on a suite with no flows, on iOS and Android", () => {
+  const build = 'the lane build';
+  for (const [platform, devices] of [
+    [
+      'ios',
+      ['A1B2C3D4-0000-0000-0000-000000000001', 'A1B2C3D4-0000-0000-0000-000000000002', 'A1B2C3D4-0000-0000-0000-000000000003'],
+    ],
+    ['android', ['emulator-5584', 'emulator-5582', 'emulator-5580']],
+  ] as const) {
+    const [own = '', second = '', third = ''] = devices;
+    const suite = ['a.yaml', 'sign in.yaml', 'config.yaml', 'd.yaml', 'e.yaml'];
+    const full = runPageScripts(platform, devices, suite);
+    assert.equal(full.status, 0, `${platform}: ${full.stderr}`);
+    assert.deepEqual(
+      full.record,
+      {
+        installed: { [own]: build, [second]: build, [third]: build },
+        ran: {
+          [own]: ['.maestro/a.yaml', '.maestro/sign in.yaml'],
+          [second]: ['.maestro/d.yaml'],
+          [third]: ['.maestro/e.yaml'],
+        },
+      },
+      platform,
+    );
+
+    const short = runPageScripts(platform, devices, ['a.yaml', 'b.yaml']);
+    assert.equal(short.status, 0, `${platform}: ${short.stderr}`);
+    assert.deepEqual(
+      short.record,
+      {
+        installed: { [own]: build, [second]: build },
+        ran: { [own]: ['.maestro/a.yaml'], [second]: ['.maestro/b.yaml'] },
+      },
+      `${platform}: a shard with no flows of its own installs and runs nothing`,
+    );
+
+    for (const flows of [[], ['config.yaml'], ['a.yml']]) {
+      const none = runPageScripts(platform, devices, flows);
+      assert.equal(none.status, 1, `${platform} ${flows.join(' ')}: a suite with no flows passed`);
+      assert.match(none.stderr, /^no Maestro flows in \.maestro$/m, platform);
+      assert.deepEqual(none.record, { installed: {}, ran: {} }, platform);
+    }
+
+    const shard = pageScript('ui-test-shard.sh');
+    const install = /^case "\$AGENTLANE_PLATFORM" in\n[\s\S]*?^esac \|\| exit\n/m;
+    assert.match(shard, install, 'the shard script installs the build');
+    const skipped = runPageScripts(platform, devices, suite, shard.replace(install, ''));
+    assert.equal(skipped.status, 1, `${platform}: the fake maestro ran flows on a device with no app`);
+    assert.match(skipped.stderr, /maestro: the app is not installed on /, platform);
+    assert.deepEqual(skipped.record.ran, {}, platform);
+  }
 });
+
+test(
+  "under exec --devices 3 on an Android lane, the devices page's scripts install the lane's build from AGENTLANE_APP with the SDK's adb on every emulator, then run each shard's flows through the lane's maestro, and exec deletes the copy once the command ends",
+  LIMIT,
+  async t => {
+    const { w, own } = await laneUp(t, { ...ANDROID, driver: {} });
+    writePageScripts(w.project);
+    writeFlows(w.project, ['a.yaml', 'b.yaml', 'c.yaml']);
+    fs.writeFileSync(path.join(w.sdk, 'platform-tools', 'adb'), FAKE_ADB, { mode: 0o755 });
+    const maestro = path.join(w.root, 'fake-maestro');
+    fs.writeFileSync(maestro, FAKE_MAESTRO, { mode: 0o755 });
+    const ownAdb = w.emulators.get(own);
+    assert.ok(ownAdb);
+    const [apk] = await ownAdb.installedApk(BUNDLE);
+    assert.ok(apk, "up installed the app on the lane's emulator");
+    const state = path.join(w.root, 'tools');
+    const base = w.deps();
+    const ran = await exec(
+      { ...base, env: { ...base.env, AGENTLANE_MAESTRO: maestro, [STATE_ENV]: state, [BUILD_ENV]: `apk ${apk}` } },
+      [
+        '--devices',
+        '3',
+        '--',
+        'sh',
+        '-c',
+        'printf %s "$AGENTLANE_APP" > app.out; printf %s "$AGENTLANE_DEVICES" > devices.out; exec ./scripts/ui-tests.sh',
+      ],
+    );
+    assert.equal(ran.code, 0, w.lines.join('\n'));
+    const ids = deviceIds(w);
+    const [first = '', second = '', third = ''] = ids;
+    assert.equal(first, own);
+    assert.equal(ids.length, 3);
+    assert.deepEqual(toolsRecord(state), {
+      installed: { [first]: `apk ${apk}`, [second]: `apk ${apk}`, [third]: `apk ${apk}` },
+      ran: { [first]: ['.maestro/a.yaml'], [second]: ['.maestro/b.yaml'], [third]: ['.maestro/c.yaml'] },
+    });
+    const copy = w.read('app.out');
+    assert.equal(path.basename(copy), `${BUNDLE}.apk`);
+    assert.ok(copy.startsWith(`${laneDir(w.state, lanes(w)[0]?.id ?? '')}${path.sep}`), copy);
+    assert.equal(fs.existsSync(copy), false, 'the copy outlived exec');
+    assert.ok(ownAdb.calls.includes(`pull ${apk}`), "the build came from the lane's own emulator");
+    allBack(w, [second, third]);
+  },
+);
+
+const SITE_SERVER = `import { createServer } from 'node:http';
+createServer((req, res) => res.end(req.url === '/health' ? 'ok' : 'page ' + req.url))
+  .listen(Number(process.env.AGENTLANE_SITE_PORT), '127.0.0.1');
+`;
+
+test(
+  "on a lane up for Android and then the web, exec --devices gives a borrowed emulator the lane's own adb reverse rules, and puts back the lane's own before the command",
+  LIMIT,
+  async t => {
+    const w = world(t);
+    fs.writeFileSync(path.join(w.project, 'site.mjs'), SITE_SERVER);
+    w.write({
+      ...READY,
+      hooks: { setup: CONFIG.hooks.setup, build: ANDROID.hooks.build },
+      web: { service: 'site' },
+      services: {
+        ...CONFIG.services,
+        site: { type: 'web', start: 'exec node site.mjs', ready: { kind: 'http', path: '/health' }, timeoutSeconds: 10 },
+      },
+    });
+    for (const platform of ['android', 'web']) {
+      const brought = await exec(w.deps(), ['--platform', platform, '--', 'true']);
+      assert.equal(brought.code, 0, `${platform}: ${w.lines.join('\n')}`);
+    }
+    const [lane] = lanes(w);
+    const own = lane?.device?.serial ?? '';
+    const ownAdb = w.emulators.get(own);
+    assert.ok(ownAdb, w.lines.join('\n'));
+    const rules = [...ownAdb.reverseRules].sort();
+    assert.equal(rules.length, 2, 'the bundler and the dialed server');
+    ownAdb.reverseRules.clear();
+    w.lines.length = 0;
+
+    const ran = await exec(w.deps(), ['--devices', '2', '--', ...record(0)]);
+    assert.equal(ran.code, 0, w.lines.join('\n'));
+    const [first, lent = '', ...more] = deviceIds(w);
+    assert.equal(first, own);
+    assert.deepEqual(more, []);
+    assert.deepEqual(
+      [...(w.emulators.get(lent)?.reverseRules ?? [])].sort(),
+      rules,
+      "the borrowed emulator has the lane's rules",
+    );
+    assert.deepEqual([...ownAdb.reverseRules].sort(), rules, "the lane's own has its rules back");
+    assert.ok(
+      w.lines.some(l => l.startsWith(`agentlane exec: put back adb reverse `) && l.includes(` on ${own} before the command,`)),
+      w.lines.join('\n'),
+    );
+    allBack(w, [lent]);
+  },
+);
+
+/** Runs a command that marks it has started and then waits for `go`, so a test can act while it runs. */
+const WAIT_FOR_GO = [
+  'sh',
+  '-c',
+  'printf %s "$AGENTLANE_DEVICES" > devices.out; : > started; while [ ! -e go ]; do sleep 0.02; done; rm -f started go',
+];
+
+test(
+  "while the command runs, exec puts the lane's adb reverse rules back on a borrowed emulator and the lane's own after an adb transport reset, and adds none where no transport reset",
+  LIMIT,
+  async t => {
+    const { w, lane, own } = await laneUp(t, DIALED);
+    const api = lane.ports.find(p => p.service === 'api')?.port ?? 0;
+    const wanted = [[api, api]];
+    let ended = false;
+    const running = exec(w.deps({ transportPollMs: 20 }), ['--devices', '2', '--', ...WAIT_FOR_GO]).finally(() => {
+      ended = true;
+    });
+    await until(() => fs.existsSync(path.join(w.project, 'started')), 30_000);
+    const [, lent = ''] = deviceIds(w);
+    const emulators = [w.emulators.get(own), w.emulators.get(lent)];
+    const [ownAdb, lentAdb] = emulators;
+    assert.ok(ownAdb && lentAdb);
+    assert.deepEqual([...lentAdb.reverseRules], wanted);
+
+    for (const adb of emulators) adb?.resetTransport();
+    await until(() => ownAdb.reverseRules.size > 0 && lentAdb.reverseRules.size > 0, 10_000).catch(() =>
+      assert.fail(`the rules were not put back:\n${w.lines.join('\n')}`),
+    );
+    assert.equal(ended, false, 'the command still runs');
+    for (const [serial, adb] of [
+      [own, ownAdb],
+      [lent, lentAdb],
+    ] as const) {
+      assert.deepEqual([...adb.reverseRules], wanted, serial);
+      assert.ok(
+        w.lines.includes(
+          `agentlane exec: put back adb reverse localhost:${String(api)} on ${serial} while the command ran, which an adb transport reset had dropped`,
+        ),
+        w.lines.join('\n'),
+      );
+    }
+
+    const reverses = emulators.map(adb => adb?.calls.filter(c => c.startsWith('reverse ')).length);
+    const reads = emulators.map(adb => adb?.transportReads ?? 0);
+    for (const adb of emulators) adb?.reverseRules.clear();
+    await until(() => emulators.every((adb, i) => (adb?.transportReads ?? 0) >= (reads[i] ?? 0) + 3));
+    assert.deepEqual(
+      emulators.map(adb => [adb?.reverseRules.size, adb?.calls.filter(c => c.startsWith('reverse ')).length]),
+      reverses.map(count => [0, count]),
+      'a rule dropped with no transport reset stays dropped',
+    );
+    fs.writeFileSync(path.join(w.project, 'go'), '');
+    assert.equal((await running).code, 0, w.lines.join('\n'));
+    assert.equal(
+      ownAdb.reverseRules.size,
+      0,
+      "the lane's own, whose transport did not reset, got nothing when the command ended",
+    );
+    allBack(w, [lent]);
+  },
+);
+
+test(
+  "exec puts the adb reverse rules back on the lane's own emulator once more when the command ends if its transport reset since the last look, and adds none when it did not",
+  LIMIT,
+  async t => {
+    const { w, lane, own } = await laneUp(t, DIALED);
+    const api = lane.ports.find(p => p.service === 'api')?.port ?? 0;
+    const ownAdb = w.emulators.get(own);
+    assert.ok(ownAdb);
+    for (const reset of [true, false]) {
+      ownAdb.reverseRules.set(api, api);
+      w.lines.length = 0;
+      const running = exec(w.deps({ transportPollMs: 60_000 }), ['--', ...WAIT_FOR_GO]);
+      await until(() => fs.existsSync(path.join(w.project, 'started')), 30_000);
+      if (reset) ownAdb.resetTransport();
+      else ownAdb.reverseRules.clear();
+      fs.writeFileSync(path.join(w.project, 'go'), '');
+      assert.equal((await running).code, 0, w.lines.join('\n'));
+      const said = `agentlane exec: put back adb reverse localhost:${String(api)} on ${own} after the command, which an adb transport reset had dropped`;
+      if (reset) {
+        assert.deepEqual([...ownAdb.reverseRules], [[api, api]]);
+        assert.deepEqual(w.lines, [said]);
+      } else {
+        assert.equal(ownAdb.reverseRules.size, 0, 'a rule the command dropped with no transport reset came back');
+        assert.deepEqual(w.lines, []);
+      }
+    }
+  },
+);
+
+test(
+  "inside exec --devices on an Android lane, a plain exec on the same lane passes on AGENTLANE_APP, and keeps an ANDROID_SERIAL naming one of the command's emulators but gives any other the lane's own",
+  LIMIT,
+  async t => {
+    const { w, own } = await laneUp(t);
+    const plan: ExecRunPlan = {
+      cwd: w.project,
+      devices: path.join(w.root, 'devices'),
+      avds: path.join(w.root, 'avds'),
+      args: ['--', 'sh', '-c', `printf '%s|%s\\n' "\${AGENTLANE_APP-}" "\${ANDROID_SERIAL-}" >> inner.env`],
+    };
+    const planFile = path.join(w.root, 'inner-plan.json');
+    fs.writeFileSync(planFile, JSON.stringify(plan));
+    const inner = `'${process.execPath}' '${RUNNER}' '${planFile}' 2>> inner.err`;
+    const outer = [
+      'set -- $(printf %s "$AGENTLANE_DEVICES" | tr , " ")',
+      'printf %s "$AGENTLANE_DEVICES" > devices.out',
+      'printf %s "$AGENTLANE_APP" > app.out',
+      'printf %s "$ANDROID_SERIAL" > outer.serial',
+      `ANDROID_SERIAL="$2" ${inner}`,
+      `ANDROID_SERIAL=emulator-9998 ${inner}`,
+    ].join('\n');
+    const ran = await exec(w.deps(), ['--devices', '2', '--', 'sh', '-c', outer]);
+    assert.equal(ran.code, 0, `${w.lines.join('\n')}\n${w.read('inner.err')}`);
+    const [, lent = ''] = deviceIds(w);
+    const app = w.read('app.out');
+    assert.ok(app !== '', w.lines.join('\n'));
+    assert.equal(w.read('outer.serial'), own);
+    assert.deepEqual(w.read('inner.env').trim().split('\n'), [`${app}|${lent}`, `${app}|${own}`]);
+    allBack(w, [lent]);
+  },
+);

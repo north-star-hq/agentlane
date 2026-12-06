@@ -5,7 +5,7 @@ import { DeviceBackendError } from './devices/backend.ts';
 import { DeviceStateError } from './devices/common.ts';
 import { DeviceCommandError } from './devices/xcrun.ts';
 import { DriverError } from './driver/errors.ts';
-import { DEVICES_ENV } from './hooks/env.ts';
+import { APP_ENV, DEVICES_ENV } from './hooks/env.ts';
 import { HookFailed } from './hooks/run.ts';
 import { CLI, CONFIG_FILE, envName, TOOL } from './name.ts';
 import type { ProjectConfig, ProjectPlatform } from './project/config.ts';
@@ -92,9 +92,11 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
                                      from the pool while it runs, each booted with the lane's
                                      hygiene and no app. exec takes what is free at once and never
                                      waits for more, sets ${DEVICES_ENV} to their UDIDs or adb
-                                     serials, the lane's own first, and says on stderr how many it
-                                     got and why not more. When the command ends, however it ends,
-                                     exec shuts them down and puts them back in the pool
+                                     serials, the lane's own first, and ${APP_ENV} to a copy of
+                                     the build on the lane's own device, to install on them, and
+                                     says on stderr how many it got and why not more. When the
+                                     command ends, however it ends, exec shuts them down and puts
+                                     them back in the pool
              With a driver block, 'maestro' there is the toolkit's build on this lane's device,
              with JDK 17 and the lane's runner token: ${TOOL} exec -- maestro test <flow.yaml>
              Without one, or with an invalid config or no running device, 'maestro' says why and

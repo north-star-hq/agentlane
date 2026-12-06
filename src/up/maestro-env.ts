@@ -6,6 +6,7 @@ import { maestroRunsDir } from '../driver/maestro-runs.ts';
 import { DEVICES_ENV, evidenceDir, LOAN_ENV } from '../hooks/env.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import type { Platform } from '../devices/backend.ts';
+import { findAndroidSdk } from '../devices/emulator.ts';
 import type { ProjectConfig } from '../project/config.ts';
 import { UsageError } from '../registry/refusal.ts';
 import type { Lane } from '../registry/types.ts';
@@ -205,10 +206,17 @@ function maestroDevice(
   return { device: held.serial, platform: held.platform };
 }
 
+/** On a lane that holds an emulator, the folder of the SDK's adb; null on any other lane, or with no SDK found. */
+function emulatorTools(env: NodeJS.ProcessEnv, lane: Lane): string | null {
+  const sdk = lane.device?.platform === 'android' ? findAndroidSdk(env) : null;
+  return sdk ? path.dirname(sdk.adb) : null;
+}
+
 /**
  * What a hook or `exec` needs to run `maestro` on the lane's device: our Maestro build first on PATH, bound to the
- * device, JDK 17, an adb that fails fast, and the lane's runner token. When the lane can't have its own Maestro (an
- * invalid config, no `driver` block, no running device), the `maestro` first on PATH says why and runs nothing.
+ * device, JDK 17, the lane's runner token, and an adb: on a simulator one that fails fast, since Maestro lists adb
+ * devices even when it drives iOS, and on an emulator the SDK's. When the lane can't have its own Maestro (an invalid
+ * config, no `driver` block, no running device), the `maestro` first on PATH says why and runs nothing.
  */
 export async function driverVariables(
   deps: Pick<EnvDeps, 'env' | 'toolchain' | 'log'>,
@@ -219,12 +227,13 @@ export async function driverVariables(
 ): Promise<Record<string, string>> {
   const bin = path.join(laneDirPath, 'bin');
   const base = deps.env.PATH ?? '/usr/bin:/bin';
+  const adb = emulatorTools(deps.env, lane);
   const target = maestroDevice(config, configProblem, lane);
   if ('refusal' in target) {
     fs.mkdirSync(bin, { recursive: true, mode: 0o700 });
     writeExecutable(path.join(bin, 'maestro'), refusingMaestro(lane.id, target.refusal));
     fs.rmSync(path.join(bin, 'adb'), { force: true });
-    return { PATH: [bin, base].join(path.delimiter) };
+    return { PATH: [bin, ...(adb === null ? [] : [adb]), base].join(path.delimiter) };
   }
   const { device, platform } = target;
   const java = await deps.toolchain.findJava17(deps.env);
@@ -249,9 +258,10 @@ export async function driverVariables(
       loans: loansDir(laneDirPath),
     }),
   );
-  writeExecutable(path.join(bin, 'adb'), '#!/bin/sh\nexit 1\n');
+  if (platform === 'ios') writeExecutable(path.join(bin, 'adb'), '#!/bin/sh\nexit 1\n');
+  else fs.rmSync(path.join(bin, 'adb'), { force: true });
   return {
-    PATH: [bin, path.join(java.home, 'bin'), base].join(path.delimiter),
+    PATH: [bin, path.join(java.home, 'bin'), ...(adb === null ? [] : [adb]), base].join(path.delimiter),
     JAVA_HOME: java.home,
     [RUNNER_TOKEN_ENV]: lane.token,
     MAESTRO_CLI_NO_ANALYTICS: '1',

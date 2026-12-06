@@ -394,3 +394,39 @@ test('a lane with no device, or an emulator that is not running, gets a maestro 
     assert.equal(fs.existsSync(path.join(laneDir(w.state, lane.id), 'bin', 'adb')), false, 'no adb stub shadows adb');
   }
 });
+
+test("under exec on an Android lane, adb is the SDK's and ANDROID_SERIAL is the lane's emulator, whatever the caller's said; on an iOS lane, adb is the stub that fails fast and ANDROID_SERIAL is unset", async t => {
+  const probe = ['--', 'sh', '-c', 'command -v adb > adb.path; printf %s "${ANDROID_SERIAL-unset}" > serial.out'];
+  const fake = path.join(tempDir('fake-maestro'), 'maestro');
+  fs.writeFileSync(fake, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const android = world(t);
+  android.write({
+    ...CONFIG,
+    app: { ...CONFIG.app, launch: 'hook', android: { output: 'build/app.apk' } },
+    services: {},
+    hooks: { build: 'mkdir -p build && printf com.example.fake > build/app.apk', launch: 'echo launched >> launch.log' },
+    preconditions: [],
+    driver: {},
+  });
+  const onAndroid = await up(android.deps(), { ...OPTIONS, platform: 'android' });
+  const serial = onAndroid.lane.device?.serial;
+  assert.ok(serial, android.lines.join('\n'));
+  const base = android.deps();
+  const caller = { ...base, env: { ...base.env, AGENTLANE_MAESTRO: fake, ANDROID_SERIAL: 'emulator-9998' } };
+  assert.equal(await runUpCommand('exec', probe, caller, () => undefined), 0, android.lines.join('\n'));
+  assert.equal(android.read('adb.path').trim(), path.join(android.sdk, 'platform-tools', 'adb'));
+  assert.equal(android.read('serial.out'), serial);
+  assert.equal(fs.existsSync(path.join(laneDir(android.state, onAndroid.lane.id), 'bin', 'adb')), false, 'no adb stub is left');
+
+  const ios = world(t);
+  const onIos = await up(ios.deps(), OPTIONS);
+  assert.equal(onIos.lane.device?.platform, 'ios', ios.lines.join('\n'));
+  ios.write({ ...CONFIG, driver: {} });
+  const iosBase = ios.deps();
+  const iosCaller = { ...iosBase, env: { ...iosBase.env, AGENTLANE_MAESTRO: fake } };
+  assert.equal(await runUpCommand('exec', probe, iosCaller, () => undefined), 0, ios.lines.join('\n'));
+  const stub = path.join(laneDir(ios.state, onIos.lane.id), 'bin', 'adb');
+  assert.equal(ios.read('adb.path').trim(), stub);
+  assert.equal(fs.readFileSync(stub, 'utf8'), '#!/bin/sh\nexit 1\n');
+  assert.equal(ios.read('serial.out'), 'unset');
+});

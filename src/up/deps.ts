@@ -41,6 +41,11 @@ export interface EnvDeps {
   /** How often `exec` checks that its caller is still there while its command runs; CALLER_POLL_MS when absent. */
   callerPollMs?: number;
   /**
+   * How often `exec` on an Android lane reads its emulators' adb transports while its command runs, to put back the
+   * reverse rules a reset dropped; TRANSPORT_POLL_MS when absent.
+   */
+  transportPollMs?: number;
+  /**
    * How long `exec` gives a command's processes to end after SIGTERM before it sends SIGKILL: those of a command whose
    * caller is gone, and under `exec --devices` those still in the command's process group when the command ends, before
    * exec gives the borrowed simulators back, or when exec itself ends; STOP_GRACE_MS when absent.

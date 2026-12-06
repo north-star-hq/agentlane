@@ -27,6 +27,11 @@ export const EVIDENCE_ENV = envName('EVIDENCE');
 export const DEVICES_ENV = envName('DEVICES');
 /** For a command under `exec --devices`: the id of the run's loan, which the lane's maestro checks is still live. */
 export const LOAN_ENV = envName('LOAN');
+/**
+ * For a command under `exec --devices`: a copy of the build installed on the lane's own device, for the command to
+ * install on each device it has: a simulator's app bundle or an emulator's APK.
+ */
+export const APP_ENV = envName('APP');
 /** Set for what an exec's bring-up runs: the process holding that bring-up's turn, as its lock file names it. */
 export const BRINGING_UP_ENV = envName('BRINGING_UP');
 

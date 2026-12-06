@@ -65,7 +65,7 @@ Speed for one agent matters less than not waiting for another. Each agent's lane
 
 ## More simulators for a test suite
 
-A lane holds one simulator, and a UI-test suite on one simulator takes as long as all its tests added up. `exec --devices 3` lends the suite two more simulators from the pool for as long as it runs, and a suite that splits its tests across them finishes in less than half the time. `exec` boots each borrowed simulator and applies the lane's capture hygiene, and the test tool installs what it needs. When the suite ends, `exec` shuts them down and puts them back in the pool for the next lane.
+A lane holds one simulator, and a UI-test suite on one simulator takes as long as all its tests added up. `exec --devices 3` lends the suite two more simulators from the pool for as long as it runs, and a suite that splits its tests across them finishes in less than half the time. `exec` boots each borrowed simulator and applies the lane's capture hygiene, and `xcodebuild` installs the app on each. When the suite ends, `exec` shuts them down and puts them back in the pool for the next lane.
 
 It never waits for a simulator to free up. With none to spare, the suite runs on the lane's simulator as it would without `--devices`. [More devices for one command](devices.md#more-devices-for-one-command) has the details.
 

@@ -20,10 +20,19 @@ import { maestroShim } from '../../src/up/maestro-env.ts';
 import { runSweep } from '../../src/up/sweep.ts';
 import { up } from '../../src/up/up.ts';
 import type { ExecRunPlan } from '../support/exec-runner.ts';
+import {
+  BUILD_ENV,
+  FAKE_MAESTRO,
+  FAKE_XCRUN,
+  STATE_ENV,
+  toolsRecord,
+  writeFlows,
+  writePageScripts,
+} from '../support/page-scripts.ts';
 import { FakeDevices, tempDir } from '../support/fakes.ts';
 import { LinkedSim } from '../support/linked-sim.ts';
 import { pidsIn, signalGroupOf, signalProcess } from '../support/signals.ts';
-import { alive, CONFIG, OPTIONS, until, world, type World } from '../support/up-world.ts';
+import { alive, BUNDLE, CONFIG, OPTIONS, until, world, type World } from '../support/up-world.ts';
 
 const LIMIT = { timeout: 60_000 };
 const RUNNER = path.join(import.meta.dirname, '..', 'support', 'exec-runner.ts');
@@ -322,7 +331,11 @@ test("--devices 1 borrows nothing and gives the command the lane's own UDID in A
   assert.equal(ran.code, 0, w.lines.join('\n'));
   assert.deepEqual(deviceIds(w), [lane.device?.id]);
   assert.deepEqual(summaries(w), [`${SUMMARY}1 simulator in AGENTLANE_DEVICES: the lane's own`]);
-  assert.deepEqual(sim.calls.slice(callsBefore), [], 'no simulator was touched');
+  assert.deepEqual(
+    sim.calls.slice(callsBefore),
+    [`appContainer ${lane.device?.id ?? ''} ${BUNDLE}`],
+    "no simulator was touched: the lane's own was asked only where its app is, to copy the build into AGENTLANE_APP",
+  );
   assert.equal(fs.readFileSync(backendOf(w).journal, 'utf8'), journalBefore, 'no simulator was created or shut down');
 });
 
@@ -1272,5 +1285,51 @@ test(
       w.read('refused.err').trim(),
       `agentlane: this maestro drives lane ${lanes(w)[0]?.id ?? ''}'s simulators in AGENTLANE_DEVICES, ${[own, first, second].join(',')}, not A2B2C3D4-0000-4000-8000-0000000000A2. Name one of them with --udid, or drop --udid/--device for the lane's own.`,
     );
+  },
+);
+
+test(
+  "under exec --devices 3, the devices page's scripts install the lane's build from AGENTLANE_APP on every simulator, then run each shard's flows through the lane's maestro, and exec deletes the copy once the command ends",
+  LIMIT,
+  async t => {
+    const { w, deps, lane } = await laneUp(t, { ...LEAN, driver: {} });
+    writePageScripts(w.project);
+    writeFlows(w.project, ['a.yaml', 'b.yaml', 'c.yaml']);
+    const bin = path.join(w.root, 'fake-bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'xcrun'), FAKE_XCRUN, { mode: 0o755 });
+    const maestro = path.join(w.root, 'fake-maestro');
+    fs.writeFileSync(maestro, FAKE_MAESTRO, { mode: 0o755 });
+    const state = path.join(w.root, 'tools');
+    const base = deps();
+    const env = {
+      ...base.env,
+      PATH: `${bin}${path.delimiter}${base.env.PATH ?? ''}`,
+      AGENTLANE_MAESTRO: maestro,
+      [STATE_ENV]: state,
+      [BUILD_ENV]: BUNDLE,
+    };
+    const ran = await exec(deps({ env }), [
+      '--devices',
+      '3',
+      '--',
+      'sh',
+      '-c',
+      'printf %s "$AGENTLANE_APP" > app.out; printf %s "$AGENTLANE_DEVICES" > devices.out; exec ./scripts/ui-tests.sh',
+    ]);
+    assert.equal(ran.code, 0, w.lines.join('\n'));
+    const ids = deviceIds(w);
+    const [first = '', second = '', third = ''] = ids;
+    assert.equal(first, lane.device?.id);
+    assert.equal(ids.length, 3);
+    assert.deepEqual(toolsRecord(state), {
+      installed: { [first]: BUNDLE, [second]: BUNDLE, [third]: BUNDLE },
+      ran: { [first]: ['.maestro/a.yaml'], [second]: ['.maestro/b.yaml'], [third]: ['.maestro/c.yaml'] },
+    });
+    const copy = w.read('app.out');
+    assert.equal(path.basename(copy), 'Fake.app');
+    assert.ok(copy.startsWith(`${laneDir(w.state, lane.id)}${path.sep}`), copy);
+    assert.equal(fs.existsSync(copy), false, 'the copy outlived exec');
+    allBack(w, [second, third]);
   },
 );
