@@ -2,7 +2,7 @@
 
 Newest first.
 
-## Unreleased
+## 0.7.2
 
 An agentlane of 0.6.3 or older elsewhere on the Mac no longer stops a shared server about 5 minutes after each start while lanes in another checkout use it.
 
