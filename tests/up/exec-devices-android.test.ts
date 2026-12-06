@@ -8,8 +8,10 @@ import { DEFAULT_FIXTURE_LOCATION } from '../../src/devices/hygiene.ts';
 import { identityOf, systemProcesses, type ProcessIdentity } from '../../src/processes.ts';
 import { consolePortOf } from '../../src/registry/config.ts';
 import { tcpProbe } from '../../src/registry/ports.ts';
+import { runRegistryCommand } from '../../src/registry-cli.ts';
 import { readRegistryStatus, Registry } from '../../src/registry/registry.ts';
 import type { Lane, LaneStatus, PoolDeviceStatus } from '../../src/registry/types.ts';
+import { realServiceSystem } from '../../src/services/system.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import type { EnvDeps } from '../../src/up/deps.ts';
 import { laneDir } from '../../src/up/lane-files.ts';
@@ -28,7 +30,7 @@ import {
   writePageScripts,
   type ToolsRecord,
 } from '../support/page-scripts.ts';
-import { FakeDevices, tempDir } from '../support/fakes.ts';
+import { FakeDevices, tempDir, untilGate } from '../support/fakes.ts';
 import { pidsIn, signalGroupOf, signalProcess } from '../support/signals.ts';
 import { alive, BUNDLE, CONFIG, OPTIONS, until, world, type World } from '../support/up-world.ts';
 
@@ -827,95 +829,114 @@ test(
   },
 );
 
-/** Runs a command that marks it has started and then waits for `go`, so a test can act while it runs. */
+/** Runs a command that marks it has started and then waits for `go`, giving up after about a minute, so a test can act while it runs. */
 const WAIT_FOR_GO = [
   'sh',
   '-c',
-  'printf %s "$AGENTLANE_DEVICES" > devices.out; : > started; while [ ! -e go ]; do sleep 0.02; done; rm -f started go',
+  `printf %s "$AGENTLANE_DEVICES" > devices.out; : > started; ${untilGate('go')}; rm -f started go`,
 ];
 
+/** Counts the calls made to the emulator's adb tools from now on. */
+function countCalls(adb: FakeAdb): () => number {
+  let count = 0;
+  const tools = adb as unknown as Record<string, unknown>;
+  for (const name of Object.getOwnPropertyNames(FakeAdb.prototype)) {
+    const method = tools[name];
+    if (name === 'constructor' || typeof method !== 'function') continue;
+    tools[name] = (...args: unknown[]): unknown => {
+      count += 1;
+      return (method as (...given: unknown[]) => unknown).apply(adb, args);
+    };
+  }
+  return () => count;
+}
+
+/** Drops the emulator's reverse rules and takes it offline, as an adb transport reset does, until `polls` boot checks have passed. */
+function resetTransport(adb: FakeAdb, polls: number): () => number {
+  let seen = 0;
+  adb.reverseRules.clear();
+  adb.booted = false;
+  adb.bootCompleted = () => {
+    seen += 1;
+    if (seen >= polls) adb.booted = true;
+    return Promise.resolve(adb.booted);
+  };
+  return () => seen;
+}
+
 test(
-  "while the command runs, exec puts the lane's adb reverse rules back on a borrowed emulator and the lane's own after an adb transport reset, and adds none where no transport reset",
+  "exec asks its emulators nothing while the command runs, and after it puts back the adb reverse rules a transport reset dropped on the lane's own, once the emulator answers, before it gives the borrowed one back",
   LIMIT,
   async t => {
     const { w, lane, own } = await laneUp(t, DIALED);
     const api = lane.ports.find(p => p.service === 'api')?.port ?? 0;
-    const wanted = [[api, api]];
-    let ended = false;
-    const running = exec(w.deps({ transportPollMs: 20 }), ['--devices', '2', '--', ...WAIT_FOR_GO]).finally(() => {
-      ended = true;
-    });
+    const running = exec(w.deps(), ['--devices', '2', '--', ...WAIT_FOR_GO]);
     await until(() => fs.existsSync(path.join(w.project, 'started')), 30_000);
     const [, lent = ''] = deviceIds(w);
-    const emulators = [w.emulators.get(own), w.emulators.get(lent)];
-    const [ownAdb, lentAdb] = emulators;
+    const ownAdb = w.emulators.get(own);
+    const lentAdb = w.emulators.get(lent);
     assert.ok(ownAdb && lentAdb);
-    assert.deepEqual([...lentAdb.reverseRules], wanted);
-
-    for (const adb of emulators) adb?.resetTransport();
-    await until(() => ownAdb.reverseRules.size > 0 && lentAdb.reverseRules.size > 0, 10_000).catch(() =>
-      assert.fail(`the rules were not put back:\n${w.lines.join('\n')}`),
-    );
-    assert.equal(ended, false, 'the command still runs');
-    for (const [serial, adb] of [
-      [own, ownAdb],
-      [lent, lentAdb],
-    ] as const) {
-      assert.deepEqual([...adb.reverseRules], wanted, serial);
-      assert.ok(
-        w.lines.includes(
-          `agentlane exec: put back adb reverse localhost:${String(api)} on ${serial} while the command ran, which an adb transport reset had dropped`,
-        ),
-        w.lines.join('\n'),
-      );
-    }
-
-    const reverses = emulators.map(adb => adb?.calls.filter(c => c.startsWith('reverse ')).length);
-    const reads = emulators.map(adb => adb?.transportReads ?? 0);
-    for (const adb of emulators) adb?.reverseRules.clear();
-    await until(() => emulators.every((adb, i) => (adb?.transportReads ?? 0) >= (reads[i] ?? 0) + 3));
+    assert.deepEqual([...lentAdb.reverseRules], [[api, api]]);
+    const asked = [countCalls(ownAdb), countCalls(lentAdb)];
+    await new Promise(resolve => setTimeout(resolve, 2500));
     assert.deepEqual(
-      emulators.map(adb => [adb?.reverseRules.size, adb?.calls.filter(c => c.startsWith('reverse ')).length]),
-      reverses.map(count => [0, count]),
-      'a rule dropped with no transport reset stays dropped',
+      asked.map(count => count()),
+      [0, 0],
+      'exec ran adb on an emulator while the command ran',
     );
+
+    const polls = resetTransport(ownAdb, 3);
+    lentAdb.reverseRules.clear();
+    w.lines.length = 0;
     fs.writeFileSync(path.join(w.project, 'go'), '');
     assert.equal((await running).code, 0, w.lines.join('\n'));
-    assert.equal(
-      ownAdb.reverseRules.size,
-      0,
-      "the lane's own, whose transport did not reset, got nothing when the command ended",
+    assert.deepEqual([...ownAdb.reverseRules], [[api, api]]);
+    assert.equal(polls(), 3, 'exec waited for the emulator to answer');
+    assert.ok(
+      w.lines.includes(
+        `agentlane exec: put back adb reverse localhost:${String(api)} on ${own} after the command, which an adb transport reset had dropped`,
+      ),
+      w.lines.join('\n'),
     );
+    assert.equal(lentAdb.reverseRules.size, 0, 'the borrowed emulator, given back, got its rules back');
     allBack(w, [lent]);
   },
 );
 
 test(
-  "exec puts the adb reverse rules back on the lane's own emulator once more when the command ends if its transport reset since the last look, and adds none when it did not",
+  "exec puts back after the command none of the adb reverse rules of a lane released while it ran, since the emulator's serial can name another lane's next",
   LIMIT,
   async t => {
     const { w, lane, own } = await laneUp(t, DIALED);
-    const api = lane.ports.find(p => p.service === 'api')?.port ?? 0;
     const ownAdb = w.emulators.get(own);
     assert.ok(ownAdb);
-    for (const reset of [true, false]) {
-      ownAdb.reverseRules.set(api, api);
-      w.lines.length = 0;
-      const running = exec(w.deps({ transportPollMs: 60_000 }), ['--', ...WAIT_FOR_GO]);
-      await until(() => fs.existsSync(path.join(w.project, 'started')), 30_000);
-      if (reset) ownAdb.resetTransport();
-      else ownAdb.reverseRules.clear();
-      fs.writeFileSync(path.join(w.project, 'go'), '');
-      assert.equal((await running).code, 0, w.lines.join('\n'));
-      const said = `agentlane exec: put back adb reverse localhost:${String(api)} on ${own} after the command, which an adb transport reset had dropped`;
-      if (reset) {
-        assert.deepEqual([...ownAdb.reverseRules], [[api, api]]);
-        assert.deepEqual(w.lines, [said]);
-      } else {
-        assert.equal(ownAdb.reverseRules.size, 0, 'a rule the command dropped with no transport reset came back');
-        assert.deepEqual(w.lines, []);
-      }
-    }
+    const running = exec(w.deps(), ['--', ...WAIT_FOR_GO]);
+    await until(() => fs.existsSync(path.join(w.project, 'started')), 30_000);
+    const out: string[] = [];
+    const released = await runRegistryCommand('release', [], {
+      env: w.deps().env,
+      cwd: w.project,
+      stdout: text => out.push(text),
+      stderr: text => out.push(text),
+      processes: systemProcesses,
+      ports: tcpProbe,
+      devices: w.deps().devices,
+      system: realServiceSystem,
+      adb: serial => w.emulators.get(serial) ?? new FakeAdb(serial),
+    });
+    assert.equal(released, 0, out.join(''));
+    assert.deepEqual(lanes(w), [], `lane ${lane.id} was not released`);
+    ownAdb.reverseRules.clear();
+    const reversesBefore = ownAdb.calls.filter(c => c.startsWith('reverse tcp:')).length;
+    w.lines.length = 0;
+    fs.writeFileSync(path.join(w.project, 'go'), '');
+    assert.equal((await running).code, 0, w.lines.join('\n'));
+    assert.equal(ownAdb.calls.filter(c => c.startsWith('reverse tcp:')).length, reversesBefore, 'a rule was added');
+    assert.equal(ownAdb.reverseRules.size, 0);
+    assert.deepEqual(
+      w.lines.filter(l => l.includes('adb reverse')),
+      [],
+    );
   },
 );
 

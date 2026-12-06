@@ -7,7 +7,6 @@ import {
   parsePackagePaths,
   parseResolvedActivity,
   parseReverseList,
-  parseTransportId,
 } from '../../src/devices/adb.ts';
 import {
   applyAndroidHygiene,
@@ -84,31 +83,6 @@ test("every adb command names the claimed serial, and adb shell gets one quoted 
   );
   assert.deepEqual(runs.find(r => r.includes('geo'))?.slice(3), ['emu', 'geo', 'fix', '-122.009', '37.3349']);
   assert.equal(deviceCommand(['echo', "it's & more"]), "echo 'it'\\''s & more'");
-});
-
-test("an emulator's transport id is read from adb devices -l, and is null while adb lists no transport for it", async () => {
-  const listed = [
-    'List of devices attached',
-    'emulator-5582          offline transport_id:14',
-    'emulator-55840         device product:sdk_gphone64_arm64 model:sdk_gphone64_arm64 device:emu64a transport_id:7',
-    'emulator-5584          device product:sdk_gphone64_arm64 model:sdk_gphone64_arm64 device:emu64a transport_id:203',
-    '',
-  ].join('\n');
-  assert.equal(parseTransportId(listed, 'emulator-5584'), '203');
-  assert.equal(parseTransportId(listed, 'emulator-5582'), '14');
-  assert.equal(parseTransportId(listed, 'emulator-5580'), null);
-  assert.equal(parseTransportId('emulator-5584 device\n', 'emulator-5584'), null);
-  const runs: string[][] = [];
-  let code = 0;
-  const exec: Exec = (_command, args) => {
-    runs.push([...args]);
-    return Promise.resolve({ code, stdout: listed, stderr: '' });
-  };
-  const adb = createAdbTools('emulator-5584', { adb: 'adb', exec });
-  assert.equal(await adb.transportId(), '203');
-  assert.deepEqual(runs, [['devices', '-l']]);
-  code = 1;
-  assert.equal(await adb.transportId(), null);
 });
 
 test('a failed am start is an error even when adb exits 0', async () => {

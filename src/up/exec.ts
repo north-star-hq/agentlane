@@ -18,10 +18,10 @@ import { describeOwner, resolveOwner, sessionChain } from '../registry/owner.ts'
 import { stateDir } from '../registry/paths.ts';
 import { NotClaimed, Refusal, UsageError } from '../registry/refusal.ts';
 import { Registry } from '../registry/registry.ts';
-import { keepTouching, recordCall, touchLane } from '../registry/touch.ts';
+import { keepTouching, laneHasEnded, recordCall, touchLane } from '../registry/touch.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import type { LanePark } from '../registry/parks.ts';
-import type { Lane } from '../registry/types.ts';
+import type { ClaimedDevice, Lane, LaneRef } from '../registry/types.ts';
 import type { ServiceSystem } from '../services/system.ts';
 import { configPlatform, laneDir, readUpRecord } from './lane-files.ts';
 import type { EnvDeps } from './deps.ts';
@@ -86,87 +86,81 @@ function deviceSetup(config: ProjectConfig | null, mobile: MobileConfig | null, 
   };
 }
 
-export const TRANSPORT_POLL_MS = 2000;
-
 /**
- * The adb reverse rules `up` set on the lane's emulator, which `exec` keeps there and on the emulators it lends the
- * command. adb keeps an emulator's reverse rules on its transport, so a transport reset drops them. Maestro's
- * `launchApp` pulls the app's whole APK to the Mac to set its permissions, and on a busy emulator that stream can
- * reset the transport.
+ * The adb reverse rules `up` set on the lane's emulator, which `exec` puts back before its command and after it. adb
+ * keeps an emulator's reverse rules on its transport, so a transport reset drops them. Maestro's `launchApp` pulls the
+ * app's whole APK to the Mac to set its permissions, and on a busy emulator that stream can reset the transport.
  */
 interface DeviceNetwork {
-  /** Puts back on the lane's emulator any rule missing since the last command. */
-  restore: () => Promise<void>;
-  /** Until `stop`, puts the rules back on the lane's emulator and on each of `lent` after its transport resets. */
-  watch: (lent: readonly string[]) => Promise<void>;
-  /** Stops watching, and puts the rules back on the lane's emulator once more if its transport has reset since. */
-  stop: () => Promise<void>;
+  device: ClaimedDevice;
+  serial: string;
+  wanted: ReadonlyMap<number, number>;
 }
 
-function deviceNetwork(deps: EnvDeps, config: MobileConfig | null, lane: Lane, dir: string): DeviceNetwork | null {
-  const own = lane.device?.platform === 'android' ? lane.device.serial : null;
-  const wanted = config && own !== null ? reversePorts(config, lane) : new Map<number, number>();
-  if (own === null || wanted.size === 0) return null;
-  const ownKept = (readUpRecord(dir)?.reversed ?? []).length > 0;
-  const watched = ownKept ? [own] : [];
-  const seen = new Map<string, string | null>();
-  const say = (line: string) => {
-    deps.log(`${TOOL} exec: ${line}`);
-  };
-  const look = (serial: string) =>
-    adbTools(deps, serial)
-      .transportId()
-      .catch(() => null);
-  const putBack = async (serial: string, reset: string, when: string): Promise<void> => {
-    try {
-      const restored = await restoreReverse(adbTools(deps, serial), wanted, reset);
-      if (restored.size > 0) say(describeRestored(restored, serial, when));
-    } catch (error) {
-      say(`could not restore adb reverse on ${serial} (${firstLine(error)}); ${CLI} doctor names the fix`);
-    }
-  };
-  const check = async (serial: string, when: string): Promise<void> => {
-    const id = await look(serial);
-    if (id === null || id === seen.get(serial)) return;
-    seen.set(serial, id);
-    await putBack(serial, when, when);
-  };
-  const pollMs = deps.transportPollMs ?? TRANSPORT_POLL_MS;
-  const stopping = new AbortController();
-  let loop: Promise<void> = Promise.resolve();
-  return {
-    restore: async () => {
-      if (!ownKept) return;
-      seen.set(own, await look(own));
-      await putBack(own, 'since the last command', 'before the command');
-    },
-    watch: async lent => {
-      await Promise.all(
-        lent.map(async serial => {
-          seen.set(serial, await look(serial));
-        }),
-      );
-      watched.push(...lent);
-      loop = (async () => {
-        for (;;) {
-          try {
-            await sleep(pollMs, undefined, { signal: stopping.signal });
-          } catch {
-            return;
-          }
-          for (const serial of watched) {
-            if (stopping.signal.aborted) return;
-            await check(serial, 'while the command ran');
-          }
-        }
-      })();
-    },
-    stop: async () => {
-      stopping.abort();
-      await loop;
-      if (ownKept) await check(own, 'after the command');
-    },
-  };
+function deviceNetwork(config: MobileConfig | null, lane: Lane, dir: string): DeviceNetwork | null {
+  const device = lane.device;
+  if (!config || device?.platform !== 'android' || device.serial === null) return null;
+  if ((readUpRecord(dir)?.reversed ?? []).length === 0) return null;
+  const wanted = reversePorts(config, lane);
+  return wanted.size === 0 ? null : { device, serial: device.serial, wanted };
+}
+
+/** Puts back the rules missing on the lane's emulator once it answers; false when it didn't answer or adb failed. */
+async function restoreDeviceNetwork(deps: EnvDeps, network: DeviceNetwork, reset: string, when: string): Promise<boolean> {
+  try {
+    const restored = await restoreReverse(adbTools(deps, network.serial), network.wanted, reset);
+    if (restored.size > 0) deps.log(`${TOOL} exec: ${describeRestored(restored, network.serial, when)}`);
+    return true;
+  } catch (error) {
+    deps.log(
+      `${TOOL} exec: could not restore adb reverse on ${network.serial} (${firstLine(error)}); ${CLI} doctor names the fix`,
+    );
+    return false;
+  }
+}
+
+/** The lane as the registry has it now, touched for `action`; null once it has ended. */
+function laneNow(deps: EnvDeps, state: string, ref: LaneRef, action: string): Lane | null {
+  const registry = Registry.open({ dir: state, processes: deps.processes, ports: deps.ports, clock: deps.clock });
+  try {
+    return registry.touch(ref, action);
+  } catch (error) {
+    if (laneHasEnded(error)) return null;
+    throw error;
+  } finally {
+    registry.close();
+  }
+}
+
+/**
+ * After the command: puts back the rules missing on the lane's emulator, waiting for it to answer, but only while the
+ * lane still holds it, since a released lane's emulator serial can name another lane's emulator next.
+ */
+async function restoreAfterCommand(
+  deps: EnvDeps,
+  network: DeviceNetwork,
+  state: string,
+  ref: LaneRef,
+  action: string,
+): Promise<void> {
+  let held: Lane | null;
+  try {
+    held = laneNow(deps, state, ref, action);
+  } catch (error) {
+    deps.log(
+      `${TOOL} exec: left adb reverse on ${network.serial} as the command left it, because whether lane ${ref.id} still holds it can't be read (${firstLine(error)})`,
+    );
+    return;
+  }
+  if (held?.device?.id !== network.device.id || held.device.serial !== network.serial) return;
+  let rules: Map<number, number> | null;
+  try {
+    rules = await adbTools(deps, network.serial).reverses();
+  } catch {
+    rules = null;
+  }
+  if (rules && [...network.wanted].every(([devicePort, hostPort]) => rules.get(devicePort) === hostPort)) return;
+  await restoreDeviceNetwork(deps, network, 'while the command ran', 'after the command');
 }
 
 /**
@@ -296,8 +290,8 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   const { config, problem } = lenientConfig(record?.config ?? findProjectConfig(deps.cwd), platform, deps.log);
   const mobile = deviceConfig(config, lane);
   let env = laneEnvironment(deps.env, lane, config, dir, await driverVariables(deps, config, lane, dir, problem));
-  const network = deviceNetwork(deps, mobile, lane, dir);
-  await network?.restore();
+  const network = deviceNetwork(mobile, lane, dir);
+  const answered = network ? await restoreDeviceNetwork(deps, network, 'since the last command', 'before the command') : false;
   const browser = hasBrowser(lane)
     ? await laneBrowser({
         tools: deps.browser ?? realBrowserTools,
@@ -350,11 +344,10 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
       }
     }
     env = { ...env, ...androidSerial(deps.env, lane, commandDevices) };
-    await network?.watch(lending?.kind === 'lent' ? lending.ids.slice(1) : []);
     const lent = lending?.kind === 'lent' && lending.loan !== null ? `${deviceNoun(lane)}s` : null;
     ending = await run(deps, caller, command, args, env, lent);
   } finally {
-    await network?.stop();
+    if (network && answered && ending !== null) await restoreAfterCommand(deps, network, state, ref, `exec: ${command}`);
     stopTouching();
     if (lending?.kind === 'lent') lending.giveBack(ending !== null && (ending.kind === 'caller-gone' || ending.hungUp));
     app?.remove();

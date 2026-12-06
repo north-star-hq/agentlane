@@ -10,11 +10,6 @@ export const ANIMATION_SETTINGS = ['window_animation_scale', 'transition_animati
 /** The adb commands the toolkit runs on one claimed emulator. Every one names its serial; none acts on another device. */
 export interface AdbTools {
   readonly serial: string;
-  /**
-   * The id the adb server gave its connection to the emulator, which a new connection replaces after a transport reset;
-   * null while the server lists none for the serial.
-   */
-  transportId(): Promise<string | null>;
   bootCompleted(): Promise<boolean>;
   appInstalled(pkg: string): Promise<boolean>;
   appRunning(pkg: string): Promise<boolean>;
@@ -71,15 +66,6 @@ export function parseReverseList(text: string): Map<number, number> {
   return rules;
 }
 
-/** The serial's transport id in `adb devices -l`, such as 203 in `emulator-5584 device product:... transport_id:203`. */
-export function parseTransportId(text: string, serial: string): string | null {
-  for (const line of text.split(/\r?\n/)) {
-    const [listed] = line.trim().split(/\s+/);
-    if (listed === serial) return /\btransport_id:(\d+)/.exec(line)?.[1] ?? null;
-  }
-  return null;
-}
-
 export function parseNightMode(text: string): Appearance | undefined {
   const match = /Night mode:\s*(yes|no)/i.exec(text);
   if (!match) return undefined;
@@ -118,10 +104,6 @@ export function createAdbTools(serial: string, options: { adb: string; exec?: Ex
   const shell = (args: readonly string[]) => adb(['shell', deviceCommand(args)]);
   const tools: AdbTools = {
     serial,
-    async transportId() {
-      const listed = await exec(options.adb, ['devices', '-l']);
-      return listed.code === 0 ? parseTransportId(listed.stdout, serial) : null;
-    },
     async bootCompleted() {
       try {
         return (await shell(['getprop', 'sys.boot_completed'])).trim() === '1';
