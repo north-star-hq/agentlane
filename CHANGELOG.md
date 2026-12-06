@@ -15,7 +15,7 @@ Newest first.
 ### Changed
 
 - **The sweep takes back the pool devices of processes that died holding them.** A simulator a process was shutting down, deleting or had borrowed waited for the next claim or release on the Mac. The periodic sweep now shuts it down and puts it back in the pool.
-- **A claim that won't wait says so once.** `claim --timeout 0` on a full pool no longer prints a line saying it is waiting before it refuses. A claim that waits only because lanes queued ahead of it go first says that.
+- **`claim`, `up` and a lane waking from a park say when they wait for a pool device, and who holds the pool.** With every simulator or emulator in use they used to wait without a word until one came free or the wait ran out. They now print `waiting for a pool simulator:` (or emulator) on stderr with the reason, either none is free and none can be made or lanes queued ahead go first, and a line for each holder, a run that borrowed devices included, and print it again when that changes. A claim that won't wait, such as `claim --timeout 0`, refuses without it.
 - **`exec` says when a command file can't run.** A command file without its execute bit makes `exec` exit 126 and name the file, as a shell does. With `--devices`, `exec` checks this before it borrows anything.
 - **`exec` on an Android lane puts the lane's `adb reverse` rules back after its command too.** Maestro's `launchApp` can reset a busy emulator's adb connection, which drops the emulator's reverse rules, so the app can't reach the lane's bundler or servers. `exec` put them back only before its next command, and `doctor` failed `device network` until then. `exec` now also puts back the rules missing on the lane's own emulator when the command ends, once the emulator answers, as long as the lane still holds it.
 - **`exec` and the `signin` hook on an Android lane set `ANDROID_SERIAL` to the lane's emulator.** `adb` with no `-s` and Gradle's connected tests now use the lane's emulator. Gradle's connected tests used to run on every emulator on the Mac, other lanes' included, and uninstall their app afterwards. A caller's own `ANDROID_SERIAL` stays only in an `exec` that a command under `exec --devices` runs on the same lane while the loan lasts, when it names one of the loan's emulators, as a shard's does.
@@ -23,9 +23,8 @@ Newest first.
 ### Fixed
 
 - **`adb` under `exec` on an Android lane is the SDK's.** With a `driver` block, the `adb` first on the command's PATH was a stub that exited 1 with no output, meant for Maestro on iOS. The `signin` hook of an Android lane gets the SDK's adb too.
-- **On a lane up for Android and then the web, `exec` and `release` handle the emulator's reverse rules.** After `up --platform web`, `exec --devices` set none of the lane's reverse rules on a borrowed emulator, `exec` no longer put them back on the lane's own, and `release` left them in place.
+- **On a lane up for Android and then the web, `exec` and `release` handle the emulator's reverse rules.** After `up --platform web`, `exec` no longer put them back on the lane's emulator, and `release` left them in place.
 - **On a lane up for iOS and then the web, `doctor --platform ios` still knows the build `up` installed.** `up --platform web` dropped the record of the iOS build, so `doctor` no longer noticed when a hand-made build replaced it.
-- **`device reset-app` says its launch and `signin` steps under its own name.** They were labelled `agentlane up:`.
 
 ### Known issues
 
