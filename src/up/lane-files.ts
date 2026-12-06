@@ -111,6 +111,8 @@ export interface FileStamp {
 export interface AppStamp extends FileStamp {
   /** The id of the simulator or emulator `up` installed the file on. */
   device: string;
+  /** The app the file is a build of. Absent from a stamp an older version wrote. */
+  bundleId?: string;
 }
 
 export function sameStamp(a: AppStamp, b: AppStamp): boolean {

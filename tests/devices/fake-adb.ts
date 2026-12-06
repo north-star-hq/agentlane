@@ -55,6 +55,8 @@ export class FakeAdb implements AdbTools {
   }
   install(apk: string): Promise<void> {
     this.call(`install ${apk}`);
+    const failure = this.failing.get('install');
+    if (failure) return Promise.reject(failure);
     const pkg = fs.readFileSync(apk, 'utf8').trim();
     this.installed.set(pkg, [`/data/app/${pkg}/base.apk`]);
     return Promise.resolve();
