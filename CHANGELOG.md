@@ -2,6 +2,33 @@
 
 Newest first.
 
+## Unreleased
+
+`exec` sets the simulator's location again after a command's test run turns it off, and `device reset-app` installs the lane's build when the app is missing.
+
+### Fixed
+
+- **`exec` sets the simulator's location again after a test run.** When an XCTest session ends, as when an `xcodebuild test` run finishes, the simulator turns its simulated location off and the app stops receiving one. So `doctor`'s hygiene line warned a few minutes after every UI test run under `exec`. `exec` on an iOS lane now sets the hygiene location again when its command ended a session on the lane's simulator in the command's last minute, and says so on stderr. A location the command set after its last test run stays as the command left it, and so does one it cleared more than a second after that run ended. A command shorter than a second returns as fast as before, and a longer one waits about a second more while `exec` reads the simulator's log.
+- **`AGENTLANE_APP` is never a build of another app.** After the config switched to another `bundleId` and an `up` that did not install the new app, `exec --devices` passed the old app's build as `AGENTLANE_APP`. `up` now records which app the file is a build of, and only after it finds that app on the device. When `up` installs a file and then doesn't find the app there, it drops the file it recorded before, which could be an older build from the build cache. In each case `exec` leaves `AGENTLANE_APP` unset and says why. The next `up` that installs the app records the file again.
+
+### Changed
+
+- **`device reset-app` installs the lane's build when the app is missing.** When the app isn't on the lane's simulator or emulator, as after a script uninstalled it, `reset-app` installs the file `up` installed it from. It used to refuse. It then goes on with the rest of the reset: on a simulator the keychain reset, SpringBoard restart, location, launch and `signin` hook, and on an emulator the launch and `signin` hook. It trusts the same file `exec --devices` passes as `AGENTLANE_APP`. It refuses before it touches the device, with the reason `exec` gives, when `up` recorded no file, or didn't find the app on the device after installing it, or the file is gone, has changed since, or is a build of another app than the config names. A `reset-app` stopped while it installs the missing app can be run again.
+- **`reset-app`'s refusal for a config that names another app says how to install it without a build hook.** When the config names another app than the lane's `up` installed, `reset-app` said that `up` installs it. With no build hook, `up` only checks that the app is installed, so `reset-app` now says to install the app the way the project does and then run `up`.
+- **A `simctl` or `adb` command that runs past agentlane's time limit says so, with what it printed.** Its error now reads `did not finish within 180 s`, followed by the end of what the command wrote to stderr.
+
+### Known issues
+
+- **A lane `up` brought up with 0.7.0 gets no `AGENTLANE_APP`, and no `reset-app` install of a missing app, until its next `up`.** 0.7.0 didn't record which app the file is a build of. `exec` and `reset-app` say so and name the fix.
+- **`exec` sets the location again only after a command that ran for more than a second, and only for a test run that ended in the command's last minute.** A script that runs its tests and then works on for more than a minute leaves the location off, as 0.7.0 does. `doctor`'s hygiene line warns a few minutes later, and `up` sets the location again.
+- **A location cleared within about a second of a test run's end comes back.** `exec` reads the simulator's log, which shows the session's end and a stop of the simulated location but not who stopped it, so it takes a stop that close to the session's end for the session's.
+- **A location cleared before `exec` comes back as the hygiene location after a test run under it.** `exec` sets the hygiene location, not the one the simulator had before the command.
+- **`driver stop`, and other test-session endings outside `exec`, still turn the location off.** `doctor`'s hygiene line warns a few minutes later, and `up` sets the location again.
+
+### Sharing a Mac with 0.7.0
+
+Each project installs its own agentlane, and a lane brought up by one version can be used by another, as after an upgrade. On a lane 0.7.0 brought up, 0.7.1 gives no `AGENTLANE_APP` and no `reset-app` install until a 0.7.1 `up` records the app, as the first known issue says. 0.7.0 doesn't read which app a file is a build of, so on a lane 0.7.1 brought up, its `exec --devices` passes the recorded file as `AGENTLANE_APP` while the file is unchanged, as it always has, even after the config switched to another app. When 0.7.1's `up` dropped the file because it didn't find the app after installing it, 0.7.0's `exec` leaves `AGENTLANE_APP` unset and says `up` ran from an older version. An `up` run by 0.7.0 writes a record 0.7.1 treats as 0.7.0's.
+
 ## 0.7.0
 
 ### Added
