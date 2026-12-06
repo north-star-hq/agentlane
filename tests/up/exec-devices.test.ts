@@ -677,11 +677,13 @@ test(
   async t => {
     const { w } = await laneUp(t);
     const started = path.join(w.root, 'boot-started');
-    const run = execApart(t, w, ['--devices', '3', '--', ...RECORD_AND_SLEEP], { bootMs: 1500, bootStarted: started });
+    const gate = path.join(w.root, 'boot-gate');
+    const run = execApart(t, w, ['--devices', '3', '--', ...RECORD_AND_SLEEP], { bootGate: gate, bootStarted: started });
     await until(() => fs.existsSync(started), 30_000).catch(() => assert.fail(`no boot started:\n${run.stderr()}`));
     const lent = borrowed(w).map(d => d.id ?? '');
     assert.equal(lent.length, 2, run.stderr());
     run.child.kill('SIGTERM');
+    fs.writeFileSync(gate, '');
     assert.deepEqual(await run.ended, { code: 143, signal: null }, run.stderr());
     assert.match(
       run.stderr(),

@@ -7,7 +7,7 @@ import { DeviceBackendError } from '../../src/devices/backend.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import { FakeAdb } from '../devices/fake-adb.ts';
 import { FakeDevices } from './fakes.ts';
-import { LinkedSim } from './linked-sim.ts';
+import { LinkedSim, untilFile } from './linked-sim.ts';
 
 /** What `exec-runner.ts` runs, from the file its one argument names: `agentlane exec <args>` on the up world's fake devices, in a process of its own. */
 export interface ExecRunPlan {
@@ -23,6 +23,8 @@ export interface ExecRunPlan {
   /** How long each simulator or emulator boot takes, and the file to create as the first one starts. */
   bootMs?: number;
   bootStarted?: string;
+  /** A file each simulator or emulator boot waits for once it has started. */
+  bootGate?: string;
   /** How many of the next simulator or emulator boots fail. */
   failBoots?: number;
   /** How long each simulator or emulator shutdown holds exec up, and the file to create as each starts. */
@@ -36,6 +38,7 @@ const ios = new FakeDevices(plan.devices);
 const android = new FakeDevices(plan.avds, 'android');
 const sim = new LinkedSim(ios);
 sim.bootMs = plan.bootMs ?? 0;
+sim.bootGate = plan.bootGate ?? null;
 sim.failBoots = plan.failBoots ?? 0;
 const started = plan.bootStarted;
 if (started !== undefined) {
@@ -46,6 +49,7 @@ if (started !== undefined) {
 let emulatorFailures = plan.failBoots ?? 0;
 android.onBoot = async () => {
   if (started !== undefined) fs.writeFileSync(started, '');
+  if (plan.bootGate !== undefined) await untilFile(plan.bootGate);
   await new Promise(resolve => setTimeout(resolve, plan.bootMs ?? 0));
   if (emulatorFailures-- > 0) throw new DeviceBackendError('boot failed (fake)');
 };
