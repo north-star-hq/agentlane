@@ -22,23 +22,26 @@ start pass them. A lookup without ids, such as a test run without
 
 A device the server doesn't list is not looked for anywhere else. When
 no server listens on the requested port, byId starts one there with
-adb -P <port> start-server, and it reads an empty listing again a few
-times, as a server lists its emulators a moment after it starts. It no
-longer falls back to Dadb.list, which scans every emulator port on the
-host. A session for a serial that leaves the server's list between the
-device pick and the connection now fails and names the serial. It used
-to fall back to Dadb.discover and run on the first device listed.
+adb -P <port> start-server, and reads the new server's empty listing
+again a few times, as a server lists its emulators a moment after it
+starts. A server that was already running is read once, so looking up
+an id no Android device has, such as a simulator's UDID, costs one
+request. It no longer falls back to Dadb.list, which scans every
+emulator port on the host. A session for a serial that leaves the
+server's list between the device pick and the connection now fails and
+names the serial. It used to fall back to Dadb.discover and run on the
+first device listed.
 ---
  .../java/maestro/cli/command/TestCommand.kt   |   8 +-
  .../cli/device/PickDeviceInteractor.kt        |   2 +-
  .../cli/mcp/McpMaestroSessionManager.kt       |   2 +-
  .../cli/session/MaestroSessionManager.kt      |  20 +-
  .../cli/session/MaestroSessionManagerTest.kt  |  54 +++++
- .../java/maestro/android/AdbServerDevices.kt  |  97 +++++++++
- .../android/AndroidDeviceConnection.kt        |  62 +++++-
+ .../java/maestro/android/AdbServerDevices.kt  |  96 ++++++++
+ .../android/AndroidDeviceConnection.kt        |  62 ++++-
  .../main/java/maestro/device/DeviceService.kt |  27 ++-
- .../AndroidDeviceConnectionByIdTest.kt        | 201 ++++++++++++++++++
- 9 files changed, 453 insertions(+), 20 deletions(-)
+ .../AndroidDeviceConnectionByIdTest.kt        | 219 ++++++++++++++++++
+ 9 files changed, 470 insertions(+), 20 deletions(-)
  create mode 100644 maestro-client/src/main/java/maestro/android/AdbServerDevices.kt
  create mode 100644 maestro-client/src/test/java/maestro/android/AndroidDeviceConnectionByIdTest.kt
 
@@ -226,10 +229,10 @@ index db327ac..adb44e3 100644
  }
 diff --git a/maestro-client/src/main/java/maestro/android/AdbServerDevices.kt b/maestro-client/src/main/java/maestro/android/AdbServerDevices.kt
 new file mode 100644
-index 0000000..9a76c52
+index 0000000..b41ce89
 --- /dev/null
 +++ b/maestro-client/src/main/java/maestro/android/AdbServerDevices.kt
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,96 @@
 +package maestro.android
 +
 +import java.io.DataInputStream
@@ -275,17 +278,16 @@ index 0000000..9a76c52
 +
 +    /**
 +     * The serials the server at [host]:[port] lists. When nothing listens there, [startServer] starts one first;
-+     * a server that has just started lists its emulators a moment later, so an empty listing is read again a few
-+     * times before it counts as no device.
++     * a server that has just started lists its emulators a moment later, so the new server's empty listing is read
++     * again a few times before it counts as no device. A server that was already running is read once.
 +     */
 +    fun serialsStartingServer(
 +        host: String,
 +        port: Int,
 +        startServer: (host: String, port: Int) -> Unit = ::startServer,
 +    ): List<String> {
-+        val listed = serials(host, port)
-+        if (!listed.isNullOrEmpty()) return listed
-+        if (listed == null) startServer(host, port)
++        serials(host, port)?.let { return it }
++        startServer(host, port)
 +        repeat(LISTING_RETRIES) {
 +            Thread.sleep(LISTING_RETRY_MS)
 +            val again = serials(host, port)
@@ -477,10 +479,10 @@ index 9a97688..6479016 100644
                          connection.shell("getprop ro.kernel.qemu").output.trim().let { qemuProp ->
 diff --git a/maestro-client/src/test/java/maestro/android/AndroidDeviceConnectionByIdTest.kt b/maestro-client/src/test/java/maestro/android/AndroidDeviceConnectionByIdTest.kt
 new file mode 100644
-index 0000000..627c189
+index 0000000..c22e13c
 --- /dev/null
 +++ b/maestro-client/src/test/java/maestro/android/AndroidDeviceConnectionByIdTest.kt
-@@ -0,0 +1,201 @@
+@@ -0,0 +1,219 @@
 +package maestro.android
 +
 +import com.google.common.truth.Truth.assertThat
@@ -621,24 +623,42 @@ index 0000000..627c189
 +    }
 +
 +    @Test
-+    fun `a server that lists nothing is read again, and the device it then lists is the only one reached`() {
-+        val server = adbServer("emulator-5554" to "device", "emulator-5556" to "device", emptyListings = 2)
++    fun `a running server that lists nothing is read once, and the lookup returns at once`() {
++        val server = adbServer("emulator-5556" to "device", emptyListings = Int.MAX_VALUE)
 +
++        val started = System.nanoTime()
 +        val connection = AndroidDeviceConnection.byId("emulator-5556", "localhost", 7001, server.port, noServerStart)
++        val tookMs = (System.nanoTime() - started) / 1_000_000
 +
-+        connection.use { assertThat(it?.serial).isEqualTo("emulator-5556") }
-+        assertThat(server.transports).containsExactly("emulator-5556")
++        assertThat(connection).isNull()
++        assertThat(server.requests).containsExactly("host:devices")
++        assertThat(tookMs).isLessThan(500L)
 +    }
 +
 +    @Test
-+    fun `a server that keeps listing nothing finds no device, and nothing else is looked at`() {
-+        val server = adbServer("emulator-5556" to "device", emptyListings = Int.MAX_VALUE)
++    fun `a server just started that lists nothing is read again, and the device it then lists is the only one reached`() {
++        val port = freePort()
 +
-+        val connection = AndroidDeviceConnection.byId("emulator-5556", "localhost", 7001, server.port, noServerStart)
++        val connection = AndroidDeviceConnection.byId("emulator-5556", "localhost", 7001, port) { _, startPort ->
++            adbServer("emulator-5554" to "device", "emulator-5556" to "device", port = startPort, emptyListings = 2)
++        }
++
++        connection.use { assertThat(it?.serial).isEqualTo("emulator-5556") }
++        assertThat(servers.single().requests.count { it == "host:devices" }).isEqualTo(3)
++        assertThat(servers.single().transports).containsExactly("emulator-5556")
++    }
++
++    @Test
++    fun `a server just started that keeps listing nothing finds no device, and nothing else is looked at`() {
++        val port = freePort()
++
++        val connection = AndroidDeviceConnection.byId("emulator-5556", "localhost", 7001, port) { _, startPort ->
++            adbServer("emulator-5556" to "device", port = startPort, emptyListings = Int.MAX_VALUE)
++        }
 +
 +        assertThat(connection).isNull()
-+        assertThat(server.requests.toSet()).containsExactly("host:devices")
-+        assertThat(server.requests.size).isGreaterThan(1)
++        assertThat(servers.single().requests.toSet()).containsExactly("host:devices")
++        assertThat(servers.single().requests.size).isGreaterThan(1)
 +    }
 +
 +    @Test
