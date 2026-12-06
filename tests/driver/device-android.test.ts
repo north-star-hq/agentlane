@@ -383,6 +383,23 @@ test('reset-app on an emulator without the app refuses before it stops or clears
   assert.deepEqual(e.adb.calls.slice(from), []);
 });
 
+test('reset-app on an emulator refuses when the config now names another package than the one up installed, before touching the emulator', async t => {
+  const e = await upEmulator(t);
+  const other = 'com.example.other';
+  e.adb.installed.set(other, [`/data/app/${other}/base.apk`]);
+  e.w.write({ ...ANDROID, app: { ...ANDROID.app, bundleId: other } });
+  const from = e.adb.calls.length;
+  const c = resetCli(e);
+  assert.equal(await c.device('reset-app'), 1, c.out.join(''));
+  assert.match(
+    c.err.join(''),
+    new RegExp(
+      `^agentlane: .*agentlane\\.json now names the app ${other.replaceAll('.', '\\.')}, and up brought lane ${e.lane.id} up with ${BUNDLE.replaceAll('.', '\\.')}, so reset-app would reset an app the lane didn't install\\n`,
+    ),
+  );
+  assert.deepEqual(e.adb.calls.slice(from), []);
+});
+
 test('reset-app refuses an emulator lane up never brought up for Android, before touching the emulator', async t => {
   const w = world(t);
   const deps = w.deps();

@@ -340,6 +340,23 @@ test('reset-app says so when launchd killed SpringBoard instead of letting it ex
   );
 });
 
+test('reset-app refuses when the config now names another app than the one up installed, before touching the simulator', async t => {
+  const { w, lane, udid } = await upLane(t);
+  const other = 'com.example.other';
+  w.sim.install(other, udid);
+  w.write({ ...CONFIG, hooks: HOOKS, app: { ...CONFIG.app, bundleId: other } });
+  const mutationsFrom = w.sim.mutations().length;
+  const c = cli(w);
+  assert.equal(await c.device('reset-app'), 1, c.out.join(''));
+  assert.equal(
+    c.err.join(''),
+    `agentlane: ${path.join(w.project, 'agentlane.json')} now names the app ${other}, and up brought lane ${lane.id} up with ${BUNDLE}, so reset-app would reset an app the lane didn't install\n` +
+      `to fix: node_modules/.bin/agentlane up   (it installs ${other}; reset-app starts it clean after that)\n`,
+  );
+  assert.deepEqual(w.sim.mutations().slice(mutationsFrom), []);
+  assert.ok(w.sim.get(udid).apps.has(other));
+});
+
 test('reset-app refuses a lane up never brought up for iOS, before touching its simulator', async t => {
   const w = world(t);
   const deps = w.deps();
