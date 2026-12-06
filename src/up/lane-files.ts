@@ -33,7 +33,41 @@ export interface UpRecord {
    * Absent when the app there came from elsewhere, as with no build hook, or a build hook that installs it and no output.
    */
   app?: string;
+  /** `app` as `up` installed it, and the device it installed it on, so exec can tell a build made there since. */
+  appStamp?: AppStamp;
   updatedAt: number;
+}
+
+/** What tells a build apart from another written to the same path: its size and latest change. */
+export interface FileStamp {
+  size: number;
+  mtimeMs: number;
+}
+
+export interface AppStamp extends FileStamp {
+  /** The id of the simulator or emulator `up` installed the file on. */
+  device: string;
+}
+
+/**
+ * The stamp of a file, or of a folder such as an iOS `.app` by every entry in it: the bytes of its files, and the
+ * latest change to any entry, which a file added or removed changes too. Null when it can't be read.
+ */
+export function fileStamp(file: string): FileStamp | null {
+  try {
+    const top = fs.statSync(file);
+    if (!top.isDirectory()) return { size: top.size, mtimeMs: top.mtimeMs };
+    let size = 0;
+    let mtimeMs = top.mtimeMs;
+    for (const entry of fs.readdirSync(file, { recursive: true, withFileTypes: true })) {
+      const stat = fs.lstatSync(path.join(entry.parentPath, entry.name));
+      if (stat.isFile()) size += stat.size;
+      mtimeMs = Math.max(mtimeMs, stat.mtimeMs);
+    }
+    return { size, mtimeMs };
+  } catch {
+    return null;
+  }
 }
 
 const LANE_ID = /^[0-9a-f]{8}$/;

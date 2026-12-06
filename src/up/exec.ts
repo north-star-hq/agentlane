@@ -23,7 +23,7 @@ import { resolveFolder } from '../registry-cli.ts';
 import type { LanePark } from '../registry/parks.ts';
 import type { ClaimedDevice, Lane, LaneRef } from '../registry/types.ts';
 import type { ServiceSystem } from '../services/system.ts';
-import { configPlatform, laneDir, readUpRecord, type UpRecord } from './lane-files.ts';
+import { configPlatform, fileStamp, laneDir, readUpRecord, type UpRecord } from './lane-files.ts';
 import type { EnvDeps } from './deps.ts';
 import { reversePorts } from './doctor.ts';
 import {
@@ -162,7 +162,7 @@ async function restoreAfterCommand(
   await restoreDeviceNetwork(deps, network, 'while the command ran', 'after the command');
 }
 
-/** The file `up` installed the lane's app from, for AGENTLANE_APP, or why the command gets none. */
+/** The file `up` installed the lane's app from, for AGENTLANE_APP, as long as it is unchanged since; or why there is none. */
 function laneApp(record: UpRecord | null, lane: Lane): { file: string } | { why: string } {
   const file = record?.app;
   if (file === undefined) {
@@ -170,7 +170,17 @@ function laneApp(record: UpRecord | null, lane: Lane): { file: string } | { why:
       why: `up didn't install the lane's app from a file, as it does from a build hook's app.${lane.device?.platform ?? 'ios'}.output`,
     };
   }
-  return fs.existsSync(file) ? { file } : { why: `${file}, the build up installed, is gone; ${CLI} up builds it again` };
+  const now = fileStamp(file);
+  if (now === null) return { why: `${file}, the build up installed, is gone; ${CLI} up builds it again` };
+  const installed = record?.appStamp;
+  const there = `the lane's ${deviceNoun(lane)}`;
+  if (installed === undefined || installed.device !== lane.device?.id) {
+    return { why: `nothing records which build of ${file} up installed on ${there}; ${CLI} up installs it again` };
+  }
+  if (installed.size !== now.size || installed.mtimeMs !== now.mtimeMs) {
+    return { why: `${file} has changed since up installed it on ${there}; ${CLI} up installs the new build there` };
+  }
+  return { file };
 }
 
 /**
@@ -334,13 +344,13 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   const stopTouching = keepTouching(site, ref, `exec: ${command}`, deps.heartbeatMs);
   let lending: Lending | null = null;
   let ending: Ending | null = null;
-  const app = laneApp(record, lane);
   try {
     let outer: Inherited | null = null;
     if (devices !== undefined) {
-      if ('why' in app) deps.log(`${TOOL} exec: the command gets no ${APP_ENV}, because ${app.why}`);
       lending = await lendDevices(deps, state, lane, devices, deviceSetup(config, mobile, lane));
       if (lending.kind === 'stopped') return lending.code;
+      const app = laneApp(readUpRecord(dir), lane);
+      if ('why' in app) deps.log(`${TOOL} exec: the command gets no ${APP_ENV}, because ${app.why}`);
       env = {
         ...env,
         [DEVICES_ENV]: lending.ids.join(','),
@@ -350,6 +360,7 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
     } else {
       outer = inheritedDevices(deps, state, lane);
       if (outer) {
+        const app = laneApp(readUpRecord(dir), lane);
         env = {
           ...env,
           [DEVICES_ENV]: outer.devices.join(','),

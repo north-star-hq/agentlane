@@ -847,6 +847,85 @@ test(
   },
 );
 
+test(
+  "a build written to the APK's path after up, as by a build outside up, gives exec --devices no AGENTLANE_APP, with exec saying why, so the devices page's shards fail on the borrowed emulators instead of installing a build the lane's own doesn't run",
+  LIMIT,
+  async t => {
+    const { w, own } = await laneUp(t, { ...ANDROID, driver: {} });
+    const output = path.join(w.project, 'build', 'app.apk');
+    writePageScripts(w.project);
+    writeFlows(w.project, ['a.yaml', 'b.yaml', 'c.yaml']);
+    fs.writeFileSync(path.join(w.sdk, 'platform-tools', 'adb'), FAKE_ADB, { mode: 0o755 });
+    const maestro = path.join(w.root, 'fake-maestro');
+    fs.writeFileSync(maestro, FAKE_MAESTRO, { mode: 0o755 });
+    const state = path.join(w.root, 'tools');
+    const base = w.deps();
+    const deps = { ...base, env: { ...base.env, AGENTLANE_MAESTRO: maestro } };
+    const unchanged = await exec(deps, ['--devices', '1', '--', 'sh', '-c', 'printf %s "${AGENTLANE_APP-unset}" > app.out']);
+    assert.equal(unchanged.code, 0, w.lines.join('\n'));
+    assert.equal(w.read('app.out'), output, 'an unchanged build output');
+
+    fs.writeFileSync(output, `${BUNDLE} rebuilt`);
+    w.lines.length = 0;
+    const ran = await exec(
+      { ...deps, env: { ...deps.env, [STATE_ENV]: state, [BUILD_ENV]: `${BUNDLE} rebuilt`, [READY_ENV]: own } },
+      [
+        '--devices',
+        '3',
+        '--',
+        'sh',
+        '-c',
+        'printf %s "${AGENTLANE_APP-unset}" > app.out; printf %s "$AGENTLANE_DEVICES" > devices.out; exec ./scripts/ui-tests.sh 2> shards.err',
+      ],
+    );
+    assert.notEqual(ran.code, 0, w.lines.join('\n'));
+    assert.equal(w.read('app.out'), 'unset');
+    assert.ok(
+      w.lines.some(
+        l =>
+          l.startsWith(
+            `agentlane exec: the command gets no AGENTLANE_APP, because ${output} has changed since up installed it on the lane's emulator; `,
+          ) && l.endsWith(' up installs the new build there'),
+      ),
+      w.lines.join('\n'),
+    );
+    const [first = '', second = '', third = '', ...more] = deviceIds(w);
+    assert.equal(first, own);
+    assert.deepEqual(more, []);
+    const shards = w.read('shards.err');
+    for (const lent of [second, third]) {
+      assert.ok(shards.includes(`AGENTLANE_APP names no .app or .apk to install on ${lent}`), shards);
+    }
+    assert.deepEqual(toolsRecord(state), { installed: {}, ran: { [first]: ['.maestro/a.yaml'] } });
+    allBack(w, [second, third]);
+  },
+);
+
+test(
+  "a mobile up whose build hook fails keeps the APK up installed before in the lane's record, which the emulator still runs, so exec --devices still gives it as AGENTLANE_APP",
+  LIMIT,
+  async t => {
+    const { w, lane } = await laneUp(t);
+    const output = path.join(w.project, 'build', 'app.apk');
+    const dir = laneDir(w.state, lane.id);
+    const before = readUpRecord(dir);
+    assert.ok(before?.appStamp);
+    assert.equal(before.app, output);
+    w.write({ ...ANDROID, hooks: { ...ANDROID.hooks, build: 'exit 3' } });
+    await assert.rejects(up(w.deps(), { ...OPTIONS, platform: 'android', cacheMode: 'no-cache' }), /the build hook exited 3/);
+    const after = readUpRecord(dir);
+    assert.deepEqual([after?.app, after?.appStamp], [before.app, before.appStamp]);
+    w.lines.length = 0;
+    const ran = await exec(w.deps(), ['--devices', '1', '--', 'sh', '-c', 'printf %s "${AGENTLANE_APP-unset}" > app.out']);
+    assert.equal(ran.code, 0, w.lines.join('\n'));
+    assert.equal(w.read('app.out'), output);
+    assert.deepEqual(
+      w.lines.filter(l => l.includes('AGENTLANE_APP')),
+      [],
+    );
+  },
+);
+
 const SITE_SERVER = `import { createServer } from 'node:http';
 createServer((req, res) => res.end(req.url === '/health' ? 'ok' : 'page ' + req.url))
   .listen(Number(process.env.AGENTLANE_SITE_PORT), '127.0.0.1');

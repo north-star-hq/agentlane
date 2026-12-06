@@ -1336,16 +1336,31 @@ test(
 );
 
 test(
-  "AGENTLANE_APP names the app bundle up installed the lane's app from: its build output, then the build cache's copy",
+  "AGENTLANE_APP names the app bundle up installed the lane's app from: its build output, then the build cache's copy; a file in the bundle changed since up leaves it unset, and exec says why",
   LIMIT,
   async t => {
     const { w, deps } = await laneUp(t);
     const appOf = async (): Promise<string> => {
+      w.lines.length = 0;
       const ran = await exec(deps(), ['--devices', '1', '--', 'sh', '-c', 'printf %s "${AGENTLANE_APP-unset}" > app.out']);
       assert.equal(ran.code, 0, w.lines.join('\n'));
       return w.read('app.out');
     };
-    assert.equal(await appOf(), path.join(w.project, 'build', 'Fake.app'));
+    const bundle = path.join(w.project, 'build', 'Fake.app');
+    assert.equal(await appOf(), bundle);
+    const inner = path.join(bundle, 'bundle-id');
+    const later = new Date(fs.statSync(inner).mtimeMs + 10_000);
+    fs.utimesSync(inner, later, later);
+    assert.equal(await appOf(), 'unset');
+    assert.ok(
+      w.lines.some(
+        l =>
+          l.startsWith(
+            `agentlane exec: the command gets no AGENTLANE_APP, because ${bundle} has changed since up installed it on the lane's simulator; `,
+          ) && l.endsWith(' up installs the new build there'),
+      ),
+      w.lines.join('\n'),
+    );
     const again = await up(deps(), OPTIONS);
     const build = again.build;
     assert.ok(build?.source === 'cache', w.lines.join('\n'));
