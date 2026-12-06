@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { LOAN_ENV } from '../hooks/env.ts';
 import { envName, TOOL } from '../name.ts';
+import { EXEC_VALUE_OPTIONS } from '../up/exec-args.ts';
 import type { Word } from './shell.ts';
 import { splitCommands } from './shell.ts';
 
@@ -18,8 +20,17 @@ export type Aim =
   | { kind: 'every-browser'; driver: BrowserDriver }
   | { kind: 'container' };
 
-export interface AimedCommand {
-  aim: Aim;
+/**
+ * adb naming no device under `agentlane exec`, which sets ANDROID_SERIAL to the emulator of the caller's lane where it
+ * runs. `inherited` is the ANDROID_SERIAL the command keeps on a lane with no emulator: null when it has none.
+ */
+export interface LaneEmulator {
+  kind: 'lane-emulator';
+  inherited: string | null;
+}
+
+export interface AimedCommand<A extends Aim | LaneEmulator = Aim | LaneEmulator> {
+  aim: A;
   command: string;
   cwd: string | null;
 }
@@ -28,7 +39,12 @@ interface Scope {
   env: Map<string, string | null>;
   cwd: string | null;
   containersOnly: boolean;
+  /** Under `agentlane exec`, the ANDROID_SERIAL its command keeps on a lane with no emulator; null outside one, or with none. */
+  outsideLane: string | null;
 }
+
+/** ANDROID_SERIAL under `agentlane exec`: the serial of the emulator of the caller's lane, which the guard looks up. */
+const LANE_SERIAL = "\0the lane's emulator";
 
 /** The leading assignment, or variable in the hook's environment, that lets a container start through the guard. */
 export const ALLOW_CONTAINER_ENV = envName('ALLOW_CONTAINER');
@@ -281,6 +297,19 @@ function upDetaches(args: readonly Word[], scope: Scope): boolean {
   });
 }
 
+/**
+ * The scope of the command `agentlane exec` runs. On a lane that holds an emulator, exec sets ANDROID_SERIAL to it,
+ * unless it runs inside a loan of the lane's and the caller's ANDROID_SERIAL names one of the loan's emulators.
+ */
+function underExec(scope: Scope): Scope {
+  const caller = scope.env.get('ANDROID_SERIAL') ?? null;
+  const env = new Map(scope.env);
+  if (caller !== null && caller !== LANE_SERIAL && scope.env.get(LOAN_ENV)) return { ...scope, env };
+  env.set('ANDROID_SERIAL', LANE_SERIAL);
+  const outsideLane = caller === LANE_SERIAL ? scope.outsideLane : caller === '' ? null : caller;
+  return { ...scope, env, outsideLane };
+}
+
 function nearestScripts(cwd: string | null): { dir: string; scripts: Record<string, unknown> } | null {
   if (cwd === null) return null;
   for (let dir = cwd; ; dir = path.dirname(dir)) {
@@ -306,14 +335,19 @@ class Interpreter {
   private depth = 0;
 
   constructor(env: NodeJS.ProcessEnv, cwd: string | null) {
-    this.scope = { env: new Map(Object.entries(env).map(([k, v]) => [k, v ?? null])), cwd, containersOnly: false };
+    this.scope = {
+      env: new Map(Object.entries(env).map(([k, v]) => [k, v ?? null])),
+      cwd,
+      containersOnly: false,
+      outsideLane: null,
+    };
   }
 
   script(text: string, scope: Scope = this.scope): void {
     for (const command of splitCommands(text)) this.command(command.words, scope);
   }
 
-  private aim(aim: Aim, words: readonly Word[], scope: Scope): void {
+  private aim(aim: Aim | LaneEmulator, words: readonly Word[], scope: Scope): void {
     if (scope.containersOnly && aim.kind !== 'container') return;
     this.aims.push({ aim, command: joined(words), cwd: scope.cwd });
   }
@@ -458,7 +492,7 @@ class Interpreter {
       return;
     }
     if (head === TOOL && args[0]?.text === 'exec') {
-      this.command(args.slice(skipOptions(args, 1, new Set())), scope);
+      this.command(args.slice(skipOptions(args, 1, EXEC_VALUE_OPTIONS)), underExec(scope));
     }
   }
 
@@ -575,7 +609,7 @@ class Interpreter {
     const found = nearestScripts(cwd);
     if (found === null) return;
     const names = manager === 'npm' ? [`pre${name}`, name, `post${name}`] : [name];
-    const inner: Scope = { env: new Map(scope.env), cwd: found.dir, containersOnly: true };
+    const inner: Scope = { ...scope, env: new Map(scope.env), cwd: found.dir, containersOnly: true };
     this.depth++;
     try {
       for (const key of names) {
@@ -709,7 +743,9 @@ class Interpreter {
       const fromEnv = scope.env.get('ANDROID_SERIAL');
       if (fromEnv) serial = fromEnv;
     }
-    if (serial !== undefined && serial !== null) this.aim({ kind: 'device', platform: 'android', ref: serial }, words, scope);
+    if (serial === LANE_SERIAL) this.aim({ kind: 'lane-emulator', inherited: scope.outsideLane }, words, scope);
+    else if (serial !== undefined && serial !== null)
+      this.aim({ kind: 'device', platform: 'android', ref: serial }, words, scope);
     else if (serial === undefined && !usb) this.aim({ kind: 'unselected' }, words, scope);
   }
 

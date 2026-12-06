@@ -222,6 +222,60 @@ const ROWS: Row[] = [
     expect: otherAndroid,
   },
   { name: 'adb with no selector', command: 'adb install app.apk', expect: otherAndroid },
+  {
+    name: 'exec --devices with its value before the command',
+    command: 'agentlane exec --devices 3 -- adb -s emulator-5554 install app.apk',
+    expect: otherAndroid,
+  },
+  {
+    name: 'exec --devices=<n> before the command',
+    command: 'agentlane exec --devices=3 -- adb -s emulator-5554 install app.apk',
+    expect: otherAndroid,
+  },
+  {
+    name: 'exec --platform with its value and no --',
+    command: `npx agentlane exec --platform ios xcrun simctl install ${OTHER_UDID} App.app`,
+    expect: otherIos,
+  },
+  {
+    name: 'exec --no-app and --platform=<name> before --',
+    command: `agentlane exec --no-app --platform=ios -- xcrun simctl erase ${OTHER_UDID}`,
+    expect: otherIos,
+  },
+  {
+    name: 'adb with no selector under exec, on my lane with an emulator',
+    command: 'agentlane exec -- adb install app.apk',
+    expect: 'allow',
+  },
+  {
+    name: 'adb with no selector under exec --devices, in a shell, on my lane with an emulator',
+    command: "agentlane exec --devices 2 -- sh -c 'adb shell pm clear com.example.app'",
+    expect: 'allow',
+  },
+  {
+    name: 'exec sets ANDROID_SERIAL over the one before it',
+    command: 'ANDROID_SERIAL=emulator-5554 agentlane exec -- adb shell ls',
+    expect: 'allow',
+  },
+  {
+    name: 'ANDROID_SERIAL set inside exec',
+    command: 'agentlane exec -- env ANDROID_SERIAL=emulator-5554 adb shell ls',
+    expect: otherAndroid,
+  },
+  { name: 'adb -s under exec', command: 'agentlane exec -- adb -s emulator-5554 shell ls', expect: otherAndroid },
+  {
+    name: 'adb with no selector under exec where my lane has no emulator',
+    command: 'agentlane exec -- adb install app.apk',
+    expect: [otherAndroid, mineAndroid],
+    cwd: '/w/sibling',
+  },
+  {
+    name: 'adb under exec where my lane has no emulator keeps the ANDROID_SERIAL before it',
+    command: 'agentlane exec -- adb install app.apk',
+    expect: otherAndroid,
+    env: { ANDROID_SERIAL: 'emulator-5554' },
+    cwd: '/w/sibling',
+  },
   { name: 'adb -e', command: 'adb -e install app.apk', expect: otherAndroid },
   { name: 'adb -t transport id', command: 'adb -t 3 shell getprop', expect: otherAndroid },
   { name: 'adb -d is a USB device', command: 'adb -d install app.apk', expect: 'allow' },
@@ -313,6 +367,13 @@ test('guard: a session with no simulator of its own is told to claim one', () =>
   const verdict = guard(`xcrun simctl install ${OTHER_UDID} App.app`, {}, context([otherIos]));
   assert.equal(verdict.allow, false);
   assert.match(verdict.reason, /agentlane up {3}\(or agentlane claim: get a simulator of your own/);
+});
+
+test("guard: adb naming no device under exec is a call on this session's lane with the emulator there", () => {
+  assert.deepEqual(
+    aimedOwnLanes('agentlane exec --devices 2 -- adb install app.apk', {}, context()).map(l => l.id),
+    [mineAndroid.id],
+  );
 });
 
 test('guard: the table covers at least 30 command forms', () => {

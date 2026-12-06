@@ -150,7 +150,7 @@ class Judge {
     }
   }
 
-  others(aimed: AimedCommand): Holder[] {
+  others(aimed: AimedCommand<Aim>): Holder[] {
     const { aim, cwd } = aimed;
     const theirs = (c: LaneStatus | null) => !this.mine(c, cwd);
     const devices = this.devicesAimedAt(aim).filter(
@@ -164,8 +164,20 @@ class Judge {
     ];
   }
 
+  /**
+   * The command as the guard judges it: adb under `agentlane exec` aims at the caller's own emulator there, which exec
+   * names in ANDROID_SERIAL; on a lane with none, at what the command keeps.
+   */
+  judged(aimed: AimedCommand): AimedCommand<Aim> {
+    const { aim } = aimed;
+    if (aim.kind !== 'lane-emulator') return { ...aimed, aim };
+    const own = this.own('android', aimed.cwd);
+    const serial = own ? own.device.serial : aim.inherited;
+    return { ...aimed, aim: serial === null ? { kind: 'unselected' } : { kind: 'device', platform: 'android', ref: serial } };
+  }
+
   /** The caller's own lanes the command aims at, here. */
-  aimedOwn(aimed: AimedCommand): LaneStatus[] {
+  aimedOwn(aimed: AimedCommand<Aim>): LaneStatus[] {
     const { aim, cwd } = aimed;
     return [...this.devicesAimedAt(aim).map(h => h.lane), ...this.browsersAimedAt(aim)].filter((c): c is LaneStatus =>
       this.mine(c, cwd),
@@ -188,7 +200,7 @@ class Judge {
   }
 }
 
-function summary(aimed: AimedCommand, holders: readonly Holder[]): string {
+function summary(aimed: AimedCommand<Aim>, holders: readonly Holder[]): string {
   const quoted = aimed.command.length > 120 ? `${aimed.command.slice(0, 117)}...` : aimed.command;
   const [first] = holders;
   switch (aimed.aim.kind) {
@@ -226,7 +238,7 @@ function holderRecovery(holders: readonly Holder[], self: string | null): string
   return [...new Set(lines)];
 }
 
-function browserRecovery(aimed: AimedCommand, holders: readonly Holder[], judge: Judge, self: string | null): string[] {
+function browserRecovery(aimed: AimedCommand<Aim>, holders: readonly Holder[], judge: Judge, self: string | null): string[] {
   const own = judge.ownBrowser(aimed.cwd);
   const lines: string[] = [];
   if (aimed.aim.kind === 'every-browser') lines.push(`${CLI} release   (stops this lane's browser and nothing else)`);
@@ -240,7 +252,7 @@ function browserRecovery(aimed: AimedCommand, holders: readonly Holder[], judge:
   return lines;
 }
 
-function recovery(aimed: AimedCommand, holders: readonly Holder[], judge: Judge, self: string | null): string[] {
+function recovery(aimed: AimedCommand<Aim>, holders: readonly Holder[], judge: Judge, self: string | null): string[] {
   if (isBrowserAim(aimed.aim)) return browserRecovery(aimed, holders, judge, self);
   const platform: DevicePlatform = aimed.aim.kind === 'device' || aimed.aim.kind === 'every' ? aimed.aim.platform : 'ios';
   const effective = aimed.aim.kind === 'unselected' ? 'android' : platform;
@@ -265,7 +277,7 @@ function recovery(aimed: AimedCommand, holders: readonly Holder[], judge: Judge,
  * `docker compose up -d`. It needs no lane to judge, so it can be given before the registry is read.
  */
 export function containerBlock(aims: readonly AimedCommand[]): Verdict {
-  const aimed = aims.find(a => a.aim.kind === 'container');
+  const aimed = aims.find((a): a is AimedCommand<Aim> => a.aim.kind === 'container');
   if (!aimed) return { allow: true };
   const lines = [
     `${TOOL}: blocked: ${summary(aimed, [])}.`,
@@ -281,7 +293,9 @@ export function containerBlock(aims: readonly AimedCommand[]): Verdict {
 export function aimedOwnLanes(script: string, env: NodeJS.ProcessEnv, ctx: GuardContext): LaneStatus[] {
   const judge = new Judge(ctx);
   const found = new Map<string, LaneStatus>();
-  for (const aimed of aimsOf(script, env, ctx.cwd)) for (const lane of judge.aimedOwn(aimed)) found.set(lane.id, lane);
+  for (const aimed of aimsOf(script, env, ctx.cwd)) {
+    for (const lane of judge.aimedOwn(judge.judged(aimed))) found.set(lane.id, lane);
+  }
   return [...found.values()];
 }
 
@@ -291,7 +305,7 @@ export function guard(script: string, env: NodeJS.ProcessEnv, ctx: GuardContext)
   const container = containerBlock(aims);
   if (!container.allow) return container;
   const judge = new Judge(ctx);
-  for (const aimed of aims) {
+  for (const aimed of aims.map(a => judge.judged(a))) {
     const holders = judge.others(aimed);
     if (holders.length === 0) continue;
     const lines = [

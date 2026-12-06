@@ -6,6 +6,11 @@ export const EXEC_OPTIONS = {
   devices: { type: 'string' },
 } satisfies ParseArgsOptionsConfig;
 
+/** exec's options that take the next argument as their value, as `--name`; `--name=value` is one argument. */
+export const EXEC_VALUE_OPTIONS: ReadonlySet<string> = new Set(
+  Object.entries(EXEC_OPTIONS).flatMap(([name, option]) => (option.type === 'string' ? [`--${name}`] : [])),
+);
+
 export interface ExecArgs {
   /** The arguments exec reads as its own options. */
   own: string[];
