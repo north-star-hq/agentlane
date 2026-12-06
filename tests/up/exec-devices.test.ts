@@ -31,7 +31,7 @@ import {
   writeFlows,
   writePageScripts,
 } from '../support/page-scripts.ts';
-import { FakeDevices, tempDir } from '../support/fakes.ts';
+import { FakeDevices, tempDir, untilGate } from '../support/fakes.ts';
 import { LinkedSim } from '../support/linked-sim.ts';
 import { pidsIn, signalGroupOf, signalProcess } from '../support/signals.ts';
 import { alive, BUNDLE, CONFIG, OPTIONS, until, world, type World } from '../support/up-world.ts';
@@ -325,7 +325,7 @@ test("when the registry stays locked, --devices 2 runs the command on the lane's
 });
 
 test(
-  "when the registry stays locked, the borrow waits for it no longer than BORROW_WAIT_MS, and the command runs on the lane's simulator",
+  "when the registry stays locked, the borrow waits for it no longer than BORROW_WAIT_MS, and the command runs on the lane's simulator while it is still locked",
   LIMIT,
   async t => {
     const { w, deps, lane } = await laneUp(t);
@@ -345,16 +345,10 @@ test(
       locker.close();
     });
     const started = Date.now();
-    const ran = await exec(
-      deps({
-        log: line => {
-          w.lines.push(line);
-          if (line.startsWith(SUMMARY)) unlock();
-        },
-      }),
-      ['--devices', '2', '--', ...record(0)],
-    );
+    const ran = await exec(deps(), ['--devices', '2', '--', ...record(0)]);
     const took = Date.now() - started;
+    assert.ok(locker.isTransaction, 'the registry was unlocked before exec ended');
+    unlock();
     assert.equal(ran.code, 0, w.lines.join('\n'));
     assert.ok(took < BORROW_WAIT_MS + 10_000, `exec took ${String(took)} ms`);
     assert.deepEqual(deviceIds(w), [lane.device?.id]);
@@ -668,6 +662,39 @@ test(
     );
     assert.equal(fs.existsSync(path.join(w.project, 'devices.out')), false, 'the command ran');
     allBack(w, lent);
+  },
+);
+
+test(
+  'with the registry locked while exec --devices boots the borrowed simulators, the command runs on all of them while it is still locked',
+  LIMIT,
+  async t => {
+    const { w, sim, deps, lane } = await laneUp(t);
+    const locker = new DatabaseSync(databasePath(w.state));
+    sim.booting = () => {
+      if (!locker.isTransaction) locker.exec('BEGIN IMMEDIATE');
+    };
+    const unlock = () => {
+      if (locker.isTransaction) locker.exec('ROLLBACK');
+    };
+    t.after(() => {
+      unlock();
+      locker.close();
+    });
+    const go = path.join(w.root, 'go');
+    const out = path.join(w.project, 'devices.out');
+    const ran = exec(deps(), ['--devices', '3', '--', 'sh', '-c', `printf %s "$AGENTLANE_DEVICES" > devices.out; ${untilGate(go)}`]);
+    await until(() => fs.existsSync(out), BORROW_WAIT_MS + 10_000).catch(() =>
+      assert.fail(`the command did not start while the registry was locked:\n${w.lines.join('\n')}`),
+    );
+    assert.ok(locker.isTransaction, 'the registry was unlocked before the command started');
+    unlock();
+    fs.writeFileSync(go, '');
+    assert.equal((await ran).code, 0, w.lines.join('\n'));
+    const ids = deviceIds(w);
+    assert.equal(ids.length, 3, w.lines.join('\n'));
+    assert.equal(ids[0], lane.device?.id);
+    allBack(w, ids.slice(1));
   },
 );
 
