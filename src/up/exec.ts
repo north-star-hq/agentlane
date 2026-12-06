@@ -18,7 +18,7 @@ import { describeOwner, resolveOwner, sessionChain } from '../registry/owner.ts'
 import { stateDir } from '../registry/paths.ts';
 import { NotClaimed, Refusal, UsageError } from '../registry/refusal.ts';
 import { Registry } from '../registry/registry.ts';
-import { keepTouching, laneHasEnded, recordCall, touchLane } from '../registry/touch.ts';
+import { keepTouching, laneHasEnded, recordCall, TOUCH_WAIT_MS, touchLane } from '../registry/touch.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import type { LanePark } from '../registry/parks.ts';
 import type { ClaimedDevice, Lane, LaneRef } from '../registry/types.ts';
@@ -104,10 +104,19 @@ function deviceNetwork(config: MobileConfig | null, lane: Lane, dir: string): De
   return wanted.size === 0 ? null : { device, serial: device.serial, wanted };
 }
 
-/** Puts back the rules missing on the lane's emulator once it answers; false when it didn't answer or adb failed. */
-async function restoreDeviceNetwork(deps: EnvDeps, network: DeviceNetwork, reset: string, when: string): Promise<boolean> {
+/**
+ * Puts back the rules missing on the lane's emulator once it answers, if `stillHeld` then says the lane holds it; false
+ * when it didn't answer or adb failed.
+ */
+async function restoreDeviceNetwork(
+  deps: EnvDeps,
+  network: DeviceNetwork,
+  reset: string,
+  when: string,
+  stillHeld?: () => boolean,
+): Promise<boolean> {
   try {
-    const restored = await restoreReverse(adbTools(deps, network.serial), network.wanted, reset);
+    const restored = await restoreReverse(adbTools(deps, network.serial), network.wanted, reset, stillHeld);
     if (restored.size > 0) deps.log(`${TOOL} exec: ${describeRestored(restored, network.serial, when)}`);
     return true;
   } catch (error) {
@@ -118,9 +127,15 @@ async function restoreDeviceNetwork(deps: EnvDeps, network: DeviceNetwork, reset
   }
 }
 
-/** The lane as the registry has it now, touched for `action`; null once it has ended. */
+/** The lane as the registry has it now, touched for `action`; null once it has ended. Throws when the registry stays busy. */
 function laneNow(deps: EnvDeps, state: string, ref: LaneRef, action: string): Lane | null {
-  const registry = Registry.open({ dir: state, processes: deps.processes, ports: deps.ports, clock: deps.clock });
+  const registry = Registry.open({
+    dir: state,
+    processes: deps.processes,
+    ports: deps.ports,
+    clock: deps.clock,
+    lockWaitMs: TOUCH_WAIT_MS,
+  });
   try {
     return registry.touch(ref, action);
   } catch (error) {
@@ -133,7 +148,8 @@ function laneNow(deps: EnvDeps, state: string, ref: LaneRef, action: string): La
 
 /**
  * After the command: puts back the rules missing on the lane's emulator, waiting for it to answer, but only while the
- * lane still holds it, since a released lane's emulator serial can name another lane's emulator next.
+ * lane still holds it, before the wait and again once it answers, since a released lane's emulator serial can name
+ * another lane's emulator next.
  */
 async function restoreAfterCommand(
   deps: EnvDeps,
@@ -142,16 +158,19 @@ async function restoreAfterCommand(
   ref: LaneRef,
   action: string,
 ): Promise<void> {
-  let held: Lane | null;
-  try {
-    held = laneNow(deps, state, ref, action);
-  } catch (error) {
-    deps.log(
-      `${TOOL} exec: left adb reverse on ${network.serial} as the command left it, because whether lane ${ref.id} still holds it can't be read (${firstLine(error)})`,
-    );
-    return;
-  }
-  if (held?.device?.id !== network.device.id || held.device.serial !== network.serial) return;
+  const stillHeld = (): boolean => {
+    let held: Lane | null;
+    try {
+      held = laneNow(deps, state, ref, action);
+    } catch (error) {
+      deps.log(
+        `${TOOL} exec: left adb reverse on ${network.serial} as the command left it, because whether lane ${ref.id} still holds it can't be read (${firstLine(error)})`,
+      );
+      return false;
+    }
+    return held?.device?.id === network.device.id && held.device.serial === network.serial;
+  };
+  if (!stillHeld()) return;
   let rules: Map<number, number> | null;
   try {
     rules = await adbTools(deps, network.serial).reverses();
@@ -159,7 +178,7 @@ async function restoreAfterCommand(
     rules = null;
   }
   if (rules && [...network.wanted].every(([devicePort, hostPort]) => rules.get(devicePort) === hostPort)) return;
-  await restoreDeviceNetwork(deps, network, 'while the command ran', 'after the command');
+  await restoreDeviceNetwork(deps, network, 'while the command ran', 'after the command', stillHeld);
 }
 
 /** The file `up` installed the lane's app from, for AGENTLANE_APP, as long as it is unchanged since; or why there is none. */

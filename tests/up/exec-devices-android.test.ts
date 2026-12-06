@@ -1148,6 +1148,53 @@ test(
 );
 
 test(
+  'exec puts back after the command none of the adb reverse rules of a lane released while it waits for the emulator to answer, once that serial answers',
+  LIMIT,
+  async t => {
+    const { w, own } = await laneUp(t, DIALED);
+    const ownAdb = w.emulators.get(own);
+    assert.ok(ownAdb);
+    const running = exec(w.deps(), ['--', ...WAIT_FOR_GO]);
+    await until(() => fs.existsSync(path.join(w.project, 'started')), 30_000);
+    ownAdb.reverseRules.clear();
+    let online = false;
+    let polls = 0;
+    ownAdb.bootCompleted = async () => {
+      polls += 1;
+      await new Promise(resolve => setTimeout(resolve, 50));
+      return online;
+    };
+    w.lines.length = 0;
+    fs.writeFileSync(path.join(w.project, 'go'), '');
+    await until(() => polls >= 2, 10_000);
+    const out: string[] = [];
+    const released = await runRegistryCommand('release', [], {
+      env: w.deps().env,
+      cwd: w.project,
+      stdout: text => out.push(text),
+      stderr: text => out.push(text),
+      processes: systemProcesses,
+      ports: tcpProbe,
+      devices: w.deps().devices,
+      system: realServiceSystem,
+      adb: serial => w.emulators.get(serial) ?? new FakeAdb(serial),
+    });
+    assert.equal(released, 0, out.join(''));
+    assert.deepEqual(lanes(w), []);
+    ownAdb.reverseRules.clear();
+    const reversesBefore = ownAdb.calls.filter(c => c.startsWith('reverse tcp:')).length;
+    online = true;
+    assert.equal((await running).code, 0, w.lines.join('\n'));
+    assert.equal(ownAdb.calls.filter(c => c.startsWith('reverse tcp:')).length, reversesBefore, 'a rule was added');
+    assert.equal(ownAdb.reverseRules.size, 0);
+    assert.deepEqual(
+      w.lines.filter(l => l.includes('adb reverse')),
+      [],
+    );
+  },
+);
+
+test(
   "a top-level exec --devices on an Android lane gives its command the lane's own emulator in ANDROID_SERIAL, even when the caller's names the emulator it borrows",
   LIMIT,
   async t => {
