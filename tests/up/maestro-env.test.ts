@@ -14,6 +14,7 @@ import { endLoan, writeLoan } from '../../src/up/loans.ts';
 import { driverVariables, maestroShim } from '../../src/up/maestro-env.ts';
 import { up } from '../../src/up/up.ts';
 import { tempDir } from '../support/fakes.ts';
+import { signalGroupOf } from '../support/signals.ts';
 import { alive, CONFIG, OPTIONS, until, world } from '../support/up-world.ts';
 
 interface Ran {
@@ -85,49 +86,53 @@ test("maestro test's output folder goes after the test subcommand, found past ro
   );
 });
 
-test("a signal to the lane's maestro while it runs a test stops the Maestro it started, which read the caller's stdin", async t => {
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
-    const dir = tempDir('lane-maestro');
-    const fake = path.join(dir, 'fake-maestro');
-    fs.writeFileSync(fake, '#!/bin/sh\necho $$ > maestro.pid\ncat > stdin.out\nexec sleep 30\n', { mode: 0o755 });
-    const shim = path.join(dir, 'maestro');
-    fs.writeFileSync(
-      shim,
-      maestroShim({
-        maestro: fake,
-        device: 'OWN-UDID',
-        laneId: 'abcd1234',
-        evidence: path.join(dir, 'evidence'),
-        runs: path.join(dir, 'runs'),
-        loans: path.join(dir, 'loans'),
-      }),
-      { mode: 0o755 },
-    );
-    const child = spawn(shim, ['test', 'flow.yaml'], { cwd: dir, stdio: ['pipe', 'ignore', 'pipe'] });
-    let stderr = '';
-    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
-      stderr += chunk;
+/** Maestro as a JVM runs: a process that keeps the signal dispositions it started with, and starts a child that does too. */
+const JVM_MAESTRO = `#!/usr/bin/perl
+my $pid = fork() // die;
+if ($pid == 0) { exec 'sleep', '30' or die; }
+open(my $out, '>', 'child.pid') or die;
+print $out "$pid\\n";
+close($out);
+waitpid($pid, 0);
+`;
+
+test("Ctrl-C to a lane's maestro running a test stops Maestro and every process Maestro started", async t => {
+  const dir = tempDir('lane-maestro');
+  const fake = path.join(dir, 'fake-maestro');
+  fs.writeFileSync(fake, JVM_MAESTRO, { mode: 0o755 });
+  const shim = path.join(dir, 'maestro');
+  fs.writeFileSync(
+    shim,
+    maestroShim({
+      maestro: fake,
+      device: 'OWN-UDID',
+      laneId: 'abcd1234',
+      evidence: path.join(dir, 'evidence'),
+      runs: path.join(dir, 'runs'),
+      loans: path.join(dir, 'loans'),
+    }),
+    { mode: 0o755 },
+  );
+  const child = spawn(shim, ['test', 'flow.yaml'], { cwd: dir, detached: true, stdio: 'ignore' });
+  const ended = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => {
+    child.once('exit', (code, signal) => {
+      resolve({ code, signal });
     });
-    const ended = new Promise<number | null>(resolve => {
-      child.once('exit', code => {
-        resolve(code);
-      });
-    });
-    const read = (file: string) => (fs.existsSync(path.join(dir, file)) ? fs.readFileSync(path.join(dir, file), 'utf8') : '');
-    t.after(() => {
-      for (const pid of [child.pid, Number(read('maestro.pid'))]) {
-        if (pid !== undefined && Number.isSafeInteger(pid) && pid > 1 && alive(pid)) process.kill(pid, 'SIGKILL');
-      }
-    });
-    child.stdin.end('from the caller');
-    await until(() => read('stdin.out') === 'from the caller', 10_000);
-    const maestro = Number(read('maestro.pid'));
-    assert.ok(alive(maestro), signal);
-    child.kill(signal);
-    assert.equal(await ended, 143, `${signal}: ${stderr}`);
-    assert.equal(alive(maestro), false, `${signal}: Maestro ran on`);
-    assert.match(stderr, /^agentlane: maestro test exited 143 before it wrote any output$/m, signal);
-  }
+  });
+  const childPid = () =>
+    Number(fs.existsSync(path.join(dir, 'child.pid')) ? fs.readFileSync(path.join(dir, 'child.pid'), 'utf8') : '');
+  t.after(() => {
+    signalGroupOf(child.pid, 'SIGKILL');
+    const pid = childPid();
+    if (Number.isSafeInteger(pid) && pid > 1 && alive(pid)) process.kill(pid, 'SIGKILL');
+  });
+  await until(() => childPid() > 1, 10_000);
+  const started = childPid();
+  assert.ok(alive(started));
+  assert.ok(signalGroupOf(child.pid, 'SIGINT'));
+  const end = await ended;
+  assert.ok(end.signal === 'SIGINT' || end.code === 130, JSON.stringify(end));
+  await until(() => !alive(started), 5_000).catch(() => assert.fail('the process Maestro started ran on after Ctrl-C'));
 });
 
 /** A process that runs until the test ends, to hold a loan. */

@@ -34,8 +34,7 @@ export interface LaneMaestro {
  * refused. Unless the caller names its own output folder, `maestro test` writes its output into the lane's evidence
  * folder, which outlives release: `<stamp>-maestro-test-<pid>` when the test passes and
  * `<stamp>-maestro-test-<pid>-failed` when it fails. Each run in it is linked into `runs`, where Maestro would have
- * written it, so tooling that reads Maestro's own folder finds it there too. SIGINT, SIGTERM or SIGHUP to it stops
- * the Maestro it runs.
+ * written it, so tooling that reads Maestro's own folder finds it there too.
  */
 export function maestroShim(lane: LaneMaestro): string {
   const { laneId } = lane;
@@ -134,23 +133,8 @@ if [ -z "$named" ]; then set -- --udid "$device" "$@"; fi
 if [ -z "$run" ]; then exec "$maestro" "$@"; fi
 kept="$run-failed"
 mkdir -p "$kept"
-# sh runs a trap only once the foreground command it waits for has ended, and starts a background job with SIGINT
-# ignored and stdin from /dev/null; so Maestro runs in the background on this shim's stdin, and gets SIGTERM for any
-# signal the shim gets.
-if { true 9<&0; } 2>/dev/null; then
-  { "$maestro" "$@" <&9 9<&- & } 9<&0
-else
-  "$maestro" "$@" </dev/null &
-fi
-running=$!
-trap 'kill -TERM "$running" 2>/dev/null' INT TERM HUP
-wait "$running"
+"$maestro" "$@"
 code=$?
-while [ "$code" -gt 128 ] && kill -0 "$running" 2>/dev/null; do
-  wait "$running"
-  code=$?
-done
-trap - INT TERM HUP
 if [ -z "$(ls -A "$kept")" ]; then
   rmdir "$kept"
   if [ "$code" -ne 0 ]; then echo "${TOOL}: maestro test exited $code before it wrote any output" >&2; fi
