@@ -2,6 +2,29 @@
 
 Newest first.
 
+## Unreleased
+
+An agentlane of 0.6.3 or older elsewhere on the Mac no longer stops a shared server about 5 minutes after each start while lanes in another checkout use it.
+
+### Fixed
+
+- **An older agentlane on the Mac no longer stops a shared server that lanes in another checkout still use.** agentlane 0.6.3 and older read each repository's record of a shared service as a server of its own, and stop the server 5 minutes after they find a record running with no lane of its own repository. 0.6.4 to 0.7.1 wrote every repository's record of the server as running at each start, the records of scratch clones that no lane used included. So about 5 minutes after each start, any agentlane process of 0.6.3 or older on the Mac, such as another project's MCP server, stopped the server under the lanes still using it, and stopped it again after the next start. A repository's record now reads running only while a lane of that repository needs the server, or, once no lane anywhere needs it, for the one record the 5 minutes count from. The other records read stopped after a start, a failed start or a failed stop, after a clone's last lane parks or ends while lanes elsewhere still need the server, and after a lane joins a server whose last lane was in another checkout. The sweep writes stopped any record an older version left running with no lane while another checkout's lanes need the server, and the sweep log names it. `status` and `lanes --json` show each record with the server's state, so a clone's record reads running while the server runs for the main checkout's lanes. The server still stops 5 minutes after the last lane in any checkout is done with it.
+
+### Changed
+
+- **The sweep log has no line for a clone whose lanes are done while another checkout's lanes use the server.** That clone's record now reads stopped, so the sweep doesn't look at it. `status` still names the lanes that keep the server up.
+
+### Known issues
+
+- **A start killed partway leaves every record of the server `starting` under a process that is gone.** The next start in any checkout takes them over. Until then, once the hold runs out (7 minutes at the default 180-second timeout), a sweep of 0.6.3 or older takes over a record whose repository has no lane, and stops the server 5 minutes later while lanes elsewhere still use it, as with 0.7.1.
+- **A resource teardown can lose the server to a sweep of 0.6.3 or older once no lane needs it.** When a teardown in one checkout finds the server running through another checkout's record, the older sweep counts only the teardowns of that record's repository, and can stop the server during the teardown.
+- **Editing a shared service's `stop` command, or the variables that pick its server, in one checkout splits it from the other checkouts.** Once that checkout's record reads stopped, as after its lanes park or end while lanes in other checkouts use the server, the next start there makes its record a server of its own. Once that checkout's lanes are done, this version's sweep can stop the server under the lanes of the other checkouts. No older version is needed for this.
+- **A lane of 0.6.3 or older in a clone makes this version's lanes wait while it checks the server is ready.** It holds its repository's record `starting` during the check, and this version's lanes wait for that, usually seconds.
+
+### Sharing a Mac with 0.7.1 and older
+
+Each project installs its own agentlane, and all of them work on one registry. Only 0.6.3 and older stop a shared server while lanes in another checkout use it, and their sweep also parks the idle lanes of every project on the Mac, leaving those lanes' records running. So a shared server is safe once every agentlane process on the Mac runs 0.6.4 or later, in every project, not only the checkouts that use the server. An MCP server keeps its version until its agent restarts it, so this includes other projects' long-running `agentlane mcp`. While one of 0.6.3 or older still runs, the first fix above holds only while every other agentlane process on the Mac runs this version. A start by 0.6.4 to 0.7.1 writes every record running again, and a park or end by 0.7.1 or older leaves the lane's record running. This version's sweep writes those records stopped within a minute while one of its MCP servers runs, and when one of its commands finds a sweep due. That narrows the older sweep's window but doesn't close it. The `status` of 0.6.4 to 0.7.1 reads a record this version wrote as stopped as stopped, and needed by the other checkout's lanes, while the server runs.
+
 ## 0.7.1
 
 `exec` sets the simulator's location again after a command's test run turns it off, and `device reset-app` installs the lane's build when the app is missing.

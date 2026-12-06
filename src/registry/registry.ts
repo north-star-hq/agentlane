@@ -68,7 +68,15 @@ import {
   takeTeardowns,
 } from './resources.ts';
 import { loadLane, ownerFromRow, processesOf } from './rows.ts';
-import type { SharedCommands, SharedKey, SharedNeed, SharedServiceStatus, SharedStartClaim, SharedStopClaim } from './shared.ts';
+import type {
+  SharedCommands,
+  SharedKey,
+  SharedNeed,
+  SharedServiceStatus,
+  SharedStartClaim,
+  SharedStopClaim,
+  StoppedRecord,
+} from './shared.ts';
 import {
   beginStart,
   beginStop,
@@ -87,6 +95,7 @@ import {
   SHARED_STOP_RETRY_MS,
   sharedHoldersBeforeLock,
   stopCandidates,
+  stopIdleRecordsEverywhere,
   stopsDue,
 } from './shared.ts';
 import { readsAsIs, readStatus } from './status.ts';
@@ -3138,7 +3147,18 @@ export class Registry {
     return stopCandidates(this.store.db, now, { idleSince: now - SHARED_IDLE_MS, retrySince: now - SHARED_STOP_RETRY_MS });
   }
 
-  /** Whether a sweep has a shared service to stop or mark, by one read of the registry; no process starts. */
+  /**
+   * Writes as stopped each record of a shared service that runs with no active lane of its repository needing it, while
+   * another repository's record of the same server runs for its lanes; see `stopIdleRecordsEverywhere`.
+   */
+  stopIdleSharedRecords(): StoppedRecord[] {
+    return this.store.write(() => stopIdleRecordsEverywhere(this.store.db, this.clock.now()));
+  }
+
+  /**
+   * Whether a sweep has a shared service to stop or mark, or a record to write as stopped, by one read of the registry;
+   * no process starts.
+   */
   sharedStopsDue(): boolean {
     const now = this.clock.now();
     return stopsDue(this.store.db, now, { idleSince: now - SHARED_IDLE_MS, retrySince: now - SHARED_STOP_RETRY_MS });
