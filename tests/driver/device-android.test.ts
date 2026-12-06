@@ -490,7 +490,7 @@ test('an adb transport reset during reset-app on an emulator gets the reverse ru
       ...deps,
       log: line => {
         deps.log(line);
-        if (during === 'signin' && line.startsWith('agentlane up: signin: ')) adb.reverseRules.clear();
+        if (during === 'signin' && line.startsWith('agentlane device reset-app: signin: ')) adb.reverseRules.clear();
       },
     };
     const rules = [...adb.reverseRules];
@@ -505,7 +505,7 @@ test('an adb transport reset during reset-app on an emulator gets the reverse ru
     assert.deepEqual(
       e.w.lines.filter(line => line.includes('put back adb reverse')),
       [
-        `agentlane up: put back adb reverse ${rules.map(([port]) => `localhost:${String(port)}`).join(', ')} on ${serial} after ${during}, which an adb transport reset had dropped`,
+        `agentlane device reset-app: put back adb reverse ${rules.map(([port]) => `localhost:${String(port)}`).join(', ')} on ${serial} after ${during}, which an adb transport reset had dropped`,
       ],
       during,
     );

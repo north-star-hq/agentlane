@@ -206,10 +206,15 @@ test("reset-app runs the project's signin hook after the launch, with the lane's
   fs.rmSync(path.join(w.project, 'signin.env'));
   const from = w.sim.calls.length;
   const mutationsFrom = w.sim.mutations().length;
+  w.lines.length = 0;
 
   const c = cli(w);
   assert.equal(await c.device('reset-app'), 0, c.err.join(''));
 
+  assert.deepEqual(
+    w.lines.filter(line => line.includes(': signin: ')),
+    [`agentlane device reset-app: signin: ${SIGNIN}   (log: ${path.join(laneDir(w.state, lane.id), 'hooks', 'signin.log')})`],
+  );
   assert.deepEqual(names(w.sim.mutations().slice(mutationsFrom)), [...RESET_STEPS, 'terminate', 'launch']);
   const launchedAt = w.sim.calls.findLastIndex(call => call.startsWith(`launch ${udid} `));
   assert.equal(c.signIns.length, 1);

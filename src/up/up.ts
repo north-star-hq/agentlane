@@ -171,6 +171,8 @@ class Run {
 type Target = { platform: 'ios'; sim: SimTools; udid: string } | { platform: 'android'; adb: AdbTools; serial: string };
 
 interface Ctx {
+  /** The command the work runs for, which prefixes what it says: `up`, or `device reset-app`. */
+  command: string;
   deps: EnvDeps;
   registry: Registry;
   ref: LaneRef;
@@ -189,12 +191,12 @@ async function hook(ctx: Ctx, name: HookName, extraEnv: Record<string, string> =
   const command = ctx.config.hooks[name];
   if (!command) return null;
   const log = hookLog(ctx.dir, name);
-  ctx.deps.log(`${TOOL} up: ${name}: ${command}   (log: ${log})`);
-  ctx.registry.touch(ctx.ref, `up: ${name}`);
+  ctx.deps.log(`${TOOL} ${ctx.command}: ${name}: ${command}   (log: ${log})`);
+  ctx.registry.touch(ctx.ref, `${ctx.command}: ${name}`);
   const stopTouching = keepTouching(
     { dir: ctx.registry.dir, processes: ctx.deps.processes, clock: ctx.deps.clock },
     ctx.ref,
-    `up: ${name}`,
+    `${ctx.command}: ${name}`,
     ctx.deps.heartbeatMs,
   );
   try {
@@ -398,7 +400,7 @@ function intentLaunchArgs(launchArgs: readonly string[]): string {
 }
 
 async function launch(ctx: DeviceCtx): Promise<string> {
-  ctx.registry.touch(ctx.ref, 'up: launch');
+  ctx.registry.touch(ctx.ref, `${ctx.command}: launch`);
   if (ctx.target.platform === 'android') return launchAndroid(ctx, ctx.target.adb);
   const { config, lane } = ctx;
   const { sim, udid } = ctx.target;
@@ -437,7 +439,7 @@ async function keepDeviceNetwork(ctx: DeviceCtx, wanted: ReadonlyMap<number, num
   if (ctx.target.platform !== 'android' || wanted.size === 0) return false;
   const after = `after ${step}`;
   const restored = await restoreReverse(ctx.target.adb, wanted, after);
-  if (restored.size > 0) ctx.deps.log(`${TOOL} up: ${describeRestored(restored, ctx.target.serial, after)}`);
+  if (restored.size > 0) ctx.deps.log(`${TOOL} ${ctx.command}: ${describeRestored(restored, ctx.target.serial, after)}`);
   return restored.size > 0;
 }
 
@@ -477,6 +479,7 @@ async function onLaneDevice<T>(
   try {
     const dir = laneDir(state, lane.id);
     return await work({
+      command: 'device reset-app',
       deps,
       registry,
       ref: { id: lane.id, token: lane.token },
@@ -886,6 +889,7 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
     });
     pruneEndedLaneFiles(state, registry.keptLaneIds(deps.clock.now() - LANE_FILES_KEEP_MS), deps.clock.now(), deps.env);
     const ctx: Ctx = {
+      command: 'up',
       deps,
       registry,
       ref: { id: lane.id, token: lane.token },
