@@ -36,6 +36,10 @@ The toolkit downloads the patched Maestro `2.11.0-agentlane.2`. Compared with `2
 ### Known issues
 
 - **`exec --devices` doesn't stop a worker that leaves the command's process group.** `exec` stops what is still in the command's process group before it gives the borrowed simulators back. A worker that moves into a group of its own, such as one GNU `timeout` starts without `--foreground`, a background job of a script with `set -m`, or a detached child, keeps running and can drive a simulator that is back in the pool. On Android, an emulator's serial can name another lane's emulator once it is back, so such a worker's `adb -s` can reach that lane's emulator. A Maestro left running that way after its simulator shut down wrote 4.7 GB of connection errors to its debug output in the 14 seconds before it gave up. The lane's `maestro` refuses a given-back simulator, so a new Maestro run can't start there. Wrap shards in `timeout --foreground` and start them from a process that waits for them, as the devices page's script does.
+- **The guard still denies `adb` with no `-s` under `exec` when another lane holds an emulator.** `exec` now points such `adb` at the lane's emulator, but the guard judges the command as written, as 0.6.4 does, and its message asks for the serial. Write `adb -s "$AGENTLANE_DEVICE"`.
+- **An `exec --platform` started while the same agent's plain `up` runs on an awake lane runs its command at once, before that `up` ends.** It waits only for an `exec` bring-up or a wake.
+- **A hook that runs `agentlane exec` during a parked lane's wake waits for that wake, up to 30 minutes, as in 0.6.4.** Its own `up` runs the hook, so the wait doesn't end until it times out.
+- **A program started under a terminal's `exec` that outlives it, such as a tmux server, passes `AGENTLANE_OWNER_PROCESS` on.** `agentlane` calls from inside it take lanes for that terminal's shell, and exit 2 once the shell has ended. Unset the variable there for lanes of their own.
 
 ### Sharing a Mac with 0.6.4 and older
 
