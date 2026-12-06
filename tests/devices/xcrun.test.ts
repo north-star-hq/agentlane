@@ -83,6 +83,36 @@ test('execCommand ends a command that outlasts its timeout and returns at once, 
   assert.ok(Date.now() - started < 1500, `returned after ${String(Date.now() - started)} ms`);
 });
 
+test('execCommand keeps what a command that outlasts its timeout printed to stderr, after saying it did not finish', async () => {
+  const result = await execCommand('/bin/sh', ['-c', 'echo first >&2; echo stalled here >&2; exec sleep 3'], {
+    timeoutMs: 200,
+  });
+  assert.deepEqual([result.code, result.stderr], [1, 'did not finish within 0.2 s, after it printed: first\nstalled here']);
+  assert.equal(
+    new DeviceCommandError('sh', [], result).message,
+    'sh exited 1: did not finish within 0.2 s, after it printed: first\nstalled here',
+  );
+});
+
+test('execCommand keeps the timeout and the end of the stderr in the error of a command that printed more than the error holds', async () => {
+  const result = await execCommand(
+    '/bin/sh',
+    ['-c', 'head -c 5000 /dev/zero | tr "\\0" a >&2; echo " the end" >&2; exec sleep 3'],
+    {
+      timeoutMs: 200,
+    },
+  );
+  const message = new DeviceCommandError('sh', [], result).message;
+  assert.match(message, /^sh exited 1: did not finish within 0\.2 s, after it printed: a+ the end$/);
+});
+
+test('execCommand reports a command whose output outgrows its buffer as that, not as a timeout', async () => {
+  const result = await execCommand('/bin/sh', ['-c', 'head -c 67108865 /dev/zero'], { timeoutMs: 60_000 });
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /maxBuffer/);
+  assert.doesNotMatch(result.stderr, /did not finish/);
+});
+
 test('parseStatusBar reads the fields simctl status_bar list prints', () => {
   const fields = parseStatusBar(STATUS_BAR_PINNED);
   assert.deepEqual(fields, {

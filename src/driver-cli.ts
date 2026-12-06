@@ -857,7 +857,7 @@ function laneAppConfig(stateDir: string, lane: Lane, platform: Platform): { conf
   if (config.app.bundleId !== record.bundleId) {
     throw new DriverError(
       `${record.config} now names the app ${config.app.bundleId}, and up brought lane ${lane.id} up with ${record.bundleId ?? 'no app'}, so reset-app would reset an app the lane didn't install`,
-      `${CLI} up   (it installs ${config.app.bundleId}; reset-app starts it clean after that)`,
+      `${upInstallsFix(config, config.app.bundleId)}; reset-app starts it clean after that`,
     );
   }
   return { config, record };

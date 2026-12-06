@@ -160,7 +160,7 @@ async function startInstalledClean(tools: SimTools, options: ResetAppOptions, st
  * Gives the app a clean start without erasing the simulator: stops it, removes it and installs the same build again,
  * resets the keychain, restarts SpringBoard and waits until it can launch apps, sets the location again, launches
  * the app with `launch` and then signs in with `signIn`. With the app missing, it installs the build `up` installed
- * instead, when that file is unchanged since.
+ * instead, when `upBuild` trusts it: unchanged since, and recorded as a build of the lane's app.
  */
 export async function resetApp(tools: SimTools, options: ResetAppOptions): Promise<ResetAppReport> {
   const { udid, bundleId } = options;
@@ -218,7 +218,8 @@ export interface ResetAndroidAppReport {
 /**
  * Gives the app a clean start on an emulator: stops it, clears its data with the package manager, which also takes
  * back its runtime permissions, launches it with `launch` and then signs in with `signIn`. With the app missing, it
- * installs the build `up` installed instead, when that file is unchanged since.
+ * installs the build `up` installed instead, when `upBuild` trusts it: unchanged since, and recorded as a build of the
+ * lane's app.
  */
 export async function resetAndroidApp(adb: AdbTools, options: ResetAndroidAppOptions): Promise<ResetAndroidAppReport> {
   const { pkg } = options;

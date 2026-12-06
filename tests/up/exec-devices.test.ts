@@ -16,7 +16,7 @@ import { BORROW_WAIT_MS } from '../../src/up/exec-devices.ts';
 import { systemClock } from '../../src/clock.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
 import { lastCallFile, laneDir, readUpRecord } from '../../src/up/lane-files.ts';
-import { writeLoan } from '../../src/up/loans.ts';
+import { loansDir, writeLoan } from '../../src/up/loans.ts';
 import { maestroShim } from '../../src/up/maestro-env.ts';
 import { runSweep } from '../../src/up/sweep.ts';
 import { up } from '../../src/up/up.ts';
@@ -543,6 +543,51 @@ test(
     allBack(w, lent);
   },
 );
+
+for (const [ending, quiet] of [
+  ['the command exits', false],
+  ['the caller goes', true],
+] as const) {
+  test(
+    `when ${ending}, exec ${quiet ? 'says nothing' : 'says so'} when it can't end the loan or shut down the simulators it gives back`,
+    LIMIT,
+    async t => {
+      const { w, deps, lane } = await laneUp(t);
+      let gone = false;
+      const running = exec(deps({ parentPid: () => (gone ? 1 : process.ppid), callerPollMs: 20 }), [
+        '--devices',
+        '2',
+        '--',
+        'sh',
+        '-c',
+        `printf %s "$AGENTLANE_LOAN" > loan.out; : > started; ${untilGate('go')}`,
+      ]);
+      await until(() => fs.existsSync(path.join(w.project, 'started')), 20_000);
+      const loan = path.join(loansDir(laneDir(w.state, lane.id)), w.read('loan.out'));
+      fs.rmSync(loan);
+      fs.mkdirSync(loan);
+      fs.writeFileSync(path.join(loan, 'kept'), '');
+      backendOf(w).failShutdown = true;
+      const said = w.lines.length;
+      if (quiet) gone = true;
+      else fs.writeFileSync(path.join(w.project, 'go'), '');
+      assert.equal((await running).code, quiet ? 129 : 0);
+      const notes = w.lines.slice(said).filter(l => !l.startsWith(SUMMARY));
+      if (quiet) {
+        assert.deepEqual(notes, [], 'exec writes nothing, since its stderr may have no reader left');
+      } else {
+        assert.ok(
+          notes.some(l => l.includes(`could not end the loan ${w.read('loan.out')}`)),
+          notes.join('\n'),
+        );
+        assert.ok(
+          notes.some(l => l.includes('shutdown failed (fake)')),
+          notes.join('\n'),
+        );
+      }
+    },
+  );
+}
 
 interface Running {
   child: ChildProcess;
@@ -1534,11 +1579,11 @@ test(
     const other = 'com.example.other';
     w.write({ ...NO_SERVICES_APP_NEVER_RUNNING, app: { ...NO_SERVICES_APP_NEVER_RUNNING.app, bundleId: other } });
     const again = await up(deps(), OPTIONS);
-    assert.equal(again.build?.source, 'cache', w.lines.join('\n'));
+    const build = again.build;
+    assert.ok(build?.source === 'cache', w.lines.join('\n'));
     const record = readUpRecord(laneDir(w.state, lane.id));
     assert.equal(record?.bundleId, other);
-    const bundle = path.join(w.project, 'build', 'Fake.app');
-    assert.equal(record.app, bundle);
+    assert.deepEqual([record.app, record.appNotFound], [undefined, { file: build.output, bundleId: other }]);
 
     w.lines.length = 0;
     const ran = await exec(deps(), ['--devices', '1', '--', 'sh', '-c', 'printf %s "${AGENTLANE_APP-unset}" > app.out']);
@@ -1547,9 +1592,70 @@ test(
     assert.deepEqual(
       w.lines.filter(l => l.includes('AGENTLANE_APP')),
       [
-        `agentlane exec: the command gets no AGENTLANE_APP, because ${bundle} is the build of ${BUNDLE} up installed, and the lane's app is ${other} now; node_modules/.bin/agentlane up installs ${other}`,
+        `agentlane exec: the command gets no AGENTLANE_APP, because up installed ${build.output} on the lane's simulator last, and then didn't find ${other} there; node_modules/.bin/agentlane up installs ${other}`,
       ],
     );
+  },
+);
+
+test(
+  "after an up that installed a new build and then didn't find the app on the simulator, exec --devices gives no AGENTLANE_APP, not the build cache's build from before, and says why",
+  LIMIT,
+  async t => {
+    const config = {
+      ...NO_SERVICES_APP_NEVER_RUNNING,
+      hooks: {
+        ...NO_SERVICES_APP_NEVER_RUNNING.hooks,
+        build:
+          'mkdir -p build/Fake.app && printf com.example.fake > build/Fake.app/bundle-id && cp app.json build/Fake.app/version',
+      },
+    };
+    const w = world(t);
+    fs.writeFileSync(path.join(w.project, 'app.json'), 'v1\n');
+    w.write(config);
+    const sim = new LinkedSim(backendOf(w));
+    const deps = (over: Partial<EnvDeps> = {}) => w.deps({ sim, ...over });
+    const { lane } = await up(deps(), OPTIONS);
+    const cached = await up(deps(), OPTIONS);
+    assert.equal(cached.build?.source, 'cache', w.lines.join('\n'));
+    const before = readUpRecord(laneDir(w.state, lane.id))?.app;
+    assert.ok(before?.endsWith('Fake.app') && fs.readFileSync(path.join(before, 'version'), 'utf8') === 'v1\n');
+
+    fs.writeFileSync(path.join(w.project, 'app.json'), 'v2\n');
+    const appInstalled = sim.appInstalled.bind(sim);
+    let missed = false;
+    sim.appInstalled = async (udid, bundleId) => {
+      if (missed) return appInstalled(udid, bundleId);
+      missed = true;
+      return false;
+    };
+    const fresh = await up(deps(), OPTIONS);
+    assert.equal(fresh.build?.source, 'build', w.lines.join('\n'));
+    assert.ok(missed, "up didn't check the simulator after the install");
+    const bundle = path.join(w.project, 'build', 'Fake.app');
+    const record = readUpRecord(laneDir(w.state, lane.id));
+    assert.deepEqual(
+      [record?.app, record?.appStamp, record?.appNotFound],
+      [undefined, undefined, { file: bundle, bundleId: BUNDLE }],
+    );
+
+    w.lines.length = 0;
+    const ran = await exec(deps(), ['--devices', '1', '--', 'sh', '-c', 'printf %s "${AGENTLANE_APP-unset}" > app.out']);
+    assert.equal(ran.code, 0, w.lines.join('\n'));
+    assert.equal(w.read('app.out'), 'unset');
+    assert.deepEqual(
+      w.lines.filter(l => l.includes('AGENTLANE_APP')),
+      [
+        `agentlane exec: the command gets no AGENTLANE_APP, because up installed ${bundle} on the lane's simulator last, and then didn't find ${BUNDLE} there; node_modules/.bin/agentlane up installs ${BUNDLE}`,
+      ],
+    );
+
+    await up(deps(), OPTIONS);
+    const again = await exec(deps(), ['--devices', '1', '--', 'sh', '-c', 'printf %s "${AGENTLANE_APP-unset}" > app.out']);
+    assert.equal(again.code, 0, w.lines.join('\n'));
+    const app = w.read('app.out');
+    assert.equal(fs.readFileSync(path.join(app, 'version'), 'utf8'), 'v2\n');
+    assert.equal(readUpRecord(laneDir(w.state, lane.id))?.appNotFound, undefined);
   },
 );
 

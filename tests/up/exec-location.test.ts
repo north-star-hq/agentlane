@@ -230,6 +230,23 @@ test('a location the command sets or clears after its last test run stays as the
 });
 
 test(
+  'a location the command clears within a second of its test run’s end is taken for the run’s stop, and set again',
+  LIMIT,
+  async t => {
+    const setup = await laneUp(t);
+    const { w, sim, udid } = setup;
+    const ran = await whileRunning(setup, async () => {
+      sim.endTestSession(udid);
+      await sim.sleep(1000);
+      sim.clearLocation(udid);
+    });
+    assert.equal(ran, 0, w.lines.join('\n'));
+    assert.deepEqual(located(sim, udid), DEFAULT_FIXTURE_LOCATION);
+    assert.equal(restoredLine(w).length, 1, w.lines.join('\n'));
+  },
+);
+
+test(
   'a test run that ended before the command started is not the command’s, and exec leaves the location to up',
   LIMIT,
   async t => {
@@ -500,6 +517,83 @@ test('once its caller is gone, exec sets the location again after a test run wit
   assert.deepEqual(located(sim, udid), DEFAULT_FIXTURE_LOCATION);
   assert.deepEqual(restoredLine(w), []);
 });
+
+/** A clock that fails each read made while exec checks the registry for the lane, as a registry that can't be read does. */
+function registryUnreadable(): { clock: Clock; failed: () => number } {
+  let failed = 0;
+  const clock: Clock = {
+    now: () => {
+      if (new Error().stack?.includes('laneNow')) {
+        failed += 1;
+        throw new Error('database disk image is malformed');
+      }
+      return Date.now();
+    },
+    sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
+  };
+  return { clock, failed: () => failed };
+}
+
+test(
+  "when whether the lane still holds its simulator can't be read after a test run, exec leaves the location, and says so",
+  LIMIT,
+  async t => {
+    const { w, sim, deps, lane, udid } = await laneUp(t);
+    const { clock, failed } = registryUnreadable();
+    const from = sim.calls.length;
+    assert.equal(await exec(deps({ clock }), ['--', ...testRun(2)]), 2, w.lines.join('\n'));
+    assert.ok(failed() > 0, 'the registry was read');
+    assert.deepEqual(setsAfter(sim, udid, from), []);
+    assert.deepEqual(restoredLine(w), [
+      `agentlane exec: left the simulated location on ${udid} as the command left it, because whether lane ${lane.id} still holds it can't be read (database disk image is malformed)`,
+    ]);
+  },
+);
+
+for (const { what, spoil, registry, reached } of [
+  {
+    what: "can't read the simulator log",
+    spoil: (setup: Setup) => {
+      setup.sim.failing.set('readLocationSimulation', new Error('log: Cannot open the system log store'));
+    },
+    registry: false,
+    reached: (setup: Setup, from: number) => setup.sim.calls.slice(from).some(c => c.startsWith('readLocationSimulation ')),
+  },
+  {
+    what: "can't read whether the lane still holds the simulator",
+    spoil: () => undefined,
+    registry: true,
+    reached: (_setup: Setup, _from: number, failed: number) => failed > 0,
+  },
+  {
+    what: "can't set the location",
+    spoil: (setup: Setup) => {
+      setup.sim.failing.set('setLocation', new Error('simctl location: Unable to set location'));
+    },
+    registry: false,
+    reached: (setup: Setup, from: number) => setsAfter(setup.sim, setup.udid, from).length > 0,
+  },
+]) {
+  test(`once its caller is gone, exec says nothing when it ${what} after a test run`, LIMIT, async t => {
+    const setup = await laneUp(t);
+    const { w, sim, deps, udid } = setup;
+    spoil(setup);
+    const unreadable = registry ? registryUnreadable() : null;
+    const from = sim.calls.length;
+    let gone = false;
+    const running = exec(
+      deps({ parentPid: () => (gone ? 1 : process.ppid), callerPollMs: 20, ...(unreadable ? { clock: unreadable.clock } : {}) }),
+      ['--', 'sh', '-c', ': > started; exec sleep 30'],
+    );
+    await until(() => fs.existsSync(path.join(w.project, 'started')), 30_000);
+    await sim.sleep(TEST_RUN_MS);
+    sim.endTestSession(udid);
+    gone = true;
+    assert.equal(await running, 129, w.lines.join('\n'));
+    assert.ok(reached(setup, from, unreadable?.failed() ?? 0), `exec got no further than before the step that ${what}`);
+    assert.deepEqual(restoredLine(w), []);
+  });
+}
 
 test('when exec is hung up under --devices, it sets the location again after a test run without a word', LIMIT, async t => {
   const { w, sim, deps, udid } = await laneUp(t);

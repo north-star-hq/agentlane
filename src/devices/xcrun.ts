@@ -18,7 +18,10 @@ export interface ExecResult {
   stderr: string;
 }
 
-/** `timeoutMs` ends the command early, as exited 1 with stderr saying so; COMMAND_TIMEOUT_MS when absent. */
+/**
+ * `timeoutMs` ends the command early, as exited 1 with stderr saying so, followed by the end of what it printed to
+ * stderr; COMMAND_TIMEOUT_MS when absent.
+ */
 export type Exec = (
   command: string,
   args: readonly string[],
@@ -26,6 +29,8 @@ export type Exec = (
 ) => Promise<ExecResult>;
 
 const COMMAND_TIMEOUT_MS = 180_000;
+const DETAIL_KEPT = 2000;
+const TIMED_OUT_STDERR_KEPT = DETAIL_KEPT - 200;
 const SIMULATOR_DOMAIN = 'com.apple.iphonesimulator';
 const PLIST_BUDDY = '/usr/libexec/PlistBuddy';
 /** UIKit sets this when it shows the slide-to-type intro over the first software keyboard, and skips the intro while it holds true (iOS 26.5). */
@@ -38,7 +43,7 @@ export class DeviceCommandError extends Error {
   readonly result: ExecResult;
 
   constructor(command: string, args: readonly string[], result: ExecResult) {
-    const detail = (result.stderr || result.stdout).trim().slice(-2000);
+    const detail = (result.stderr || result.stdout).trim().slice(-DETAIL_KEPT);
     super(`${[command, ...args].join(' ')} exited ${String(result.code)}${detail ? `: ${detail}` : ''}`);
     this.command = command;
     this.result = result;
@@ -53,8 +58,10 @@ export const execCommand: Exec = (command, args, options) =>
       [...args],
       { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 },
       (error, stdout, stderr) => {
-        if (error?.killed && error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
-          resolve({ code: 1, stdout, stderr: `did not finish within ${String(timeoutMs / 1000)} s` });
+        if (error?.killed) {
+          const printed = stderr.trim().slice(-TIMED_OUT_STDERR_KEPT);
+          const timedOut = `did not finish within ${String(timeoutMs / 1000)} s`;
+          resolve({ code: 1, stdout, stderr: printed ? `${timedOut}, after it printed: ${printed}` : timedOut });
           return;
         }
         const code = error === null ? 0 : typeof error.code === 'number' ? error.code : 1;

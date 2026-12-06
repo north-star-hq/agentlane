@@ -505,16 +505,25 @@ for (const [how, cacheMode, failed] of [
     await assert.rejects(up(e.w.deps(), { ...OPTIONS, platform: 'android', cacheMode }), failed);
     const record = readUpRecord(laneDir(e.w.state, e.lane.id));
     assert.equal(record?.bundleId, other);
-    assert.equal(record.appStamp?.bundleId, BUNDLE);
-    const stale = record.app ?? '';
-    assert.ok(fs.existsSync(stale), 'up left no file of the package before to trust');
+    let why: string;
+    if (cacheMode === 'use') {
+      const installed = record.appNotFound?.file ?? '';
+      assert.deepEqual([record.app, record.appNotFound?.bundleId], [undefined, other]);
+      assert.ok(fs.existsSync(installed), 'up installed no file of the package before');
+      why = `up installed ${installed} on the lane's emulator last, and then didn't find ${other} there`;
+    } else {
+      assert.equal(record.appStamp?.bundleId, BUNDLE);
+      const stale = record.app ?? '';
+      assert.ok(fs.existsSync(stale), 'up left no file of the package before to trust');
+      why = `${stale} is the build of ${BUNDLE} up installed, and the lane's app is ${other} now`;
+    }
     const from = e.adb.calls.length;
 
     const c = resetCli(e);
     assert.equal(await c.device('reset-app'), 1, c.out.join(''));
     assert.equal(
       c.err.join(''),
-      `agentlane: ${other} is not installed on ${e.serial}, and there is no build reset-app can trust to install: ${stale} is the build of ${BUNDLE} up installed, and the lane's app is ${other} now. node_modules/.bin/agentlane up installs ${other}\n`,
+      `agentlane: ${other} is not installed on ${e.serial}, and there is no build reset-app can trust to install: ${why}. node_modules/.bin/agentlane up installs ${other}\n`,
     );
     assert.deepEqual(e.adb.calls.slice(from), []);
   });

@@ -270,16 +270,20 @@ async function requireAppOnDevice(target: Target, bundleId: string): Promise<voi
 
 /**
  * Records in the lane's up record the file `up` just installed the lane's app from, as a build of the app the config
- * names, or, given null, that the app on the lane's device may have come from no file `up` knows.
+ * names; or the file it installed when the config's app was not on the lane's device after; or, given null, that the
+ * app on the lane's device may have come from no file `up` knows.
  */
-function recordApp(ctx: DeviceCtx, installed: { file: string; stamp: FileStamp } | null): void {
+function recordApp(ctx: DeviceCtx, installed: { file: string; stamp: FileStamp } | { notFound: string } | null): void {
   const record = readUpRecord(ctx.dir);
   if (!record) return;
   const next: UpRecord = { ...record, updatedAt: ctx.deps.clock.now() };
   delete next.app;
   delete next.appStamp;
+  delete next.appNotFound;
   const device = ctx.lane.device?.id;
-  if (installed && device !== undefined) {
+  if (installed && 'notFound' in installed) {
+    next.appNotFound = { file: installed.notFound, bundleId: ctx.config.app.bundleId };
+  } else if (installed && device !== undefined) {
     next.app = installed.file;
     next.appStamp = { ...installed.stamp, device, bundleId: ctx.config.app.bundleId };
   }
@@ -294,6 +298,7 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
     await installer(target)(file);
     if (stamp === null) recordApp(ctx, null);
     else if (await appOnDevice(target, bundleId)) recordApp(ctx, { file, stamp });
+    else recordApp(ctx, { notFound: file });
   };
   if (!config.hooks.build) {
     recordApp(ctx, null);
@@ -982,6 +987,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       ...(previous?.reversed === undefined ? {} : { reversed: previous.reversed }),
       ...(mobile === null && previous?.installed !== undefined ? { installed: previous.installed } : {}),
       ...(previous?.app === undefined ? {} : { app: previous.app }),
+      ...(previous?.appNotFound === undefined ? {} : { appNotFound: previous.appNotFound }),
       ...(previous?.appStamp !== undefined && keepsStamp(previous.appStamp, before, woken, lane, options.stampOfWake)
         ? { appStamp: previous.appStamp }
         : {}),

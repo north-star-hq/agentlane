@@ -359,22 +359,39 @@ test('reset-app says so when launchd killed SpringBoard instead of letting it ex
   );
 });
 
-test('reset-app refuses when the config now names another app than the one up installed, before touching the simulator', async t => {
-  const { w, lane, udid } = await upLane(t);
-  const other = 'com.example.other';
-  w.sim.install(other, udid);
-  w.write({ ...CONFIG, hooks: HOOKS, app: { ...CONFIG.app, bundleId: other } });
-  const mutationsFrom = w.sim.mutations().length;
-  const c = cli(w);
-  assert.equal(await c.device('reset-app'), 1, c.out.join(''));
-  assert.equal(
-    c.err.join(''),
-    `agentlane: ${path.join(w.project, 'agentlane.json')} now names the app ${other}, and up brought lane ${lane.id} up with ${BUNDLE}, so reset-app would reset an app the lane didn't install\n` +
-      `to fix: node_modules/.bin/agentlane up   (it installs ${other}; reset-app starts it clean after that)\n`,
-  );
-  assert.deepEqual(w.sim.mutations().slice(mutationsFrom), []);
-  assert.ok(w.sim.get(udid).apps.has(other));
-});
+for (const [project, hooks, fix] of [
+  ['', HOOKS, 'node_modules/.bin/agentlane up installs com.example.other'],
+  [
+    ' with no build hook',
+    { ...HOOKS, build: undefined },
+    'up has no build hook to install com.example.other with, so install it the way the project does, then run node_modules/.bin/agentlane up',
+  ],
+] as const) {
+  test(`reset-app refuses when the config of a project${project} now names another app than the one up installed, before touching the simulator, with a fix that works`, async t => {
+    const { w, lane, udid } = await upLane(t);
+    const other = 'com.example.other';
+    const otherApp = path.join(w.root, 'Other.app');
+    fs.mkdirSync(otherApp);
+    fs.writeFileSync(path.join(otherApp, 'bundle-id'), other);
+    await w.sim.installApp(udid, otherApp);
+    w.write({ ...CONFIG, hooks, app: { ...CONFIG.app, bundleId: other } });
+    const mutationsFrom = w.sim.mutations().length;
+    const c = cli(w);
+    assert.equal(await c.device('reset-app'), 1, c.out.join(''));
+    assert.equal(
+      c.err.join(''),
+      `agentlane: ${path.join(w.project, 'agentlane.json')} now names the app ${other}, and up brought lane ${lane.id} up with ${BUNDLE}, so reset-app would reset an app the lane didn't install\n` +
+        `to fix: ${fix}; reset-app starts it clean after that\n`,
+    );
+    assert.deepEqual(w.sim.mutations().slice(mutationsFrom), []);
+    assert.ok(w.sim.get(udid).apps.has(other));
+
+    await up(w.deps(), OPTIONS);
+    const again = cli(w);
+    assert.equal(await again.device('reset-app'), 0, again.err.join(''));
+    assert.equal(w.sim.get(udid).apps.get(other)?.running, true);
+  });
+}
 
 test('with the app missing, reset-app installs the build up installed, gives it the rest of a clean start, and leaves doctor as up did', async t => {
   const { w, lane, udid } = await upLane(t);
@@ -533,16 +550,25 @@ for (const [how, cacheMode, failed] of [
     await assert.rejects(up(w.deps(), { ...OPTIONS, cacheMode }), failed);
     const record = readUpRecord(laneDir(w.state, lane.id));
     assert.equal(record?.bundleId, other);
-    assert.equal(record.appStamp?.bundleId, BUNDLE);
-    const stale = record.app ?? '';
-    assert.ok(fs.existsSync(stale), 'up left no file of the app before to trust');
+    let why: string;
+    if (cacheMode === 'use') {
+      const installed = record.appNotFound?.file ?? '';
+      assert.deepEqual([record.app, record.appNotFound?.bundleId], [undefined, other]);
+      assert.ok(fs.existsSync(installed), 'up installed no file of the app before');
+      why = `up installed ${installed} on the lane's simulator last, and then didn't find ${other} there`;
+    } else {
+      assert.equal(record.appStamp?.bundleId, BUNDLE);
+      const stale = record.app ?? '';
+      assert.ok(fs.existsSync(stale), 'up left no file of the app before to trust');
+      why = `${stale} is the build of ${BUNDLE} up installed, and the lane's app is ${other} now`;
+    }
     const mutationsFrom = w.sim.mutations().length;
 
     const c = cli(w);
     assert.equal(await c.device('reset-app'), 1, c.out.join(''));
     assert.equal(
       c.err.join(''),
-      `agentlane: ${other} is not installed on ${udid}, and there is no build reset-app can trust to install: ${stale} is the build of ${BUNDLE} up installed, and the lane's app is ${other} now. node_modules/.bin/agentlane up installs ${other}\n`,
+      `agentlane: ${other} is not installed on ${udid}, and there is no build reset-app can trust to install: ${why}. node_modules/.bin/agentlane up installs ${other}\n`,
     );
     assert.deepEqual(w.sim.mutations().slice(mutationsFrom), []);
     assert.equal(w.sim.get(udid).apps.has(other), false);

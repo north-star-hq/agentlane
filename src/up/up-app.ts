@@ -8,11 +8,19 @@ import { fileStamp, type UpRecord } from './lane-files.ts';
 export type UpAppFile = { file: string } | { why: string; fix?: string };
 
 /**
- * The file `up` installed the lane's app from on the lane's device, as long as its size and latest change are as they
- * were then; or why there is none: AGENTLANE_APP and reset-app trust exactly this.
+ * The file `up` installed the lane's app from on the lane's device, as long as `up` found the config's app there after
+ * the install, recorded the file as a build of the lane's app, and its size and latest change are as they were then; or
+ * why there is none: AGENTLANE_APP and reset-app trust exactly this.
  */
 export function upAppFile(record: UpRecord | null, lane: Lane, mobile: MobileConfig | null): UpAppFile {
   const file = record?.app;
+  const notFound = record?.appNotFound;
+  if (notFound !== undefined) {
+    return {
+      why: `up installed ${notFound.file} on the lane's ${deviceNoun(lane)} last, and then didn't find ${notFound.bundleId} there`,
+      fix: upInstallsFix(mobile, mobile?.app.bundleId ?? notFound.bundleId),
+    };
+  }
   if (file === undefined) {
     if (mobile?.hooks.build && mobile.app.output !== null) {
       return {
