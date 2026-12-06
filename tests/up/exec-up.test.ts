@@ -496,17 +496,30 @@ function cliRun(cwd: string, state: string, args: string[]) {
   return spawnSync(process.execPath, [CLI, ...args], { cwd, env: cliEnv(state), encoding: 'utf8' });
 }
 
-function cliExec(cwd: string, state: string, args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
+interface CliRun {
+  /** What it has written on stderr so far. */
+  stderr: () => string;
+  ended: Promise<{ code: number | null; stdout: string; stderr: string }>;
+}
+
+function startCliExec(cwd: string, state: string, args: string[]): CliRun {
   const child = spawn(process.execPath, [CLI, 'exec', ...args], { cwd, env: cliEnv(state), stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '';
   let stderr = '';
   child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
   child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
-  return new Promise(resolve => {
-    child.once('close', code => {
-      resolve({ code, stdout, stderr });
-    });
-  });
+  return {
+    stderr: () => stderr,
+    ended: new Promise(resolve => {
+      child.once('close', code => {
+        resolve({ code, stdout, stderr });
+      });
+    }),
+  };
+}
+
+function cliExec(cwd: string, state: string, args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  return startCliExec(cwd, state, args).ended;
 }
 
 test(
@@ -633,11 +646,13 @@ test(
     const { project, state, gate } = gatedDataProject();
     const command = ['--no-app', '--', 'touch', 'ran'];
     const { first, ended: firstEnded } = await startExec(project, state, command);
-    const second = cliExec(project, state, command);
-    await new Promise(resolve => setTimeout(resolve, 1000));
+    const second = startCliExec(project, state, command);
+    await until(() => second.stderr().includes("is bringing up this folder's lane; waiting for it"), 30_000).catch(() =>
+      assert.fail(`the second exec never waited on the first:\n${second.stderr()}`),
+    );
     first.kill('SIGKILL');
     await firstEnded;
-    const waited = await second;
+    const waited = await second.ended;
     fs.writeFileSync(gate, '');
     assert.equal(waited.code, 1, waited.stderr);
     assert.equal(waited.stdout, '');
