@@ -194,7 +194,7 @@ On an emulator, `location clear`, `push` and `clipboard` have no adb equivalent 
 
 `device reset-app` gives the app a clean start on the lane's simulator or emulator in seconds, without erasing the device. Use it before a test that needs the app as it is on first launch, such as a test of state restoration on a simulator other tests have used.
 
-`reset-app` starts from the app installed on the device, so the app has to be installed when it runs: it refuses when it isn't, and `up` installs it. A script that removes the app itself installs it again before `reset-app`, with `up` or by installing the lane's build, or leaves the removing to `reset-app`.
+When the app isn't installed, as after a script removed it, `reset-app` installs the build `up` installed there, the same file `exec --devices` passes as `AGENTLANE_APP`, and carries on with the steps below that come after the install. It refuses, before it touches the device, when there is no such build it can trust: `up` recorded no file it installed the app from, or that file is gone or has changed since `up` installed it. It says why, as `exec` does for `AGENTLANE_APP`, and `up` installs the app again.
 
 On a simulator it:
 
@@ -212,7 +212,7 @@ On an emulator it:
 3. Launches the app as `up` does: the dev client through its link, a `bundler-pin` app over the `adb reverse` rule `up` put in place, or the `launch` hook, each with the dials as intent extras.
 4. Runs the project's `signin` hook, as `up` does after its launch, when the project has one.
 
-It prints what it did and how long it took. Afterwards the app is as `up` leaves it, and `doctor` reads as it did before. On a simulator, a `reset-app` stopped after it removes the app and before it installs it again, as by Ctrl-C, leaves the app removed. The next `up` installs it again when the project has a build hook. Without one, put back the copy of the build `reset-app` keeps in a `reset-app-` folder inside the lane's log folder, which `AGENTLANE_LOGS` names: `agentlane exec -- sh -c 'xcrun simctl install "$AGENTLANE_DEVICE" "$AGENTLANE_LOGS"/reset-app-*/*.app'`, then `agentlane up` launches it.
+It prints what it did, that it installed the lane's build when the app was missing, and how long it took. Afterwards the app is as `up` leaves it, and `doctor` reads as it does after `up`. On a simulator, a `reset-app` stopped after it removes the app and before it installs it again, as by Ctrl-C, leaves the app removed. The next `reset-app` installs it again from the build `up` installed, and so does the next `up` when the project has a build hook. Without one, put back the copy of the build `reset-app` keeps in a `reset-app-` folder inside the lane's log folder, which `AGENTLANE_LOGS` names: `agentlane exec -- sh -c 'xcrun simctl install "$AGENTLANE_DEVICE" "$AGENTLANE_LOGS"/reset-app-*/*.app'`, then `agentlane up` launches it. A `reset-app` stopped while it installs a missing app leaves the app missing or installed, and running `reset-app` again finishes the job.
 
 `reset-app` refuses while the driver runs a flow from `agentlane run` or the MCP `run` tool, and names the flow. It can't see a test run or a flow started any other way, such as an XCUITest run under `agentlane exec -- xcodebuild test` or a flow under `agentlane exec -- maestro test`, so run it before those start, never beside them: the app would be stopped and started clean in the middle of the run.
 
