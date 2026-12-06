@@ -263,19 +263,34 @@ interface Needer {
   repository: string;
 }
 
-function neededBy(db: DatabaseSync, members: readonly Row[]): Needer[] {
-  return members.flatMap(row => {
-    const key = keyOf(row);
-    return activeNeeders(db, key).map(lane => ({ lane, repository: key.repository }));
-  });
+/** The active lanes that need a shared service of `name`, by the repository of the record they need it through. */
+function needersOf(db: DatabaseSync, name: string): Map<string, string[]> {
+  const rows = db
+    .prepare(
+      `SELECT c.project_root AS repository, n.claim_id AS id FROM shared_needs n JOIN claims c ON c.id = n.claim_id
+       LEFT JOIN parks p ON p.claim_id = c.id WHERE n.name = ? AND ${ACTIVE_PARK} ORDER BY n.claim_id`,
+    )
+    .all(name);
+  const byRepository = new Map<string, string[]>();
+  for (const row of rows) {
+    const repository = text(row, 'repository');
+    byRepository.set(repository, [...(byRepository.get(repository) ?? []), text(row, 'id')]);
+  }
+  return byRepository;
 }
 
-/** The active lanes that need the server through a record in `members` other than `repository`'s that isn't stopped. */
-function neededElsewhere(db: DatabaseSync, members: readonly Row[], repository: string): Needer[] {
-  return neededBy(
-    db,
-    members.filter(m => text(m, 'repository') !== repository && stateOf(m) !== 'stopped'),
-  );
+/** The active lanes that need the server through `members`, which are records of one name, in their order. */
+function neededBy(db: DatabaseSync, members: readonly Row[]): Needer[] {
+  const first = members[0];
+  if (!first) return [];
+  return neededAmong(members, needersOf(db, text(first, 'name')));
+}
+
+function neededAmong(members: readonly Row[], needers: ReadonlyMap<string, readonly string[]>): Needer[] {
+  return members.flatMap(row => {
+    const repository = text(row, 'repository');
+    return (needers.get(repository) ?? []).map(lane => ({ lane, repository }));
+  });
 }
 
 const STOPPED = "state = 'stopped', since = ?, problem = NULL, attempts = 0, last_attempt_at = NULL, unneeded_since = NULL";
@@ -290,12 +305,17 @@ interface IdleRecord {
 }
 
 function idleRecords(db: DatabaseSync, members: readonly Row[]): IdleRecord[] {
-  return members.flatMap(row => {
-    const key = keyOf(row);
-    if (stateOf(row) !== 'running' || holderOf(row) !== null || activeNeeders(db, key).length > 0) return [];
-    const elsewhere = neededElsewhere(db, members, key.repository);
-    return elsewhere.length > 0 ? [{ key, neededBy: elsewhere }] : [];
-  });
+  const first = members[0];
+  if (!first || !members.some(m => stateOf(m) === 'running' && holderOf(m) === null)) return [];
+  const needers = needersOf(db, text(first, 'name'));
+  const elsewhere = neededAmong(
+    members.filter(m => stateOf(m) !== 'stopped'),
+    needers,
+  );
+  if (elsewhere.length === 0) return [];
+  return members
+    .filter(m => stateOf(m) === 'running' && holderOf(m) === null && !needers.has(text(m, 'repository')))
+    .map(m => ({ key: keyOf(m), neededBy: elsewhere }));
 }
 
 /**
@@ -820,14 +840,14 @@ function heldLately(db: DatabaseSync, key: SharedKey, now: number): boolean {
   );
 }
 
-/** The records that run, held by no start or stop, with no active lane of their repository needing them. */
-function runningWithNoLane(db: DatabaseSync): Row[] {
-  return db
-    .prepare(
-      `SELECT * FROM shared_services s WHERE s.state = 'running' AND s.holder_pid IS NULL AND ${NO_ACTIVE_LANE}
-       ORDER BY s.repository, s.name`,
-    )
-    .all();
+/** Every record, grouped into the servers they are: the records of one name that `membersOf` counts as one. */
+function servers(db: DatabaseSync): Row[][] {
+  const grouped = new Map<string, Row[]>();
+  for (const row of db.prepare('SELECT * FROM shared_services ORDER BY name, repository').all()) {
+    const server = JSON.stringify([text(row, 'name'), serverOf(commandsOf(row))]);
+    grouped.set(server, [...(grouped.get(server) ?? []), row]);
+  }
+  return [...grouped.values()];
 }
 
 /** A record written as stopped while another record of the same server runs for its lanes, and those lanes. */
@@ -842,25 +862,22 @@ export interface StoppedRecord {
  * running when its last lane leaves.
  */
 export function stopIdleRecordsEverywhere(db: DatabaseSync, now: number): StoppedRecord[] {
-  return runningWithNoLane(db).flatMap(row =>
-    stopIdleRecords(db, membersOf(db, keyOf(row), commandsOf(row)), now).map(r => ({
-      key: r.key,
-      reason: describeNeeders(r.key, r.neededBy),
-    })),
+  return servers(db).flatMap(members =>
+    stopIdleRecords(db, members, now).map(r => ({ key: r.key, reason: describeNeeders(r.key, r.neededBy) })),
   );
 }
 
 /**
- * Whether the sweep has a shared service to stop or mark, or a record to write as stopped, by one read: an idle record
- * (see `stopIdleRecords`), or a stop candidate no lane or resource row of another repository's record of the same
- * server needs, whose server was unmarked or unneeded since `windows.idleSince` in each of them.
+ * Whether the sweep has a shared service to stop or mark, or a record to write as stopped: an idle record (see
+ * `stopIdleRecords`), or a stop candidate no lane or resource row of another repository's record of the same server
+ * needs, whose server was unmarked or unneeded since `windows.idleSince` in each of them. Each server is read once.
  */
 export function stopsDue(db: DatabaseSync, now: number, windows: StopWindows): boolean {
-  if (runningWithNoLane(db).some(row => idleRecords(db, membersOf(db, keyOf(row), commandsOf(row))).length > 0)) return true;
-  return stopCandidates(db, now, windows).some(key => {
-    const row = readRow(db, key);
-    if (!row) return false;
-    const members = membersOf(db, key, commandsOf(row));
+  const all = servers(db);
+  if (all.some(members => idleRecords(db, members).length > 0)) return true;
+  const candidates = new Set(stopCandidates(db, now, windows).map(key => JSON.stringify([key.repository, key.name])));
+  return all.some(members => {
+    if (!members.some(m => candidates.has(JSON.stringify([text(m, 'repository'), text(m, 'name')])))) return false;
     if (neededBy(db, members).length > 0 || members.some(m => heldLately(db, keyOf(m), now))) return false;
     const since = unneededSinceOf(members);
     return since === null || since <= windows.idleSince;

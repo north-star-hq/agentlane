@@ -365,3 +365,28 @@ test("the sweep writes stopped a record an older version left running with no la
     w.close();
   }
 });
+
+test("a lane's start that finds its own repository's record running writes stopped a record an older version left running with no lane in another repository", async () => {
+  const w = world();
+  const s = server();
+  try {
+    const [main, clone] = [w.folder('main'), w.folder('clone')];
+    const a = await lane(w, 'a', main);
+    const b = await lane(w, 'b', clone);
+    assert.deepEqual(await up(w, a, s.spec(main)), ['started']);
+    assert.deepEqual(await up(w, b, s.spec(clone)), ['kept']);
+    w.registry().release(refOf(b), b.owner);
+    const db = new DatabaseSync(databasePath(w.dir));
+    db.prepare("UPDATE shared_services SET state = 'running', unneeded_since = ? WHERE repository = ?").run(w.clock.now(), clone);
+    db.close();
+    assert.deepEqual(records(w), ['clone running', 'main running'], 'as 0.7.1 and older leave it');
+
+    const second = await lane(w, 'second', main);
+    assert.deepEqual(await up(w, second, s.spec(main)), ['kept']);
+    assert.deepEqual(records(w), ['clone stopped', 'main running']);
+    await olderSweepsStopNothing(w, s);
+    assert.deepEqual(s.lines(), ['start']);
+  } finally {
+    w.close();
+  }
+});
