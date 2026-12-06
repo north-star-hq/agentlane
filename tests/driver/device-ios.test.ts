@@ -1,15 +1,13 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import net from 'node:net';
 import path from 'node:path';
-import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { test, type TestContext } from 'node:test';
-import { callEngine, engineFlows, stopEngine, type EngineTarget } from '../../src/driver/client.ts';
+import { callEngine, engineFlows, stopEngine } from '../../src/driver/client.ts';
 import { runDriverCommand, type DriverCliDeps } from '../../src/driver-cli.ts';
-import { enginePaths, ensurePrivateDir } from '../../src/driver/paths.ts';
+import { enginePaths } from '../../src/driver/paths.ts';
 import { escapeRegex } from '../../src/driver/selector.ts';
-import { identityOf, systemProcesses } from '../../src/processes.ts';
+import { systemProcesses } from '../../src/processes.ts';
 import { resolveOwner } from '../../src/registry/owner.ts';
 import { tcpProbe } from '../../src/registry/ports.ts';
 import { Registry } from '../../src/registry/registry.ts';
@@ -17,7 +15,8 @@ import type { Lane } from '../../src/registry/types.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import { laneDir } from '../../src/up/lane-files.ts';
 import { relaunchApp, signInApp, up } from '../../src/up/up.ts';
-import { until, writeFakeToolchain } from '../support/driver-world.ts';
+import { until } from '../support/driver-world.ts';
+import { fakeDriver, olderEngine } from '../support/lane-engine.ts';
 import { API, BUNDLE, CONFIG, METRO, OPTIONS, world, type World } from '../support/up-world.ts';
 
 const DEBUG_BUILD =
@@ -369,29 +368,12 @@ test('reset-app refuses a lane up never brought up for iOS, before touching its 
   assert.deepEqual(w.sim.mutations(), []);
 });
 
-function fakeDriver(w: World, lane: Lane): EngineTarget {
-  return {
-    stateDir: w.state,
-    lane,
-    env: {
-      ...w.deps().env,
-      FAKE_LOG: path.join(w.root, 'maestro-events.jsonl'),
-      FAKE_STATE: path.join(w.root, 'screen.txt'),
-      FAKE_START: 'settings',
-      FAKE_TAPS: '{}',
-      FAKE_HANG_TOOL: 'run',
-    },
-    toolchain: writeFakeToolchain(path.join(w.root, 'driver')),
-    tuning: { lanePollMs: 100, ownerPollMs: 200, touchEveryMs: 0, runnerWatchMs: 100, idleSampleMs: 3_600_000 },
-  };
-}
-
 test(
   'reset-app refuses while the driver runs a flow, naming it, without touching the simulator, and runs with the driver idle or stopped',
   { timeout: 60_000 },
   async t => {
     const { w, lane } = await upLane(t);
-    const driver = fakeDriver(w, lane);
+    const driver = fakeDriver(w.root, w.state, lane, w.deps().env);
     t.after(() => stopEngine(w.state, lane, 15_000).catch(() => false));
     const look = await callEngine(driver, { op: 'look', args: {} });
     assert.equal(look.ok, true, look.error);
@@ -425,34 +407,10 @@ test(
   },
 );
 
-/**
- * Stands in for a driver engine from agentlane 0.6.4: its lock names only its process, and it queues `flows`, which it
- * doesn't know, behind the call it is running, then answers it with `undefined`.
- */
-async function olderEngine(t: TestContext, w: World, lane: Lane, busy: boolean): Promise<void> {
-  const paths = enginePaths(w.state, lane.id);
-  ensurePrivateDir(paths.dir);
-  ensurePrivateDir(path.dirname(paths.socket));
-  fs.writeFileSync(paths.lock, JSON.stringify(identityOf(systemProcesses, process.pid)));
-  const held: net.Socket[] = [];
-  const server = net.createServer(socket => {
-    createInterface({ input: socket }).once('line', () => {
-      if (busy) held.push(socket);
-      else socket.end('undefined\n');
-    });
-  });
-  await new Promise<void>(resolve => server.listen(paths.socket, resolve));
-  t.after(() => {
-    for (const socket of held) socket.destroy();
-    server.close();
-    fs.rmSync(paths.lock, { force: true });
-  });
-}
-
 for (const busy of [false, true]) {
   test(`reset-app against ${busy ? 'a busy' : 'an idle'} driver from before reset-app says so at once and gives the fix, touching nothing on the simulator`, async t => {
     const { w, lane, udid } = await upLane(t);
-    await olderEngine(t, w, lane, busy);
+    await olderEngine(t, w.state, lane, busy);
     const from = w.sim.calls.length;
 
     const c = cli(w);
@@ -472,7 +430,7 @@ for (const busy of [false, true]) {
 
 test('the fix for a driver from before reset-app works: driver stop, then reset-app runs', { timeout: 60_000 }, async t => {
   const { w, lane } = await upLane(t);
-  const driver = fakeDriver(w, lane);
+  const driver = fakeDriver(w.root, w.state, lane, w.deps().env);
   t.after(() => stopEngine(w.state, lane, 15_000).catch(() => false));
   const flow = path.join(w.project, 'checkout.yaml');
   fs.writeFileSync(flow, 'appId: com.example.fake\n---\n- tapOn: Checkout\n');

@@ -20,6 +20,9 @@ export class FakeAdb implements AdbTools {
   readonly starts: string[][] = [];
   readonly declared = new Map<string, Set<string>>();
   readonly granted = new Map<string, Set<string>>();
+  /** Each app's own files and preferences, which pm clear deletes. */
+  readonly data = new Map<string, Map<string, string>>();
+  readonly failing = new Map<string, Error>();
   stickyNight = false;
 
   constructor(serial: string) {
@@ -58,11 +61,24 @@ export class FakeAdb implements AdbTools {
   }
   forceStop(pkg: string): Promise<void> {
     this.call(`force-stop ${pkg}`);
+    const failure = this.failing.get('forceStop');
+    if (failure) return Promise.reject(failure);
     this.running.delete(pkg);
+    return Promise.resolve();
+  }
+  clearData(pkg: string): Promise<void> {
+    this.call(`pm clear ${pkg}`);
+    const failure = this.failing.get('clearData');
+    if (failure) return Promise.reject(failure);
+    this.running.delete(pkg);
+    this.data.delete(pkg);
+    this.granted.delete(pkg);
     return Promise.resolve();
   }
   start(args: readonly string[]): Promise<void> {
     this.call(`am start ${args.join(' ')}`);
+    const failure = this.failing.get('start');
+    if (failure) return Promise.reject(failure);
     this.starts.push([...args]);
     const last = args.at(-1) ?? '';
     const component = args[args.indexOf('-n') + 1];

@@ -1,10 +1,24 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { PassThrough } from 'node:stream';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import { callEngine, engineFlows, stopEngine } from '../../src/driver/client.ts';
 import { runDriverCommand, type DriverCliDeps } from '../../src/driver-cli.ts';
+import { escapeRegex } from '../../src/driver/selector.ts';
 import { systemProcesses } from '../../src/processes.ts';
+import { resolveOwner } from '../../src/registry/owner.ts';
+import { tcpProbe } from '../../src/registry/ports.ts';
+import { Registry } from '../../src/registry/registry.ts';
+import type { Lane } from '../../src/registry/types.ts';
+import { runUpCommand } from '../../src/up-cli.ts';
+import type { EnvDeps } from '../../src/up/deps.ts';
+import { laneDir } from '../../src/up/lane-files.ts';
+import { relaunchApp, signInApp, up } from '../../src/up/up.ts';
 import { FakeAdb } from '../devices/fake-adb.ts';
-import { driverWorld, type DriverWorld } from '../support/driver-world.ts';
+import { driverWorld, until, type DriverWorld } from '../support/driver-world.ts';
+import { fakeDriver, olderEngine } from '../support/lane-engine.ts';
+import { API, BUNDLE, CONFIG, METRO, OPTIONS, world, type World } from '../support/up-world.ts';
 
 const PKG = 'com.example.expoapp';
 const EXIT_FAILED = 1;
@@ -106,16 +120,401 @@ test('an emulator control that has no adb equivalent refuses, saying why and wha
   );
 });
 
-test('reset-app on an emulator lane refuses as iOS-only for now, before any adb call', async t => {
-  const w = await driverWorld({ platform: 'android' });
-  t.after(() => w.close());
-  const c = cli(w);
-  assert.equal(await c.device('reset-app'), EXIT_USAGE);
+const { signin: SIGNIN, ...HOOKS } = {
+  ...CONFIG.hooks,
+  build: 'mkdir -p build && printf com.example.fake > build/app.apk',
+};
+const ANDROID = { ...CONFIG, app: { ...CONFIG.app, android: { output: 'build/app.apk' } }, hooks: HOOKS };
+const DEV_CLIENT_LINK = `fakeapp://expo-development-client/?url=${encodeURIComponent(`http://localhost:${String(METRO)}`)}`;
+const DEV_CLIENT_START = `am start -a android.intent.action.VIEW -d ${DEV_CLIENT_LINK} --es apiBaseUrl http://localhost:${String(API)} ${BUNDLE}`;
+const RESET_CALLS = [`force-stop ${BUNDLE}`, `pm clear ${BUNDLE}`];
+
+interface Emulator {
+  w: World;
+  lane: Lane;
+  serial: string;
+  adb: FakeAdb;
+}
+
+async function upEmulator(t: TestContext, config: Record<string, unknown> = {}): Promise<Emulator> {
+  const w = world(t);
+  w.write({ ...ANDROID, ...config });
+  const result = await up(w.deps(), { ...OPTIONS, platform: 'android' });
+  const serial = result.lane.device?.serial ?? '';
+  const adb = w.emulators.get(serial);
+  assert.ok(adb, `up ran no adb against ${serial}`);
+  return { w, lane: result.lane, serial, adb };
+}
+
+interface ResetCli {
+  out: string[];
+  err: string[];
+  serials: string[];
+  /** How many adb calls had run when each sign-in began. */
+  signIns: number[];
+  device(...args: string[]): Promise<number>;
+  driver(...args: string[]): Promise<number>;
+}
+
+function resetCli(e: Emulator, upDeps: EnvDeps = e.w.deps()): ResetCli {
+  const out: string[] = [];
+  const err: string[] = [];
+  const serials: string[] = [];
+  const signIns: number[] = [];
+  const deps: DriverCliDeps = {
+    env: upDeps.env,
+    cwd: e.w.project,
+    stdout: text => out.push(text),
+    stderr: text => err.push(text),
+    stdin: new PassThrough(),
+    output: new PassThrough(),
+    processes: systemProcesses,
+    sim: e.w.sim,
+    adb: serial => {
+      serials.push(serial);
+      return upDeps.adb?.(serial) ?? new FakeAdb(serial);
+    },
+    relaunch: (lane, config) => relaunchApp(upDeps, lane, config),
+    signIn: (lane, config) => {
+      signIns.push(e.adb.calls.length);
+      return signInApp(upDeps, lane, config);
+    },
+  };
+  return {
+    out,
+    err,
+    serials,
+    signIns,
+    device: (...args) => runDriverCommand('device', args, deps),
+    driver: (...args) => runDriverCommand('driver', args, deps),
+  };
+}
+
+interface Check {
+  name: string;
+  ok: boolean;
+  detail: string;
+  warning?: boolean;
+}
+
+async function doctor(w: World): Promise<Check[]> {
+  const out: string[] = [];
+  await runUpCommand('doctor', ['--json'], w.deps(), text => out.push(text));
+  return (JSON.parse(out.join('')) as { checks: Check[] }).checks;
+}
+
+const failing = (checks: Check[]) => checks.filter(c => !c.ok).map(c => `${c.name}: ${c.detail}`);
+const warned = (checks: Check[]) => checks.filter(c => c.warning).map(c => `${c.name}: ${c.detail}`);
+const details = (checks: Check[]) => checks.map(c => `${c.name}: ${c.detail}`);
+
+test("reset-app on an emulator clears the app's data on the lane's own emulator, in order, launches it as up does, and leaves doctor as up left it", async t => {
+  const e = await upEmulator(t);
+  const { adb, serial } = e;
+  const before = await doctor(e.w);
+  assert.deepEqual(failing(before), []);
+  adb.data.set(BUNDLE, new Map([['onboarded', 'yes']]));
+  adb.declared.set(BUNDLE, new Set(['android.permission.CAMERA']));
+  adb.granted.set(BUNDLE, new Set(['android.permission.CAMERA']));
+  const from = adb.calls.length;
+
+  const c = resetCli(e);
+  assert.equal(await c.device('reset-app'), 0, c.err.join(''));
+
+  assert.deepEqual(new Set(c.serials), new Set([serial]));
+  assert.deepEqual([...e.w.emulators.keys()], [serial], 'adb ran against an emulator the lane does not hold');
+  assert.deepEqual(adb.calls.slice(from), [...RESET_CALLS, `force-stop ${BUNDLE}`, DEV_CLIENT_START]);
+  assert.equal(adb.running.has(BUNDLE), true);
+  assert.equal(adb.data.has(BUNDLE), false, "the app's data outlived the reset");
+  assert.equal(adb.granted.has(BUNDLE), false, 'a permission granted after up outlived the reset');
+  assert.deepEqual(c.signIns, [], 'a project without a signin hook signed in');
+
+  const after = await doctor(e.w);
+  assert.deepEqual(failing(after), []);
+  assert.deepEqual(warned(after), warned(before));
+  assert.deepEqual(details(after), details(before));
+
+  assert.match(
+    c.out.join(''),
+    new RegExp(
+      `^Reset com\\.example\\.fake on ${escapeRegex(e.lane.device?.name ?? '')} in \\d+\\.\\d s:\\n` +
+        '  stopped it and cleared its data with pm clear, which also took back its runtime permissions \\(up grants none\\)\\n' +
+        `  dev client opened with ${escapeRegex(DEV_CLIENT_START)}\\n$`,
+    ),
+  );
+});
+
+test('reset-app on an emulator launches a bundler-pin app at its launcher activity with the dials, over the pin up put in place', async t => {
+  const e = await upEmulator(t, { app: { ...ANDROID.app, launch: 'bundler-pin' } });
+  const { adb } = e;
+  const before = await doctor(e.w);
+  assert.deepEqual(failing(before), []);
+  const from = adb.calls.length;
+
+  const c = resetCli(e);
+  assert.equal(await c.device('reset-app'), 0, c.err.join(''));
+
+  const start = `am start -n ${BUNDLE}/.MainActivity --es apiBaseUrl http://localhost:${String(API)}`;
+  assert.deepEqual(adb.calls.slice(from), [...RESET_CALLS, `force-stop ${BUNDLE}`, start]);
+  assert.equal(adb.reverseRules.get(8081), METRO);
+  const after = await doctor(e.w);
+  assert.deepEqual(failing(after), []);
+  assert.deepEqual(details(after), details(before));
+  assert.match(
+    c.out.join(''),
+    new RegExp(
+      `\\n {2}bundler pinned by adb reverse \\(localhost:8081 on the emulator is Metro\\); launched with ${escapeRegex(start)}\\n$`,
+    ),
+  );
+});
+
+test('reset-app on an emulator whose launch hook starts the app runs the hook again with the dials as intent extras', async t => {
+  const e = await upEmulator(t, {
+    app: { ...ANDROID.app, launch: 'hook' },
+    hooks: { ...HOOKS, launch: 'printf "%s" "$AGENTLANE_LAUNCH_ARGS" > launch-args.txt' },
+  });
+  fs.rmSync(path.join(e.w.project, 'launch-args.txt'));
+  const from = e.adb.calls.length;
+
+  const c = resetCli(e);
+  assert.equal(await c.device('reset-app'), 0, c.err.join(''));
+
+  assert.deepEqual(e.adb.calls.slice(from), RESET_CALLS);
+  assert.equal(e.w.read('launch-args.txt'), `--es apiBaseUrl http://localhost:${String(API)}`);
+  assert.match(c.out.join(''), /\n {2}the launch hook ran\n$/);
+});
+
+test("reset-app on an emulator runs the project's signin hook after the launch, with the lane's environment, as up does", async t => {
+  const e = await upEmulator(t, { hooks: { ...HOOKS, signin: SIGNIN } });
+  const upEnvironment = e.w.read('signin.env');
+  assert.match(upEnvironment, new RegExp(`^AGENTLANE_DEVICE=${e.serial}$`, 'm'));
+  fs.rmSync(path.join(e.w.project, 'signin.env'));
+  const from = e.adb.calls.length;
+
+  const c = resetCli(e);
+  assert.equal(await c.device('reset-app'), 0, c.err.join(''));
+
+  assert.deepEqual(e.adb.calls.slice(from), [...RESET_CALLS, `force-stop ${BUNDLE}`, DEV_CLIENT_START]);
+  assert.deepEqual(c.signIns, [e.adb.calls.length], 'the signin hook ran before the launch, or more than once');
+  assert.equal(e.w.read('signin.env'), upEnvironment);
+  assert.match(
+    c.out.join(''),
+    new RegExp(
+      `\\n {2}dev client opened with [^\\n]+\\n {2}ran the signin hook \\(log: ${escapeRegex(path.join(laneDir(e.w.state, e.lane.id), 'hooks', 'signin.log'))}\\)\\n$`,
+    ),
+  );
+});
+
+test('a signin hook that fails after the reset fails reset-app on an emulator with what up says of it, the app launched from a clean start', async t => {
+  const e = await upEmulator(t, { hooks: { ...HOOKS, signin: SIGNIN } });
+  const refusing = 'echo the test account is locked >&2; exit 1';
+  e.w.write({ ...ANDROID, hooks: { ...HOOKS, signin: refusing } });
+  e.adb.data.set(BUNDLE, new Map([['session', 'token']]));
+
+  const c = resetCli(e);
+  assert.equal(await c.device('reset-app'), 1);
+
   assert.match(
     c.err.join(''),
-    /^agentlane: device reset-app is iOS-only for now: it gives the app a clean start on a simulator\nto fix: /,
+    new RegExp(
+      `^agentlane: the signin hook exited 1: ${escapeRegex(refusing)}\\n(?: {2}\\| .*\\n)* {2}\\| the test account is locked\\nfull log: \\S+/hooks/signin\\.log\\n` +
+        'reset-app had given com\\.example\\.fake a clean start and launched it, but it is not signed in: fix this, then run node_modules/\\.bin/agentlane device reset-app again\\n$',
+    ),
   );
-  assert.deepEqual(c.serials, []);
-  assert.deepEqual(c.adb.calls, []);
   assert.deepEqual(c.out, []);
+  assert.equal(e.adb.running.has(BUNDLE), true);
+  assert.equal(e.adb.data.has(BUNDLE), false);
+});
+
+test('a step of reset-app that fails on an emulator says what failed, what state the app is in, and the command that recovers', async t => {
+  const e = await upEmulator(t);
+  const { adb } = e;
+  const cases: { step: 'forceStop' | 'clearData' | 'start'; said: RegExp; calls: string[]; running: boolean; data: boolean }[] = [
+    {
+      step: 'forceStop',
+      said: /^agentlane: reset-app failed stopping the app: adb broke\. its data is as it was; run node_modules\/\.bin\/agentlane device reset-app again\n$/,
+      calls: [`force-stop ${BUNDLE}`],
+      running: true,
+      data: true,
+    },
+    {
+      step: 'clearData',
+      said: /^agentlane: reset-app failed clearing the app's data: adb broke\. com\.example\.fake is stopped, with its data as far as pm clear got; run node_modules\/\.bin\/agentlane device reset-app again\n$/,
+      calls: RESET_CALLS,
+      running: false,
+      data: true,
+    },
+    {
+      step: 'start',
+      said: /^agentlane: reset-app failed launching the app: adb broke\. com\.example\.fake's data is cleared, and it may not be running; node_modules\/\.bin\/agentlane up launches it\n$/,
+      calls: [...RESET_CALLS, `force-stop ${BUNDLE}`, DEV_CLIENT_START],
+      running: false,
+      data: false,
+    },
+  ];
+  for (const { step, said, calls, running, data } of cases) {
+    adb.running.add(BUNDLE);
+    adb.data.set(BUNDLE, new Map([['onboarded', 'yes']]));
+    adb.failing.set(step, new Error('adb broke'));
+    const from = adb.calls.length;
+    const c = resetCli(e);
+    assert.equal(await c.device('reset-app'), 1, step);
+    assert.match(c.err.join(''), said, step);
+    assert.deepEqual(adb.calls.slice(from), calls, step);
+    assert.equal(adb.running.has(BUNDLE), running, step);
+    assert.equal(adb.data.has(BUNDLE), data, step);
+    assert.deepEqual(c.out, [], step);
+    adb.failing.delete(step);
+  }
+  const recovered = resetCli(e);
+  assert.equal(await recovered.device('reset-app'), 0, recovered.err.join(''));
+  assert.equal(adb.running.has(BUNDLE), true);
+});
+
+test('reset-app on an emulator without the app refuses before it stops or clears anything, and names up as the fix', async t => {
+  const e = await upEmulator(t);
+  e.adb.installed.delete(BUNDLE);
+  const from = e.adb.calls.length;
+  const c = resetCli(e);
+  assert.equal(await c.device('reset-app'), 1);
+  assert.equal(
+    c.err.join(''),
+    `agentlane: com.example.fake is not installed on ${e.serial}, so there is no app to start clean. node_modules/.bin/agentlane up installs it\n`,
+  );
+  assert.deepEqual(e.adb.calls.slice(from), []);
+});
+
+test('reset-app refuses an emulator lane up never brought up for Android, before touching the emulator', async t => {
+  const w = world(t);
+  const deps = w.deps();
+  const registry = Registry.open({ dir: w.state, processes: systemProcesses, ports: tcpProbe, devices: deps.devices });
+  let lane: Lane;
+  try {
+    lane = (
+      await registry.claim({
+        owner: resolveOwner(deps.env, systemProcesses),
+        worktree: w.project,
+        projectRoot: w.project,
+        services: [],
+        device: { platform: 'android' },
+        waitMs: 0,
+      })
+    ).lane;
+  } finally {
+    registry.close();
+  }
+  const serial = lane.device?.serial ?? '';
+  assert.match(serial, /^emulator-\d+$/);
+  const adb = deps.adb?.(serial);
+  assert.ok(adb instanceof FakeAdb);
+  adb.installed.set(BUNDLE, [`/data/app/${BUNDLE}/base.apk`]);
+  const c = resetCli({ w, lane, serial, adb });
+  assert.equal(await c.device('reset-app'), 1);
+  assert.match(
+    c.err.join(''),
+    new RegExp(
+      `^agentlane: up has not brought lane ${lane.id} up for Android, so it has no app that reset-app could put back\\nto fix: node_modules/\\.bin/agentlane up `,
+    ),
+  );
+  assert.deepEqual(adb.calls, []);
+});
+
+test(
+  'reset-app on an emulator refuses while the driver runs a flow, naming it, without touching the emulator, and runs with the driver idle or stopped',
+  { timeout: 60_000 },
+  async t => {
+    const e = await upEmulator(t);
+    const { w, lane, adb } = e;
+    const driver = fakeDriver(w.root, w.state, lane, w.deps().env);
+    t.after(() => stopEngine(w.state, lane, 15_000).catch(() => false));
+    const look = await callEngine(driver, { op: 'look', args: {} });
+    assert.equal(look.ok, true, look.error);
+
+    const idle = resetCli(e);
+    assert.equal(await idle.device('reset-app'), 0, `with the driver idle: ${idle.err.join('')}`);
+
+    const flow = path.join(w.project, 'checkout.yaml');
+    fs.writeFileSync(flow, `appId: ${BUNDLE}\n---\n- tapOn: Checkout\n`);
+    const run = callEngine(driver, { op: 'run', args: { file: flow } });
+    await until(async () => (await engineFlows(w.state, lane)).length === 1, 10_000, 'the run to start');
+    const from = adb.calls.length;
+    const busy = resetCli(e);
+    assert.equal(await busy.device('reset-app'), 3);
+    assert.match(
+      busy.err.join(''),
+      new RegExp(
+        `^agentlane: lane ${lane.id}'s driver is running a flow, and reset-app would stop the app and clear its data under it\\n` +
+          `  held by the lane's driver, running ${escapeRegex(flow)} in ${escapeRegex(lane.worktree)}, since \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\n` +
+          'to recover:\\n' +
+          '  node_modules/\\.bin/agentlane device reset-app {3}\\(again, once the flow has ended\\)\\n' +
+          '  node_modules/\\.bin/agentlane driver stop {3}\\(ends the flow now; the next look or run starts the driver again\\)\\n$',
+      ),
+    );
+    assert.deepEqual(adb.calls.slice(from), []);
+    assert.equal(adb.running.has(BUNDLE), true);
+
+    assert.equal(await stopEngine(w.state, lane, 15_000), true);
+    assert.equal((await run).interrupted, 'asked to stop');
+    const stopped = resetCli(e);
+    assert.equal(await stopped.device('reset-app'), 0, `with the driver stopped: ${stopped.err.join('')}`);
+  },
+);
+
+for (const busy of [false, true]) {
+  test(`reset-app on an emulator against ${busy ? 'a busy' : 'an idle'} driver from before reset-app gives the driver stop fix, touching nothing`, async t => {
+    const e = await upEmulator(t);
+    await olderEngine(t, e.w.state, e.lane, busy);
+    const from = e.adb.calls.length;
+    const c = resetCli(e);
+    assert.equal(await c.device('reset-app'), 1);
+    assert.equal(
+      c.err.join(''),
+      `agentlane: lane ${e.lane.id}'s driver predates reset-app: an older agentlane started it, and it can't say whether it is running a flow\n` +
+        'to fix: node_modules/.bin/agentlane driver stop   (it ends any flow the driver is running; the next look or run starts a current driver), then call again\n',
+    );
+    assert.deepEqual(e.adb.calls.slice(from), []);
+  });
+}
+
+test('an adb transport reset during reset-app on an emulator gets the reverse rules back as up does: a relaunch after the launch, none after signin', async t => {
+  for (const during of ['launch', 'signin'] as const) {
+    const e = await upEmulator(t, { hooks: { ...HOOKS, signin: SIGNIN } });
+    const { adb, serial } = e;
+    const deps = e.w.deps();
+    let resets = 0;
+    const start = adb.start.bind(adb);
+    adb.start = async args => {
+      await start(args);
+      if (during === 'launch' && resets++ === 0) adb.reverseRules.clear();
+    };
+    const upDeps: EnvDeps = {
+      ...deps,
+      log: line => {
+        deps.log(line);
+        if (during === 'signin' && line.startsWith('agentlane up: signin: ')) adb.reverseRules.clear();
+      },
+    };
+    const rules = [...adb.reverseRules];
+    assert.equal(rules.length, 2);
+    const from = adb.calls.length;
+    const c = resetCli(e, upDeps);
+    assert.equal(await c.device('reset-app'), 0, `${during}: ${c.err.join('')}`);
+
+    assert.deepEqual([...adb.reverseRules], rules, during);
+    const starts = adb.calls.slice(from).filter(call => call.startsWith('am start'));
+    assert.equal(starts.length, during === 'launch' ? 2 : 1, during);
+    assert.deepEqual(
+      e.w.lines.filter(line => line.includes('put back adb reverse')),
+      [
+        `agentlane up: put back adb reverse ${rules.map(([port]) => `localhost:${String(port)}`).join(', ')} on ${serial} after ${during}, which an adb transport reset had dropped`,
+      ],
+      during,
+    );
+    if (during === 'launch') {
+      assert.match(
+        c.out.join(''),
+        /\n {2}dev client opened with [^\n]+, a second time, so the app loads its bundle over the reverse rules put back after the first\n/,
+      );
+    }
+    assert.deepEqual(failing(await doctor(e.w)), [], during);
+  }
 });

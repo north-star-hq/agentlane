@@ -4,6 +4,7 @@ import { text as readAll } from 'node:stream/consumers';
 import { parseArgs } from 'node:util';
 import { adbTools, type AdbFactory, type AdbTools } from './devices/adb.ts';
 import { requireEmulatorBooted } from './devices/android.ts';
+import { PLATFORM_NAME, type Platform } from './devices/backend.ts';
 import {
   ANDROID_SERVICES,
   androidPermissionsOf,
@@ -13,7 +14,7 @@ import {
   type ControlTools,
 } from './devices/controls.ts';
 import { DeviceStateError, requireBooted } from './devices/common.ts';
-import { resetApp } from './devices/reset-app.ts';
+import { resetAndroidApp, resetApp } from './devices/reset-app.ts';
 import type { HookRun } from './hooks/run.ts';
 import type { SimTools } from './devices/tools.ts';
 import { createXcrunTools, DeviceCommandError } from './devices/xcrun.ts';
@@ -133,10 +134,10 @@ export const DRIVER_HELP: UsageGroup<(typeof DRIVER_COMMANDS)[number]> = {
                device push <bundle id> <payload.json | ->   (simulator only)
                device clipboard set <text> | get       (simulator only)
                device open <url>
-               device reset-app                        (simulator only) a clean start for the app: reinstalls its
-                 build, resets the keychain, restarts SpringBoard, then launches the app and runs the signin hook
-                 as up does. Refuses while the driver runs a flow; don't run it beside a test run or a flow
-                 started any other way.
+               device reset-app                        a clean start for the app: on a simulator it reinstalls
+                 its build, resets the keychain and restarts SpringBoard; on an emulator it clears the app's
+                 data. Then it launches the app and runs the signin hook as up does. Refuses while the driver
+                 runs a flow; don't run it beside a test run or a flow started any other way.
 `,
     mcp: `  mcp        Serve look, run and screenshot over MCP on stdio (look and screenshot read a browser lane too).
 `,
@@ -700,12 +701,6 @@ async function device(args: string[], deps: DriverCliDeps): Promise<number> {
   touch(deps, resolved, control === undefined ? 'device' : `device ${control}`);
   const claimed = resolved.lane.device;
   if (claimed?.platform === 'android') {
-    if (control === 'reset-app') {
-      throw new UsageError(
-        'device reset-app is iOS-only for now: it gives the app a clean start on a simulator',
-        `on an emulator, ${CLI} run --app-id <package> --yaml '- clearState' clears the app's data, and ${CLI} up launches it again`,
-      );
-    }
     if (!claimed.serial)
       throw new DriverError(
         `the lane's emulator ${claimed.name} is not running`,
@@ -713,7 +708,9 @@ async function device(args: string[], deps: DriverCliDeps): Promise<number> {
       );
     const adb = adbTools(deps, claimed.serial);
     await requireEmulatorBooted(adb);
-    const said = await androidControl(adb, positionals);
+    if (control === 'reset-app' && rest.length > 0) notAControl(positionals, `${CLI} device reset-app`);
+    const said =
+      control === 'reset-app' ? await resetLaneAndroidApp(deps, resolved, adb) : await androidControl(adb, positionals);
     deps.stdout(`${said}\n`);
     return 0;
   }
@@ -827,13 +824,13 @@ async function device(args: string[], deps: DriverCliDeps): Promise<number> {
   return 0;
 }
 
-async function refuseWhileFlowsRun(resolved: CallerLane): Promise<void> {
+async function refuseWhileFlowsRun(resolved: CallerLane, underIt: string): Promise<void> {
   const { lane } = resolved;
   const flows = await engineFlows(resolved.stateDir, lane);
   if (flows.length === 0) return;
   throw new Refusal(
     'lane-busy',
-    `lane ${lane.id}'s driver is running ${flows.length === 1 ? 'a flow' : `${String(flows.length)} flows`}, and reset-app would stop the app and restart SpringBoard under it`,
+    `lane ${lane.id}'s driver is running ${flows.length === 1 ? 'a flow' : `${String(flows.length)} flows`}, and reset-app would ${underIt} under it`,
     flows.map(f => ({ who: `the lane's driver, running ${f.flow}`, folder: lane.worktree, since: formatTime(f.since) })),
     [
       `${CLI} device reset-app   (again, once the flow has ended)`,
@@ -842,39 +839,43 @@ async function refuseWhileFlowsRun(resolved: CallerLane): Promise<void> {
   );
 }
 
-function iosAppConfig(stateDir: string, lane: Lane): MobileConfig {
+function laneAppConfig(stateDir: string, lane: Lane, platform: Platform): MobileConfig {
+  const name = PLATFORM_NAME[platform];
   const record = readUpRecord(laneDir(stateDir, lane.id));
-  if (!record || !upPlatforms(record).includes('ios')) {
+  if (!record || !upPlatforms(record).includes(platform)) {
     throw new DriverError(
-      `up has not brought lane ${lane.id} up for iOS, so it has no app that reset-app could put back`,
+      `up has not brought lane ${lane.id} up for ${name}, so it has no app that reset-app could put back`,
       `${CLI} up   (it installs and launches the app; reset-app starts it clean after that)`,
     );
   }
   if (!fs.existsSync(record.config)) {
     throw new DriverError(`${record.config}, which up read for lane ${lane.id}, is gone`, `${CLI} up`);
   }
-  const config = asMobile(loadLaneConfig(record.config, 'ios'));
-  if (config?.platform !== 'ios') throw new DriverError(`${record.config} no longer declares an iOS app`, `${CLI} up`);
+  const config = asMobile(loadLaneConfig(record.config, platform));
+  if (config?.platform !== platform) throw new DriverError(`${record.config} no longer declares an ${name} app`, `${CLI} up`);
   return config;
 }
 
-async function resetLaneApp(deps: DriverCliDeps, resolved: CallerLane, sim: SimTools, udid: string): Promise<string> {
+interface LaneApp {
+  config: MobileConfig;
+  launch: () => Promise<string>;
+  signIn?: () => Promise<string>;
+}
+
+/** The lane's app and up's way of launching it and signing in, once no flow of the lane's driver is running. */
+async function laneApp(deps: DriverCliDeps, resolved: CallerLane, platform: Platform, underIt: string): Promise<LaneApp> {
   const { lane, stateDir } = resolved;
-  await refuseWhileFlowsRun(resolved);
+  await refuseWhileFlowsRun(resolved, underIt);
   const { relaunch, signIn } = deps;
-  const config = iosAppConfig(stateDir, lane);
+  const config = laneAppConfig(stateDir, lane, platform);
   if (!relaunch || (config.hooks.signin && !signIn)) {
     throw new DriverError(
       "this agentlane process can't launch the lane's app and sign in, so it can't reset it",
       `run ${CLI} device reset-app from a shell`,
     );
   }
-  const { bundleId } = config.app;
-  const report = await resetApp(sim, {
-    udid,
-    bundleId,
-    hygiene: config.hygiene,
-    scratch: laneDir(stateDir, lane.id),
+  return {
+    config,
     launch: () => relaunch(lane, config),
     ...(config.hooks.signin && signIn
       ? {
@@ -884,6 +885,23 @@ async function resetLaneApp(deps: DriverCliDeps, resolved: CallerLane, sim: SimT
           },
         }
       : {}),
+  };
+}
+
+function resetTook(pkg: string, device: string, ms: number): string {
+  return `Reset ${pkg} on ${device} in ${(ms / 1000).toFixed(1)} s:`;
+}
+
+async function resetLaneApp(deps: DriverCliDeps, resolved: CallerLane, sim: SimTools, udid: string): Promise<string> {
+  const app = await laneApp(deps, resolved, 'ios', 'stop the app and restart SpringBoard');
+  const { bundleId } = app.config.app;
+  const report = await resetApp(sim, {
+    udid,
+    bundleId,
+    hygiene: app.config.hygiene,
+    scratch: laneDir(resolved.stateDir, resolved.lane.id),
+    launch: app.launch,
+    ...(app.signIn ? { signIn: app.signIn } : {}),
   });
   const location = report.location.unconfirmed
     ? `set the location to ${report.location.wanted} again (unconfirmed: ${report.location.unconfirmed})`
@@ -895,11 +913,27 @@ async function resetLaneApp(deps: DriverCliDeps, resolved: CallerLane, sim: SimT
         ]
       : [];
   return [
-    `Reset ${bundleId} on ${lane.device?.name ?? udid} in ${(report.ms / 1000).toFixed(1)} s:`,
+    resetTook(bundleId, resolved.lane.device?.name ?? udid, report.ms),
     `  stopped it, removed it and installed its build (${report.build}) again; reset the simulator's keychain`,
     `  restarted SpringBoard, which could launch apps ${(report.readyMs / 1000).toFixed(1)} s later`,
     ...killed,
     `  ${location}`,
+    `  ${report.launched}`,
+    ...(report.signedIn === undefined ? [] : [`  ${report.signedIn}`]),
+  ].join('\n');
+}
+
+async function resetLaneAndroidApp(deps: DriverCliDeps, resolved: CallerLane, adb: AdbTools): Promise<string> {
+  const app = await laneApp(deps, resolved, 'android', 'stop the app and clear its data');
+  const { bundleId } = app.config.app;
+  const report = await resetAndroidApp(adb, {
+    pkg: bundleId,
+    launch: app.launch,
+    ...(app.signIn ? { signIn: app.signIn } : {}),
+  });
+  return [
+    resetTook(bundleId, resolved.lane.device?.name ?? adb.serial, report.ms),
+    '  stopped it and cleared its data with pm clear, which also took back its runtime permissions (up grants none)',
     `  ${report.launched}`,
     ...(report.signedIn === undefined ? [] : [`  ${report.signedIn}`]),
   ].join('\n');
