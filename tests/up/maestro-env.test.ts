@@ -178,6 +178,40 @@ test('maestro refuses a simulator its inherited AGENTLANE_DEVICES lists once the
   await refused(live, 'a loan given back');
 });
 
+test("a loan written while the process table can't be read keeps every other loan of the lane, whose maestro still drives its simulators", async t => {
+  const loans = path.join(tempDir('loans'), 'loans');
+  const live = await holder(t);
+  writeLoan(loans, { id: LOAN, holder: live.identity, devices: LIST.split(',') }, realServiceSystem);
+  const gone = await holder(t);
+  const ENDED = 'bbbbbbbbbbbbbbbb';
+  writeLoan(loans, { id: ENDED, holder: gone.identity, devices: ['OWN-UDID', 'LENT-3'] }, realServiceSystem);
+  await gone.end();
+  const RECYCLED = 'cccccccccccccccc';
+  fs.writeFileSync(path.join(loans, RECYCLED), `${String(live.identity.pid)}\nThu Jan 1 00:00:00 2026\nOWN-UDID,LENT-4\n`);
+
+  const unreadable = { running: () => undefined };
+  writeLoan(loans, { id: 'dddddddddddddddd', holder: live.identity, devices: ['OWN-UDID', 'LENT-5'] }, unreadable);
+  assert.deepEqual(
+    fs.readdirSync(loans).sort(),
+    [LOAN, ENDED, RECYCLED, 'dddddddddddddddd'],
+    'a loan file went with no evidence that its holder had ended',
+  );
+  const ran = await laneMaestro('OWN-UDID', { ...process.env, AGENTLANE_DEVICES: LIST, AGENTLANE_LOAN: LOAN }, loans)(
+    '--udid',
+    'LENT-1',
+    '--version',
+  );
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.deepEqual(ran.calls, ['maestro --udid LENT-1 --version']);
+
+  writeLoan(loans, { id: 'eeeeeeeeeeeeeeee', holder: live.identity, devices: ['OWN-UDID', 'LENT-6'] }, realServiceSystem);
+  assert.deepEqual(
+    fs.readdirSync(loans).sort(),
+    [LOAN, 'dddddddddddddddd', 'eeeeeeeeeeeeeeee'],
+    'with the table read, the loans whose holder ended, or whose pid another process has, go',
+  );
+});
+
 test('maestro mcp is refused, because it takes its device from each tool call', async () => {
   const maestro = laneMaestro();
   for (const args of [['mcp'], ['--udid', 'emulator-5554', 'mcp', '--no-viewer']]) {

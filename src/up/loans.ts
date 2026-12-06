@@ -43,8 +43,13 @@ function readLoan(dir: string, id: string): Loan | null {
   return { id, holder: { pid: Number(pid), start }, devices: devices.split(',') };
 }
 
-function holderLives(system: Pick<ServiceSystem, 'running'>, holder: ProcessIdentity): boolean {
-  return system.running([holder.pid])?.get(holder.pid) === holder.start;
+type Holding = 'lives' | 'ended' | 'unknown';
+
+/** Whether the loan's holder still runs: `ended` once the process table shows its pid gone, a zombie, or another process's. */
+function holding(system: Pick<ServiceSystem, 'running'>, holder: ProcessIdentity): Holding {
+  const now = system.running([holder.pid]);
+  if (now === undefined) return 'unknown';
+  return now.get(holder.pid) === holder.start ? 'lives' : 'ended';
 }
 
 /** Records the loan in `dir`, and drops the files of loans whose holder has ended. */
@@ -52,7 +57,7 @@ export function writeLoan(dir: string, loan: Loan, system: Pick<ServiceSystem, '
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   for (const name of fs.readdirSync(dir)) {
     const old = readLoan(dir, name);
-    if (old && !holderLives(system, old.holder)) fs.rmSync(path.join(dir, name), { force: true });
+    if (old && holding(system, old.holder) === 'ended') fs.rmSync(path.join(dir, name), { force: true });
   }
   const file = path.join(dir, loan.id);
   const tmp = `${file}.${String(process.pid)}.tmp`;
@@ -67,5 +72,5 @@ export function endLoan(dir: string, id: string): void {
 /** The loan `id` names in `dir` while its holder still runs; null for any other id. */
 export function liveLoan(dir: string, id: string, system: Pick<ServiceSystem, 'running'>): Loan | null {
   const loan = readLoan(dir, id);
-  return loan && holderLives(system, loan.holder) ? loan : null;
+  return loan && holding(system, loan.holder) === 'lives' ? loan : null;
 }
