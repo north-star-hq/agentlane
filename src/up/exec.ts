@@ -160,13 +160,14 @@ function holdsDevice(
   action: string,
   device: ClaimedDevice,
   left: string,
+  log: (line: string) => void = deps.log,
 ): () => boolean {
   return () => {
     let held: Lane | null;
     try {
       held = laneNow(deps, state, ref, action);
     } catch (error) {
-      deps.log(
+      log(
         `${TOOL} exec: ${left} as the command left it, because whether lane ${ref.id} still holds it can't be read (${firstLine(error)})`,
       );
       return false;
@@ -199,6 +200,14 @@ async function restoreAfterCommand(
   await restoreDeviceNetwork(deps, network, 'while the command ran', 'after the command', stillHeld);
 }
 
+/**
+ * An `xcodebuild test-without-building` that ran no test ended its XCTest session 2.5 s after it started at the soonest
+ * (Xcode 26.6, iOS 26.5).
+ */
+const SHORTEST_TEST_RUN_MS = 1000;
+const LOCATION_WINDOW_MS = 60_000;
+const LOCATION_READ_TIMEOUT_MS = 10_000;
+
 /** The lane's own simulator and the hygiene `up` gave it, whose simulated location `exec` sets again after the command. */
 interface DeviceLocation {
   sim: SimTools;
@@ -214,41 +223,45 @@ function deviceLocation(deps: EnvDeps, mobile: MobileConfig | null, lane: Lane, 
 }
 
 /**
- * After the command: sets the hygiene location on the lane's simulator again when an XCTest session that ended since
- * `since`, such as a test run's, stopped its simulated location, as long as the lane still holds the simulator and it
- * is booted. A location the command set or cleared itself stays.
+ * After the command: sets the hygiene location on the lane's simulator again when an XCTest session that ended in the
+ * last LOCATION_WINDOW_MS of the command, such as a test run's, stopped its simulated location, as long as the simulator
+ * is booted and the lane still holds it. A command shorter than SHORTEST_TEST_RUN_MS ran no test, and costs nothing here.
+ * Says nothing when `quiet`, as the caller is gone or hung up.
  */
 async function restoreLocationAfterCommand(
   deps: EnvDeps,
   location: DeviceLocation,
-  since: Date,
+  ran: { start: Date; end: Date },
   state: string,
   ref: LaneRef,
   action: string,
+  quiet: boolean,
 ): Promise<void> {
+  if (ran.end.getTime() - ran.start.getTime() < SHORTEST_TEST_RUN_MS) return;
   const { sim, device } = location;
   const udid = device.id;
-  const stillHeld = holdsDevice(deps, state, ref, action, device, `left the simulated location on ${udid}`);
-  if (!stillHeld()) return;
+  const log = quiet ? () => undefined : deps.log;
+  const since = new Date(Math.max(ran.start.getTime(), ran.end.getTime() - LOCATION_WINDOW_MS));
   const fix = `if ${CLI} doctor's hygiene line warns, ${CLI} up sets it again`;
   let stopped: boolean;
   try {
     if ((await sim.device(udid))?.state !== 'Booted') return;
-    stopped = stoppedByTestSession(await sim.readLocationSimulation(udid, since));
+    stopped = stoppedByTestSession(await sim.readLocationSimulation(udid, since, LOCATION_READ_TIMEOUT_MS));
   } catch (error) {
-    deps.log(
+    log(
       `${TOOL} exec: could not read whether the command stopped the simulated location on ${udid} (${firstLine(error)}); ${fix}`,
     );
     return;
   }
-  if (!stopped || !stillHeld()) return;
+  if (!stopped) return;
+  if (!holdsDevice(deps, state, ref, action, device, `left the simulated location on ${udid}`, log)()) return;
   try {
     const report = await setHygieneLocation(sim, udid, location.hygiene);
-    deps.log(
+    log(
       `${TOOL} exec: set the simulated location on ${udid} back to ${report.wanted}, which an XCTest session that ended while the command ran had stopped${report.unconfirmed ? `; locationd has not reported it back yet, as it reports a location only while an app is receiving one` : ''}`,
     );
   } catch (error) {
-    deps.log(
+    log(
       `${TOOL} exec: could not set the simulated location on ${udid} back after an XCTest session that ended while the command ran stopped it (${firstLine(error)}); ${CLI} up sets it again`,
     );
   }
@@ -483,12 +496,14 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
     commandStart = location?.sim.now() ?? null;
     ending = await run(deps, caller, command, args, env, lent);
   } finally {
+    const quiet = ending !== null && (ending.kind === 'caller-gone' || ending.hungUp);
     if (network && answered && ending !== null) await restoreAfterCommand(deps, network, state, ref, `exec: ${command}`);
     if (location && commandStart && ending !== null && (ending.kind === 'caller-gone' || ending.started)) {
-      await restoreLocationAfterCommand(deps, location, commandStart, state, ref, `exec: ${command}`);
+      const ran = { start: commandStart, end: location.sim.now() };
+      await restoreLocationAfterCommand(deps, location, ran, state, ref, `exec: ${command}`, quiet);
     }
     stopTouching();
-    if (lending?.kind === 'lent') lending.giveBack(ending !== null && (ending.kind === 'caller-gone' || ending.hungUp));
+    if (lending?.kind === 'lent') lending.giveBack(quiet);
   }
   if (ending.kind === 'caller-gone') return CALLER_GONE_EXIT;
   const { code } = ending;

@@ -30,7 +30,8 @@ export interface SimTools {
 
   setLocation(udid: string, at: Coordinate): Promise<void>;
   readLocation(udid: string, since: Date): Promise<Coordinate | undefined>;
-  readLocationSimulation(udid: string, since: Date): Promise<LocationSimulationEvent[]>;
+  /** Throws when the log takes longer than `timeoutMs` to read. */
+  readLocationSimulation(udid: string, since: Date, timeoutMs: number): Promise<LocationSimulationEvent[]>;
 
   readHardwareKeyboard(udid: string): Promise<boolean | undefined>;
   writeHardwareKeyboard(udid: string, connected: boolean): Promise<void>;

@@ -18,7 +18,12 @@ export interface ExecResult {
   stderr: string;
 }
 
-export type Exec = (command: string, args: readonly string[], options?: { input?: string }) => Promise<ExecResult>;
+/** `timeoutMs` ends the command early, as exited 1 with stderr saying so; COMMAND_TIMEOUT_MS when absent. */
+export type Exec = (
+  command: string,
+  args: readonly string[],
+  options?: { input?: string; timeoutMs?: number },
+) => Promise<ExecResult>;
 
 const COMMAND_TIMEOUT_MS = 180_000;
 const SIMULATOR_DOMAIN = 'com.apple.iphonesimulator';
@@ -42,11 +47,16 @@ export class DeviceCommandError extends Error {
 
 export const execCommand: Exec = (command, args, options) =>
   new Promise(resolve => {
+    const timeoutMs = options?.timeoutMs ?? COMMAND_TIMEOUT_MS;
     const child = execFile(
       command,
       [...args],
-      { encoding: 'utf8', timeout: COMMAND_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 },
+      { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 },
       (error, stdout, stderr) => {
+        if (error?.killed && error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+          resolve({ code: 1, stdout, stderr: `did not finish within ${String(timeoutMs / 1000)} s` });
+          return;
+        }
         const code = error === null ? 0 : typeof error.code === 'number' ? error.code : 1;
         resolve({ code, stdout, stderr: error !== null && !stderr ? error.message : stderr });
       },
@@ -206,13 +216,18 @@ export interface XcrunToolsOptions {
 export function createXcrunTools(options: XcrunToolsOptions = {}): SimTools {
   const exec = options.exec ?? execCommand;
 
-  async function run(command: string, args: readonly string[], input?: string): Promise<string> {
-    const result = await exec(command, args, input === undefined ? undefined : { input });
+  async function run(
+    command: string,
+    args: readonly string[],
+    options?: { input?: string; timeoutMs?: number },
+  ): Promise<string> {
+    const result = await exec(command, args, options);
     if (result.code !== 0) throw new DeviceCommandError(command, args, result);
     return result.stdout;
   }
 
-  const simctl = (args: readonly string[], input?: string) => run('xcrun', ['simctl', ...args], input);
+  const simctl = (args: readonly string[], options?: { input?: string; timeoutMs?: number }) =>
+    run('xcrun', ['simctl', ...args], options);
 
   async function exportSimulatorPrefs(): Promise<string | undefined> {
     const result = await exec('defaults', ['export', SIMULATOR_DOMAIN, '-']);
@@ -227,9 +242,10 @@ export function createXcrunTools(options: XcrunToolsOptions = {}): SimTools {
     throw new DeviceCommandError('xcrun', args, result);
   }
 
-  function logSince(udid: string, since: Date, predicate: string): Promise<string> {
+  function logSince(udid: string, since: Date, predicate: string, timeoutMs?: number): Promise<string> {
     const seconds = Math.max(1, Math.ceil((Date.now() - since.getTime()) / 1000) + 1);
-    return simctl(['spawn', udid, 'log', 'show', '--last', `${String(seconds)}s`, '--style', 'ndjson', '--predicate', predicate]);
+    const args = ['spawn', udid, 'log', 'show', '--last', `${String(seconds)}s`, '--style', 'ndjson', '--predicate', predicate];
+    return simctl(args, timeoutMs === undefined ? undefined : { timeoutMs });
   }
 
   async function readPlistString(file: string, key: string): Promise<string | undefined> {
@@ -256,8 +272,8 @@ export function createXcrunTools(options: XcrunToolsOptions = {}): SimTools {
       return parseLocationLog(await logSince(udid, since, LOCATION_LOG_PREDICATE), since);
     },
 
-    async readLocationSimulation(udid, since) {
-      return parseLocationSimulationLog(await logSince(udid, since, LOCATION_SIMULATION_LOG_PREDICATE), since);
+    async readLocationSimulation(udid, since, timeoutMs) {
+      return parseLocationSimulationLog(await logSince(udid, since, LOCATION_SIMULATION_LOG_PREDICATE, timeoutMs), since);
     },
 
     async readHardwareKeyboard(udid) {
@@ -285,7 +301,7 @@ export function createXcrunTools(options: XcrunToolsOptions = {}): SimTools {
       const updated = await run(
         'plutil',
         ['-replace', 'ConnectHardwareKeyboard', '-bool', connected ? 'YES' : 'NO', '-o', '-', '-'],
-        current,
+        { input: current },
       );
       await run('defaults', ['write', SIMULATOR_DOMAIN, 'DevicePreferences', '-dict-add', udid, updated]);
     },

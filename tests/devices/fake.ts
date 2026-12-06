@@ -66,6 +66,8 @@ export class FakeSim implements SimTools {
   readonly plists = new Map<string, Map<string, string>>();
   readonly devices = new Map<string, Device>();
   locationLagMs = 0;
+  /** How long reading the simulator log for its simulated location takes. */
+  simulationReadMs = 0;
   lostLocationSets = 0;
   heardElsewhere: Coordinate | undefined;
   crashesOnLaunch = false;
@@ -156,8 +158,11 @@ export class FakeSim implements SimTools {
     return Promise.resolve(visible ? { ...location.coordinate } : undefined);
   }
 
-  readLocationSimulation(udid: string, since: Date): Promise<LocationSimulationEvent[]> {
-    this.call('readLocationSimulation', udid, since.toISOString());
+  readLocationSimulation(udid: string, since: Date, timeoutMs: number): Promise<LocationSimulationEvent[]> {
+    this.call('readLocationSimulation', udid, since.toISOString(), timeoutMs);
+    if (this.simulationReadMs > timeoutMs) {
+      return Promise.reject(new Error(`log show did not finish within ${String(timeoutMs / 1000)} s`));
+    }
     return Promise.resolve(
       this.booted(udid).locationSimulation.filter(event => event.at >= since && event.at.getTime() <= this.clock),
     );

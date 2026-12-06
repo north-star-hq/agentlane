@@ -52,12 +52,13 @@ interface Call {
   command: string;
   args: readonly string[];
   input: string | undefined;
+  timeoutMs?: number | undefined;
 }
 
 function scripted(responses: ((call: Call) => Partial<ExecResult> | undefined)[]): { exec: Exec; calls: Call[] } {
   const calls: Call[] = [];
   const exec: Exec = (command, args, options) => {
-    const call = { command, args, input: options?.input };
+    const call = { command, args, input: options?.input, timeoutMs: options?.timeoutMs };
     calls.push(call);
     for (const respond of responses) {
       const result = respond(call);
@@ -73,6 +74,13 @@ const argv = (call: Call) => [call.command, ...call.args].join(' ');
 test('execCommand returns the exit code of a command that exits without reading its input', async () => {
   const result = await execCommand(process.execPath, ['-e', 'process.exit(3)'], { input: 'x'.repeat(8 * 1024 * 1024) });
   assert.equal(result.code, 3);
+});
+
+test('execCommand ends a command that outlasts its timeout and returns at once, though a process it started still holds its output', async () => {
+  const started = Date.now();
+  const result = await execCommand('/bin/sh', ['-c', 'sleep 3 & echo partial; sleep 3'], { timeoutMs: 200 });
+  assert.deepEqual([result.code, result.stderr], [1, 'did not finish within 0.2 s']);
+  assert.ok(Date.now() - started < 1500, `returned after ${String(Date.now() - started)} ms`);
 });
 
 test('parseStatusBar reads the fields simctl status_bar list prints', () => {
@@ -384,10 +392,12 @@ test('parseLocationSimulationLog reads locationd stopping and starting the simul
 
 test('readLocationSimulation asks locationd and testmanagerd through the simulator log since the given time', async () => {
   const { exec, calls } = scripted([() => ({ stdout: SIMULATION_LOG })]);
-  const events = await createXcrunTools({ exec }).readLocationSimulation(UDID, new Date('2026-12-06T16:34:01.000Z'));
+  const events = await createXcrunTools({ exec }).readLocationSimulation(UDID, new Date('2026-12-06T16:34:01.000Z'), 7000);
   assert.deepEqual(events, [{ kind: 'stopped', at: new Date('2026-12-06T16:34:02.198Z') }]);
-  const args = calls[0]?.args ?? [];
-  assert.deepEqual(args.slice(0, 5), ['simctl', 'spawn', UDID, 'log', 'show']);
-  assert.deepEqual(args.slice(-4), ['--style', 'ndjson', '--predicate', LOCATION_SIMULATION_LOG_PREDICATE]);
+  const [call] = calls;
+  assert.ok(call);
+  assert.equal(call.timeoutMs, 7000);
+  assert.deepEqual(call.args.slice(0, 5), ['simctl', 'spawn', UDID, 'log', 'show']);
+  assert.deepEqual(call.args.slice(-4), ['--style', 'ndjson', '--predicate', LOCATION_SIMULATION_LOG_PREDICATE]);
   assert.match(LOCATION_SIMULATION_LOG_PREDICATE, /^\(process == "locationd" AND .*\) OR \(process == "testmanagerd" AND /);
 });

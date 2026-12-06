@@ -53,7 +53,7 @@ A screenshot from one lane should look like one from any other. `up` sets each d
 
 On a simulator, `up` also approves the app's URL scheme (`app.scheme`) before boot, so opening a link never stops at an "Open in" prompt.
 
-When an XCTest session ends on a simulator, as when an `xcodebuild test` run finishes, the simulator turns its simulated location off, and the app stops receiving one. So when a command under `exec` ends one on the lane's own simulator, `exec` sets the hygiene location again before it returns, and says so on stderr. A location the command set or cleared itself stays as the command left it. A simulator `exec --devices` borrowed gets its hygiene again at its next borrow. When a session ends outside `exec`, as with `driver stop`, `doctor`'s `hygiene` line warns a few minutes later, and `up` sets the location again.
+When an XCTest session ends on a simulator, as when an `xcodebuild test` run finishes, the simulator turns its simulated location off, and the app stops receiving one. So when a command under `exec` ends one on the lane's own simulator in its last minute, `exec` sets the hygiene location again before it returns, and says so on stderr. A location the command set or cleared after its last test run stays as the command left it. A simulator `exec --devices` borrowed gets its hygiene again at its next borrow. When a session ends outside `exec`, as with `driver stop`, or earlier in a long command, `doctor`'s `hygiene` line warns a few minutes later, and `up` sets the location again.
 
 Your app's own first-run screens, such as onboarding, a what's-new sheet or a permission prompt, are the project's to clear. The run skill names each one and how the `signin` or `launch` hook clears it.
 
