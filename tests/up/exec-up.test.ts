@@ -566,6 +566,44 @@ test(
 );
 
 test(
+  "a shared service's ready check that runs agentlane exec while an exec brings the lane up from nothing goes straight into that lane, at the start and in doctor",
+  LIMIT,
+  async () => {
+    const root = fs.realpathSync(tempDir('exec-up'));
+    const project = path.join(root, 'repo');
+    const state = path.join(root, 'state');
+    fs.mkdirSync(project);
+    fs.mkdirSync(state);
+    assert.equal(spawnSync('git', ['init', '-q', project]).status, 0);
+    const running = path.join(root, 'db-running');
+    const started = path.join(root, 'start.env');
+    const seen = path.join(root, 'ready.out');
+    const nested = `'${process.execPath}' '${CLI}' exec --no-app -- sh -c 'printf "%s\\n" "$AGENTLANE_LANE" >> "${seen}"'`;
+    fs.writeFileSync(
+      path.join(project, 'agentlane.json'),
+      JSON.stringify({
+        web: {},
+        services: { site: { type: 'web', start: 'exit 1', ready: { kind: 'http', path: '/' } } },
+        shared: { db: { start: `env > '${started}'; touch '${running}'`, stop: `rm -f '${running}'`, ready: `test -f '${running}' && ${nested}`, timeoutSeconds: 8 } },
+        resources: {
+          appdb: { create: 'echo "DATABASE_URL=file:db" >> "$AGENTLANE_EXPORTS"', exports: ['DATABASE_URL'], teardown: 'true', needs: ['db'] },
+        },
+      }),
+    );
+    const ran = await cliExec(project, state, ['--no-app', '--', 'sh', '-c', 'printf %s "$AGENTLANE_LANE" > lane.out']);
+    assert.equal(ran.code, 0, ran.stderr);
+    const lane = only({ state });
+    assert.equal(fs.readFileSync(path.join(project, 'lane.out'), 'utf8'), lane.id);
+    const lines = fs.readFileSync(seen, 'utf8').trim().split('\n');
+    assert.ok(lines.length >= 2, `the ready check ran at the start and in doctor: ${lines.join(', ')}`);
+    assert.deepEqual(new Set(lines), new Set([lane.id]));
+    assert.doesNotMatch(fs.readFileSync(started, 'utf8'), /^AGENTLANE_(BRINGING_UP|OWNER_PROCESS)=/m, 'the shared server keeps the mark');
+    const release = cliRun(project, state, ['release']);
+    assert.equal(release.status, 0, `${release.stdout}${release.stderr}`);
+  },
+);
+
+test(
   'two agentlane exec processes at once with no lane whose up ends not ready: neither command runs, both exit 1, and the one that waited prints the doctor table it waited on',
   LIMIT,
   async () => {

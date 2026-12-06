@@ -53,6 +53,8 @@ export class SharedServiceFailed extends Error {
 export interface SharedRunDeps {
   /** The environment the commands run in, with the start's values of SHARED_START_VARIABLES in place of its own. */
   env: NodeJS.ProcessEnv;
+  /** Variables the ready checks get on top of `env`, and the start and stop don't, such as an `up`'s mark. */
+  readyEnv?: Readonly<Record<string, string>>;
   clock: Clock;
   log?: (line: string) => void;
   /** How the process group of a dead holder's command is ended; `process.kill` when absent. */
@@ -160,11 +162,16 @@ function placeOf(deps: SharedRunDeps, stateDir: string, key: SharedKey, commands
 }
 
 /** Runs ready once, for at most `budgetMs` and at most SHARED_READY_RUN_MAX_MS. */
-async function answers(commands: SharedCommands, place: Place, budgetMs: number): Promise<{ ok: boolean; output: string }> {
+async function answers(
+  deps: SharedRunDeps,
+  commands: SharedCommands,
+  place: Place,
+  budgetMs: number,
+): Promise<{ ok: boolean; output: string }> {
   try {
     const run = await runCheck(commands.ready, {
       cwd: place.cwd,
-      env: place.env,
+      env: { ...place.env, ...deps.readyEnv },
       timeoutMs: Math.min(budgetMs, SHARED_READY_RUN_MAX_MS),
       ownGroup: true,
     });
@@ -188,7 +195,7 @@ async function readyWithin(
   for (;;) {
     const left = deadline - deps.clock.now();
     if (left <= 0) return { ok: false, output };
-    const ready = await answers(commands, place, left);
+    const ready = await answers(deps, commands, place, left);
     if (deps.clock.now() > deadline) return { ok: false, output: ready.output };
     if (ready.ok) return ready;
     output = ready.output;
@@ -236,7 +243,7 @@ async function attemptStart(
   commands: SharedCommands,
   place: Place,
 ): Promise<'found-running' | 'started' | null> {
-  if ((await answers(commands, place, commands.timeoutMs)).ok) return registry.finishSharedStart(key) ? 'found-running' : null;
+  if ((await answers(deps, commands, place, commands.timeoutMs)).ok) return registry.finishSharedStart(key) ? 'found-running' : null;
   deps.log?.(`starting shared service ${key.name}: ${commands.start}   (log: ${place.log})`);
   const where = place.moved ? `\nit ran in ${place.cwd}, since its folder ${commands.cwd} is gone` : '';
   const failed = (problem: string, detail: string): SharedServiceFailed => {
@@ -304,7 +311,7 @@ async function bringUp(
     }
     if (claim.kind === 'running') {
       const place = placeOf(deps, registry.dir, claim.key, claim.commands);
-      if ((await answers(claim.commands, place, claim.commands.timeoutMs)).ok) return { name, outcome: 'kept', took: null };
+      if ((await answers(deps, claim.commands, place, claim.commands.timeoutMs)).ok) return { name, outcome: 'kept', took: null };
       say(`shared service ${name} is recorded as running, but its ready check fails: ${claim.commands.ready}`);
       foundDown = true;
       continue;

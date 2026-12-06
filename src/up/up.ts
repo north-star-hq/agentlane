@@ -55,7 +55,7 @@ import { asMobile, findProjectConfig, forPlatform, loadProjectConfig, withoutApp
 import { WEB_PLATFORM } from '../project/schema.ts';
 import { loadConfig, withProjectBlocks } from '../registry/config.ts';
 import { formatAge, shellQuote } from '../registry/format.ts';
-import { resolveOwner } from '../registry/owner.ts';
+import { ownerPin, resolveOwner } from '../registry/owner.ts';
 import { stateDir } from '../registry/paths.ts';
 import { UsageError } from '../registry/refusal.ts';
 import { describeWait, readLaneId, Registry } from '../registry/registry.ts';
@@ -722,7 +722,12 @@ function describeShared(started: readonly SharedStarted[]): string {
   return started.map(s => `${s.name} ${SHARED_OUTCOMES[s.outcome]}`).join(', ');
 }
 
-async function sharedStep(ctx: Ctx, run: Run, platforms: readonly ProjectPlatform[]): Promise<void> {
+async function sharedStep(
+  ctx: Ctx,
+  run: Run,
+  platforms: readonly ProjectPlatform[],
+  checkVars: CheckVariables,
+): Promise<void> {
   const { deps, registry, config } = ctx;
   const needed = sharedNeedsOfPlatforms(config, platforms);
   const bringUp = () => {
@@ -730,8 +735,8 @@ async function sharedStep(ctx: Ctx, run: Run, platforms: readonly ProjectPlatfor
     const log = (line: string) => {
       deps.log(`${TOOL} up: shared: ${line}`);
     };
-    const env = hookEnvironment(deps.env, {}, resourceVariables(config));
-    return startSharedForLane({ env, clock: deps.clock, log }, registry, ctx.ref, needed);
+    const env = hookEnvironment(deps.env, {}, [...resourceVariables(config), BRINGING_UP_ENV]);
+    return startSharedForLane({ env, clock: deps.clock, log, readyEnv: checkVars }, registry, ctx.ref, needed);
   };
   if (config.shared.length > 0) await run.step('shared', bringUp, describeShared);
   else await bringUp();
@@ -790,6 +795,13 @@ function refuseAppLane(lane: Lane, record: UpRecord | null): void {
     `run the command under ${CLI} exec in this lane, which gives it the resources' values (${CLI} up creates any it lacks); or ${CLI} release, then ${CLI} up --no-app`,
   );
 }
+
+/**
+ * What the checks `up` runs while it brings the lane up get, as its hooks do: its mark, and OWNER_PROCESS for an owner
+ * that is a process, so an `agentlane exec` in one goes straight into the lane. A shared service's start gets neither,
+ * since the server it starts outlives the up.
+ */
+type CheckVariables = Readonly<Record<string, string>>;
 
 /** How far an `up` got, for noting how it ended: the process running it, the platform it brings up, and its lane's folder. */
 interface Attempt {
@@ -858,6 +870,13 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
   const mobile = asMobile(config);
   const folder = resolveFolder(start);
   const backend = mobile ? deps.devices[mobile.platform] : undefined;
+  const state = stateDir(deps.env);
+  const owner = resolveOwner(deps.env, deps.processes, deps.selfPid);
+  const { me } = attempt;
+  const marked: Record<string, string> = me
+    ? { [BRINGING_UP_ENV]: bringUpMark({ state, owner, worktree: folder.worktree }, me) }
+    : {};
+  const checkVars: CheckVariables = { ...ownerPin(owner), ...marked };
 
   await run.step(
     'preflight',
@@ -865,7 +884,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       const found = await toolchainFindings(config, { env: deps.env, toolchain: deps.toolchain, backend }, true);
       const failed = found.findings.find(f => !f.ok);
       if (failed) throw new Unmet(failed, deps.clock.now() - started);
-      const project = await projectFindings(config, 'claim', hookEnvironment(deps.env, {}, resourceVariables(config)), true);
+      const project = await projectFindings(config, 'claim', hookEnvironment(deps.env, checkVars, resourceVariables(config)), true);
       const unmet = project.find(f => !f.ok);
       if (unmet) throw new Unmet(unmet, deps.clock.now() - started);
       return [...found.findings, ...project];
@@ -878,7 +897,6 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       : new UsageError('this machine has no iOS simulators', 'run up on a Mac with Xcode installed');
   }
 
-  const state = stateDir(deps.env);
   const registryConfig = withProjectBlocks(loadConfig(state), projectBlocks(config), config.file);
   const registry = Registry.open({
     dir: state,
@@ -896,12 +914,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
   let woken: WakeHandle | null = null;
   const entry: LaneEntry = { stateDir: state, processes: deps.processes, clock: deps.clock };
   try {
-    const owner = resolveOwner(deps.env, deps.processes, deps.selfPid);
-    const { me } = attempt;
-    const runEnv: NodeJS.ProcessEnv = {
-      ...deps.env,
-      ...(me ? { [BRINGING_UP_ENV]: bringUpMark({ state, owner, worktree: folder.worktree }, me) } : {}),
-    };
+    const runEnv: NodeJS.ProcessEnv = { ...deps.env, ...marked };
     const before = options.waking ? null : registry.takeBack(owner, folder.worktree);
     if (before) {
       if (!withApp) refuseAppLane(before, readUpRecord(laneDir(state, before.id)));
@@ -1031,7 +1044,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     const booting = bootingWithSetup ?? (target ? startBoot(target) : null);
     try {
       registry.followResourceNeeds(ctx.ref, config.resources);
-      await sharedStep(ctx, run, platforms);
+      await sharedStep(ctx, run, platforms, checkVars);
       if (config.resources.length > 0 && !options.waking) {
         const made = await run.step(
           'resources',
@@ -1071,6 +1084,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
           ownerState: 'alive',
           folder: folder.worktree,
           installed: readUpRecord(dir)?.installed,
+          readyEnv: checkVars,
         }),
       report => (report.ok ? 'ready' : `${String(report.checks.filter(c => !c.ok).length)} check(s) failed`),
     );
