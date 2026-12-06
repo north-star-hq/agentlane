@@ -12,9 +12,10 @@ import { readRegistryStatus, Registry } from '../../src/registry/registry.ts';
 import type { Lane, LaneStatus, PoolDeviceStatus } from '../../src/registry/types.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import type { EnvDeps } from '../../src/up/deps.ts';
+import { BORROW_WAIT_MS } from '../../src/up/exec-devices.ts';
 import { systemClock } from '../../src/clock.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
-import { laneDir } from '../../src/up/lane-files.ts';
+import { lastCallFile, laneDir } from '../../src/up/lane-files.ts';
 import { writeLoan } from '../../src/up/loans.ts';
 import { maestroShim } from '../../src/up/maestro-env.ts';
 import { runSweep } from '../../src/up/sweep.ts';
@@ -323,6 +324,88 @@ test("when the registry stays locked, --devices 2 runs the command on the lane's
   assert.deepEqual(borrowed(w), []);
 });
 
+test(
+  "when the registry stays locked, the borrow waits for it no longer than BORROW_WAIT_MS, and the command runs on the lane's simulator",
+  LIMIT,
+  async t => {
+    const { w, deps, lane } = await laneUp(t);
+    const backend = backendOf(w);
+    const list = backend.list.bind(backend);
+    const locker = new DatabaseSync(databasePath(w.state));
+    backend.list = () => {
+      if (!locker.isTransaction) locker.exec('BEGIN IMMEDIATE');
+      return list();
+    };
+    const unlock = () => {
+      backend.list = list;
+      if (locker.isTransaction) locker.exec('ROLLBACK');
+    };
+    t.after(() => {
+      unlock();
+      locker.close();
+    });
+    const started = Date.now();
+    const ran = await exec(
+      deps({
+        log: line => {
+          w.lines.push(line);
+          if (line.startsWith(SUMMARY)) unlock();
+        },
+      }),
+      ['--devices', '2', '--', ...record(0)],
+    );
+    const took = Date.now() - started;
+    assert.equal(ran.code, 0, w.lines.join('\n'));
+    assert.ok(took < BORROW_WAIT_MS + 10_000, `exec took ${String(took)} ms`);
+    assert.deepEqual(deviceIds(w), [lane.device?.id]);
+    assert.match(
+      summaries(w)[0] ?? '',
+      new RegExp(
+        `^${SUMMARY}1 of the 2 simulators it asked for in AGENTLANE_DEVICES: the lane's own, because the registry in \\S+ stayed locked for ${String(BORROW_WAIT_MS / 1000)}s$`,
+      ),
+    );
+  },
+);
+
+test('giving the borrowed simulators back waits out a registry locked for longer than the borrow would wait', LIMIT, async t => {
+  const { w, deps } = await laneUp(t);
+  const ready = path.join(w.root, 'ready');
+  const locked = path.join(w.root, 'locked');
+  const holdMs = BORROW_WAIT_MS + 1500;
+  const ran = exec(deps(), [
+    '--devices',
+    '2',
+    '--',
+    'sh',
+    '-c',
+    `printf %s "$AGENTLANE_DEVICES" > devices.out; touch '${ready}'; while [ ! -f '${locked}' ]; do sleep 0.05; done`,
+  ]);
+  await until(() => fs.existsSync(ready), 30_000);
+  const holder = spawn(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `import fs from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+const db = new DatabaseSync(${JSON.stringify(databasePath(w.state))}, { timeout: 10000 });
+db.exec('BEGIN IMMEDIATE');
+fs.writeFileSync(${JSON.stringify(locked)}, '');
+setTimeout(() => { db.exec('ROLLBACK'); db.close(); }, ${String(holdMs)});`,
+    ],
+    { stdio: 'ignore' },
+  );
+  t.after(() => holder.kill('SIGKILL'));
+  assert.equal((await ran).code, 0, w.lines.join('\n'));
+  const lent = deviceIds(w).slice(1);
+  assert.equal(lent.length, 1, w.lines.join('\n'));
+  assert.deepEqual(
+    w.lines.filter(l => l.includes('could not give back')),
+    [],
+  );
+  allBack(w, lent);
+});
+
 test("--devices 1 borrows nothing and gives the command the lane's own UDID in AGENTLANE_DEVICES", LIMIT, async t => {
   const { w, sim, deps, lane } = await laneUp(t);
   const callsBefore = sim.calls.length;
@@ -553,16 +636,54 @@ for (const [signal, code, group] of [
 }
 
 test(
+  'a lane released while exec --devices boots the borrowed simulators gets no command: exec gives them all back, says why, and exits 3',
+  LIMIT,
+  async t => {
+    const { w, sim, deps, lane } = await laneUp(t);
+    const started = path.join(w.root, 'boot-started');
+    sim.bootGate = path.join(w.root, 'boot-gate');
+    sim.booting = () => {
+      fs.writeFileSync(started, '');
+    };
+    const ran = exec(deps(), ['--devices', '3', '--', ...record(0)]);
+    await until(() => fs.existsSync(started), 30_000);
+    const lent = borrowed(w).map(d => d.id ?? '');
+    assert.equal(lent.length, 2, w.lines.join('\n'));
+    const owner = identityOf(systemProcesses, process.pid);
+    assert.ok(owner);
+    const registry = Registry.open({ dir: w.state, processes: systemProcesses, ports: tcpProbe, devices: deps().devices });
+    try {
+      registry.release({ id: lane.id, token: lane.token }, { kind: 'process', process: owner, sessionId: null, threadId: null });
+    } finally {
+      registry.close();
+    }
+    fs.writeFileSync(sim.bootGate, '');
+    assert.equal((await ran).code, 3, w.lines.join('\n'));
+    assert.ok(
+      w.lines.includes(
+        `agentlane: lane ${lane.id} no longer holds its simulator ${lane.device?.name ?? ''}, which it gave back while exec prepared the borrowed simulators, so exec gave those back too and the command did not run\n` +
+          'to recover: run the command under node_modules/.bin/agentlane exec again, which brings the lane up first',
+      ),
+      w.lines.join('\n'),
+    );
+    assert.equal(fs.existsSync(path.join(w.project, 'devices.out')), false, 'the command ran');
+    allBack(w, lent);
+  },
+);
+
+test(
   'exec stopped by SIGTERM while it boots the borrowed simulators gives them back and never runs the command',
   LIMIT,
   async t => {
     const { w } = await laneUp(t);
     const started = path.join(w.root, 'boot-started');
-    const run = execApart(t, w, ['--devices', '3', '--', ...RECORD_AND_SLEEP], { bootMs: 1500, bootStarted: started });
+    const gate = path.join(w.root, 'boot-gate');
+    const run = execApart(t, w, ['--devices', '3', '--', ...RECORD_AND_SLEEP], { bootGate: gate, bootStarted: started });
     await until(() => fs.existsSync(started), 30_000).catch(() => assert.fail(`no boot started:\n${run.stderr()}`));
     const lent = borrowed(w).map(d => d.id ?? '');
     assert.equal(lent.length, 2, run.stderr());
     run.child.kill('SIGTERM');
+    fs.writeFileSync(gate, '');
     assert.deepEqual(await run.ended, { code: 143, signal: null }, run.stderr());
     assert.match(
       run.stderr(),
@@ -1368,6 +1489,61 @@ test(
     assert.ok(build?.source === 'cache', w.lines.join('\n'));
     assert.equal(await appOf(), build.output);
     assert.equal(path.basename(build.output), 'Fake.app');
+  },
+);
+
+test(
+  'a parked lane up for iOS and then the web, woken by exec --devices, keeps the stamp of the build its wake just installed, so the command gets AGENTLANE_APP',
+  LIMIT,
+  async t => {
+    const w = world(t);
+    fs.writeFileSync(path.join(w.project, 'site.mjs'), SITE_SERVER);
+    w.write({ ...NO_SERVICES_APP_NEVER_RUNNING, ...WEB_ONLY });
+    const sim = new LinkedSim(backendOf(w));
+    const deps = (over: Partial<EnvDeps> = {}) => w.deps({ sim, ...over });
+    for (const platform of ['ios', 'web'] as const) {
+      const brought = await up(deps(), { ...OPTIONS, platform });
+      assert.equal(brought.platform, platform, w.lines.join('\n'));
+    }
+    const [lane] = lanes(w);
+    assert.ok(lane);
+    const db = new DatabaseSync(databasePath(w.state), { timeout: 5000 });
+    try {
+      db.prepare("UPDATE claims SET last_used_at = ?, last_action = 'aged' WHERE id = ?").run(Date.now() - 31 * 60_000, lane.id);
+    } finally {
+      db.close();
+    }
+    fs.rmSync(lastCallFile(laneDir(w.state, lane.id)), { force: true });
+    const report = await runSweep({
+      dir: w.state,
+      env: deps().env,
+      processes: systemProcesses,
+      system: realServiceSystem,
+      clock: systemClock,
+      devices: deps().devices,
+      ports: tcpProbe,
+      browser: w.browser,
+      sim,
+    });
+    assert.deepEqual(
+      report.outcomes.map(o => [o.kind, o.lane]),
+      [['parked', lane.id]],
+    );
+
+    w.lines.length = 0;
+    const ran = await exec(deps(), ['--devices', '2', '--', 'sh', '-c', 'printf %s "${AGENTLANE_APP-unset}" > app.out']);
+    assert.equal(ran.code, 0, w.lines.join('\n'));
+    assert.ok(
+      w.lines.some(l => l.startsWith('agentlane up: build: ')),
+      `the wake installed no build:\n${w.lines.join('\n')}`,
+    );
+    assert.equal(path.basename(w.read('app.out')), 'Fake.app', w.lines.join('\n'));
+    assert.deepEqual(
+      w.lines.filter(l => l.includes('gets no AGENTLANE_APP')),
+      [],
+    );
+    const lent = borrowed(w);
+    assert.deepEqual(lent, [], 'a borrowed simulator was not given back');
   },
 );
 

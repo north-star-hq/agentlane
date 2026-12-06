@@ -31,6 +31,7 @@ import {
   READY_ENV,
   STATE_ENV,
   toolsRecord,
+  uninstalled,
   writeFlows,
   writePageScripts,
   type ToolsRecord,
@@ -580,11 +581,13 @@ test(
   async t => {
     const { w } = await laneUp(t);
     const started = path.join(w.root, 'boot-started');
-    const run = execApart(t, w, ['--devices', '3', '--', ...RECORD_AND_SLEEP], { bootMs: 1500, bootStarted: started });
+    const gate = path.join(w.root, 'boot-gate');
+    const run = execApart(t, w, ['--devices', '3', '--', ...RECORD_AND_SLEEP], { bootGate: gate, bootStarted: started });
     await until(() => fs.existsSync(started), 30_000).catch(() => assert.fail(`no boot started:\n${run.stderr()}`));
     const lent = borrowed(w).map(d => d.borrow?.serial ?? '');
     assert.equal(lent.length, 2, run.stderr());
     run.child.kill('SIGTERM');
+    fs.writeFileSync(gate, '');
     assert.deepEqual(await run.ended, { code: 143, signal: null }, run.stderr());
     assert.match(
       run.stderr(),
@@ -694,12 +697,16 @@ interface PageRun {
   status: number | null;
   stderr: string;
   record: ToolsRecord;
+  /** The app ids the shards removed from each device. */
+  removed: Record<string, string[]>;
 }
 
 /** What a page run's lane gives its command: AGENTLANE_APP's file, or null to leave it unset, and the shard script. */
 interface PageLane {
   app?: string | null;
   shard?: string;
+  /** Which device variables the command gets: both, as under exec --devices; AGENTLANE_DEVICE alone, as under exec; or none. */
+  ids?: 'both' | 'own' | 'none';
 }
 
 const PAGE_BUILD = 'the lane build';
@@ -745,12 +752,19 @@ function runPageScripts(
       [BUILD_ENV]: PAGE_BUILD,
       [READY_ENV]: devices[0],
       AGENTLANE_PLATFORM: 'web',
-      AGENTLANE_DEVICE: devices[0],
-      AGENTLANE_DEVICES: devices.join(','),
+      ...(lane.ids === 'none' ? {} : { AGENTLANE_DEVICE: devices[0] }),
+      ...((lane.ids ?? 'both') === 'both' ? { AGENTLANE_DEVICES: devices.join(',') } : {}),
       ...(app === null ? {} : { AGENTLANE_APP: app }),
     },
   });
-  return { status: ran.status, stderr: ran.stderr, record: toolsRecord(state) };
+  return { status: ran.status, stderr: ran.stderr, record: toolsRecord(state), removed: uninstalled(state) };
+}
+
+/** The app id the devices page's shard removes from a borrowed device before it installs the lane's build. */
+function shardApp(): string {
+  const app = /^app=(.+)$/m.exec(pageScript('ui-test-shard.sh'))?.[1];
+  assert.ok(app, 'the shard script names no app');
+  return app;
 }
 
 test("the devices page's scripts install the lane's build from AGENTLANE_APP on each borrowed device, by its kind of file, whatever AGENTLANE_PLATFORM says, and not on the lane's own, then run each shard's share of the .yaml and .yml flows, a name with a space as one and config.yaml left out; a suite with no flows, or a borrowed shard with no build to install, fails", () => {
@@ -777,6 +791,7 @@ test("the devices page's scripts install the lane's build from AGENTLANE_APP on 
       },
       platform,
     );
+    assert.deepEqual(full.removed, { [second]: [shardApp()], [third]: [shardApp()] }, platform);
 
     const short = runPageScripts(platform, devices, ['a.yaml', 'b.yml']);
     assert.equal(short.status, 0, `${platform}: ${short.stderr}`);
@@ -820,6 +835,23 @@ test("the devices page's scripts install the lane's build from AGENTLANE_APP on 
     assert.equal(skipped.status, 1, `${platform}: the fake maestro ran flows on a device with no app`);
     assert.match(skipped.stderr, /maestro: the app is not installed on /, platform);
     assert.deepEqual(skipped.record.ran, { [own]: ['.maestro/a.yaml', '.maestro/d.yml'] }, platform);
+  }
+});
+
+test("the devices page's script runs every flow on the lane's own device when AGENTLANE_DEVICES is unset, as under exec without --devices, and fails with neither it nor AGENTLANE_DEVICE set, running nothing", () => {
+  for (const [platform, own] of [
+    ['ios', 'A1B2C3D4-0000-0000-0000-000000000001'],
+    ['android', 'emulator-5584'],
+  ] as const) {
+    const alone = runPageScripts(platform, [own], ['a.yaml', 'b.yaml'], { ids: 'own' });
+    assert.equal(alone.status, 0, `${platform}: ${alone.stderr}`);
+    assert.deepEqual(alone.record, { installed: {}, ran: { [own]: ['.maestro/a.yaml', '.maestro/b.yaml'] } }, platform);
+    assert.deepEqual(alone.removed, {}, platform);
+
+    const none = runPageScripts(platform, [own], ['a.yaml', 'b.yaml'], { ids: 'none' });
+    assert.equal(none.status, 1, `${platform}: the script passed with no device to test on`);
+    assert.match(none.stderr, /^no device to test on: run this under agentlane exec$/m, platform);
+    assert.deepEqual(none.record, { installed: {}, ran: {} }, platform);
   }
 });
 

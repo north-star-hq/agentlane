@@ -37,7 +37,15 @@ import { applyHygiene } from '../devices/hygiene.ts';
 import { readIosBundle } from '../devices/variant.ts';
 import { ensureSchemeApproval, launchApp, launchDevClient, rebootDevice } from '../devices/launch.ts';
 import type { SimTools } from '../devices/tools.ts';
-import { laneEnvironment, laneVariables, hookEnvironment, LAUNCH_ARGS_ENV, resourceVariables, webUrl } from '../hooks/env.ts';
+import {
+  BRINGING_UP_ENV,
+  laneEnvironment,
+  laneVariables,
+  hookEnvironment,
+  LAUNCH_ARGS_ENV,
+  resourceVariables,
+  webUrl,
+} from '../hooks/env.ts';
 import type { HookRun } from '../hooks/run.ts';
 import { runHook } from '../hooks/run.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
@@ -47,7 +55,7 @@ import { asMobile, findProjectConfig, forPlatform, loadProjectConfig, withoutApp
 import { WEB_PLATFORM } from '../project/schema.ts';
 import { loadConfig, withProjectBlocks } from '../registry/config.ts';
 import { formatAge, shellQuote } from '../registry/format.ts';
-import { resolveOwner } from '../registry/owner.ts';
+import { ownerPin, resolveOwner } from '../registry/owner.ts';
 import { stateDir } from '../registry/paths.ts';
 import { UsageError } from '../registry/refusal.ts';
 import { describeWait, Registry } from '../registry/registry.ts';
@@ -60,10 +68,13 @@ import {
   LANE_FILES_KEEP_MS,
   laneDir,
   hookLog,
+  markReady,
   pruneEndedLaneFiles,
   readUpRecord,
+  sameStamp,
   upPlatforms,
   writeUpRecord,
+  type AppStamp,
   type FileStamp,
   type UpRecord,
 } from './lane-files.ts';
@@ -77,6 +88,7 @@ import {
 import { rememberAnswers } from './answers.ts';
 import type { EnvDeps } from './deps.ts';
 import type { DoctorReport } from './doctor.ts';
+import { bringUpMark } from './exec-up.ts';
 import { bundlerPort, diagnose, dialArguments, reversePorts } from './doctor.ts';
 import { driverVariables } from './maestro-env.ts';
 import { androidBuildEnvironment, projectFindings, toolchainFindings, Unmet } from './preflight.ts';
@@ -100,6 +112,8 @@ export interface UpOptions {
   app?: boolean | undefined;
   /** The caller is waking a parked lane, and holds it for that: the resources it made stay as they are. */
   waking?: boolean | undefined;
+  /** The app stamp an earlier `up` of this same wake wrote, which this one keeps while the lane still holds its device. */
+  stampOfWake?: AppStamp | undefined;
 }
 
 export interface StepTime {
@@ -741,9 +755,27 @@ function describeClaim(o: LaneOutcome): string {
   return `${o.created ? 'claimed lane' : 'reusing lane'} ${lane.id}: ${what}`;
 }
 
-/** Whether the lane held `device` from before this run's claim to after it, so no other lane could install on it meanwhile. */
-function heldThrough(device: string, before: Lane | null, woken: WakeHandle | null, lane: Lane): boolean {
-  return woken === null && before?.id === lane.id && before.device?.id === device && lane.device?.id === device;
+/** The record's unready platforms with `platform`, the one this `up` brings up, among them. */
+function unreadyWith(previous: UpRecord | null, platform: ProjectPlatform | null): Pick<UpRecord, 'unready'> {
+  const unready = [...new Set([...(previous?.unready ?? []), ...(platform === null ? [] : [platform])])];
+  return unready.length > 0 ? { unready } : {};
+}
+
+/**
+ * Whether the record's stamp still names the build on the lane's device: an earlier up of this same wake wrote it for
+ * the device the lane holds, or the lane held that device from before this run's claim to after it, so no other lane
+ * could install on it meanwhile.
+ */
+function keepsStamp(
+  stamp: AppStamp,
+  before: Lane | null,
+  woken: WakeHandle | null,
+  lane: Lane,
+  ofWake: AppStamp | undefined,
+): boolean {
+  if (lane.device?.id !== stamp.device) return false;
+  if (ofWake !== undefined && sameStamp(stamp, ofWake)) return true;
+  return woken === null && before?.id === lane.id && before.device?.id === stamp.device;
 }
 
 function refuseAppLane(lane: Lane, record: UpRecord | null): void {
@@ -820,6 +852,12 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
   const entry: LaneEntry = { stateDir: state, processes: deps.processes, clock: deps.clock };
   try {
     const owner = resolveOwner(deps.env, deps.processes, deps.selfPid);
+    const me = identityOf(deps.processes, process.pid);
+    const runEnv: NodeJS.ProcessEnv = {
+      ...deps.env,
+      ...ownerPin(owner),
+      ...(me ? { [BRINGING_UP_ENV]: bringUpMark({ state, owner, worktree: folder.worktree }, me) } : {}),
+    };
     const before = options.waking ? null : registry.takeBack(owner, folder.worktree);
     if (before) {
       if (!withApp) refuseAppLane(before, readUpRecord(laneDir(state, before.id)));
@@ -882,9 +920,10 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
       ...(previous?.reversed === undefined ? {} : { reversed: previous.reversed }),
       ...(mobile === null && previous?.installed !== undefined ? { installed: previous.installed } : {}),
       ...(previous?.app === undefined ? {} : { app: previous.app }),
-      ...(previous?.appStamp !== undefined && heldThrough(previous.appStamp.device, before, woken, lane)
+      ...(previous?.appStamp !== undefined && keepsStamp(previous.appStamp, before, woken, lane, options.stampOfWake)
         ? { appStamp: previous.appStamp }
         : {}),
+      ...unreadyWith(previous, config.platform),
       updatedAt: deps.clock.now(),
     });
     pruneEndedLaneFiles(state, registry.keptLaneIds(deps.clock.now() - LANE_FILES_KEEP_MS), deps.clock.now(), deps.env);
@@ -896,10 +935,10 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
       lane,
       config,
       dir,
-      env: laneEnvironment(deps.env, lane, config, dir),
+      env: laneEnvironment(runEnv, lane, config, dir),
     };
     const device: DeviceCtx | null = mobile && target ? { ...ctx, config: mobile, target } : null;
-    const beforeResources: Ctx = { ...ctx, env: laneEnvironment(deps.env, { ...lane, resources: [] }, config, dir) };
+    const beforeResources: Ctx = { ...ctx, env: laneEnvironment(runEnv, { ...lane, resources: [] }, config, dir) };
 
     const approval =
       target?.platform === 'ios' && mobile?.app.scheme
@@ -949,9 +988,13 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
       registry.followResourceNeeds(ctx.ref, config.resources);
       await sharedStep(ctx, run, platforms);
       if (config.resources.length > 0 && !options.waking) {
-        const made = await run.step('resources', () => createResources(ctx, ctx.lane), describeResources);
+        const made = await run.step(
+          'resources',
+          () => createResources({ ...ctx, deps: { ...deps, env: runEnv } }, ctx.lane),
+          describeResources,
+        );
         ctx.lane = made.lane;
-        ctx.env = laneEnvironment(deps.env, made.lane, config, dir);
+        ctx.env = laneEnvironment(runEnv, made.lane, config, dir);
         if (device) {
           device.lane = made.lane;
           device.env = ctx.env;
@@ -986,6 +1029,7 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
         }),
       report => (report.ok ? 'ready' : `${String(report.checks.filter(c => !c.ok).length)} check(s) failed`),
     );
+    if (doctor.ok && config.platform !== null) markReady(dir, config.platform, deps.clock.now());
     return {
       lane: fresh,
       created: outcome.created,

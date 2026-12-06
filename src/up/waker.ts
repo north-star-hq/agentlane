@@ -2,7 +2,7 @@ import { TOOL } from '../name.ts';
 import { stateDir } from '../registry/paths.ts';
 import { describeWait, Registry } from '../registry/registry.ts';
 import type { EnvDeps } from './deps.ts';
-import { laneDir, readUpRecord, upPlatforms, wakeFolder } from './lane-files.ts';
+import { laneDir, readUpRecord, upPlatforms, wakeFolder, type AppStamp } from './lane-files.ts';
 import { up, UP_WAIT_MS, type UpOptions } from './up.ts';
 import type { LaneWaker } from './wake.ts';
 
@@ -23,7 +23,11 @@ export function upWaker(deps: EnvDeps): LaneWaker {
       const wake: UpOptions = { setup: false, cacheMode: 'use', waitMs: WAKE_WAIT_MS, worktree: folder, waking: true };
       const platforms = upPlatforms(record);
       if (platforms.length === 0) await up({ ...deps, cwd: folder }, { ...wake, app: false });
-      for (const platform of platforms) await up({ ...deps, cwd: folder }, { ...wake, platform });
+      let stampOfWake: AppStamp | undefined;
+      for (const platform of platforms) {
+        await up({ ...deps, cwd: folder }, { ...wake, platform, stampOfWake });
+        stampOfWake = readUpRecord(laneDir(state, lane.id))?.appStamp;
+      }
       return;
     }
     const device = park.restarts.device;

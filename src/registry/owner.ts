@@ -93,6 +93,17 @@ export function isProven(state: OwnerState | ProcessVerdict): state is ProvenSta
 
 export const OWNER_PID_ENV = envName('OWNER_PID');
 
+/**
+ * What keeps `owner` the owner of the agentlane calls a command run for its lane makes: OWNER_PID naming it, for an
+ * owner that is a process with no agent behind it, since a call from that command finds the nearest shell above itself
+ * instead. Nothing for an agent's owner, which those calls find through the agent again.
+ */
+export function ownerPin(owner: Owner): Record<string, string> {
+  return owner.kind === 'process' && owner.sessionId === null && owner.process !== null
+    ? { [OWNER_PID_ENV]: String(owner.process.pid) }
+    : {};
+}
+
 export function ownerKey(owner: Owner): string {
   if (owner.kind === 'codex' && owner.threadId) return `codex:thread:${owner.threadId}`;
   if (!owner.process) throw new Error(`a ${owner.kind} owner needs a process or a thread id`);

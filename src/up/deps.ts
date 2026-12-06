@@ -46,7 +46,10 @@ export interface EnvDeps {
    * exec gives the borrowed simulators back, or when exec itself ends; STOP_GRACE_MS when absent.
    */
   stopGraceMs?: number;
-  /** How long `exec --devices` waits on a busy registry to borrow and give back simulators; the registry's own wait when absent. */
+  /**
+   * How long `exec --devices` waits on a busy registry to borrow and to give back simulators; when absent, BORROW_WAIT_MS
+   * to borrow and the registry's own wait to give back.
+   */
   lockWaitMs?: number;
   selfPid?: number;
   onCancel?: (cancel: () => void) => () => void;

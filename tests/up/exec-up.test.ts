@@ -496,17 +496,30 @@ function cliRun(cwd: string, state: string, args: string[]) {
   return spawnSync(process.execPath, [CLI, ...args], { cwd, env: cliEnv(state), encoding: 'utf8' });
 }
 
-function cliExec(cwd: string, state: string, args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
+interface CliRun {
+  /** What it has written on stderr so far. */
+  stderr: () => string;
+  ended: Promise<{ code: number | null; stdout: string; stderr: string }>;
+}
+
+function startCliExec(cwd: string, state: string, args: string[]): CliRun {
   const child = spawn(process.execPath, [CLI, 'exec', ...args], { cwd, env: cliEnv(state), stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '';
   let stderr = '';
   child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
   child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
-  return new Promise(resolve => {
-    child.once('close', code => {
-      resolve({ code, stdout, stderr });
-    });
-  });
+  return {
+    stderr: () => stderr,
+    ended: new Promise(resolve => {
+      child.once('close', code => {
+        resolve({ code, stdout, stderr });
+      });
+    }),
+  };
+}
+
+function cliExec(cwd: string, state: string, args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  return startCliExec(cwd, state, args).ended;
 }
 
 test(
@@ -633,11 +646,13 @@ test(
     const { project, state, gate } = gatedDataProject();
     const command = ['--no-app', '--', 'touch', 'ran'];
     const { first, ended: firstEnded } = await startExec(project, state, command);
-    const second = cliExec(project, state, command);
-    await new Promise(resolve => setTimeout(resolve, 1000));
+    const second = startCliExec(project, state, command);
+    await until(() => second.stderr().includes("is bringing up this folder's lane; waiting for it"), 30_000).catch(() =>
+      assert.fail(`the second exec never waited on the first:\n${second.stderr()}`),
+    );
     first.kill('SIGKILL');
     await firstEnded;
-    const waited = await second;
+    const waited = await second.ended;
     fs.writeFileSync(gate, '');
     assert.equal(waited.code, 1, waited.stderr);
     assert.equal(waited.stdout, '');
@@ -714,5 +729,138 @@ test(
     assert.equal(fs.readFileSync(path.join(project, 'data.out'), 'utf8'), `file:db-${lane.id}`);
     const release = cliRun(project, state, ['release']);
     assert.equal(release.status, 0, `${release.stdout}${release.stderr}`);
+  },
+);
+
+/** A folder whose config has the project's data alone, its resource made by `create`, with `scripts` written beside it. */
+function shellProject(create: string, scripts: Record<string, string> = {}): { project: string; state: string } {
+  const root = fs.realpathSync(tempDir('shell-owner'));
+  const project = path.join(root, 'repo');
+  const state = path.join(root, 'state');
+  fs.mkdirSync(project);
+  fs.mkdirSync(state);
+  assert.equal(spawnSync('git', ['init', '-q', project]).status, 0);
+  fs.writeFileSync(
+    path.join(project, 'agentlane.json'),
+    JSON.stringify({
+      web: {},
+      services: { site: { type: 'web', start: 'exit 1', ready: { kind: 'http', path: '/' } } },
+      resources: {
+        appdb: {
+          create: `${create} && echo "DATABASE_URL=file:db-$AGENTLANE_LANE" >> "$AGENTLANE_EXPORTS"`,
+          exports: ['DATABASE_URL'],
+          teardown: 'true',
+        },
+      },
+    }),
+  );
+  for (const [name, body] of Object.entries(scripts)) fs.writeFileSync(path.join(project, name), body, { mode: 0o755 });
+  return { project, state };
+}
+
+/**
+ * Runs `script` with sh as a terminal, CI job or cron would, with no agent above it: in a shell left behind by one that
+ * has exited, so it hangs from launchd, and with no agent's variable or AGENTLANE_OWNER_PID in its environment. `$CLI`
+ * runs agentlane there. Resolves with its exit code and what it wrote on stdout and stderr.
+ */
+async function asShell(project: string, state: string, script: string): Promise<{ code: number; out: string }> {
+  const dir = tempDir('shell-run');
+  const out = path.join(dir, 'out');
+  const done = path.join(dir, 'done');
+  const env = {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    AGENTLANE_STATE_DIR: state,
+    CLI: `${process.execPath} ${CLI}`,
+  };
+  const left = `parent=$$; ( while kill -0 "$parent" 2>/dev/null; do sleep 0.05; done; sh -c "$0" > '${out}' 2>&1; echo $? > '${done}' ) &`;
+  const starter = spawn('/bin/sh', ['-c', left, script], { cwd: project, env, stdio: 'ignore' });
+  await new Promise(resolve => starter.once('close', resolve));
+  await until(() => fs.existsSync(done) && fs.readFileSync(done, 'utf8').endsWith('\n'), 50_000);
+  return { code: Number(fs.readFileSync(done, 'utf8')), out: fs.readFileSync(out, 'utf8') };
+}
+
+test(
+  'with no agent above it, an exec its command runs, as a script under exec does, runs in the same lane instead of bringing up another',
+  LIMIT,
+  async () => {
+    const { project, state } = shellProject('true', {
+      'nested.sh': `#!/bin/sh\nprintf %s "$AGENTLANE_LANE" > outer.out\n$CLI exec --no-app -- sh -c 'printf %s "$AGENTLANE_LANE" > inner.out'\n`,
+    });
+    const ran = await asShell(project, state, '$CLI exec --no-app -- ./nested.sh');
+    assert.equal(ran.code, 0, ran.out);
+    const lane = only({ state });
+    assert.equal(lane.owner.kind, 'process', ran.out);
+    assert.deepEqual(
+      ['outer.out', 'inner.out'].map(file => fs.readFileSync(path.join(project, file), 'utf8')),
+      [lane.id, lane.id],
+    );
+    assert.equal(ran.out.match(/^agentlane up: claim: /gm)?.length, 1, ran.out);
+  },
+);
+
+test(
+  'with no agent above them, an exec run by the resource of the up an exec runs, and by the resource of a plain up, goes straight into the lane being brought up',
+  LIMIT,
+  async () => {
+    const inner = `$CLI exec --no-app -- sh -c 'printf "%s\\n" "$AGENTLANE_LANE" >> resource.out'`;
+    for (const outer of ['$CLI exec --no-app -- sh -c \'printf %s "$DATABASE_URL" > outer.out\'', '$CLI up --no-app']) {
+      const { project, state } = shellProject(inner);
+      const ran = await asShell(project, state, outer);
+      assert.equal(ran.code, 0, `${outer}\n${ran.out}`);
+      const lane = only({ state });
+      assert.equal(lane.owner.kind, 'process', ran.out);
+      assert.equal(fs.readFileSync(path.join(project, 'resource.out'), 'utf8'), `${lane.id}\n`, outer);
+      if (outer.includes('outer.out'))
+        assert.equal(fs.readFileSync(path.join(project, 'outer.out'), 'utf8'), `file:db-${lane.id}`);
+      assert.equal(ran.out.match(/^agentlane up: claim: /gm)?.length, 1, `${outer}\n${ran.out}`);
+      assert.doesNotMatch(ran.out, /waiting for it/, outer);
+    }
+  },
+);
+
+test(
+  'exec --platform ios on a lane whose up for iOS failed brings it up again before its command runs, until an up for it ends ready',
+  LIMIT,
+  async t => {
+    const w = world(t);
+    w.write({ ...CONFIG, hooks: { ...CONFIG.hooks, build: 'echo "build broke" >&2; exit 3' } });
+    for (const attempt of [1, 2]) {
+      w.lines.length = 0;
+      const ran = await exec(w, ['--platform', 'ios', '--', 'touch', 'ran']);
+      assert.equal(ran.code, 1, `attempt ${String(attempt)}\n${w.lines.join('\n')}`);
+      assert.ok(upSteps(w).includes('setup'), `attempt ${String(attempt)} did not bring the lane up\n${w.lines.join('\n')}`);
+      assert.match(w.lines.join('\n'), /the build hook exited 3/);
+      assert.equal(fs.existsSync(path.join(w.project, 'ran')), false, `attempt ${String(attempt)} ran the command`);
+    }
+    const lane = only(w);
+
+    w.write(CONFIG);
+    assert.equal((await up(w.deps(), OPTIONS)).doctor.ok, true, w.lines.join('\n'));
+    w.lines.length = 0;
+    const ready = await exec(w, ['--platform', 'ios', '--', 'touch', 'ran']);
+    assert.equal(ready.code, 0, w.lines.join('\n'));
+    assert.deepEqual(upSteps(w), [], 'exec brought up a lane an up had just brought up ready');
+    assert.equal(fs.existsSync(path.join(w.project, 'ran')), true);
+    assert.equal(only(w).id, lane.id);
+  },
+);
+
+test(
+  'an exec --platform that a hook of a plain up runs goes straight into the lane that up is bringing up for that platform',
+  LIMIT,
+  async t => {
+    const w = world(t);
+    const inner = `'${process.execPath}' '${CLI}' exec --platform ios -- sh -c 'printf "%s" "$AGENTLANE_LANE" > setup.out' 2>> inner.err`;
+    w.write({ ...CONFIG, hooks: { ...CONFIG.hooks, setup: `${inner} && ${CONFIG.hooks.setup}` } });
+    const result = await up(w.deps(), OPTIONS);
+    assert.equal(
+      result.doctor.ok,
+      true,
+      `${w.lines.join('\n')}\n${fs.existsSync(path.join(w.project, 'inner.err')) ? w.read('inner.err') : ''}`,
+    );
+    assert.equal(w.read('setup.out'), result.lane.id);
+    assert.doesNotMatch(w.read('inner.err'), /agentlane up: /, 'the hook brought the lane up again');
+    assert.equal(only(w).id, result.lane.id);
   },
 );

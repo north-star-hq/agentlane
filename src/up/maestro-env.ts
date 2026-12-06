@@ -3,7 +3,7 @@ import path from 'node:path';
 import { RUNNER_TOKEN_ENV } from '../driver/maestro-child.ts';
 import { ensureMaestro, MAESTRO_OVERRIDE_ENV } from '../driver/install.ts';
 import { maestroRunsDir } from '../driver/maestro-runs.ts';
-import { DEVICES_ENV, evidenceDir, LOAN_ENV } from '../hooks/env.ts';
+import { DEVICES_ENV, emulatorSerial, evidenceDir, LOAN_ENV } from '../hooks/env.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import type { Platform } from '../devices/backend.ts';
 import { findAndroidSdk } from '../devices/emulator.ts';
@@ -210,12 +210,6 @@ function maestroDevice(
 function emulatorTools(env: NodeJS.ProcessEnv, lane: Lane): string | null {
   const sdk = lane.device?.platform === 'android' ? findAndroidSdk(env) : null;
   return sdk ? path.dirname(sdk.adb) : null;
-}
-
-/** On a lane whose emulator runs, ANDROID_SERIAL naming it, so `adb` with no `-s` and Gradle's device tasks stay on it. */
-function emulatorSerial(lane: Lane): Record<string, string> {
-  const device = lane.device;
-  return device?.platform === 'android' && device.serial !== null ? { ANDROID_SERIAL: device.serial } : {};
 }
 
 /**

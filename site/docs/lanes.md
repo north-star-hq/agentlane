@@ -49,7 +49,7 @@ A lane belongs to two things: the agent session that claimed it and the folder i
 - A second session in the same folder gets its own lane too.
 - Releasing touches only the caller's lane. A lane of another live session is refused, with its holder named and the command that recovers.
 
-A script with no agent around it can pin the owner with `AGENTLANE_OWNER_PID`, the pid of a process that lives as long as the lane should.
+A script with no agent around it can pin the owner with `AGENTLANE_OWNER_PID`, the pid of a process that lives as long as the lane should. Without it, a lane claimed from a terminal, a CI job or cron belongs to the shell that ran agentlane. `exec` and `up` then set `AGENTLANE_OWNER_PID` to that shell for what they run, so an `agentlane exec` in a script under `exec`, or in a hook or resource of `up`, finds the same lane rather than bringing up another for its own shell.
 
 ## The registry
 

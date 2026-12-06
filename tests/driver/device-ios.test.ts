@@ -19,6 +19,11 @@ import { until } from '../support/driver-world.ts';
 import { fakeDriver, olderEngine } from '../support/lane-engine.ts';
 import { API, BUNDLE, CONFIG, METRO, OPTIONS, world, type World } from '../support/up-world.ts';
 
+/** A hook's environment as `up` gave it, less the mark `up` sets on what it runs. */
+function outsideUp(environment: string): string {
+  return environment.replace(/^AGENTLANE_BRINGING_UP=.*\n/m, '');
+}
+
 const DEBUG_BUILD =
   "mkdir -p build/Fake.app && printf com.example.fake > build/Fake.app/bundle-id && printf '<plist><dict><key>CFBundleExecutable</key><string>Fake</string></dict></plist>' > build/Fake.app/Info.plist && echo debug > build/Fake.app/Fake && touch build/Fake.app/Fake.debug.dylib";
 
@@ -219,7 +224,7 @@ test("reset-app runs the project's signin hook after the launch, with the lane's
   const launchedAt = w.sim.calls.findLastIndex(call => call.startsWith(`launch ${udid} `));
   assert.equal(c.signIns.length, 1);
   assert.ok(launchedAt >= from && launchedAt < (c.signIns[0] ?? -1), 'the signin hook ran before the launch');
-  assert.equal(w.read('signin.env'), upEnvironment);
+  assert.equal(w.read('signin.env'), outsideUp(upEnvironment));
   assert.match(
     c.out.join(''),
     new RegExp(
@@ -338,6 +343,23 @@ test('reset-app says so when launchd killed SpringBoard instead of letting it ex
     c.out.join(''),
     /\n {2}restarted SpringBoard, which could launch apps 3\.0 s later\n {2}SpringBoard ended by SIGKILL, not SIGTERM, which ends every app on the simulator: the driver's next call starts Maestro's runner again\n/,
   );
+});
+
+test('reset-app refuses when the config now names another app than the one up installed, before touching the simulator', async t => {
+  const { w, lane, udid } = await upLane(t);
+  const other = 'com.example.other';
+  w.sim.install(other, udid);
+  w.write({ ...CONFIG, hooks: HOOKS, app: { ...CONFIG.app, bundleId: other } });
+  const mutationsFrom = w.sim.mutations().length;
+  const c = cli(w);
+  assert.equal(await c.device('reset-app'), 1, c.out.join(''));
+  assert.equal(
+    c.err.join(''),
+    `agentlane: ${path.join(w.project, 'agentlane.json')} now names the app ${other}, and up brought lane ${lane.id} up with ${BUNDLE}, so reset-app would reset an app the lane didn't install\n` +
+      `to fix: node_modules/.bin/agentlane up   (it installs ${other}; reset-app starts it clean after that)\n`,
+  );
+  assert.deepEqual(w.sim.mutations().slice(mutationsFrom), []);
+  assert.ok(w.sim.get(udid).apps.has(other));
 });
 
 test('reset-app refuses a lane up never brought up for iOS, before touching its simulator', async t => {

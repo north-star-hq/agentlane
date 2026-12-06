@@ -120,6 +120,11 @@ test('an emulator control that has no adb equivalent refuses, saying why and wha
   );
 });
 
+/** A hook's environment as `up` gave it, less the mark `up` sets on what it runs. */
+function outsideUp(environment: string): string {
+  return environment.replace(/^AGENTLANE_BRINGING_UP=.*\n/m, '');
+}
+
 const { signin: SIGNIN, ...HOOKS } = {
   ...CONFIG.hooks,
   build: 'mkdir -p build && printf com.example.fake > build/app.apk',
@@ -283,6 +288,35 @@ test('reset-app on an emulator whose launch hook starts the app runs the hook ag
   assert.match(c.out.join(''), /\n {2}the launch hook ran\n$/);
 });
 
+test("on an emulator lane, up's setup, build and launch hooks and reset-app's launch hook get the lane's emulator in ANDROID_SERIAL, whatever the caller's names", async t => {
+  const w = world(t);
+  const record = (name: string) => `printf '%s\\n' "\${ANDROID_SERIAL-unset}" >> ${name}.serial`;
+  w.write({
+    ...ANDROID,
+    app: { ...ANDROID.app, launch: 'hook' },
+    hooks: {
+      ...HOOKS,
+      setup: `${record('setup')} && ${HOOKS.setup}`,
+      build: `${record('build')} && ${HOOKS.build}`,
+      launch: record('launch'),
+    },
+  });
+  const base = w.deps();
+  const caller: EnvDeps = { ...base, env: { ...base.env, ANDROID_SERIAL: 'emulator-9998' } };
+  const result = await up(caller, { ...OPTIONS, platform: 'android' });
+  const serial = result.lane.device?.serial ?? '';
+  const adb = w.emulators.get(serial);
+  assert.ok(adb, w.lines.join('\n'));
+  assert.deepEqual(
+    ['setup', 'build', 'launch'].map(hook => w.read(`${hook}.serial`)),
+    [`${serial}\n`, `${serial}\n`, `${serial}\n`],
+  );
+
+  const c = resetCli({ w, lane: result.lane, serial, adb }, caller);
+  assert.equal(await c.device('reset-app'), 0, c.err.join(''));
+  assert.equal(w.read('launch.serial'), `${serial}\n${serial}\n`);
+});
+
 test("reset-app on an emulator runs the project's signin hook after the launch, with the lane's environment, as up does", async t => {
   const e = await upEmulator(t, { hooks: { ...HOOKS, signin: SIGNIN } });
   const upEnvironment = e.w.read('signin.env');
@@ -295,7 +329,7 @@ test("reset-app on an emulator runs the project's signin hook after the launch, 
 
   assert.deepEqual(e.adb.calls.slice(from), [...RESET_CALLS, `force-stop ${BUNDLE}`, DEV_CLIENT_START]);
   assert.deepEqual(c.signIns, [e.adb.calls.length], 'the signin hook ran before the launch, or more than once');
-  assert.equal(e.w.read('signin.env'), upEnvironment);
+  assert.equal(e.w.read('signin.env'), outsideUp(upEnvironment));
   assert.match(
     c.out.join(''),
     new RegExp(
@@ -379,6 +413,23 @@ test('reset-app on an emulator without the app refuses before it stops or clears
   assert.equal(
     c.err.join(''),
     `agentlane: com.example.fake is not installed on ${e.serial}, so there is no app to start clean. node_modules/.bin/agentlane up installs it\n`,
+  );
+  assert.deepEqual(e.adb.calls.slice(from), []);
+});
+
+test('reset-app on an emulator refuses when the config now names another package than the one up installed, before touching the emulator', async t => {
+  const e = await upEmulator(t);
+  const other = 'com.example.other';
+  e.adb.installed.set(other, [`/data/app/${other}/base.apk`]);
+  e.w.write({ ...ANDROID, app: { ...ANDROID.app, bundleId: other } });
+  const from = e.adb.calls.length;
+  const c = resetCli(e);
+  assert.equal(await c.device('reset-app'), 1, c.out.join(''));
+  assert.match(
+    c.err.join(''),
+    new RegExp(
+      `^agentlane: .*agentlane\\.json now names the app ${other.replaceAll('.', '\\.')}, and up brought lane ${e.lane.id} up with ${BUNDLE.replaceAll('.', '\\.')}, so reset-app would reset an app the lane didn't install\\n`,
+    ),
   );
   assert.deepEqual(e.adb.calls.slice(from), []);
 });

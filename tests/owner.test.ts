@@ -6,7 +6,7 @@ import type { ProcessInfo, ProcessTable } from '../src/processes.ts';
 import { identityOf, systemProcesses } from '../src/processes.ts';
 import { DEFAULT_CONFIG } from '../src/registry/config.ts';
 import type { Owner } from '../src/registry/owner.ts';
-import { judgeProcess, ownerKey, ownerState, resolveOwner, worktreeState } from '../src/registry/owner.ts';
+import { judgeProcess, ownerKey, ownerPin, ownerState, resolveOwner, worktreeState } from '../src/registry/owner.ts';
 import { tcpProbe } from '../src/registry/ports.ts';
 import { readRegistryStatus, Registry } from '../src/registry/registry.ts';
 import { UsageError } from '../src/registry/refusal.ts';
@@ -151,4 +151,31 @@ test('without session variables the owner is a claude or codex ancestor, else th
   });
   assert.throws(() => resolveOwner({ AGENTLANE_OWNER_PID: '12345' }, terminal, 900), UsageError);
   assert.throws(() => resolveOwner({}, chain([[900, 1, 'node']]), 900), UsageError);
+});
+
+test('a shell owner is pinned for the calls its lane runs, so a call from a script under it finds the same owner; an agent owner is not', () => {
+  const terminal = chain([
+    [900, 850, 'node /x/agentlane exec -- ./test.sh'],
+    [850, 1, '-zsh'],
+    [700, 650, 'node /x/agentlane exec -- true'],
+    [650, 900, 'sh ./test.sh'],
+  ]);
+  const owner = resolveOwner({}, terminal, 900);
+  assert.deepEqual(ownerPin(owner), { AGENTLANE_OWNER_PID: '850' });
+  assert.notEqual(ownerKey(resolveOwner({}, terminal, 700)), ownerKey(owner));
+  assert.equal(ownerKey(resolveOwner(ownerPin(owner), terminal, 700)), ownerKey(owner));
+
+  const agents = chain([
+    [900, 800, 'node agentlane'],
+    [800, 600, 'zsh'],
+    [600, 1, 'claude'],
+    [500, 1, 'codex'],
+    [400, 1, '/usr/local/bin/cursor-agent'],
+  ]);
+  assert.deepEqual(ownerPin(resolveOwner({}, agents, 900)), {});
+  assert.deepEqual(ownerPin({ kind: 'codex', process: null, sessionId: null, threadId: 'thread-1' }), {});
+  assert.deepEqual(
+    ownerPin({ kind: 'process', process: { pid: 400, start: 'start-400' }, sessionId: 'cursor:abc', threadId: null }),
+    {},
+  );
 });
