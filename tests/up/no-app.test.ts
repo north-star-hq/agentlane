@@ -294,6 +294,11 @@ test("exec in a data-only lane gives its command the resource's value, never the
     code = await running;
   }
   assert.equal(code, 0, w.lines.join('\n'));
+  assert.deepEqual(
+    w.sim.calls.filter(c => c.startsWith('readLocationSimulation')),
+    [],
+    'exec read no simulator log on a data-only lane',
+  );
 
   const vars = Object.fromEntries(
     fs

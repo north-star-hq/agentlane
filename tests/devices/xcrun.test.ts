@@ -9,8 +9,10 @@ import {
   DeviceCommandError,
   execCommand,
   LOCATION_LOG_PREDICATE,
+  LOCATION_SIMULATION_LOG_PREDICATE,
   parseDevices,
   parseLocationLog,
+  parseLocationSimulationLog,
   parseLogTimestamp,
   parsePlistBoolean,
   parseSpringBoardLog,
@@ -345,4 +347,47 @@ test('readSpringBoardEvents asks SpringBoard through the simulator log since the
   assert.deepEqual(args.slice(0, 5), ['simctl', 'spawn', UDID, 'log', 'show']);
   assert.deepEqual(args.slice(-4), ['--style', 'ndjson', '--predicate', SPRINGBOARD_LOG_PREDICATE]);
   assert.match(SPRINGBOARD_LOG_PREDICATE, /^process == "SpringBoard" AND /);
+});
+
+function logLine(timestamp: string, process: string, eventMessage: string): string {
+  return JSON.stringify({ timestamp, eventMessage, processImagePath: `/usr/libexec/${process}` });
+}
+
+/** What the simulator log held as one XCTest run ended on iOS 26.5, then a `simctl location set`, then a `clear`. */
+const SIMULATION_LOG = [
+  'Filtering the log data using "process == \\"locationd\\""',
+  logLine('2026-12-06 11:31:52.165713-0500', 'locationd', '{"msg":"received daemon-side request to stop location simulation"}'),
+  logLine(
+    '2026-12-06 11:33:17.982702-0500',
+    'testmanagerd',
+    'Test process connection invalidated or interrupted, closing test session <XCTestSession: 0x102a64540> pid 9832.',
+  ),
+  logLine('2026-12-06 11:33:17.983012-0500', 'testmanagerd', 'Tearing down <XCTestSession: 0x102a64540> pid 9832.'),
+  logLine('2026-12-06 11:33:17.984012-0500', 'locationd', '{"msg":"received daemon-side request to stop location simulation"}'),
+  logLine('2026-12-06 11:34:00.088711-0500', 'locationd', '{"msg":"received daemon-side request to stop location simulation"}'),
+  logLine('2026-12-06 11:34:00.088847-0500', 'locationd', '{"msg":"received daemon-side request to start location simulation"}'),
+  logLine('2026-12-06 11:34:02.198192-0500', 'locationd', '{"msg":"received daemon-side request to stop location simulation"}'),
+  '{"count":7,"finished":1}',
+].join('\n');
+
+test('parseLocationSimulationLog reads locationd stopping and starting the simulated location and XCTest sessions ending, since the given time', () => {
+  const at = (iso: string) => new Date(iso);
+  assert.deepEqual(parseLocationSimulationLog(SIMULATION_LOG, at('2026-12-06T16:33:00.000Z')), [
+    { kind: 'test-session-ended', at: at('2026-12-06T16:33:17.982Z') },
+    { kind: 'test-session-ended', at: at('2026-12-06T16:33:17.983Z') },
+    { kind: 'stopped', at: at('2026-12-06T16:33:17.984Z') },
+    { kind: 'stopped', at: at('2026-12-06T16:34:00.088Z') },
+    { kind: 'started', at: at('2026-12-06T16:34:00.088Z') },
+    { kind: 'stopped', at: at('2026-12-06T16:34:02.198Z') },
+  ]);
+});
+
+test('readLocationSimulation asks locationd and testmanagerd through the simulator log since the given time', async () => {
+  const { exec, calls } = scripted([() => ({ stdout: SIMULATION_LOG })]);
+  const events = await createXcrunTools({ exec }).readLocationSimulation(UDID, new Date('2026-12-06T16:34:01.000Z'));
+  assert.deepEqual(events, [{ kind: 'stopped', at: new Date('2026-12-06T16:34:02.198Z') }]);
+  const args = calls[0]?.args ?? [];
+  assert.deepEqual(args.slice(0, 5), ['simctl', 'spawn', UDID, 'log', 'show']);
+  assert.deepEqual(args.slice(-4), ['--style', 'ndjson', '--predicate', LOCATION_SIMULATION_LOG_PREDICATE]);
+  assert.match(LOCATION_SIMULATION_LOG_PREDICATE, /^\(process == "locationd" AND .*\) OR \(process == "testmanagerd" AND /);
 });

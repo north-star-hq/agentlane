@@ -1,5 +1,5 @@
 import { DeviceStateError, requireBooted } from './common.ts';
-import type { Appearance, Coordinate, SimTools, StatusBarFields } from './tools.ts';
+import type { Appearance, Coordinate, LocationSimulationEvent, SimTools, StatusBarFields } from './tools.ts';
 import { formatCoordinate } from './xcrun.ts';
 
 export const DEFAULT_FIXTURE_LOCATION: Coordinate = { latitude: 37.3349, longitude: -122.009 };
@@ -39,6 +39,7 @@ const LOCATION_FRESH_MS = 3000;
 const LOCATION_UNHEARD = 'locationd reports a location only while an app is receiving one';
 const LOCATION_HEARD_MS = 300_000;
 const COORDINATE_TOLERANCE = 5e-8;
+const SESSION_STOP_MS = 1000;
 
 export type HygieneStepName = 'location' | 'keyboard' | 'keyboard-intro' | 'status-bar' | 'appearance' | 'animations';
 
@@ -313,4 +314,17 @@ export async function setHygieneLocation(
   const report = await applyStep(locationStep(tools, udid, options), true);
   if (!report.ok) throw new HygieneError({ udid, changed: report.changed, steps: [report] });
   return report;
+}
+
+/**
+ * Whether the simulated location is off because an XCTest session ended: the last stop or start in `events` is a stop
+ * logged within a second of a session's end. A stop with no session's end beside it, as `simctl location clear` makes, and
+ * a stop followed by a start, as `simctl location set` makes, say no.
+ */
+export function stoppedByTestSession(events: readonly LocationSimulationEvent[]): boolean {
+  const last = events.findLast(event => event.kind !== 'test-session-ended');
+  if (last?.kind !== 'stopped') return false;
+  return events.some(
+    event => event.kind === 'test-session-ended' && Math.abs(event.at.getTime() - last.at.getTime()) <= SESSION_STOP_MS,
+  );
 }

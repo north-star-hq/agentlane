@@ -408,7 +408,13 @@ test("--devices 1 borrows nothing and gives the command the lane's own UDID in A
   assert.equal(ran.code, 0, w.lines.join('\n'));
   assert.deepEqual(deviceIds(w), [lane.device?.id]);
   assert.deepEqual(summaries(w), [`${SUMMARY}1 simulator in AGENTLANE_DEVICES: the lane's own`]);
-  assert.deepEqual(sim.calls.slice(callsBefore), [], 'no simulator was touched');
+  assert.deepEqual(
+    sim.calls
+      .slice(callsBefore)
+      .filter(c => !c.startsWith(`device ${String(lane.device?.id)}`) && !c.startsWith('readLocationSimulation')),
+    [],
+    "no simulator was touched beyond reading whether the command stopped the lane's own simulator's location",
+  );
   assert.equal(fs.readFileSync(backendOf(w).journal, 'utf8'), journalBefore, 'no simulator was created or shut down');
 });
 

@@ -1342,6 +1342,11 @@ test(
       w.lines.join('\n'),
     );
     assert.equal(lentAdb.reverseRules.size, 0, 'the borrowed emulator, given back, got its rules back');
+    assert.deepEqual(
+      w.sim.calls.filter(c => c.startsWith('readLocationSimulation')),
+      [],
+      'exec read no simulator log on an Android lane',
+    );
     allBack(w, [lent]);
   },
 );

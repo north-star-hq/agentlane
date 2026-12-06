@@ -2,7 +2,15 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-import type { Appearance, Coordinate, DeviceInfo, SimTools, SpringBoardEvent, StatusBarFields } from './tools.ts';
+import type {
+  Appearance,
+  Coordinate,
+  DeviceInfo,
+  LocationSimulationEvent,
+  SimTools,
+  SpringBoardEvent,
+  StatusBarFields,
+} from './tools.ts';
 
 export interface ExecResult {
   code: number;
@@ -101,6 +109,45 @@ export function parseLocationLog(ndjson: string, since: Date): Coordinate | unde
     latest = { at, coordinate: { latitude: Number(match[1]), longitude: Number(match[2]) } };
   }
   return latest?.coordinate;
+}
+
+/**
+ * locationd logs each request to stop or start its simulated location, `simctl location set` making one of each. When an
+ * XCTest session ends, testmanagerd logs it and, a millisecond or so later, asks locationd to stop the simulation, even
+ * while another session, such as Maestro's runner, goes on (iOS 26.5, Xcode 26.6).
+ */
+const SIMULATION_STOPPED = 'received daemon-side request to stop location simulation';
+const SIMULATION_STARTED = 'received daemon-side request to start location simulation';
+const TEST_SESSION_TORN_DOWN = 'Tearing down <XCTestSession';
+const TEST_SESSION_CLOSED = 'closing test session <XCTestSession';
+
+export const LOCATION_SIMULATION_LOG_PREDICATE = `(process == "locationd" AND (eventMessage CONTAINS "${SIMULATION_STOPPED}" OR eventMessage CONTAINS "${SIMULATION_STARTED}")) OR (process == "testmanagerd" AND (eventMessage CONTAINS "${TEST_SESSION_TORN_DOWN}" OR eventMessage CONTAINS "${TEST_SESSION_CLOSED}"))`;
+
+function simulationEventKind(message: string): LocationSimulationEvent['kind'] | undefined {
+  if (message.includes(SIMULATION_STOPPED)) return 'stopped';
+  if (message.includes(SIMULATION_STARTED)) return 'started';
+  if (message.includes(TEST_SESSION_TORN_DOWN) || message.includes(TEST_SESSION_CLOSED)) return 'test-session-ended';
+  return undefined;
+}
+
+/** The events in time order; a stop and a start logged in the same millisecond keep the order the log gives them. */
+export function parseLocationSimulationLog(ndjson: string, since: Date): LocationSimulationEvent[] {
+  const events: LocationSimulationEvent[] = [];
+  for (const line of ndjson.split('\n')) {
+    if (!line.trim().startsWith('{')) continue;
+    let event: { timestamp?: unknown; eventMessage?: unknown };
+    try {
+      event = JSON.parse(line) as typeof event;
+    } catch {
+      continue;
+    }
+    if (typeof event.timestamp !== 'string' || typeof event.eventMessage !== 'string') continue;
+    const at = parseLogTimestamp(event.timestamp);
+    const kind = simulationEventKind(event.eventMessage);
+    if (!at || !kind || at < since) continue;
+    events.push({ kind, at });
+  }
+  return events.sort((a, b) => a.at.getTime() - b.at.getTime());
 }
 
 /**
@@ -207,6 +254,10 @@ export function createXcrunTools(options: XcrunToolsOptions = {}): SimTools {
 
     async readLocation(udid, since) {
       return parseLocationLog(await logSince(udid, since, LOCATION_LOG_PREDICATE), since);
+    },
+
+    async readLocationSimulation(udid, since) {
+      return parseLocationSimulationLog(await logSince(udid, since, LOCATION_SIMULATION_LOG_PREDICATE), since);
     },
 
     async readHardwareKeyboard(udid) {

@@ -19,11 +19,18 @@ export type StatusBarFields = Record<string, string>;
 /** What a SpringBoard that started logs: how the one before it ended, and when it can launch apps. */
 export type SpringBoardEvent = { kind: 'exited'; at: Date; signal: string | undefined } | { kind: 'ready'; at: Date };
 
+/** What the simulator log says about its simulated location: locationd stopping or starting it, an XCTest session ending. */
+export interface LocationSimulationEvent {
+  kind: 'stopped' | 'started' | 'test-session-ended';
+  at: Date;
+}
+
 export interface SimTools {
   device(udid: string): Promise<DeviceInfo | undefined>;
 
   setLocation(udid: string, at: Coordinate): Promise<void>;
   readLocation(udid: string, since: Date): Promise<Coordinate | undefined>;
+  readLocationSimulation(udid: string, since: Date): Promise<LocationSimulationEvent[]>;
 
   readHardwareKeyboard(udid: string): Promise<boolean | undefined>;
   writeHardwareKeyboard(udid: string, connected: boolean): Promise<void>;
