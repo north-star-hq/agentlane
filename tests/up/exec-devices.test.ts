@@ -988,7 +988,10 @@ test(
     assert.ok(approval(lent) < on(lent).findIndex(c => c.startsWith('boot ')), 'approved after it booted');
     allBack(w, [lent]);
 
-    const bare = await laneUp(t, { ...NO_SERVICES_APP_NEVER_RUNNING, app: { ...NO_SERVICES_APP_NEVER_RUNNING.app, scheme: undefined } });
+    const bare = await laneUp(t, {
+      ...NO_SERVICES_APP_NEVER_RUNNING,
+      app: { ...NO_SERVICES_APP_NEVER_RUNNING.app, scheme: undefined },
+    });
     const again = await exec(bare.deps(), ['--devices', '2', '--', ...record(0)]);
     assert.equal(again.code, 0, bare.w.lines.join('\n'));
     const [, other = ''] = deviceIds(bare.w);

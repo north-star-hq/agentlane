@@ -437,7 +437,10 @@ function poolHolder(d: PoolDeviceStatus, report: StatusReport): string {
   if (d.laneId) return `lane ${d.laneId}`;
   if (!d.borrow) return 'free';
   const lane = report.lanes.some(c => c.id === d.borrow?.lane) ? d.borrow.lane : `${d.borrow.lane} (ended)`;
-  const gone = d.borrow.holder === 'gone' ? ', which has ended: the next claim, borrow or release on this Mac, or the sweep, takes it back' : '';
+  const gone =
+    d.borrow.holder === 'gone'
+      ? ', which has ended: the next claim, borrow or release on this Mac, or the sweep, takes it back'
+      : '';
   const serial = d.borrow.serial === null ? '' : `, adb serial ${d.borrow.serial}`;
   return `borrowed for lane ${lane} by pid ${String(d.borrow.pid)}${serial}${gone}`;
 }
