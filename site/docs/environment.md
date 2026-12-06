@@ -31,8 +31,8 @@ A lane's commands never take a variable a resource exports from the caller's env
 | `AGENTLANE_EXPORTS`       | A resource's `create`           | The file to write `NAME=value` lines to.                                          |
 | `AGENTLANE_STORAGE_STATE` | The `signin` hook, and `exec` on a browser lane | The file of the lane's saved login, in Playwright's storage-state format. |
 | `AGENTLANE_LAUNCH_ARGS`   | The `launch` hook               | The launch arguments that dial the lane's services, such as `-apiBaseUrl http://localhost:41201`. |
-| `AGENTLANE_DEVICES`       | `exec --devices`                | The UDIDs of the simulators the command has, separated by commas, the lane's own first: see [More simulators for one command](devices.md#more-simulators-for-one-command). |
-| `AGENTLANE_LOAN`          | `exec --devices`                | The id of the command's loan of borrowed simulators. The lane's `maestro` drives a borrowed simulator only while this loan lasts, and an `exec` the command runs on the same lane passes it on. |
+| `AGENTLANE_DEVICES`       | `exec --devices`                | The devices the command has, separated by commas, the lane's own first, each named as `AGENTLANE_DEVICE` names the lane's own: simulators by UDID, emulators by adb serial. See [More devices for one command](devices.md#more-devices-for-one-command). |
+| `AGENTLANE_LOAN`          | `exec --devices`                | The id of the command's loan of borrowed simulators or emulators. The lane's `maestro` drives a borrowed device only while this loan lasts, and an `exec` the command runs on the same lane passes it on. |
 
 ## On a browser lane
 
