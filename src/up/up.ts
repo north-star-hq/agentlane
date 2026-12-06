@@ -37,7 +37,15 @@ import { applyHygiene } from '../devices/hygiene.ts';
 import { readIosBundle } from '../devices/variant.ts';
 import { ensureSchemeApproval, launchApp, launchDevClient, rebootDevice } from '../devices/launch.ts';
 import type { SimTools } from '../devices/tools.ts';
-import { laneEnvironment, laneVariables, hookEnvironment, LAUNCH_ARGS_ENV, resourceVariables, webUrl } from '../hooks/env.ts';
+import {
+  BRINGING_UP_ENV,
+  laneEnvironment,
+  laneVariables,
+  hookEnvironment,
+  LAUNCH_ARGS_ENV,
+  resourceVariables,
+  webUrl,
+} from '../hooks/env.ts';
 import type { HookRun } from '../hooks/run.ts';
 import { runHook } from '../hooks/run.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
@@ -47,7 +55,7 @@ import { asMobile, findProjectConfig, forPlatform, loadProjectConfig, withoutApp
 import { WEB_PLATFORM } from '../project/schema.ts';
 import { loadConfig, withProjectBlocks } from '../registry/config.ts';
 import { formatAge, shellQuote } from '../registry/format.ts';
-import { resolveOwner } from '../registry/owner.ts';
+import { ownerPin, resolveOwner } from '../registry/owner.ts';
 import { stateDir } from '../registry/paths.ts';
 import { UsageError } from '../registry/refusal.ts';
 import { describeWait, Registry } from '../registry/registry.ts';
@@ -79,6 +87,7 @@ import {
 import { rememberAnswers } from './answers.ts';
 import type { EnvDeps } from './deps.ts';
 import type { DoctorReport } from './doctor.ts';
+import { bringUpMark } from './exec-up.ts';
 import { bundlerPort, diagnose, dialArguments, reversePorts } from './doctor.ts';
 import { driverVariables } from './maestro-env.ts';
 import { androidBuildEnvironment, projectFindings, toolchainFindings, Unmet } from './preflight.ts';
@@ -836,6 +845,12 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
   const entry: LaneEntry = { stateDir: state, processes: deps.processes, clock: deps.clock };
   try {
     const owner = resolveOwner(deps.env, deps.processes, deps.selfPid);
+    const me = identityOf(deps.processes, process.pid);
+    const runEnv: NodeJS.ProcessEnv = {
+      ...deps.env,
+      ...ownerPin(owner),
+      ...(me ? { [BRINGING_UP_ENV]: bringUpMark({ state, owner, worktree: folder.worktree }, me) } : {}),
+    };
     const before = options.waking ? null : registry.takeBack(owner, folder.worktree);
     if (before) {
       if (!withApp) refuseAppLane(before, readUpRecord(laneDir(state, before.id)));
@@ -912,10 +927,10 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
       lane,
       config,
       dir,
-      env: laneEnvironment(deps.env, lane, config, dir),
+      env: laneEnvironment(runEnv, lane, config, dir),
     };
     const device: DeviceCtx | null = mobile && target ? { ...ctx, config: mobile, target } : null;
-    const beforeResources: Ctx = { ...ctx, env: laneEnvironment(deps.env, { ...lane, resources: [] }, config, dir) };
+    const beforeResources: Ctx = { ...ctx, env: laneEnvironment(runEnv, { ...lane, resources: [] }, config, dir) };
 
     const approval =
       target?.platform === 'ios' && mobile?.app.scheme
@@ -965,9 +980,13 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
       registry.followResourceNeeds(ctx.ref, config.resources);
       await sharedStep(ctx, run, platforms);
       if (config.resources.length > 0 && !options.waking) {
-        const made = await run.step('resources', () => createResources(ctx, ctx.lane), describeResources);
+        const made = await run.step(
+          'resources',
+          () => createResources({ ...ctx, deps: { ...deps, env: runEnv } }, ctx.lane),
+          describeResources,
+        );
         ctx.lane = made.lane;
-        ctx.env = laneEnvironment(deps.env, made.lane, config, dir);
+        ctx.env = laneEnvironment(runEnv, made.lane, config, dir);
         if (device) {
           device.lane = made.lane;
           device.env = ctx.env;

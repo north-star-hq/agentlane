@@ -120,6 +120,11 @@ test('an emulator control that has no adb equivalent refuses, saying why and wha
   );
 });
 
+/** A hook's environment as `up` gave it, less the mark `up` sets on what it runs. */
+function outsideUp(environment: string): string {
+  return environment.replace(/^AGENTLANE_BRINGING_UP=.*\n/m, '');
+}
+
 const { signin: SIGNIN, ...HOOKS } = {
   ...CONFIG.hooks,
   build: 'mkdir -p build && printf com.example.fake > build/app.apk',
@@ -324,7 +329,7 @@ test("reset-app on an emulator runs the project's signin hook after the launch, 
 
   assert.deepEqual(e.adb.calls.slice(from), [...RESET_CALLS, `force-stop ${BUNDLE}`, DEV_CLIENT_START]);
   assert.deepEqual(c.signIns, [e.adb.calls.length], 'the signin hook ran before the launch, or more than once');
-  assert.equal(e.w.read('signin.env'), upEnvironment);
+  assert.equal(e.w.read('signin.env'), outsideUp(upEnvironment));
   assert.match(
     c.out.join(''),
     new RegExp(

@@ -731,3 +731,90 @@ test(
     assert.equal(release.status, 0, `${release.stdout}${release.stderr}`);
   },
 );
+
+/** A folder whose config has the project's data alone, its resource made by `create`, with `scripts` written beside it. */
+function shellProject(create: string, scripts: Record<string, string> = {}): { project: string; state: string } {
+  const root = fs.realpathSync(tempDir('shell-owner'));
+  const project = path.join(root, 'repo');
+  const state = path.join(root, 'state');
+  fs.mkdirSync(project);
+  fs.mkdirSync(state);
+  assert.equal(spawnSync('git', ['init', '-q', project]).status, 0);
+  fs.writeFileSync(
+    path.join(project, 'agentlane.json'),
+    JSON.stringify({
+      web: {},
+      services: { site: { type: 'web', start: 'exit 1', ready: { kind: 'http', path: '/' } } },
+      resources: {
+        appdb: {
+          create: `${create} && echo "DATABASE_URL=file:db-$AGENTLANE_LANE" >> "$AGENTLANE_EXPORTS"`,
+          exports: ['DATABASE_URL'],
+          teardown: 'true',
+        },
+      },
+    }),
+  );
+  for (const [name, body] of Object.entries(scripts)) fs.writeFileSync(path.join(project, name), body, { mode: 0o755 });
+  return { project, state };
+}
+
+/**
+ * Runs `script` with sh as a terminal, CI job or cron would, with no agent above it: in a shell left behind by one that
+ * has exited, so it hangs from launchd, and with no agent's variable or AGENTLANE_OWNER_PID in its environment. `$CLI`
+ * runs agentlane there. Resolves with its exit code and what it wrote on stdout and stderr.
+ */
+async function asShell(project: string, state: string, script: string): Promise<{ code: number; out: string }> {
+  const dir = tempDir('shell-run');
+  const out = path.join(dir, 'out');
+  const done = path.join(dir, 'done');
+  const env = {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    AGENTLANE_STATE_DIR: state,
+    CLI: `${process.execPath} ${CLI}`,
+  };
+  const left = `parent=$$; ( while kill -0 "$parent" 2>/dev/null; do sleep 0.05; done; sh -c "$0" > '${out}' 2>&1; echo $? > '${done}' ) &`;
+  const starter = spawn('/bin/sh', ['-c', left, script], { cwd: project, env, stdio: 'ignore' });
+  await new Promise(resolve => starter.once('close', resolve));
+  await until(() => fs.existsSync(done) && fs.readFileSync(done, 'utf8').endsWith('\n'), 50_000);
+  return { code: Number(fs.readFileSync(done, 'utf8')), out: fs.readFileSync(out, 'utf8') };
+}
+
+test(
+  'with no agent above it, an exec its command runs, as a script under exec does, runs in the same lane instead of bringing up another',
+  LIMIT,
+  async () => {
+    const { project, state } = shellProject('true', {
+      'nested.sh': `#!/bin/sh\nprintf %s "$AGENTLANE_LANE" > outer.out\n$CLI exec --no-app -- sh -c 'printf %s "$AGENTLANE_LANE" > inner.out'\n`,
+    });
+    const ran = await asShell(project, state, '$CLI exec --no-app -- ./nested.sh');
+    assert.equal(ran.code, 0, ran.out);
+    const lane = only({ state });
+    assert.equal(lane.owner.kind, 'process', ran.out);
+    assert.deepEqual(
+      ['outer.out', 'inner.out'].map(file => fs.readFileSync(path.join(project, file), 'utf8')),
+      [lane.id, lane.id],
+    );
+    assert.equal(ran.out.match(/^agentlane up: claim: /gm)?.length, 1, ran.out);
+  },
+);
+
+test(
+  'with no agent above them, an exec run by the resource of the up an exec runs, and by the resource of a plain up, goes straight into the lane being brought up',
+  LIMIT,
+  async () => {
+    const inner = `$CLI exec --no-app -- sh -c 'printf "%s\\n" "$AGENTLANE_LANE" >> resource.out'`;
+    for (const outer of ['$CLI exec --no-app -- sh -c \'printf %s "$DATABASE_URL" > outer.out\'', '$CLI up --no-app']) {
+      const { project, state } = shellProject(inner);
+      const ran = await asShell(project, state, outer);
+      assert.equal(ran.code, 0, `${outer}\n${ran.out}`);
+      const lane = only({ state });
+      assert.equal(lane.owner.kind, 'process', ran.out);
+      assert.equal(fs.readFileSync(path.join(project, 'resource.out'), 'utf8'), `${lane.id}\n`, outer);
+      if (outer.includes('outer.out'))
+        assert.equal(fs.readFileSync(path.join(project, 'outer.out'), 'utf8'), `file:db-${lane.id}`);
+      assert.equal(ran.out.match(/^agentlane up: claim: /gm)?.length, 1, `${outer}\n${ran.out}`);
+      assert.doesNotMatch(ran.out, /waiting for it/, outer);
+    }
+  },
+);

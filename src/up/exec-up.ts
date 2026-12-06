@@ -6,7 +6,7 @@ import { BRINGING_UP_ENV } from '../hooks/env.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { findProjectConfig } from '../project/config.ts';
 import type { ProjectPlatform } from '../project/config.ts';
-import { identityOf, type ProcessIdentity } from '../processes.ts';
+import { chainFrom, identityOf, type ProcessIdentity } from '../processes.ts';
 import { formatAge, formatTime } from '../registry/format.ts';
 import { describeOwner, ownerKey, type Owner } from '../registry/owner.ts';
 import { NotClaimed, Refusal } from '../registry/refusal.ts';
@@ -60,9 +60,12 @@ function seatKey(seat: LaneSeat): string {
   return `${ownerKey(seat.owner)}\0${seat.worktree}`;
 }
 
+function seatHash(seat: LaneSeat): string {
+  return createHash('sha256').update(seatKey(seat)).digest('hex').slice(0, 32);
+}
+
 function seatFile(seat: LaneSeat, extension: 'lock' | 'json'): string {
-  const hash = createHash('sha256').update(seatKey(seat)).digest('hex').slice(0, 32);
-  return path.join(seat.state, 'exec-up', `${hash}.${extension}`);
+  return path.join(seat.state, 'exec-up', `${seatHash(seat)}.${extension}`);
 }
 
 function oneAtATime<T>(key: string, work: () => Promise<T>): Promise<T> {
@@ -128,16 +131,36 @@ function covers(seat: LaneSeat, lane: Lane | null, platform: ProjectPlatform | u
   return platform === undefined || upPlatforms(readUpRecord(laneDir(seat.state, lane.id))).includes(platform);
 }
 
-function markOf(me: ProcessIdentity): string {
-  return JSON.stringify({ pid: me.pid, start: me.start });
+interface BringUpMark extends ProcessIdentity {
+  seat: string;
 }
 
-/** True for a call made by what a bring-up runs (its hooks, resources and services) while that bring-up holds the turn. */
+/** What `up` puts in the environment of what it runs: the process running it, and the seat whose lane it brings up. */
+export function bringUpMark(seat: LaneSeat, me: ProcessIdentity): string {
+  return JSON.stringify({ pid: me.pid, start: me.start, seat: seatHash(seat) } satisfies BringUpMark);
+}
+
+function readMark(raw: string | undefined): BringUpMark | null {
+  if (raw === undefined) return null;
+  try {
+    const { pid, start, seat } = JSON.parse(raw) as Partial<BringUpMark>;
+    return typeof pid === 'number' && typeof start === 'string' && typeof seat === 'string' ? { pid, start, seat } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True for a call made by what an `up` of this seat's lane runs (its hooks, resources and services) while that up runs:
+ * the process the mark names holds the seat's turn, or runs above this one.
+ */
 function insideBringUp(deps: EnvDeps, seat: LaneSeat): boolean {
-  const mark = deps.env[BRINGING_UP_ENV];
-  if (mark === undefined) return false;
-  const holder = readHolder(seatFile(seat, 'lock'));
-  return holder !== undefined && markOf(holder) === mark;
+  const mark = readMark(deps.env[BRINGING_UP_ENV]);
+  if (mark?.seat !== seatHash(seat)) return false;
+  const named = (p: ProcessIdentity | undefined) => p?.pid === mark.pid && p.start === mark.start;
+  if (named(readHolder(seatFile(seat, 'lock')))) return true;
+  for (const above of chainFrom(deps.processes, deps.selfPid ?? process.pid)) if (named(above)) return true;
+  return false;
 }
 
 function stillBringingUp(seat: LaneSeat, holder: ProcessIdentity | undefined, since: number, waitedMs: number): Refusal {
@@ -250,7 +273,7 @@ async function inTurn(deps: EnvDeps, seat: LaneSeat, door: Door, underway: boole
     writeOutcome(seat, running);
     let end: BringUpEnd = { code: EXIT_FAILED, said: [] };
     try {
-      end = await door.bringUp({ ...deps, env: { ...deps.env, [BRINGING_UP_ENV]: markOf(turn.me) } });
+      end = await door.bringUp(deps);
     } catch (error) {
       end = { code: EXIT_FAILED, said: [`${TOOL}: ${error instanceof Error ? error.message : String(error)}`] };
       throw error;

@@ -32,7 +32,10 @@ export const LOAN_ENV = envName('LOAN');
  * emulator's APK, for the command to install on the devices it borrowed.
  */
 export const APP_ENV = envName('APP');
-/** Set for what an exec's bring-up runs: the process holding that bring-up's turn, as its lock file names it. */
+/**
+ * Set for what `up` runs: the process running it and the owner and folder of the lane it brings up, so an
+ * `agentlane exec` that a hook, resource or service of that `up` runs goes straight into the lane.
+ */
 export const BRINGING_UP_ENV = envName('BRINGING_UP');
 
 /** Where a lane keeps recordings, traces, screenshots and logs taken on demand or on failure; it outlives the lane. */
