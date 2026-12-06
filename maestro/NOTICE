@@ -42,6 +42,7 @@ maestro-client/src/test/java/maestro/drivers/AndroidDriverWindowSettleTest.kt
 maestro-client/src/test/java/maestro/drivers/IOSDriverTest.kt
 maestro-client/src/test/java/maestro/xctestdriver/XCTestDriverClientTest.kt
 maestro-client/src/test/resources/dumpsys-package-com.android.camera2.txt
+maestro-client/src/test/resources/dumpsys-package-com.android.chrome.txt
 maestro-ios-driver/src/main/kotlin/util/CommandLineUtils.kt
 maestro-ios-driver/src/main/kotlin/util/LocalIOSDeviceController.kt
 maestro-ios-driver/src/main/kotlin/util/LocalSimulatorUtils.kt

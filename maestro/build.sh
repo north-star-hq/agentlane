@@ -371,6 +371,15 @@ build_distribution() {
     "byId selects only the asked-for device's transport" "the device lookup's transport test" 0031
   require_test "$client/TEST-maestro.android.AndroidDeviceConnectionByIdTest.xml" \
     'byId connects while another device the server lists is offline' "the device lookup's offline neighbour test" 0031
+  require_test "$client/TEST-maestro.drivers.AndroidDriverPermissionsTest.xml" \
+    "an updated system app gets the permissions its installed package requests, not its hidden system copy's" \
+    "launchApp's updated system app test" 0030
+  require_test "$client/TEST-maestro.android.AndroidDeviceConnectionByIdTest.xml" \
+    'with no server running, one is started on the asked-for port and only the asked-for device is reached' \
+    "the device lookup's server start test" 0031
+  require_test "$cli/TEST-maestro.cli.session.MaestroSessionManagerTest.xml" \
+    'an Android session for a serial the adb server no longer lists fails, naming it, and reaches no other device' \
+    "the CLI session's missing device test" 0031
 }
 
 verify_distribution() {

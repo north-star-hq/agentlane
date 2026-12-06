@@ -20,11 +20,13 @@ openLink with autoVerify still pulls the APK to read the app's name.
 ---
  .../java/maestro/android/AndroidAppFiles.kt   |  23 ++
  .../java/maestro/drivers/AndroidDriver.kt     |   5 +-
- .../drivers/AndroidDriverPermissionsTest.kt   | 100 ++++++++
- .../dumpsys-package-com.android.camera2.txt   | 214 ++++++++++++++++++
- 4 files changed, 338 insertions(+), 4 deletions(-)
+ .../drivers/AndroidDriverPermissionsTest.kt   | 186 +++++++++++++
+ .../dumpsys-package-com.android.camera2.txt   | 214 ++++++++++++++
+ .../dumpsys-package-com.android.chrome.txt    | 263 ++++++++++++++++++
+ 5 files changed, 687 insertions(+), 4 deletions(-)
  create mode 100644 maestro-client/src/test/java/maestro/drivers/AndroidDriverPermissionsTest.kt
  create mode 100644 maestro-client/src/test/resources/dumpsys-package-com.android.camera2.txt
+ create mode 100644 maestro-client/src/test/resources/dumpsys-package-com.android.chrome.txt
 
 diff --git a/maestro-client/src/main/java/maestro/android/AndroidAppFiles.kt b/maestro-client/src/main/java/maestro/android/AndroidAppFiles.kt
 index 4a3895e..e62c25c 100644
@@ -78,10 +80,10 @@ index 41aa931..6065dd7 100644
              permissionsResult.getOrNull()?.let {
 diff --git a/maestro-client/src/test/java/maestro/drivers/AndroidDriverPermissionsTest.kt b/maestro-client/src/test/java/maestro/drivers/AndroidDriverPermissionsTest.kt
 new file mode 100644
-index 0000000..3d1ba62
+index 0000000..b4ee1a1
 --- /dev/null
 +++ b/maestro-client/src/test/java/maestro/drivers/AndroidDriverPermissionsTest.kt
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,186 @@
 +package maestro.drivers
 +
 +import com.google.common.truth.Truth.assertThat
@@ -95,9 +97,11 @@ index 0000000..3d1ba62
 +
 +/**
 + * [AndroidDriver.setPermissions] with `all`, which launchApp sends unless the flow names its permissions.
-+ * The device's answers are real: `dumpsys package com.android.camera2` from an API 36 emulator. The
-+ * connection is a strict mock that answers shell commands only, and each test confirms it saw nothing else,
-+ * so pulling the APK fails the test.
++ * The device's answers are real, from an API 36 emulator: `dumpsys package com.android.camera2` whole, and
++ * `dumpsys package com.android.chrome` cut to its `Packages:` and `Hidden system packages:` sections, with
++ * `: restricted=true` added to one requested permission, the qualifier dumpsys prints after a restricted one.
++ * The connection is a strict mock that answers shell commands only, and each test confirms it saw nothing
++ * else, so pulling the APK fails the test.
 + */
 +class AndroidDriverPermissionsTest {
 +
@@ -128,6 +132,68 @@ index 0000000..3d1ba62
 +        "android.permission.ACCESS_WIFI_STATE",
 +        "android.permission.RECORD_AUDIO",
 +        "android.permission.WAKE_LOCK",
++    )
++
++    private val chrome = "com.android.chrome"
++
++    private val chromeDumpsys = javaClass.getResource("/dumpsys-package-com.android.chrome.txt")!!.readText()
++
++    private val chromeRequested = listOf(
++        "android.permission.DOWNLOAD_WITHOUT_NOTIFICATION",
++        "android.permission.SCENE_UNDERSTANDING",
++        "android.permission.POST_NOTIFICATIONS",
++        "com.google.android.c2dm.permission.RECEIVE",
++        "android.permission.ACCESS_FINE_LOCATION",
++        "android.permission.USE_CREDENTIALS",
++        "android.permission.MODIFY_AUDIO_SETTINGS",
++        "com.google.android.providers.gsf.permission.READ_GSERVICES",
++        "android.permission.MANAGE_ACCOUNTS",
++        "android.permission.NFC",
++        "android.permission.FOREGROUND_SERVICE",
++        "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
++        "android.permission.RECEIVE_BOOT_COMPLETED",
++        "com.google.android.googlequicksearchbox.permission.LENS_SERVICE",
++        "android.permission.BLUETOOTH_CONNECT",
++        "android.permission.BLUETOOTH",
++        "android.permission.INTERNET",
++        "android.permission.REORDER_TASKS",
++        "android.permission.CREDENTIAL_MANAGER_SET_ALLOWED_PROVIDERS",
++        "android.permission.READ_EXTERNAL_STORAGE",
++        "com.chrome.permission.DEVICE_EXTRAS",
++        "android.permission.ACCESS_COARSE_LOCATION",
++        "android.permission.HAND_TRACKING",
++        "android.permission.READ_MEDIA_IMAGES",
++        "com.google.android.apps.aicore.service.BIND_SERVICE",
++        "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
++        "android.permission.ACCESS_NETWORK_STATE",
++        "android.permission.RUN_USER_INITIATED_JOBS",
++        "android.permission.CAMERA",
++        "android.permission.CREDENTIAL_MANAGER_SET_ORIGIN",
++        "com.google.android.finsky.permission.DSE",
++        "android.permission.ACCESS_ADSERVICES_ATTRIBUTION",
++        "android.permission.READ_MEDIA_AUDIO",
++        "android.permission.READ_MEDIA_VIDEO",
++        "com.sec.enterprise.knox.MDM_CONTENT_PROVIDER",
++        "android.permission.USE_FINGERPRINT",
++        "com.android.chrome.TOS_ACKED",
++        "android.permission.BLUETOOTH_ADVERTISE",
++        "com.google.android.apps.now.CURRENT_ACCOUNT_ACCESS",
++        "com.android.chrome.permission.C2D_MESSAGE",
++        "android.permission.GET_ACCOUNTS",
++        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
++        "android.permission.WRITE_EXTERNAL_STORAGE",
++        "android.permission.VIBRATE",
++        "android.permission.ACCESS_WIFI_STATE",
++        "android.permission.USE_BIOMETRIC",
++        "com.android.chrome.permission.READ_WRITE_BOOKMARK_FOLDERS",
++        "android.permission.REQUEST_INSTALL_PACKAGES",
++        "com.android.launcher.permission.INSTALL_SHORTCUT",
++        "android.permission.QUERY_ALL_PACKAGES",
++        "android.permission.RECORD_AUDIO",
++        "android.permission.WAKE_LOCK",
++        "android.permission.READ_CONTACTS",
++        "android.permission.BLUETOOTH_SCAN",
++        "android.permission.CREDENTIAL_MANAGER_QUERY_CANDIDATE_CREDENTIALS",
 +    )
 +
 +    private fun deviceAnswering(dumpsys: String, commands: MutableList<String>): AndroidDeviceConnection {
@@ -180,6 +246,28 @@ index 0000000..3d1ba62
 +
 +        assertThat(commands.last()).isEqualTo("pm grant $camera2 android.permission.CAMERA")
 +        assertThat(commands.dropLast(1).drop(1)).containsExactlyElementsIn(camera2Requested.map { "pm revoke $camera2 $it" }).inOrder()
++    }
++
++    @Test
++    fun `an updated system app gets the permissions its installed package requests, not its hidden system copy's`() {
++        val commands = mutableListOf<String>()
++
++        AndroidDriver(deviceAnswering(chromeDumpsys, commands)).setPermissions(chrome, mapOf("all" to "allow"))
++
++        assertThat(commands).containsExactlyElementsIn(
++            listOf("dumpsys package $chrome") + chromeRequested.map { "pm grant $chrome $it" }
++        ).inOrder()
++    }
++
++    @Test
++    fun `a requested permission dumpsys qualifies is granted by its name alone`() {
++        val commands = mutableListOf<String>()
++
++        AndroidDriver(deviceAnswering(chromeDumpsys, commands)).setPermissions(chrome, mapOf("all" to "allow"))
++
++        assertThat(chromeDumpsys).contains("      android.permission.READ_EXTERNAL_STORAGE: restricted=true\n")
++        assertThat(commands).contains("pm grant $chrome android.permission.READ_EXTERNAL_STORAGE")
++        assertThat(commands.filter { ":" in it }).isEmpty()
 +    }
 +}
 diff --git a/maestro-client/src/test/resources/dumpsys-package-com.android.camera2.txt b/maestro-client/src/test/resources/dumpsys-package-com.android.camera2.txt
@@ -402,3 +490,272 @@ index 0000000..cde898b
 +Compiler stats:
 +  [com.android.camera2]
 +    (No recorded stats)
+diff --git a/maestro-client/src/test/resources/dumpsys-package-com.android.chrome.txt b/maestro-client/src/test/resources/dumpsys-package-com.android.chrome.txt
+new file mode 100644
+index 0000000..b2cb752
+--- /dev/null
++++ b/maestro-client/src/test/resources/dumpsys-package-com.android.chrome.txt
+@@ -0,0 +1,263 @@
++Packages:
++  Package [com.android.chrome] (6bade58):
++    appId=10153
++    pkg=Package{d5fabb1 com.android.chrome}
++    codePath=/data/app/~~QKUUY-DQ2vfsg_D8y9Cmpw==/com.android.chrome-7omGtpGf9bxomXEVG6siWg==
++    resourcePath=/data/app/~~QKUUY-DQ2vfsg_D8y9Cmpw==/com.android.chrome-7omGtpGf9bxomXEVG6siWg==
++    legacyNativeLibraryDir=/data/app/~~QKUUY-DQ2vfsg_D8y9Cmpw==/com.android.chrome-7omGtpGf9bxomXEVG6siWg==/lib
++    extractNativeLibs=false
++    primaryCpuAbi=arm64-v8a
++    secondaryCpuAbi=null
++    cpuAbiOverride=null
++    versionCode=694313732 minSdk=29 targetSdk=34
++    minExtensionVersions=[]
++    versionName=133.0.6943.137
++    hiddenApiEnforcementPolicy=2
++    usesNonSdkApi=false
++    splits=[base]
++    apkSigningVersion=3
++    flags=[ SYSTEM HAS_CODE ALLOW_CLEAR_USER_DATA UPDATED_SYSTEM_APP ALLOW_BACKUP KILL_AFTER_RESTORE RESTORE_ANY_VERSION ]
++    privateFlags=[ PRIVATE_FLAG_ACTIVITIES_RESIZE_MODE_RESIZEABLE_VIA_SDK_VERSION HAS_DOMAIN_URLS ISOLATED_SPLIT_LOADING PARTIALLY_DIRECT_BOOT_AWARE PRODUCT PRIVATE_FLAG_ALLOW_NATIVE_HEAP_POINTER_TAGGING ]
++    forceQueryable=false
++    pageSizeCompat=0
++    queriesPackages=[com.google.ar.core]
++    scannedAsStoppedSystemApp=false
++    supportsScreens=[small, medium, large, xlarge, resizeable, anyDensity]
++    usesStaticLibraries:
++      com.google.android.trichromelibrary version:694313732
++    usesLibraryFiles:
++      /data/app/~~XCg5dBpDzaSPuT04bKn8PA==/com.google.android.trichromelibrary_694313732-Bpevb7LKP7YFSgYDT5FueQ==/TrichromeLibrary.apk
++    timeStamp=2026-12-05 22:06:05
++    lastUpdateTime=2026-12-05 22:06:04
++    installerPackageName=null
++    installerPackageUid=-1
++    initiatingPackageName=null
++    originatingPackageName=null
++    packageSource=0
++    appMetadataFilePath=null
++    appMetadataSource=0
++    signatures=PackageSignatures{3f23896 version:3, signatures:[e3ca78d8], past signatures:[]}
++    installPermissionsFixed=false
++    pkgFlags=[ SYSTEM HAS_CODE ALLOW_CLEAR_USER_DATA UPDATED_SYSTEM_APP ALLOW_BACKUP KILL_AFTER_RESTORE RESTORE_ANY_VERSION ]
++    privatePkgFlags=[ PRIVATE_FLAG_ACTIVITIES_RESIZE_MODE_RESIZEABLE_VIA_SDK_VERSION HAS_DOMAIN_URLS ISOLATED_SPLIT_LOADING PARTIALLY_DIRECT_BOOT_AWARE PRODUCT PRIVATE_FLAG_ALLOW_NATIVE_HEAP_POINTER_TAGGING ]
++    apexModuleName=null
++    declared permissions:
++      com.android.chrome.permission.CHILD_SERVICE: prot=signature
++      com.android.chrome.permission.READ_WRITE_BOOKMARK_FOLDERS: prot=signature|privileged
++      com.android.chrome.TOS_ACKED: prot=signature|privileged
++      com.android.chrome.permission.C2D_MESSAGE: prot=signature
++      com.android.chrome.permission.DEBUG: prot=signature
++      com.android.chrome.permission.SHOW_COMPLIANCE_SCREEN: prot=signature|privileged
++    requested permissions:
++      android.permission.DOWNLOAD_WITHOUT_NOTIFICATION
++      android.permission.SCENE_UNDERSTANDING
++      android.permission.POST_NOTIFICATIONS
++      com.google.android.c2dm.permission.RECEIVE
++      android.permission.ACCESS_FINE_LOCATION
++      android.permission.USE_CREDENTIALS
++      android.permission.MODIFY_AUDIO_SETTINGS
++      com.google.android.providers.gsf.permission.READ_GSERVICES
++      android.permission.MANAGE_ACCOUNTS
++      android.permission.NFC
++      android.permission.FOREGROUND_SERVICE
++      android.permission.READ_MEDIA_VISUAL_USER_SELECTED
++      android.permission.RECEIVE_BOOT_COMPLETED
++      com.google.android.googlequicksearchbox.permission.LENS_SERVICE
++      android.permission.BLUETOOTH_CONNECT
++      android.permission.BLUETOOTH
++      android.permission.INTERNET
++      android.permission.REORDER_TASKS
++      android.permission.CREDENTIAL_MANAGER_SET_ALLOWED_PROVIDERS
++      android.permission.READ_EXTERNAL_STORAGE: restricted=true
++      com.chrome.permission.DEVICE_EXTRAS
++      android.permission.ACCESS_COARSE_LOCATION
++      android.permission.HAND_TRACKING
++      android.permission.READ_MEDIA_IMAGES
++      com.google.android.apps.aicore.service.BIND_SERVICE
++      android.permission.FOREGROUND_SERVICE_DATA_SYNC
++      android.permission.ACCESS_NETWORK_STATE
++      android.permission.RUN_USER_INITIATED_JOBS
++      android.permission.CAMERA
++      android.permission.CREDENTIAL_MANAGER_SET_ORIGIN
++      com.google.android.finsky.permission.DSE
++      android.permission.ACCESS_ADSERVICES_ATTRIBUTION
++      android.permission.READ_MEDIA_AUDIO
++      android.permission.READ_MEDIA_VIDEO
++      com.sec.enterprise.knox.MDM_CONTENT_PROVIDER
++      android.permission.USE_FINGERPRINT
++      com.android.chrome.TOS_ACKED
++      android.permission.BLUETOOTH_ADVERTISE
++      com.google.android.apps.now.CURRENT_ACCOUNT_ACCESS
++      com.android.chrome.permission.C2D_MESSAGE
++      android.permission.GET_ACCOUNTS
++      android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK
++      android.permission.WRITE_EXTERNAL_STORAGE
++      android.permission.VIBRATE
++      android.permission.ACCESS_WIFI_STATE
++      android.permission.USE_BIOMETRIC
++      com.android.chrome.permission.READ_WRITE_BOOKMARK_FOLDERS
++      android.permission.REQUEST_INSTALL_PACKAGES
++      com.android.launcher.permission.INSTALL_SHORTCUT
++      android.permission.QUERY_ALL_PACKAGES
++      android.permission.RECORD_AUDIO
++      android.permission.WAKE_LOCK
++      android.permission.READ_CONTACTS
++      android.permission.BLUETOOTH_SCAN
++      android.permission.CREDENTIAL_MANAGER_QUERY_CANDIDATE_CREDENTIALS
++    install permissions:
++      android.permission.DOWNLOAD_WITHOUT_NOTIFICATION: granted=true
++      com.google.android.c2dm.permission.RECEIVE: granted=true
++      android.permission.USE_CREDENTIALS: granted=true
++      android.permission.MODIFY_AUDIO_SETTINGS: granted=true
++      com.google.android.providers.gsf.permission.READ_GSERVICES: granted=true
++      android.permission.MANAGE_ACCOUNTS: granted=true
++      android.permission.NFC: granted=true
++      android.permission.FOREGROUND_SERVICE: granted=true
++      android.permission.RECEIVE_BOOT_COMPLETED: granted=true
++      com.google.android.googlequicksearchbox.permission.LENS_SERVICE: granted=true
++      android.permission.BLUETOOTH: granted=true
++      android.permission.INTERNET: granted=true
++      android.permission.REORDER_TASKS: granted=true
++      android.permission.CREDENTIAL_MANAGER_SET_ALLOWED_PROVIDERS: granted=true
++      android.permission.FOREGROUND_SERVICE_DATA_SYNC: granted=true
++      android.permission.ACCESS_NETWORK_STATE: granted=true
++      android.permission.RUN_USER_INITIATED_JOBS: granted=true
++      android.permission.CREDENTIAL_MANAGER_SET_ORIGIN: granted=true
++      android.permission.ACCESS_ADSERVICES_ATTRIBUTION: granted=true
++      android.permission.USE_FINGERPRINT: granted=true
++      com.android.chrome.TOS_ACKED: granted=true
++      com.android.chrome.permission.C2D_MESSAGE: granted=true
++      android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK: granted=true
++      android.permission.VIBRATE: granted=true
++      android.permission.ACCESS_WIFI_STATE: granted=true
++      android.permission.USE_BIOMETRIC: granted=true
++      com.android.chrome.permission.READ_WRITE_BOOKMARK_FOLDERS: granted=true
++      com.android.launcher.permission.INSTALL_SHORTCUT: granted=true
++      android.permission.QUERY_ALL_PACKAGES: granted=true
++      android.permission.WAKE_LOCK: granted=true
++      android.permission.CREDENTIAL_MANAGER_QUERY_CANDIDATE_CREDENTIALS: granted=true
++    User 0: ceDataInode=549262 deDataInode=393657 installed=true hidden=false suspended=false distractionFlags=0 stopped=false notLaunched=false enabled=0 instant=false virtual=false quarantined=false
++      installReason=0
++      dataDir=/data/user/0/com.android.chrome
++      firstInstallTime=2026-12-05 22:06:04
++      uninstallReason=0
++      overlay paths:
++        /product/overlay/EmulationPixel8/EmulationPixel8Overlay.apk
++        /product/overlay/NavigationBarModeGestural/NavigationBarModeGesturalOverlay.apk
++      legacy overlay paths:
++        /product/overlay/EmulationPixel8/EmulationPixel8Overlay.apk
++        /product/overlay/NavigationBarModeGestural/NavigationBarModeGesturalOverlay.apk
++      lastDisabledCaller: android
++      gids=[3002, 3003]
++      runtime permissions:
++        android.permission.POST_NOTIFICATIONS: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.ACCESS_FINE_LOCATION: granted=true, flags=[ GRANTED_BY_DEFAULT|USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.READ_MEDIA_VISUAL_USER_SELECTED: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.BLUETOOTH_CONNECT: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.READ_EXTERNAL_STORAGE: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED|RESTRICTION_UPGRADE_EXEMPT]
++        android.permission.ACCESS_COARSE_LOCATION: granted=true, flags=[ GRANTED_BY_DEFAULT|USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.READ_MEDIA_IMAGES: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.CAMERA: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.READ_MEDIA_AUDIO: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.READ_MEDIA_VIDEO: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.BLUETOOTH_ADVERTISE: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.GET_ACCOUNTS: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.WRITE_EXTERNAL_STORAGE: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED|RESTRICTION_UPGRADE_EXEMPT]
++        android.permission.RECORD_AUDIO: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.READ_CONTACTS: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.BLUETOOTH_SCAN: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++
++Hidden system packages:
++  Package [com.android.chrome] (563fc17):
++    appId=10153
++    pkg=Package{32b8804 com.android.chrome}
++    codePath=/product/app/Chrome-Stub
++    resourcePath=/product/app/Chrome-Stub
++    legacyNativeLibraryDir=/product/app/Chrome-Stub/lib
++    extractNativeLibs=true
++    primaryCpuAbi=null
++    secondaryCpuAbi=null
++    cpuAbiOverride=null
++    versionCode=694313732 minSdk=26 targetSdk=34
++    minExtensionVersions=[]
++    versionName=133.0.6943.137
++    hiddenApiEnforcementPolicy=2
++    usesNonSdkApi=false
++    splits=[base]
++    apkSigningVersion=3
++    flags=[ SYSTEM HAS_CODE ALLOW_CLEAR_USER_DATA ALLOW_BACKUP ]
++    privateFlags=[ PRIVATE_FLAG_REQUEST_LEGACY_EXTERNAL_STORAGE PRODUCT PRIVATE_FLAG_ALLOW_NATIVE_HEAP_POINTER_TAGGING ]
++    forceQueryable=false
++    pageSizeCompat=0
++    scannedAsStoppedSystemApp=false
++    supportsScreens=[small, medium, large, xlarge, resizeable, anyDensity]
++    timeStamp=2025-08-06 18:11:53
++    lastUpdateTime=2026-12-05 22:06:04
++    installerPackageName=null
++    installerPackageUid=-1
++    initiatingPackageName=null
++    originatingPackageName=null
++    packageSource=0
++    appMetadataFilePath=null
++    appMetadataSource=0
++    signatures=PackageSignatures{3f23896 version:3, signatures:[e3ca78d8], past signatures:[]}
++    installPermissionsFixed=false
++    pkgFlags=[ SYSTEM HAS_CODE ALLOW_CLEAR_USER_DATA ALLOW_BACKUP ]
++    privatePkgFlags=[ PRIVATE_FLAG_REQUEST_LEGACY_EXTERNAL_STORAGE PRODUCT PRIVATE_FLAG_ALLOW_NATIVE_HEAP_POINTER_TAGGING ]
++    apexModuleName=null
++    install permissions:
++      android.permission.DOWNLOAD_WITHOUT_NOTIFICATION: granted=true
++      com.google.android.c2dm.permission.RECEIVE: granted=true
++      android.permission.USE_CREDENTIALS: granted=true
++      android.permission.MODIFY_AUDIO_SETTINGS: granted=true
++      com.google.android.providers.gsf.permission.READ_GSERVICES: granted=true
++      android.permission.MANAGE_ACCOUNTS: granted=true
++      android.permission.NFC: granted=true
++      android.permission.FOREGROUND_SERVICE: granted=true
++      android.permission.RECEIVE_BOOT_COMPLETED: granted=true
++      com.google.android.googlequicksearchbox.permission.LENS_SERVICE: granted=true
++      android.permission.BLUETOOTH: granted=true
++      android.permission.INTERNET: granted=true
++      android.permission.REORDER_TASKS: granted=true
++      android.permission.CREDENTIAL_MANAGER_SET_ALLOWED_PROVIDERS: granted=true
++      android.permission.FOREGROUND_SERVICE_DATA_SYNC: granted=true
++      android.permission.ACCESS_NETWORK_STATE: granted=true
++      android.permission.RUN_USER_INITIATED_JOBS: granted=true
++      android.permission.CREDENTIAL_MANAGER_SET_ORIGIN: granted=true
++      android.permission.ACCESS_ADSERVICES_ATTRIBUTION: granted=true
++      android.permission.USE_FINGERPRINT: granted=true
++      com.android.chrome.TOS_ACKED: granted=true
++      com.android.chrome.permission.C2D_MESSAGE: granted=true
++      android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK: granted=true
++      android.permission.VIBRATE: granted=true
++      android.permission.ACCESS_WIFI_STATE: granted=true
++      android.permission.USE_BIOMETRIC: granted=true
++      com.android.chrome.permission.READ_WRITE_BOOKMARK_FOLDERS: granted=true
++      com.android.launcher.permission.INSTALL_SHORTCUT: granted=true
++      android.permission.QUERY_ALL_PACKAGES: granted=true
++      android.permission.WAKE_LOCK: granted=true
++      android.permission.CREDENTIAL_MANAGER_QUERY_CANDIDATE_CREDENTIALS: granted=true
++    User 0: ceDataInode=0 deDataInode=0 installed=true hidden=false suspended=false distractionFlags=0 stopped=false notLaunched=false enabled=0 instant=false virtual=false quarantined=false
++      installReason=0
++      dataDir=/data/user/0/com.android.chrome
++      firstInstallTime=2026-12-05 22:06:04
++      uninstallReason=0
++      lastDisabledCaller: android
++      gids=[3002, 3003]
++      runtime permissions:
++        android.permission.POST_NOTIFICATIONS: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.ACCESS_FINE_LOCATION: granted=true, flags=[ GRANTED_BY_DEFAULT|USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.READ_MEDIA_VISUAL_USER_SELECTED: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.BLUETOOTH_CONNECT: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.READ_EXTERNAL_STORAGE: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED|RESTRICTION_UPGRADE_EXEMPT]
++        android.permission.ACCESS_COARSE_LOCATION: granted=true, flags=[ GRANTED_BY_DEFAULT|USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.READ_MEDIA_IMAGES: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.CAMERA: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.READ_MEDIA_AUDIO: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.READ_MEDIA_VIDEO: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.BLUETOOTH_ADVERTISE: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.GET_ACCOUNTS: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.WRITE_EXTERNAL_STORAGE: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED|RESTRICTION_UPGRADE_EXEMPT]
++        android.permission.RECORD_AUDIO: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.READ_CONTACTS: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
++        android.permission.BLUETOOTH_SCAN: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
