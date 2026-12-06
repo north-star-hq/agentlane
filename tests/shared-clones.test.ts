@@ -123,7 +123,7 @@ async function until(check: () => boolean, ms = 10_000): Promise<void> {
   }
 }
 
-test('a second checkout whose lanes are done leaves the server running while a lane of the first needs it, and the sweep says which lane and checkout', async () => {
+test("a second checkout whose lanes are done leaves the server running while a lane of the first needs it, and status shows the clone's record with the server's state and that lane", async () => {
   const w = world();
   const s = server();
   try {
@@ -144,9 +144,7 @@ test('a second checkout whose lanes are done leaves the server running while a l
     const said: string[] = [];
     assert.deepEqual(await sweep(w, said), []);
     assert.deepEqual(s.lines(), ['start'], 'the stop did not run');
-    assert.deepEqual(said, [
-      `left shared service db of ${repoB} as it is: lane ${a.id} in ${repoA} needs it (the same server: same name and stop command)`,
-    ]);
+    assert.deepEqual(said, [], "the clone's record reads stopped, so the sweep has nothing of it to leave");
 
     const clone = recordOf(w, repoB);
     assert.deepEqual(
@@ -191,13 +189,13 @@ test('the server stops once, 5 minutes after the last lane in either checkout is
     await w.clock.advance(1);
     assert.equal(due(w), true);
     const said: string[] = [];
-    assert.deepEqual(await sweep(w, said), ['a stopped']);
+    assert.deepEqual(await sweep(w, said), ['b stopped'], "the record of the server's last lane");
     assert.deepEqual(s.lines(), ['start', 'stop'], 'one stop for the one server');
     assert.deepEqual(states(w), ['a stopped', 'b stopped'], 'neither record reads as running');
     assert.deepEqual(
       said,
-      [`stopped shared service db of ${repoA} and ${repoB}: nothing has needed it since ${formatTime(lastDone)}`],
-      'the clone, stopped with it, is not looked at again',
+      [`stopped shared service db of ${repoB} and ${repoA}: nothing has needed it since ${formatTime(lastDone)}`],
+      'the first checkout, stopped with it, is not looked at again',
     );
     assert.equal(due(w), false);
     assert.deepEqual(await sweep(w), []);
@@ -405,7 +403,7 @@ test("the stop of a server whose first checkout's folder is gone runs in the fol
     const b = await lane(w, 'b', repoB);
     await startSharedForLane(deps(w), w.registry(), refOf(a), [spec(repoA)]);
     await startSharedForLane(deps(w), w.registry(), refOf(b), [spec(repoB)]);
-    for (const l of [a, b]) w.registry().release(refOf(l), l.owner);
+    for (const l of [b, a]) w.registry().release(refOf(l), l.owner);
     fs.rmSync(repoA, { recursive: true, force: true });
 
     await w.clock.advance(SHARED_IDLE_MS);
@@ -428,7 +426,7 @@ function sharedSection(text: string): string[] {
   return at < 0 || section === undefined ? [] : section.split('\n');
 }
 
-test('ten deleted scratch clones that recorded the server add one line to status and none to the sweep, which names the lane and checkout that keep it up', async () => {
+test('ten deleted scratch clones that recorded the server add one line to status and none to the sweep', async () => {
   const w = world();
   const s = server();
   try {
@@ -471,9 +469,7 @@ test('ten deleted scratch clones that recorded the server add one line to status
     await w.clock.advance(SHARED_IDLE_MS * 2);
     const said: string[] = [];
     assert.deepEqual(await sweep(w, said), []);
-    assert.deepEqual(said, [
-      `left shared service db of ${repoB} and 10 records in folders that no longer exist as it is: lane ${a.id} in ${repoA} needs it (the same server: same name and stop command)`,
-    ]);
+    assert.deepEqual(said, [], 'the records with no lane read stopped, so the sweep has nothing of them to leave');
 
     assert.ok(parkNow(w.registry(), refOf(a)));
     const lastDone = w.clock.now();

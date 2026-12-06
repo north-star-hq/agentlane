@@ -119,6 +119,11 @@ export interface SharedPeer {
   holding: SharedTeardownNeed[];
 }
 
+/**
+ * A shared service as its repository's lanes see it. Its state, `since`, `by`, `problem` and `attempts` are the
+ * server's: its own record's, unless that reads stopped while another record of the same server doesn't, which
+ * `stopIdleRecords` leaves when the server runs for another repository's lanes. Then they are that record's.
+ */
 export interface SharedServiceStatus {
   repository: string;
   /** Its repository's folder no longer exists, as when a scratch clone was deleted. */
@@ -263,6 +268,49 @@ function neededBy(db: DatabaseSync, members: readonly Row[]): Needer[] {
     const key = keyOf(row);
     return activeNeeders(db, key).map(lane => ({ lane, repository: key.repository }));
   });
+}
+
+/** The active lanes that need the server through a record in `members` other than `repository`'s that isn't stopped. */
+function neededElsewhere(db: DatabaseSync, members: readonly Row[], repository: string): Needer[] {
+  return neededBy(
+    db,
+    members.filter(m => text(m, 'repository') !== repository && stateOf(m) !== 'stopped'),
+  );
+}
+
+const STOPPED = "state = 'stopped', since = ?, problem = NULL, attempts = 0, last_attempt_at = NULL, unneeded_since = NULL";
+
+/**
+ * A record that runs, held by no start or stop, whose repository has no active lane needing the server, while another
+ * record of it that isn't stopped has one; with those lanes.
+ */
+interface IdleRecord {
+  key: SharedKey;
+  neededBy: Needer[];
+}
+
+function idleRecords(db: DatabaseSync, members: readonly Row[]): IdleRecord[] {
+  return members.flatMap(row => {
+    const key = keyOf(row);
+    if (stateOf(row) !== 'running' || holderOf(row) !== null || activeNeeders(db, key).length > 0) return [];
+    const elsewhere = neededElsewhere(db, members, key.repository);
+    return elsewhere.length > 0 ? [{ key, neededBy: elsewhere }] : [];
+  });
+}
+
+/**
+ * Writes each of `members`' idle records as stopped, leaving the server to the records whose lanes need it: 0.6.3 and
+ * older read each record as its own repository's server, and stop one that runs with no lane of its repository 5
+ * minutes after it was marked unneeded, or after they first find it so, whatever the lanes of another repository's
+ * record need. A stopped record they leave alone.
+ */
+function stopIdleRecords(db: DatabaseSync, members: readonly Row[], now: number): IdleRecord[] {
+  const stop = db.prepare(
+    `UPDATE shared_services SET ${STOPPED} WHERE repository = ? AND name = ? AND state = 'running' AND holder_pid IS NULL`,
+  );
+  const idle = idleRecords(db, members);
+  for (const record of idle) stop.run(now, record.key.repository, record.key.name);
+  return idle;
 }
 
 function where(key: SharedKey, repository: string): string {
@@ -410,12 +458,26 @@ export function laneNeeds(db: DatabaseSync, laneId: string): SharedKey[] {
  * Marks each of `names` in `repository` as unneeded from `now` when no active lane needs it: the moment the last of
  * them parked or ended, or a resource row that needs it let go. A held resource row doesn't hold the mark back: the
  * stop's claim refuses while its holder lives, and its letting go marks the service again.
+ *
+ * A record that runs while an active lane needs the same server through another repository's record is written as
+ * stopped instead, as `stopIdleRecords` says. A record that reads stopped is never marked, since 0.6.4 to 0.7.1 keep a
+ * record's mark when their start writes it as running: the records of the same server that don't read stopped are
+ * marked, unless a lane needs one of them.
  */
 export function markUnneeded(db: DatabaseSync, repository: string, names: readonly string[], now: number): void {
   const mark = db.prepare('UPDATE shared_services SET unneeded_since = ? WHERE repository = ? AND name = ?');
   for (const name of new Set(names)) {
-    if (activeNeeders(db, { repository, name }).length > 0) continue;
-    mark.run(now, repository, name);
+    const key = { repository, name };
+    if (activeNeeders(db, key).length > 0) continue;
+    const row = readRow(db, key);
+    if (!row) continue;
+    const members = membersOf(db, key, commandsOf(row));
+    if (stateOf(row) !== 'stopped') {
+      if (stopIdleRecords(db, members, now).every(r => r.key.repository !== repository)) mark.run(now, repository, name);
+      continue;
+    }
+    const up = members.filter(m => stateOf(m) !== 'stopped');
+    if (neededBy(db, up).length === 0) for (const m of up) mark.run(now, text(m, 'repository'), name);
   }
 }
 
@@ -469,9 +531,9 @@ function writeOwn(
  * Either way it no longer counts as unneeded.
  *
  * Another repository's record of the same server counts as this one's: a start or stop it holds makes this one wait,
- * and a record with none that is stopped joins one recorded as running. The start holds every record of the server,
- * and marks one no active lane of its repository needs as unneeded from now unless it was already, so the stop counts
- * from the last lane in any of them.
+ * and a record with none that is stopped joins one recorded as running. A lane's join writes its record as running; a
+ * teardown's leaves it as it is. Once a lane needs the server, the records no lane needs are written as stopped (see
+ * `stopIdleRecords`). The start holds every record of the server, and `finishStart` or `failStart` lets go of them.
  */
 export function beginStart(
   db: DatabaseSync,
@@ -504,23 +566,26 @@ export function beginStart(
   }
   const answers = (r: Row) => stateOf(r) === 'running' && optText(r, 'problem') === null;
   if (!foundDown && took === null) {
-    if (row && answers(row)) return { kind: 'running', key, commands: commandsOf(row) };
+    if (row && answers(row)) {
+      if (need.kind === 'lane') stopIdleRecords(db, membersOf(db, key, commandsOf(row)), now);
+      return { kind: 'running', key, commands: commandsOf(row) };
+    }
     if ((!row || stateOf(row) === 'stopped') && members.some(answers)) {
-      writeOwn(db, key, row !== undefined, 'running', commands, null, now);
+      if (need.kind === 'lane') {
+        writeOwn(db, key, row !== undefined, 'running', commands, null, now);
+        stopIdleRecords(db, membersOf(db, key, commands), now);
+      }
       return { kind: 'running', key, commands };
     }
   }
   writeOwn(db, key, row !== undefined, 'starting', commands, me, now);
   const hold = db.prepare(
     `UPDATE shared_services SET state = 'starting', since = ?, holder_pid = ?, holder_start = ?, command_pid = NULL,
-       command_start = NULL, unneeded_since = ? WHERE repository = ? AND name = ?`,
+       command_start = NULL WHERE repository = ? AND name = ?`,
   );
   for (const member of members) {
     const other = keyOf(member);
-    if (other.repository === key.repository) continue;
-    const idle = activeNeeders(db, other).length === 0;
-    const unneededSince = optInt(member, 'unneeded_since') ?? (idle ? now : null);
-    hold.run(now, me.pid, me.start, unneededSince, other.repository, name);
+    if (other.repository !== key.repository) hold.run(now, me.pid, me.start, other.repository, name);
   }
   return { kind: 'claimed', key, commands, took };
 }
@@ -563,10 +628,46 @@ export function endCommand(db: DatabaseSync, key: SharedKey, me: ProcessIdentity
 
 const LET_GO = 'holder_pid = NULL, holder_start = NULL, command_pid = NULL, command_start = NULL';
 
+/**
+ * Lets go of the records of the server whose start or stop `me` holds through `key`'s record, leaving it recorded as
+ * running: each record whose repository has an active lane that needs the server gets `running`, or `key`'s alone
+ * when none has, and the others are written as stopped, as `stopIdleRecords` says. Nothing when `me` doesn't hold
+ * `key`'s record.
+ */
+function letGoRunning(
+  db: DatabaseSync,
+  key: SharedKey,
+  me: ProcessIdentity,
+  now: number,
+  running: string,
+  ...values: SQLInputValue[]
+): void {
+  const row = readRow(db, key);
+  if (!row || !sameHolder(row, me)) return;
+  const held = membersOf(db, key, commandsOf(row)).filter(member => sameHolder(member, me));
+  const needed = held.filter(member => activeNeeders(db, keyOf(member)).length > 0);
+  const kept = new Set((needed.length > 0 ? needed : [row]).map(member => text(member, 'repository')));
+  const mine = 'WHERE repository = ? AND name = ? AND holder_pid = ? AND holder_start = ?';
+  const keep = db.prepare(`UPDATE shared_services SET ${running} ${mine}`);
+  const stop = db.prepare(`UPDATE shared_services SET ${STOPPED}, ${LET_GO} ${mine}`);
+  for (const member of held) {
+    const repository = text(member, 'repository');
+    if (kept.has(repository)) keep.run(...values, repository, key.name, me.pid, me.start);
+    else stop.run(now, repository, key.name, me.pid, me.start);
+  }
+}
+
 /** Records the start `me` holds as done: the shared service runs. False when `me` no longer holds it. */
 export function finishStart(db: DatabaseSync, key: SharedKey, me: ProcessIdentity, now: number): boolean {
   if (!holds(db, key, 'starting', me)) return false;
-  updateHeld(db, key, me, `state = 'running', since = ?, ${LET_GO}, problem = NULL, attempts = 0, last_attempt_at = NULL`, now);
+  letGoRunning(
+    db,
+    key,
+    me,
+    now,
+    `state = 'running', since = ?, ${LET_GO}, problem = NULL, attempts = 0, last_attempt_at = NULL`,
+    now,
+  );
   return true;
 }
 
@@ -576,7 +677,7 @@ export function finishStart(db: DatabaseSync, key: SharedKey, me: ProcessIdentit
  */
 export function failStart(db: DatabaseSync, key: SharedKey, problem: string, me: ProcessIdentity, now: number): void {
   if (!holds(db, key, 'starting', me)) return;
-  updateHeld(db, key, me, `state = 'running', since = ?, ${LET_GO}, problem = ?`, now, problem);
+  letGoRunning(db, key, me, now, `state = 'running', since = ?, ${LET_GO}, problem = ?`, now, problem);
 }
 
 export interface StopWindows {
@@ -666,22 +767,17 @@ export function beginStop(
 /** Records the stop `me` holds as done, for every record of the server it holds. */
 export function finishStop(db: DatabaseSync, key: SharedKey, me: ProcessIdentity, now: number): void {
   if (!holds(db, key, 'stopping', me)) return;
-  updateHeld(
-    db,
-    key,
-    me,
-    `state = 'stopped', since = ?, ${LET_GO}, problem = NULL, attempts = 0, last_attempt_at = NULL, unneeded_since = NULL`,
-    now,
-  );
+  updateHeld(db, key, me, `${STOPPED}, ${LET_GO}`, now);
 }
 
 /** Records the stop `me` holds as failed: the shared service is still running, with the problem, until a later sweep's stop. */
 export function failStop(db: DatabaseSync, key: SharedKey, problem: string, me: ProcessIdentity, now: number): void {
   if (!holds(db, key, 'stopping', me)) return;
-  updateHeld(
+  letGoRunning(
     db,
     key,
     me,
+    now,
     `state = 'running', since = ?, ${LET_GO}, problem = ?, attempts = attempts + 1, last_attempt_at = ?`,
     now,
     problem,
@@ -689,10 +785,11 @@ export function failStop(db: DatabaseSync, key: SharedKey, problem: string, me: 
   );
 }
 
-const UNNEEDED = `NOT EXISTS (SELECT 1 FROM shared_needs n JOIN claims c ON c.id = n.claim_id
+const NO_ACTIVE_LANE = `NOT EXISTS (SELECT 1 FROM shared_needs n JOIN claims c ON c.id = n.claim_id
     LEFT JOIN parks p ON p.claim_id = c.id
-    WHERE c.project_root = s.repository AND n.name = s.name AND ${ACTIVE_PARK})
-  AND NOT EXISTS (${RECENT_HOLD})`;
+    WHERE c.project_root = s.repository AND n.name = s.name AND ${ACTIVE_PARK})`;
+
+const UNNEEDED = `${NO_ACTIVE_LANE} AND NOT EXISTS (${RECENT_HOLD})`;
 
 /**
  * The shared services the sweep may have to stop or mark, by one read: those no active lane of their repository needs,
@@ -723,12 +820,43 @@ function heldLately(db: DatabaseSync, key: SharedKey, now: number): boolean {
   );
 }
 
+/** The records that run, held by no start or stop, with no active lane of their repository needing them. */
+function runningWithNoLane(db: DatabaseSync): Row[] {
+  return db
+    .prepare(
+      `SELECT * FROM shared_services s WHERE s.state = 'running' AND s.holder_pid IS NULL AND ${NO_ACTIVE_LANE}
+       ORDER BY s.repository, s.name`,
+    )
+    .all();
+}
+
+/** A record written as stopped while another record of the same server runs for its lanes, and those lanes. */
+export interface StoppedRecord {
+  key: SharedKey;
+  reason: string;
+}
+
 /**
- * Whether the sweep has a shared service to stop or mark, by one read: a stop candidate no lane or resource row of
- * another repository's record of the same server needs, whose server was unmarked or unneeded since
- * `windows.idleSince` in each of them.
+ * Writes as stopped every idle record, as `stopIdleRecords` says. Versions before this one leave such records: 0.6.4
+ * to 0.7.1 write every record of the server as running at each start, and every version leaves a repository's record
+ * running when its last lane leaves.
+ */
+export function stopIdleRecordsEverywhere(db: DatabaseSync, now: number): StoppedRecord[] {
+  return runningWithNoLane(db).flatMap(row =>
+    stopIdleRecords(db, membersOf(db, keyOf(row), commandsOf(row)), now).map(r => ({
+      key: r.key,
+      reason: describeNeeders(r.key, r.neededBy),
+    })),
+  );
+}
+
+/**
+ * Whether the sweep has a shared service to stop or mark, or a record to write as stopped, by one read: an idle record
+ * (see `stopIdleRecords`), or a stop candidate no lane or resource row of another repository's record of the same
+ * server needs, whose server was unmarked or unneeded since `windows.idleSince` in each of them.
  */
 export function stopsDue(db: DatabaseSync, now: number, windows: StopWindows): boolean {
+  if (runningWithNoLane(db).some(row => idleRecords(db, membersOf(db, keyOf(row), commandsOf(row))).length > 0)) return true;
   return stopCandidates(db, now, windows).some(key => {
     const row = readRow(db, key);
     if (!row) return false;
@@ -758,8 +886,9 @@ export function readShared(db: DatabaseSync, now: number): SharedServiceStatus[]
     .all()
     .map(row => {
       const key = keyOf(row);
-      const state = stateOf(row);
       const members = membersOf(db, key, commandsOf(row));
+      const server = stateOf(row) === 'stopped' ? (members.find(m => stateOf(m) !== 'stopped') ?? row) : row;
+      const state = stateOf(server);
       const sameServer = members.slice(1).map(member => {
         const other = keyOf(member);
         return {
@@ -780,15 +909,15 @@ export function readShared(db: DatabaseSync, now: number): SharedServiceStatus[]
         ...key,
         folderGone: folderGone(key.repository),
         state,
-        since: int(row, 'since'),
+        since: int(server, 'since'),
         lanes: activeNeeders(db, key),
         holding: holdingOf(db, key),
         sameServer,
         unneededSince,
         stopsAt,
-        by: optInt(row, 'holder_pid'),
-        problem: optText(row, 'problem'),
-        attempts: int(row, 'attempts'),
+        by: optInt(server, 'holder_pid'),
+        problem: optText(server, 'problem'),
+        attempts: int(server, 'attempts'),
         commands: commandsOf(row),
       };
     });

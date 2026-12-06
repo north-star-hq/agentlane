@@ -165,9 +165,11 @@ test('two clones of one repository share its shared service: it stops once, 5 mi
   );
   assert.equal(d.lines().includes('stop'), false, `the stop ran while lane ${inA} used the server`);
   assert.ok(fs.existsSync(d.up));
-  const why = said.find(line => line.includes('shared service db') && line.includes(b));
-  assert.ok(why, `the sweep did not say why it left the clone's server running:\n${said.join('\n')}`);
-  assert.ok(why.includes(inA) && why.includes(a), `it names the lane and the checkout that need it: ${why}`);
+  assert.deepEqual(
+    said.filter(line => line.includes('shared service db')),
+    [],
+    "the clone's record reads stopped once its lane is done, so the sweep has nothing of it to leave",
+  );
 
   assert.ok(
     statusOf(w, b).startsWith(`shared service db: running, used by 1 lane (${inA}) in ${a}\n`),

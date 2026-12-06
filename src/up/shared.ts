@@ -402,19 +402,42 @@ export async function startSharedForTeardown(
   return started;
 }
 
+interface Grouped {
+  name: string;
+  reason: string;
+  repositories: string[];
+}
+
+function group(into: Map<string, Grouped>, key: SharedKey, reason: string): void {
+  const why = JSON.stringify([key.name, reason]);
+  const same = into.get(why);
+  if (same) same.repositories.push(key.repository);
+  else into.set(why, { name: key.name, reason, repositories: [key.repository] });
+}
+
 /**
- * The sweep's part: stops each shared service no active lane and no running teardown has needed for SHARED_IDLE_MS,
- * with the commands recorded at its last start. A stop whose folder is gone runs in the shared service's log folder. A
- * failed stop leaves it recorded as running with the problem, for a later sweep to try again. The command of a start or
- * stop whose process died is waited for while its shell runs, and its process group ended once that shell runs past its
- * timeout. What the shell leaves running once it exits is the server, which only a stop ends.
+ * The sweep's part: first writes as stopped each record of a shared service whose repository has no lane that needs
+ * it, while the same server runs for another repository's lanes. Then it stops each shared service no active lane and
+ * no running teardown has needed for SHARED_IDLE_MS, with the commands recorded at its last start. A stop whose folder
+ * is gone runs in the shared service's log folder. A failed stop leaves it recorded as running with the problem, for a
+ * later sweep to try again. The command of a start or stop whose process died is waited for while its shell runs, and
+ * its process group ended once that shell runs past its timeout. What the shell leaves running once it exits is the
+ * server, which only a stop ends.
  *
  * Records of the same server in other repositories stop with it, once: the stop runs the commands of the first of them
- * whose folder is still there. It logs why it leaves the ones it looked at, once for each reason.
+ * whose folder is still there. It logs the records it wrote as stopped and why it leaves the ones it looked at, once
+ * for each reason.
  */
 export async function stopUnneededShared(deps: SharedRunDeps, registry: Registry): Promise<SharedStopped[]> {
+  const idle = new Map<string, Grouped>();
+  for (const record of registry.stopIdleSharedRecords()) group(idle, record.key, record.reason);
+  for (const l of idle.values()) {
+    deps.log?.(
+      `recorded shared service ${l.name} of ${describeRecords(l.repositories)} as stopped, since no lane there needs it: ${l.reason}`,
+    );
+  }
   const stopped: SharedStopped[] = [];
-  const left = new Map<string, { name: string; reason: string; repositories: string[] }>();
+  const left = new Map<string, Grouped>();
   const covered = new Set<string>();
   const id = (key: SharedKey) => JSON.stringify([key.repository, key.name]);
   for (const key of registry.sharedStopCandidates()) {
@@ -426,10 +449,7 @@ export async function stopUnneededShared(deps: SharedRunDeps, registry: Registry
       claim = registry.beginSharedStop(key);
     }
     if (claim.kind === 'left') {
-      const why = JSON.stringify([key.name, claim.reason]);
-      const same = left.get(why);
-      if (same) same.repositories.push(key.repository);
-      else left.set(why, { name: key.name, reason: claim.reason, repositories: [key.repository] });
+      group(left, key, claim.reason);
       continue;
     }
     for (const other of claim.others) covered.add(id(other.key));
