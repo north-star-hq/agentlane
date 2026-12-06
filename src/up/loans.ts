@@ -5,9 +5,10 @@ import type { ProcessIdentity } from '../processes.ts';
 import type { ServiceSystem } from '../services/system.ts';
 
 /**
- * A run's loan of pool simulators under `exec --devices`, as the lane's `maestro` and a nested `exec` read it: the
- * `exec` that holds it and the UDIDs the command has, the lane's own first. Its file is in the lane's folder from
- * before the command starts until `exec` gives the simulators back; a loan whose holder has ended counts for nothing.
+ * A run's loan of pool simulators or emulators under `exec --devices`, as the lane's `maestro` and a nested `exec` read
+ * it: the `exec` that holds it and the ids the command has (UDIDs or adb serials), the lane's own first. Its file is in
+ * the lane's folder from before the command starts until `exec` gives the devices back; a loan whose holder has ended
+ * counts for nothing.
  */
 export interface Loan {
   id: string;
@@ -25,7 +26,7 @@ export function newLoanId(): string {
   return randomBytes(8).toString('hex');
 }
 
-/** The loan's file: the holder's pid, its start time as `ps -o lstart=` gives it in UTC, and the UDIDs, one per line. */
+/** The loan's file: the holder's pid, its start time as `ps -o lstart=` gives it in UTC, and the device ids, one per line. */
 function loanText(loan: Loan): string {
   return `${String(loan.holder.pid)}\n${loan.holder.start}\n${loan.devices.join(',')}\n`;
 }

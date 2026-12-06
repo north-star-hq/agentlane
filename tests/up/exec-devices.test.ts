@@ -1035,6 +1035,7 @@ test(
       maestroShim({
         maestro: fake,
         device: 'OWN',
+        platform: 'ios',
         laneId: 'abcd1234',
         evidence: path.join(dir, 'evidence'),
         runs: path.join(dir, 'runs'),
@@ -1153,56 +1154,37 @@ test(
     w.lines.length = 0;
     await exec(w.deps(), ['--devices', '0', '--', 'touch', 'ran']);
     assert.deepEqual(w.lines, [
-      "agentlane: --devices 0 is not a number of simulators\nto fix: pass a whole number, 1 or more: the simulators the command gets, the lane's own included, such as --devices 3",
+      "agentlane: --devices 0 is not a number of simulators or emulators\nto fix: pass a whole number, 1 or more: the simulators or emulators the command gets, the lane's own included, such as --devices 3",
     ]);
   },
 );
 
-test(
-  '--devices with no lane is refused with exit 2 before anything comes up, for a web app or an Android app',
-  LIMIT,
-  async t => {
-    const w = world(t);
-    fs.writeFileSync(path.join(w.project, 'site.mjs'), SITE_SERVER);
-    const cases: [unknown, string[], RegExp][] = [
-      [
-        WEB_ONLY,
-        [],
-        /^agentlane: --devices gives the command iOS simulators, and this folder's config brings up a web app, which has none\nto fix: /,
-      ],
-      [
-        LEAN,
-        ['--platform', 'web'],
-        /^agentlane: --devices gives the command iOS simulators, and --platform web asks for the web app, which has none\n/,
-      ],
-      [
-        LEAN,
-        ['--platform', 'android'],
-        /^agentlane: --devices lends iOS simulators only, and --platform android asks for an Android emulator; Android emulators come in a later version\n/,
-      ],
-    ];
-    for (const [config, flags, said] of cases) {
-      w.write(config);
-      w.lines.length = 0;
-      const ran = await exec(w.deps(), [...flags, '--devices', '2', '--', 'touch', 'ran']);
-      assert.equal(ran.code, 2, w.lines.join('\n'));
-      assert.match(w.lines.join('\n'), said);
-      nothingDone(w);
-    }
-  },
-);
+test('--devices with no lane is refused with exit 2 before anything comes up, for a web app', LIMIT, async t => {
+  const w = world(t);
+  fs.writeFileSync(path.join(w.project, 'site.mjs'), SITE_SERVER);
+  const cases: [unknown, string[], RegExp][] = [
+    [
+      WEB_ONLY,
+      [],
+      /^agentlane: --devices gives the command more simulators or emulators, and this folder's config brings up a web app, which has none\nto fix: drop --devices; for a project with an iOS or Android app, node_modules\/\.bin\/agentlane exec --platform ios --devices <n> -- <command>, or --platform android$/,
+    ],
+    [
+      LEAN,
+      ['--platform', 'web'],
+      /^agentlane: --devices gives the command more simulators or emulators, and --platform web asks for the web app, which has none\n/,
+    ],
+  ];
+  for (const [config, flags, said] of cases) {
+    w.write(config);
+    w.lines.length = 0;
+    const ran = await exec(w.deps(), [...flags, '--devices', '2', '--', 'touch', 'ran']);
+    assert.equal(ran.code, 2, w.lines.join('\n'));
+    assert.match(w.lines.join('\n'), said);
+    nothingDone(w);
+  }
+});
 
-const ANDROID_CONFIG = {
-  ...LEAN,
-  app: { ...LEAN.app, android: { output: 'build/app.apk' } },
-  hooks: {
-    ...LEAN.hooks,
-    build:
-      'if [ "$AGENTLANE_PLATFORM" = android ]; then mkdir -p build && printf com.example.fake > build/app.apk; else mkdir -p build/Fake.app && printf com.example.fake > build/Fake.app/bundle-id; fi',
-  },
-};
-
-test('--devices on a web lane, a lane with the data alone, or an Android lane exits 2 and lends nothing', LIMIT, async t => {
+test('--devices on a web lane or a lane with the data alone exits 2 and lends nothing', LIMIT, async t => {
   const cases: [string, (w: World) => Promise<void>, RegExp][] = [
     [
       'web',
@@ -1211,7 +1193,7 @@ test('--devices on a web lane, a lane with the data alone, or an Android lane ex
         w.write(WEB_ONLY);
         assert.equal((await up(w.deps(), OPTIONS)).doctor.ok, true, w.lines.join('\n'));
       },
-      /^agentlane: --devices gives the command iOS simulators, and lane [0-9a-f]{8} is up for the web app, with no simulator\nto fix: drop --devices; for a project with an iOS app, node_modules\/\.bin\/agentlane exec --platform ios --devices <n> -- <command>$/,
+      /^agentlane: --devices gives the command more simulators or emulators, and lane [0-9a-f]{8} is up for the web app, with no simulator or emulator\nto fix: drop --devices; for a project with an iOS or Android app, node_modules\/\.bin\/agentlane exec --platform ios --devices <n> -- <command>, or --platform android$/,
     ],
     [
       'data alone',
@@ -1224,19 +1206,7 @@ test('--devices on a web lane, a lane with the data alone, or an Android lane ex
         });
         assert.equal((await up(w.deps(), { ...OPTIONS, app: false })).doctor.ok, true, w.lines.join('\n'));
       },
-      /^agentlane: --devices gives the command iOS simulators, and lane [0-9a-f]{8} has the project's data alone, with no simulator\n/,
-    ],
-    [
-      'android',
-      async w => {
-        w.write(ANDROID_CONFIG);
-        assert.equal(
-          (await up(w.deps(), { ...OPTIONS, platform: 'android' })).lane.device?.platform,
-          'android',
-          w.lines.join('\n'),
-        );
-      },
-      /^agentlane: --devices lends iOS simulators only, and lane [0-9a-f]{8} holds an Android emulator; Android emulators come in a later version\nto fix: drop --devices to run the command on the lane's emulator alone$/,
+      /^agentlane: --devices gives the command more simulators or emulators, and lane [0-9a-f]{8} has the project's data alone, with no simulator or emulator\n/,
     ],
   ];
   for (const [name, bringUp, said] of cases) {

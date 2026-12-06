@@ -3,7 +3,9 @@ import { systemClock } from '../../src/clock.ts';
 import { systemProcesses } from '../../src/processes.ts';
 import { tcpProbe } from '../../src/registry/ports.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
+import { DeviceBackendError } from '../../src/devices/backend.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
+import { FakeAdb } from '../devices/fake-adb.ts';
 import { FakeDevices } from './fakes.ts';
 import { LinkedSim } from './linked-sim.ts';
 
@@ -18,12 +20,12 @@ export interface ExecRunPlan {
   devices: string;
   avds: string;
   args: string[];
-  /** How long each simulator boot takes, and the file to create as the first one starts. */
+  /** How long each simulator or emulator boot takes, and the file to create as the first one starts. */
   bootMs?: number;
   bootStarted?: string;
-  /** How many of the next simulator boots fail. */
+  /** How many of the next simulator or emulator boots fail. */
   failBoots?: number;
-  /** How long each simulator shutdown holds exec up, and the file to create as each starts. */
+  /** How long each simulator or emulator shutdown holds exec up, and the file to create as each starts. */
   shutdownMs?: number;
   shuttingDown?: string;
   stopGraceMs?: number;
@@ -31,6 +33,7 @@ export interface ExecRunPlan {
 
 const plan = JSON.parse(fs.readFileSync(process.argv[2] ?? '', 'utf8')) as ExecRunPlan;
 const ios = new FakeDevices(plan.devices);
+const android = new FakeDevices(plan.avds, 'android');
 const sim = new LinkedSim(ios);
 sim.bootMs = plan.bootMs ?? 0;
 sim.failBoots = plan.failBoots ?? 0;
@@ -40,14 +43,23 @@ if (started !== undefined) {
     fs.writeFileSync(started, '');
   };
 }
+let emulatorFailures = plan.failBoots ?? 0;
+android.onBoot = async () => {
+  if (started !== undefined) fs.writeFileSync(started, '');
+  await new Promise(resolve => setTimeout(resolve, plan.bootMs ?? 0));
+  if (emulatorFailures-- > 0) throw new DeviceBackendError('boot failed (fake)');
+};
 const { shutdownMs, shuttingDown } = plan;
 if (shutdownMs !== undefined) {
-  ios.during = call => {
+  const holdUp = (call: string) => {
     if (call !== 'shutdown') return;
     if (shuttingDown !== undefined) fs.writeFileSync(shuttingDown, '');
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, shutdownMs);
   };
+  ios.during = holdUp;
+  android.during = holdUp;
 }
+const emulators = new Map<string, FakeAdb>();
 process.exitCode = await runUpCommand(
   'exec',
   plan.args,
@@ -57,8 +69,13 @@ process.exitCode = await runUpCommand(
     log: line => process.stderr.write(`${line}\n`),
     processes: systemProcesses,
     ports: tcpProbe,
-    devices: { ios, android: new FakeDevices(plan.avds, 'android') },
+    devices: { ios, android },
     sim,
+    adb: serial => {
+      const known = emulators.get(serial) ?? new FakeAdb(serial);
+      emulators.set(serial, known);
+      return known;
+    },
     system: realServiceSystem,
     toolchain: {
       xcodeVersion: () => Promise.resolve('Xcode 26.6 Build version 17F42'),

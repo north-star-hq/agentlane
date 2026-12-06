@@ -27,6 +27,7 @@ import { configPlatform, laneDir, readUpRecord } from './lane-files.ts';
 import type { EnvDeps } from './deps.ts';
 import { reversePorts } from './doctor.ts';
 import {
+  deviceNoun,
   inheritedDevices,
   lendDevices,
   refuseDevicesBefore,
@@ -54,12 +55,17 @@ function lenientConfig(
   }
 }
 
-/** The hygiene and the scheme approval `up` gives the lane's simulator, for the ones `exec --devices` borrows. */
-function deviceSetup(config: ProjectConfig | null): DeviceSetup {
-  const app = config && asMobile(config)?.app;
+/**
+ * What `up` gives the lane's device beyond booting it, for the ones `exec --devices` borrows: the hygiene, and on a
+ * simulator the scheme approval, on an emulator the adb reverse rules that reach the lane's servers.
+ */
+function deviceSetup(config: ProjectConfig | null, lane: Lane): DeviceSetup {
+  const mobile = config && asMobile(config);
+  const app = mobile?.app;
   return {
     hygiene: config?.hygiene ?? {},
     approval: app?.platform === 'ios' && app.scheme ? { scheme: app.scheme, bundleId: app.bundleId } : null,
+    reverse: mobile && lane.device?.platform === 'android' ? reversePorts(mobile, lane) : new Map(),
   };
 }
 
@@ -129,8 +135,9 @@ export interface ExecOptions {
    */
   door?: Door;
   /**
-   * The simulators the command wants, the lane's own included: exec borrows the rest from the pool for as long as the
-   * command runs, takes what it can get at once, and sets AGENTLANE_DEVICES. Refused on a lane with no iOS simulator.
+   * The simulators or emulators the command wants, the lane's own included: exec borrows the rest from the pool for as
+   * long as the command runs, takes what it can get at once, and sets AGENTLANE_DEVICES. Refused on a lane with no
+   * device.
    */
   devices?: number;
 }
@@ -223,7 +230,7 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   let ending: Ending | null = null;
   try {
     if (devices !== undefined) {
-      lending = await lendDevices(deps, state, lane, devices, deviceSetup(config));
+      lending = await lendDevices(deps, state, lane, devices, deviceSetup(config, lane));
       if (lending.kind === 'stopped') return lending.code;
       env = { ...env, [DEVICES_ENV]: lending.ids.join(','), ...(lending.loan === null ? {} : { [LOAN_ENV]: lending.loan }) };
     } else {
@@ -232,7 +239,8 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
         env = { ...env, [DEVICES_ENV]: outer.devices.join(','), ...(outer.loan === null ? {} : { [LOAN_ENV]: outer.loan }) };
       }
     }
-    ending = await run(deps, caller, command, args, env, lending?.kind === 'lent' && lending.loan !== null);
+    const lent = lending?.kind === 'lent' && lending.loan !== null ? `${deviceNoun(lane)}s` : null;
+    ending = await run(deps, caller, command, args, env, lent);
   } finally {
     stopTouching();
     if (lending?.kind === 'lent') lending.giveBack(ending !== null && (ending.kind === 'caller-gone' || ending.hungUp));
@@ -312,10 +320,10 @@ function cannotRun(deps: EnvDeps, refused: Unrunnable): Exited {
 }
 
 /**
- * Runs the command, under `exec --devices` with borrowed simulators in a session of its own (`apart`), which exec ends
- * whole before it gives them back. In a session, SIGINT, SIGTERM and SIGHUP to exec go to every process of the command.
- * Otherwise the command shares exec's process group, so a terminal's Ctrl-C reaches it directly, and SIGTERM to exec
- * goes to the command.
+ * Runs the command, under `exec --devices` with borrowed simulators or emulators (`lent` names them) in a session of
+ * its own, which exec ends whole before it gives them back. In a session, SIGINT, SIGTERM and SIGHUP to exec go to
+ * every process of the command. Otherwise the command shares exec's process group, so a terminal's Ctrl-C reaches it
+ * directly, and SIGTERM to exec goes to the command.
  */
 function run(
   deps: EnvDeps,
@@ -323,8 +331,9 @@ function run(
   command: string,
   args: readonly string[],
   env: NodeJS.ProcessEnv,
-  apart: boolean,
+  lent: string | null,
 ): Promise<Ending> {
+  const apart = lent !== null;
   if (caller.gone()) return Promise.resolve({ kind: 'caller-gone' });
   const graceMs = deps.stopGraceMs ?? STOP_GRACE_MS;
   return new Promise((resolve, reject) => {
@@ -388,7 +397,7 @@ function run(
           const left = await session.stop(graceMs);
           if (left.length > 0 && ending.kind === 'exited' && !ending.hungUp) {
             deps.log(
-              `${TOOL} exec: stopped ${String(left.length)} process${left.length === 1 ? '' : 'es'} the command left running (pid ${left.join(', ')}) before giving back the borrowed simulators`,
+              `${TOOL} exec: stopped ${String(left.length)} process${left.length === 1 ? '' : 'es'} the command left running (pid ${left.join(', ')}) before giving back the borrowed ${lent ?? ''}`,
             );
           }
           return ending;

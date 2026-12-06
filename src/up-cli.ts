@@ -87,14 +87,14 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
                                      up --no-app, for a command that needs only its resources (tests,
                                      say): no device, browser or build. A lane already up here runs
                                      the command as it is, its resources included
-               --devices <n>         on an iOS lane, give the command n simulators: the lane's own
-                                     and up to n - 1 more of its type borrowed from the pool while
-                                     it runs, each booted with the lane's hygiene and no app. exec
-                                     takes what is free at once and never waits for more, sets
-                                     ${DEVICES_ENV} to their UDIDs, the lane's own first, and
-                                     says on stderr how many it got and why not more. When the
-                                     command ends, however it ends, exec shuts them down and puts
-                                     them back in the pool
+               --devices <n>         give the command n simulators, or n emulators on an Android
+                                     lane: the lane's own and up to n - 1 more of its type borrowed
+                                     from the pool while it runs, each booted with the lane's
+                                     hygiene and no app. exec takes what is free at once and never
+                                     waits for more, sets ${DEVICES_ENV} to their UDIDs or adb
+                                     serials, the lane's own first, and says on stderr how many it
+                                     got and why not more. When the command ends, however it ends,
+                                     exec shuts them down and puts them back in the pool
              With a driver block, 'maestro' there is the toolkit's build on this lane's device,
              with JDK 17 and the lane's runner token: ${TOOL} exec -- maestro test <flow.yaml>
              Without one, or with an invalid config or no running device, 'maestro' says why and

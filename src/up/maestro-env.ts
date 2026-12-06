@@ -5,6 +5,7 @@ import { ensureMaestro, MAESTRO_OVERRIDE_ENV } from '../driver/install.ts';
 import { maestroRunsDir } from '../driver/maestro-runs.ts';
 import { DEVICES_ENV, evidenceDir, LOAN_ENV } from '../hooks/env.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
+import type { Platform } from '../devices/backend.ts';
 import type { ProjectConfig } from '../project/config.ts';
 import { UsageError } from '../registry/refusal.ts';
 import type { Lane } from '../registry/types.ts';
@@ -20,19 +21,20 @@ export interface LaneMaestro {
   maestro: string;
   /** The id Maestro knows the lane's device by: a simulator's UDID or an emulator's adb serial. */
   device: string;
+  platform: Platform;
   laneId: string;
   evidence: string;
   runs: string;
-  /** The lane's loans folder, where `exec --devices` records the simulators it lends a command while the loan lasts. */
+  /** The lane's loans folder, where `exec --devices` records the devices it lends a command while the loan lasts. */
   loans: string;
 }
 
 /**
- * The lane's `maestro`: our build, bound to the lane's device, and under `exec --devices` to the simulators lent to the
- * command too, for as long as the loan AGENTLANE_LOAN names is live: its file is in the lane's loans folder and the
- * `exec` holding it still runs. `maestro mcp` takes its device from each tool call, so it can't be bound, and is
- * refused. Unless the caller names its own output folder, `maestro test` writes its output into the lane's evidence
- * folder, which outlives release: `<stamp>-maestro-test-<pid>` when the test passes and
+ * The lane's `maestro`: our build, bound to the lane's device, and under `exec --devices` to the simulators or
+ * emulators lent to the command too, for as long as the loan AGENTLANE_LOAN names is live: its file is in the lane's
+ * loans folder and the `exec` holding it still runs. `maestro mcp` takes its device from each tool call, so it can't
+ * be bound, and is refused. Unless the caller names its own output folder, `maestro test` writes its output into the
+ * lane's evidence folder, which outlives release: `<stamp>-maestro-test-<pid>` when the test passes and
  * `<stamp>-maestro-test-<pid>-failed` when it fails. Each run in it is linked into `runs`, where Maestro would have
  * written it, so tooling that reads Maestro's own folder finds it there too.
  */
@@ -97,7 +99,7 @@ case "$named" in
 esac
 if [ -n "$named" ] && [ -z "$mine" ]; then
   if [ "$ours" != "$device" ]; then
-    echo "${TOOL}: this maestro drives lane ${laneId}'s simulators in ${DEVICES_ENV}, $ours, not $named. Name one of them with --udid, or drop --udid/--device for the lane's own." >&2
+    echo "${TOOL}: this maestro drives lane ${laneId}'s ${lane.platform === 'ios' ? 'simulators' : 'emulators'} in ${DEVICES_ENV}, $ours, not $named. Name one of them with --udid, or drop --udid/--device for the lane's own." >&2
     exit 2
   fi
   ended=''
@@ -178,7 +180,7 @@ function maestroDevice(
   config: ProjectConfig | null,
   configProblem: string | null,
   lane: Lane,
-): { device: string } | { refusal: string } {
+): { device: string; platform: Platform } | { refusal: string } {
   if (configProblem !== null) return { refusal: configProblem };
   if (!config) {
     return {
@@ -194,13 +196,13 @@ function maestroDevice(
         : `${CLI} release, then ${CLI} up`;
     return { refusal: `the lane holds no simulator or emulator\nto fix: ${fix}` };
   }
-  if (held.platform !== 'android') return { device: held.id };
+  if (held.platform !== 'android') return { device: held.id, platform: held.platform };
   if (held.serial === null) {
     return {
       refusal: `its emulator ${held.name} isn't running (adb has no serial for it)\nto fix: ${CLI} release, then ${CLI} up`,
     };
   }
-  return { device: held.serial };
+  return { device: held.serial, platform: held.platform };
 }
 
 /**
@@ -224,7 +226,7 @@ export async function driverVariables(
     fs.rmSync(path.join(bin, 'adb'), { force: true });
     return { PATH: [bin, base].join(path.delimiter) };
   }
-  const { device } = target;
+  const { device, platform } = target;
   const java = await deps.toolchain.findJava17(deps.env);
   if (!java) {
     throw new UsageError(
@@ -240,6 +242,7 @@ export async function driverVariables(
     maestroShim({
       maestro,
       device,
+      platform,
       laneId: lane.id,
       evidence: evidenceDir(laneDirPath),
       runs: maestroRunsDir(deps.env),

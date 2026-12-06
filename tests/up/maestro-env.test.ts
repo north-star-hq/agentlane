@@ -58,6 +58,7 @@ function laneMaestro(
     maestroShim({
       maestro: fake,
       device,
+      platform: device.startsWith('emulator-') ? 'android' : 'ios',
       laneId: 'abcd1234',
       evidence: path.join(dir, 'evidence'),
       runs: path.join(dir, 'runs'),
@@ -106,6 +107,7 @@ test("Ctrl-C to a lane's maestro running a test stops Maestro and every process 
     maestroShim({
       maestro: fake,
       device: 'OWN-UDID',
+      platform: 'ios',
       laneId: 'abcd1234',
       evidence: path.join(dir, 'evidence'),
       runs: path.join(dir, 'runs'),
@@ -226,6 +228,42 @@ test('maestro refuses a simulator its inherited AGENTLANE_DEVICES lists once the
   assert.equal((await laneMaestro('OWN-UDID', live, loans)('--udid', 'LENT-1', '--version')).status, 0, 'the loan again');
   endLoan(loans, LOAN);
   await refused(live, 'a loan given back');
+});
+
+const SERIALS = 'emulator-5584,emulator-5582,emulator-5580';
+
+test("on an Android lane, maestro takes --udid or --device naming an emulator of the command's live loan by its adb serial, refuses any other, and refuses a lent one once the loan has ended", async t => {
+  const loans = path.join(tempDir('loans'), 'loans');
+  const run = await holder(t);
+  writeLoan(loans, { id: LOAN, holder: run.identity, devices: SERIALS.split(',') }, realServiceSystem);
+  const env = { ...process.env, AGENTLANE_DEVICES: SERIALS, AGENTLANE_LOAN: LOAN };
+  const lent = laneMaestro('emulator-5584', env, loans);
+  for (const args of [['--udid', 'emulator-5582'], ['--device=emulator-5580'], ['--device', 'emulator-5584']]) {
+    const ran = await lent(...args, '--version');
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.deepEqual(ran.calls, [`maestro ${args.join(' ')} --version`]);
+  }
+  assert.deepEqual(
+    (await lent('--version')).calls,
+    ['maestro --udid emulator-5584 --version'],
+    "with none named, the lane's own",
+  );
+  const foreign = await lent('--udid', 'emulator-5554', '--version');
+  assert.equal(foreign.status, 2);
+  assert.deepEqual(foreign.calls, []);
+  assert.equal(
+    foreign.stderr.trim(),
+    `agentlane: this maestro drives lane abcd1234's emulators in AGENTLANE_DEVICES, ${SERIALS}, not emulator-5554. Name one of them with --udid, or drop --udid/--device for the lane's own.`,
+  );
+
+  await run.end();
+  const after = await lent('--udid', 'emulator-5582', '--version');
+  assert.equal(after.status, 2);
+  assert.deepEqual(after.calls, [], 'Maestro ran on an emulator given back');
+  assert.equal(
+    after.stderr.trim(),
+    "agentlane: emulator-5582 was lent to the run on lane abcd1234 that started this command, and that run has given it back. This maestro drives lane abcd1234's device emulator-5584 now; drop --udid/--device.",
+  );
 });
 
 test("a loan written while the process table can't be read keeps every other loan of the lane, whose maestro still drives its simulators", async t => {
