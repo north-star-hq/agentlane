@@ -49,6 +49,10 @@ export interface AppStamp extends FileStamp {
   device: string;
 }
 
+export function sameStamp(a: AppStamp, b: AppStamp): boolean {
+  return a.device === b.device && a.size === b.size && a.mtimeMs === b.mtimeMs;
+}
+
 /**
  * The stamp of a file, or of a folder such as an iOS `.app` by every entry in it: the bytes of its files, and the
  * latest change to any entry, which a file added or removed changes too. A link inside it counts as the link, not

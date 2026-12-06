@@ -62,8 +62,10 @@ import {
   hookLog,
   pruneEndedLaneFiles,
   readUpRecord,
+  sameStamp,
   upPlatforms,
   writeUpRecord,
+  type AppStamp,
   type FileStamp,
   type UpRecord,
 } from './lane-files.ts';
@@ -100,6 +102,8 @@ export interface UpOptions {
   app?: boolean | undefined;
   /** The caller is waking a parked lane, and holds it for that: the resources it made stay as they are. */
   waking?: boolean | undefined;
+  /** The app stamp an earlier `up` of this same wake wrote, which this one keeps while the lane still holds its device. */
+  stampOfWake?: AppStamp | undefined;
 }
 
 export interface StepTime {
@@ -741,9 +745,21 @@ function describeClaim(o: LaneOutcome): string {
   return `${o.created ? 'claimed lane' : 'reusing lane'} ${lane.id}: ${what}`;
 }
 
-/** Whether the lane held `device` from before this run's claim to after it, so no other lane could install on it meanwhile. */
-function heldThrough(device: string, before: Lane | null, woken: WakeHandle | null, lane: Lane): boolean {
-  return woken === null && before?.id === lane.id && before.device?.id === device && lane.device?.id === device;
+/**
+ * Whether the record's stamp still names the build on the lane's device: an earlier up of this same wake wrote it for
+ * the device the lane holds, or the lane held that device from before this run's claim to after it, so no other lane
+ * could install on it meanwhile.
+ */
+function keepsStamp(
+  stamp: AppStamp,
+  before: Lane | null,
+  woken: WakeHandle | null,
+  lane: Lane,
+  ofWake: AppStamp | undefined,
+): boolean {
+  if (lane.device?.id !== stamp.device) return false;
+  if (ofWake !== undefined && sameStamp(stamp, ofWake)) return true;
+  return woken === null && before?.id === lane.id && before.device?.id === stamp.device;
 }
 
 function refuseAppLane(lane: Lane, record: UpRecord | null): void {
@@ -882,7 +898,7 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
       ...(previous?.reversed === undefined ? {} : { reversed: previous.reversed }),
       ...(mobile === null && previous?.installed !== undefined ? { installed: previous.installed } : {}),
       ...(previous?.app === undefined ? {} : { app: previous.app }),
-      ...(previous?.appStamp !== undefined && heldThrough(previous.appStamp.device, before, woken, lane)
+      ...(previous?.appStamp !== undefined && keepsStamp(previous.appStamp, before, woken, lane, options.stampOfWake)
         ? { appStamp: previous.appStamp }
         : {}),
       updatedAt: deps.clock.now(),

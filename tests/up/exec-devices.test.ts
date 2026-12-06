@@ -15,7 +15,7 @@ import type { EnvDeps } from '../../src/up/deps.ts';
 import { BORROW_WAIT_MS } from '../../src/up/exec-devices.ts';
 import { systemClock } from '../../src/clock.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
-import { laneDir } from '../../src/up/lane-files.ts';
+import { lastCallFile, laneDir } from '../../src/up/lane-files.ts';
 import { writeLoan } from '../../src/up/loans.ts';
 import { maestroShim } from '../../src/up/maestro-env.ts';
 import { runSweep } from '../../src/up/sweep.ts';
@@ -1489,6 +1489,61 @@ test(
     assert.ok(build?.source === 'cache', w.lines.join('\n'));
     assert.equal(await appOf(), build.output);
     assert.equal(path.basename(build.output), 'Fake.app');
+  },
+);
+
+test(
+  'a parked lane up for iOS and then the web, woken by exec --devices, keeps the stamp of the build its wake just installed, so the command gets AGENTLANE_APP',
+  LIMIT,
+  async t => {
+    const w = world(t);
+    fs.writeFileSync(path.join(w.project, 'site.mjs'), SITE_SERVER);
+    w.write({ ...NO_SERVICES_APP_NEVER_RUNNING, ...WEB_ONLY });
+    const sim = new LinkedSim(backendOf(w));
+    const deps = (over: Partial<EnvDeps> = {}) => w.deps({ sim, ...over });
+    for (const platform of ['ios', 'web'] as const) {
+      const brought = await up(deps(), { ...OPTIONS, platform });
+      assert.equal(brought.platform, platform, w.lines.join('\n'));
+    }
+    const [lane] = lanes(w);
+    assert.ok(lane);
+    const db = new DatabaseSync(databasePath(w.state), { timeout: 5000 });
+    try {
+      db.prepare("UPDATE claims SET last_used_at = ?, last_action = 'aged' WHERE id = ?").run(Date.now() - 31 * 60_000, lane.id);
+    } finally {
+      db.close();
+    }
+    fs.rmSync(lastCallFile(laneDir(w.state, lane.id)), { force: true });
+    const report = await runSweep({
+      dir: w.state,
+      env: deps().env,
+      processes: systemProcesses,
+      system: realServiceSystem,
+      clock: systemClock,
+      devices: deps().devices,
+      ports: tcpProbe,
+      browser: w.browser,
+      sim,
+    });
+    assert.deepEqual(
+      report.outcomes.map(o => [o.kind, o.lane]),
+      [['parked', lane.id]],
+    );
+
+    w.lines.length = 0;
+    const ran = await exec(deps(), ['--devices', '2', '--', 'sh', '-c', 'printf %s "${AGENTLANE_APP-unset}" > app.out']);
+    assert.equal(ran.code, 0, w.lines.join('\n'));
+    assert.ok(
+      w.lines.some(l => l.startsWith('agentlane up: build: ')),
+      `the wake installed no build:\n${w.lines.join('\n')}`,
+    );
+    assert.equal(path.basename(w.read('app.out')), 'Fake.app', w.lines.join('\n'));
+    assert.deepEqual(
+      w.lines.filter(l => l.includes('gets no AGENTLANE_APP')),
+      [],
+    );
+    const lent = borrowed(w);
+    assert.deepEqual(lent, [], 'a borrowed simulator was not given back');
   },
 );
 
