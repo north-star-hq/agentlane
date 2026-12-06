@@ -14,7 +14,7 @@ import { CLI, TOOL } from '../name.ts';
 import type { MobileConfig, ProjectConfig, ProjectPlatform } from '../project/config.ts';
 import { asMobile, findProjectConfig, loadLaneConfig } from '../project/config.ts';
 import type { ProcessInfo, Standing } from '../processes.ts';
-import { describeOwner, ownerPin, resolveOwner, sessionChain } from '../registry/owner.ts';
+import { describeOwner, resolveOwner, sessionChain } from '../registry/owner.ts';
 import { stateDir } from '../registry/paths.ts';
 import { NotClaimed, Refusal, UsageError } from '../registry/refusal.ts';
 import { readLane, Registry } from '../registry/registry.ts';
@@ -343,10 +343,7 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   touchLane(site, ref, `exec: ${command}`);
   const { config, problem } = lenientConfig(record?.config ?? findProjectConfig(deps.cwd), platform, deps.log);
   const mobile = deviceConfig(config, lane);
-  let env = laneEnvironment(deps.env, lane, config, dir, {
-    ...ownerPin(owner),
-    ...(await driverVariables(deps, config, lane, dir, problem)),
-  });
+  let env = laneEnvironment(deps.env, lane, config, dir, await driverVariables(deps, config, lane, dir, problem));
   const network = deviceNetwork(mobile, lane, dir);
   const answered = network ? await restoreDeviceNetwork(deps, network, 'since the last command', 'before the command') : false;
   const browser = hasBrowser(lane)

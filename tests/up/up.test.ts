@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { systemProcesses } from '../../src/processes.ts';
+import { identityOf, systemProcesses } from '../../src/processes.ts';
 import { tcpProbe } from '../../src/registry/ports.ts';
 import { readRegistryStatus } from '../../src/registry/registry.ts';
 import { runRegistryCommand } from '../../src/registry-cli.ts';
@@ -879,6 +879,20 @@ test("restart gives one service a new process on the same port with this call's 
 
   assert.equal(await runUpCommand('restart', ['api'], w.deps(), () => undefined), 0);
   assert.equal((await items()).flag, null, 'a variable passed to up but not to restart outlived the restart');
+});
+
+test("on a lane a process owns, up's services and the one restart starts again name that process in AGENTLANE_OWNER_PROCESS", async t => {
+  const w = world(t);
+  const api = CONFIG.services.api;
+  const noted = { ...api, start: `env | grep '^AGENTLANE_OWNER_PROCESS=' >> owner.env; ${api.start}` };
+  w.write({ ...CONFIG, services: { ...CONFIG.services, api: noted } });
+  const first = await up(w.deps(), OPTIONS);
+  assert.equal(first.doctor.ok, true, failures(first));
+  assert.equal(await runUpCommand('restart', ['api'], w.deps(), () => undefined), 0, w.lines.join('\n'));
+  const me = identityOf(systemProcesses, process.pid);
+  assert.ok(me);
+  assert.equal(first.lane.owner.process?.pid, me.pid);
+  assert.deepEqual(w.read('owner.env').trim().split('\n'), Array(2).fill(`AGENTLANE_OWNER_PROCESS=${String(me.pid)}:${me.start}`));
 });
 
 test('restarting the bundler of a bundler-pin app keeps the pin valid', async t => {

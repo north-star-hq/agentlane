@@ -55,7 +55,7 @@ import { asMobile, findProjectConfig, forPlatform, loadProjectConfig, withoutApp
 import { WEB_PLATFORM } from '../project/schema.ts';
 import { loadConfig, withProjectBlocks } from '../registry/config.ts';
 import { formatAge, shellQuote } from '../registry/format.ts';
-import { ownerPin, resolveOwner } from '../registry/owner.ts';
+import { resolveOwner } from '../registry/owner.ts';
 import { stateDir } from '../registry/paths.ts';
 import { UsageError } from '../registry/refusal.ts';
 import { describeWait, readLaneId, Registry } from '../registry/registry.ts';
@@ -900,7 +900,6 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     const { me } = attempt;
     const runEnv: NodeJS.ProcessEnv = {
       ...deps.env,
-      ...ownerPin(owner),
       ...(me ? { [BRINGING_UP_ENV]: bringUpMark({ state, owner, worktree: folder.worktree }, me) } : {}),
     };
     const before = options.waking ? null : registry.takeBack(owner, folder.worktree);

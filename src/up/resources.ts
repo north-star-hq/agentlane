@@ -3,6 +3,7 @@ import path from 'node:path';
 import { LANE_TOKEN_ENV, laneVariables, hookEnvironment, resourceVariables } from '../hooks/env.ts';
 import { describeExit, HookFailed, runHook, tail } from '../hooks/run.ts';
 import { CLI, TOOL } from '../name.ts';
+import { ownerPin } from '../registry/owner.ts';
 import type { ProjectConfig, ResourceConfig } from '../project/config.ts';
 import { EXPORT_NAME_PATTERN, EXPORTS_FILE_ENV } from '../project/schema.ts';
 import type { Registry } from '../registry/registry.ts';
@@ -112,7 +113,11 @@ async function create(r: ResourceRun, lane: Lane, resource: ResourceConfig): Pro
   try {
     await runHook(`resource ${name} create`, resource.create, {
       cwd: resource.cwd,
-      env: hookEnvironment(r.deps.env, { ...vars, [EXPORTS_FILE_ENV]: file }, resourceVariables(r.config)),
+      env: hookEnvironment(
+        r.deps.env,
+        { ...vars, ...ownerPin(lane.owner), [EXPORTS_FILE_ENV]: file },
+        resourceVariables(r.config),
+      ),
       log,
     });
     return readExports(file, resource);

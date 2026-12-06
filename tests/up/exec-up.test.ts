@@ -830,6 +830,33 @@ test(
 );
 
 test(
+  "an agent started under a shell's exec gets a lane of its own, and its session end releases that lane alone",
+  LIMIT,
+  async () => {
+    const agent = [
+      '#!/bin/sh',
+      'printf %s "$AGENTLANE_LANE" > shell.out',
+      `$CLI exec --no-app -- sh -c 'printf %s "$AGENTLANE_LANE" > agent.out'`,
+      `echo '{"session_id":"session-1","reason":"other"}' | $CLI hook session-end 2> session-end.err`,
+      '',
+    ].join('\n');
+    const { project, state } = shellProject('true', { claude: agent });
+    const ran = await asShell(project, state, '$CLI exec --no-app -- ./claude');
+    assert.equal(ran.code, 0, ran.out);
+    const [shellLane, agentLane] = ['shell.out', 'agent.out'].map(file => fs.readFileSync(path.join(project, file), 'utf8'));
+    assert.notEqual(agentLane, shellLane, 'the agent ran in the shell\'s lane');
+    const said = fs.readFileSync(path.join(project, 'session-end.err'), 'utf8');
+    assert.match(said, new RegExp(`releasing 1 lane\\(s\\) of claude pid \\d+ in the background: ${agentLane ?? ''} `), said);
+    await until(() => !lanes({ state }).some(l => l.id === agentLane), 30_000).catch(() =>
+      assert.fail(`the agent's lane was not released:\n${said}`),
+    );
+    const left = only({ state });
+    assert.equal(left.id, shellLane);
+    assert.equal(left.owner.kind, 'process');
+  },
+);
+
+test(
   'exec --platform ios on a lane whose up for iOS failed brings it up again before its command runs, until an up for it ends ready',
   LIMIT,
   async t => {

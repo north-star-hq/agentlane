@@ -3,7 +3,7 @@ import { ENV_PREFIX, envName } from '../name.ts';
 import type { ProjectConfig } from '../project/config.ts';
 import { BUILT_IN_SERVICE_TYPES, WEB_PLATFORM } from '../project/schema.ts';
 import { USER_TEMP_ENV } from '../driver/paths.ts';
-import { OWNER_PID_ENV } from '../registry/owner.ts';
+import { OWNER_PID_ENV, ownerPin } from '../registry/owner.ts';
 import { STATE_DIR_ENV } from '../registry/paths.ts';
 import type { LaneInfo } from '../registry/types.ts';
 
@@ -110,8 +110,9 @@ export function hookEnvironment(
 }
 
 /**
- * The environment of a command run for a lane: its variables, ANDROID_SERIAL on a lane that holds an emulator, and none
- * of its resources' names from the caller.
+ * The environment of a command run for a lane: its variables, ANDROID_SERIAL on a lane that holds an emulator,
+ * OWNER_PROCESS naming the lane's owner when that is a process with no agent behind it, and none of its resources'
+ * names from the caller.
  */
 export function laneEnvironment(
   base: NodeJS.ProcessEnv,
@@ -122,7 +123,7 @@ export function laneEnvironment(
 ): NodeJS.ProcessEnv {
   return hookEnvironment(
     base,
-    { ...laneVariables(lane, config, logsDir), ...emulatorSerial(lane), ...extra },
+    { ...laneVariables(lane, config, logsDir), ...emulatorSerial(lane), ...ownerPin(lane.owner), ...extra },
     resourceVariables(config),
   );
 }

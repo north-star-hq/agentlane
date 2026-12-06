@@ -92,16 +92,31 @@ export function isProven(state: OwnerState | ProcessVerdict): state is ProvenSta
 }
 
 export const OWNER_PID_ENV = envName('OWNER_PID');
-
 /**
- * What keeps `owner` the owner of the agentlane calls a command run for its lane makes: OWNER_PID naming it, for an
- * owner that is a process with no agent behind it, since a call from that command finds the nearest shell above itself
- * instead. Nothing for an agent's owner, which those calls find through the agent again.
+ * Set by agentlane for the commands it runs for a lane whose owner is a process with no agent behind it, such as a
+ * terminal's shell: that process as `<pid>:<start time>`. An agentlane call from such a command, with no agent nearer
+ * than that process, belongs to it, since it would otherwise find the nearest shell above itself.
  */
+export const OWNER_PROCESS_ENV = envName('OWNER_PROCESS');
+
+/** OWNER_PROCESS naming `owner`, for an owner that is a process with no agent behind it; nothing for an agent's owner. */
 export function ownerPin(owner: Owner): Record<string, string> {
   return owner.kind === 'process' && owner.sessionId === null && owner.process !== null
-    ? { [OWNER_PID_ENV]: String(owner.process.pid) }
+    ? { [OWNER_PROCESS_ENV]: `${String(owner.process.pid)}:${owner.process.start}` }
     : {};
+}
+
+/** The process OWNER_PROCESS names, as long as it still runs: the same pid, started at the same time. */
+function pinnedProcess(table: ProcessTable, raw: string): ProcessIdentity {
+  const at = raw.indexOf(':');
+  const pid = Number(raw.slice(0, at));
+  const start = raw.slice(at + 1);
+  const now = at > 0 && Number.isInteger(pid) && pid > 1 ? identityOf(table, pid) : undefined;
+  if (now?.start === start) return now;
+  throw new UsageError(
+    `${OWNER_PROCESS_ENV}=${raw} names the process that owns the lane this command was started for, and that process has ended`,
+    `run it again from a terminal or script that is still running; or unset ${OWNER_PROCESS_ENV} to give it a lane of its own`,
+  );
 }
 
 export function ownerKey(owner: Owner): string {
@@ -342,6 +357,8 @@ export function resolveOwner(env: NodeJS.ProcessEnv, table: ProcessTable, selfPi
     );
     return { kind: 'claude', process: fromEnv, sessionId, threadId: null };
   }
+  const owning = env[OWNER_PROCESS_ENV];
+  if (owning) return { kind: 'process', process: pinnedProcess(table, owning), sessionId: null, threadId: null };
   const shell = chain.find(info => !WRAPPERS.has(commandNames(info)[0] ?? ''));
   if (!shell) {
     throw new UsageError(
