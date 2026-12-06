@@ -13,7 +13,7 @@ import { NotClaimed, Refusal } from '../registry/refusal.ts';
 import { Registry } from '../registry/registry.ts';
 import type { Lane } from '../registry/types.ts';
 import type { EnvDeps } from './deps.ts';
-import { laneDir, readUpRecord, upPlatforms } from './lane-files.ts';
+import { endedReady, laneDir, readUpRecord, upPlatforms } from './lane-files.ts';
 import { LANE_WAIT_MS } from './wake.ts';
 
 /** Whose lane, in which folder, under which state folder. */
@@ -126,9 +126,12 @@ function laneNow(deps: EnvDeps, seat: LaneSeat): Lane | null {
   }
 }
 
+/** Whether the lane will do for a command that asks for `platform`: any lane when it asks for none, else one up ready for it. */
 function covers(seat: LaneSeat, lane: Lane | null, platform: ProjectPlatform | undefined): boolean {
   if (lane === null) return false;
-  return platform === undefined || upPlatforms(readUpRecord(laneDir(seat.state, lane.id))).includes(platform);
+  if (platform === undefined) return true;
+  const record = readUpRecord(laneDir(seat.state, lane.id));
+  return record !== null && upPlatforms(record).includes(platform) && endedReady(record, platform);
 }
 
 interface BringUpMark extends ProcessIdentity {

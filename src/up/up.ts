@@ -68,6 +68,7 @@ import {
   LANE_FILES_KEEP_MS,
   laneDir,
   hookLog,
+  markReady,
   pruneEndedLaneFiles,
   readUpRecord,
   sameStamp,
@@ -754,6 +755,12 @@ function describeClaim(o: LaneOutcome): string {
   return `${o.created ? 'claimed lane' : 'reusing lane'} ${lane.id}: ${what}`;
 }
 
+/** The record's unready platforms with `platform`, the one this `up` brings up, among them. */
+function unreadyWith(previous: UpRecord | null, platform: ProjectPlatform | null): Pick<UpRecord, 'unready'> {
+  const unready = [...new Set([...(previous?.unready ?? []), ...(platform === null ? [] : [platform])])];
+  return unready.length > 0 ? { unready } : {};
+}
+
 /**
  * Whether the record's stamp still names the build on the lane's device: an earlier up of this same wake wrote it for
  * the device the lane holds, or the lane held that device from before this run's claim to after it, so no other lane
@@ -916,6 +923,7 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
       ...(previous?.appStamp !== undefined && keepsStamp(previous.appStamp, before, woken, lane, options.stampOfWake)
         ? { appStamp: previous.appStamp }
         : {}),
+      ...unreadyWith(previous, config.platform),
       updatedAt: deps.clock.now(),
     });
     pruneEndedLaneFiles(state, registry.keptLaneIds(deps.clock.now() - LANE_FILES_KEEP_MS), deps.clock.now(), deps.env);
@@ -1021,6 +1029,7 @@ export async function up(given: EnvDeps, options: UpOptions): Promise<UpResult> 
         }),
       report => (report.ok ? 'ready' : `${String(report.checks.filter(c => !c.ok).length)} check(s) failed`),
     );
+    if (doctor.ok && config.platform !== null) markReady(dir, config.platform, deps.clock.now());
     return {
       lane: fresh,
       created: outcome.created,

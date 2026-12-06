@@ -35,7 +35,29 @@ export interface UpRecord {
   app?: string;
   /** `app` as `up` installed it, and the device it installed it on, so exec can tell a build made there since. */
   appStamp?: AppStamp;
+  /**
+   * The platforms the last `up` for each has not brought up ready: up adds its platform as it starts and takes it out
+   * once doctor passes, so one that failed, ended not ready or is still running stays. Absent from a record an older
+   * version wrote.
+   */
+  unready?: ProjectPlatform[];
   updatedAt: number;
+}
+
+/** Takes `platform` out of the record's unready ones, once an `up` for it has ended ready. */
+export function markReady(dir: string, platform: ProjectPlatform, now: number): void {
+  const record = readUpRecord(dir);
+  if (!record?.unready?.includes(platform)) return;
+  const unready = record.unready.filter(p => p !== platform);
+  const next: UpRecord = { ...record, updatedAt: now };
+  if (unready.length > 0) next.unready = unready;
+  else delete next.unready;
+  writeUpRecord(dir, next);
+}
+
+/** Whether the last `up` for `platform` ended ready; true for a record from an older version, which kept no such note. */
+export function endedReady(record: UpRecord, platform: ProjectPlatform): boolean {
+  return !(record.unready ?? []).includes(platform);
 }
 
 /** What tells a build apart from another written to the same path: its size and latest change. */

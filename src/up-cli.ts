@@ -79,10 +79,10 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
              both run in it, or, when that up fails, neither does. An exec that the up's own hooks or
              resources run, or that a command under exec runs, goes straight into the lane. When an
              exec is killed during its up, the next exec finishes that up before its command runs.
-               --platform <name>     ios, android or web: with no lane, or a lane not up for that
-                                     platform yet, exec first does what up --platform does there,
-                                     and refuses where up would; on a lane up for it, the command
-                                     runs at once with that platform's variables
+               --platform <name>     ios, android or web: with no lane, or a lane whose up for that
+                                     platform has not ended ready, exec first does what up --platform
+                                     does there, and refuses where up would; on a lane up and ready
+                                     for it, the command runs at once with that platform's variables
                --no-app              with no lane here, bring up the project's data alone, as
                                      up --no-app, for a command that needs only its resources (tests,
                                      say): no device, browser or build. A lane already up here runs

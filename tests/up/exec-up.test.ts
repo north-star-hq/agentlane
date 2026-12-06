@@ -818,3 +818,49 @@ test(
     }
   },
 );
+
+test(
+  'exec --platform ios on a lane whose up for iOS failed brings it up again before its command runs, until an up for it ends ready',
+  LIMIT,
+  async t => {
+    const w = world(t);
+    w.write({ ...CONFIG, hooks: { ...CONFIG.hooks, build: 'echo "build broke" >&2; exit 3' } });
+    for (const attempt of [1, 2]) {
+      w.lines.length = 0;
+      const ran = await exec(w, ['--platform', 'ios', '--', 'touch', 'ran']);
+      assert.equal(ran.code, 1, `attempt ${String(attempt)}\n${w.lines.join('\n')}`);
+      assert.ok(upSteps(w).includes('setup'), `attempt ${String(attempt)} did not bring the lane up\n${w.lines.join('\n')}`);
+      assert.match(w.lines.join('\n'), /the build hook exited 3/);
+      assert.equal(fs.existsSync(path.join(w.project, 'ran')), false, `attempt ${String(attempt)} ran the command`);
+    }
+    const lane = only(w);
+
+    w.write(CONFIG);
+    assert.equal((await up(w.deps(), OPTIONS)).doctor.ok, true, w.lines.join('\n'));
+    w.lines.length = 0;
+    const ready = await exec(w, ['--platform', 'ios', '--', 'touch', 'ran']);
+    assert.equal(ready.code, 0, w.lines.join('\n'));
+    assert.deepEqual(upSteps(w), [], 'exec brought up a lane an up had just brought up ready');
+    assert.equal(fs.existsSync(path.join(w.project, 'ran')), true);
+    assert.equal(only(w).id, lane.id);
+  },
+);
+
+test(
+  'an exec --platform that a hook of a plain up runs goes straight into the lane that up is bringing up for that platform',
+  LIMIT,
+  async t => {
+    const w = world(t);
+    const inner = `'${process.execPath}' '${CLI}' exec --platform ios -- sh -c 'printf "%s" "$AGENTLANE_LANE" > setup.out' 2>> inner.err`;
+    w.write({ ...CONFIG, hooks: { ...CONFIG.hooks, setup: `${inner} && ${CONFIG.hooks.setup}` } });
+    const result = await up(w.deps(), OPTIONS);
+    assert.equal(
+      result.doctor.ok,
+      true,
+      `${w.lines.join('\n')}\n${fs.existsSync(path.join(w.project, 'inner.err')) ? w.read('inner.err') : ''}`,
+    );
+    assert.equal(w.read('setup.out'), result.lane.id);
+    assert.doesNotMatch(w.read('inner.err'), /agentlane up: /, 'the hook brought the lane up again');
+    assert.equal(only(w).id, result.lane.id);
+  },
+);
