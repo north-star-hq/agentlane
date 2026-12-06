@@ -1332,6 +1332,61 @@ test('an emulator a borrow made, whose last port pair another run took meanwhile
   }
 });
 
+test('a borrow that the pool had room to make one emulator for, whose last port pair another run took meanwhile, names the missing pair, not the full pool', async () => {
+  const w = world({ emulatorPoolSize: 4 });
+  try {
+    const a = await emulatorLane(w, 'a');
+    const b = await emulatorLane(w, 'b', { deviceType: 'pixel_7' });
+    await freeEmulators(w, [{ deviceType: 'pixel_7' }]);
+    const listening = onlyPairs(5560);
+    const other = runOn(w);
+    let raced = 0;
+    w.emulators.during = call => {
+      if (call !== 'create' || raced > 0) return;
+      raced = other.registry.borrow(refOf(b), 1, listening).devices.length;
+    };
+    const got = runOn(w).registry.borrow(refOf(a), 2, listening);
+    w.emulators.during = null;
+    assert.equal(raced, 1, 'the other run took the last pair');
+    assert.deepEqual(got.devices, []);
+    assert.deepEqual(got.short, {
+      limit: 'ports-exhausted',
+      reason: 'no emulator console and adb port pair is free in 5554-5585, the only ports a running adb server scans',
+    });
+  } finally {
+    w.close();
+  }
+});
+
+test('a simulator a borrow made, whose pool record was dropped meanwhile, is not lent, and the borrow says so without naming emulator ports', async () => {
+  const w = world({ poolSize: 4 });
+  try {
+    const a = await lane(w, 'a');
+    w.devices.during = call => {
+      if (call !== 'create') return;
+      const db = new DatabaseSync(databasePath(w.dir));
+      try {
+        db.prepare('DELETE FROM devices WHERE device_id IS NULL').run();
+      } finally {
+        db.close();
+      }
+    };
+    const got = runOn(w).registry.borrow(refOf(a), 1);
+    w.devices.during = null;
+    assert.deepEqual(got.devices, []);
+    assert.deepEqual(got.short, {
+      limit: 'create-failed',
+      reason: 'the pool record of a simulator it created was dropped while it was being created, so it was not lent',
+    });
+    assert.ok(
+      got.notes.some(n => n.includes('its reservation had been dropped')),
+      got.notes.join('\n'),
+    );
+  } finally {
+    w.close();
+  }
+});
+
 test('lending and making emulators to lend count against the memory budget at their own size', async () => {
   const w = world({ memoryBudgetMb: 2 * DEVICE_MEMORY_MB.android });
   try {

@@ -2425,8 +2425,17 @@ export class Registry {
       }
     }
     try {
-      const made = this.store.write(() => this.lendCreated(making.names, created, making.ports, ref.id, me, keeper, notes));
-      if (made.length < created.length) short ??= emulatorPortsShort(plan.lent.length + made.length === 0 ? 'free' : 'other');
+      const { made, unpaired } = this.store.write(() =>
+        this.lendCreated(making.names, created, making.ports, ref.id, me, keeper, notes),
+      );
+      if (unpaired > 0 && short?.limit !== 'create-failed') {
+        short = emulatorPortsShort(plan.lent.length + made.length === 0 ? 'free' : 'other');
+      } else if (made.length < created.length) {
+        short ??= {
+          limit: 'create-failed',
+          reason: `the pool record of a ${noun} it created was dropped while it was being created, so it was not lent`,
+        };
+      }
       return { devices: lent([...plan.lent, ...made]), short, notes };
     } catch (error) {
       this.stash(me, created);
@@ -2561,7 +2570,7 @@ export class Registry {
   /**
    * Lends this process the devices it created for a borrow, and drops the reservations of those it did not create. An
    * emulator is lent only with a free console port pair, picked from `ports`; one made when none is left stays in the
-   * pool, free.
+   * pool, free, and counts in `unpaired`.
    */
   private lendCreated(
     reserved: readonly string[],
@@ -2571,7 +2580,7 @@ export class Registry {
     me: ProcessIdentity,
     keeper: ProcessIdentity | null,
     notes: string[],
-  ): DeviceLease[] {
+  ): { made: DeviceLease[]; unpaired: number } {
     const db = this.store.db;
     this.settleCreated(created, me, notes);
     const made = new Set(created.map(settlementKey));
@@ -2585,9 +2594,13 @@ export class Registry {
     }
     const now = this.clock.now();
     const consolePorts = ports ? this.freeConsolePorts(ports.listed, ports.listening) : null;
-    return [...made].flatMap((name, i) => {
+    let unpaired = 0;
+    const lent = [...made].flatMap((name, i) => {
       const consolePort = consolePorts ? consolePorts[i] : null;
-      if (consolePort === undefined) return [];
+      if (consolePort === undefined) {
+        unpaired++;
+        return [];
+      }
       const lease = leaseDevice(db, name, {
         reservation: this.leaseName(name, 'borrow', []),
         work: 'borrow',
@@ -2599,6 +2612,7 @@ export class Registry {
       });
       return lease ? [lease] : [];
     });
+    return { made: lent, unpaired };
   }
 
   /**
