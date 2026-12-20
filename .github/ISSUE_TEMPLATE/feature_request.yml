@@ -1,0 +1,21 @@
+name: Feature request
+description: Something agentlane could do for you or your agents.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: job
+    attributes:
+      label: What you're trying to do
+      description: The work you or your agents were doing when you missed it, and what you do today instead.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: How you'd like it to work, if you have a picture of it. A command, a config field or what an agent would see.
+  - type: textarea
+    id: context
+    attributes:
+      label: Your setup
+      description: The platforms, the agents and the kind of project, if they matter here.

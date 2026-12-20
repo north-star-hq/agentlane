@@ -1,0 +1,73 @@
+name: Bug report
+description: Something in agentlane didn't do what the docs say.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: This issue is public. Before you paste logs or `doctor` output, remove tokens, API keys, email addresses, hostnames and paths you'd rather not share.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The command or tool call that failed, what it printed, and what you expected instead.
+      placeholder: |
+        I ran `npx agentlane up --platform ios` in a second worktree and it printed ...
+        I expected ...
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `npx agentlane doctor`
+      description: Run it in the folder where the command failed, with the lane still up if it is. It names your versions, the lane and what it found. Remove any tokens, keys and private paths before you paste it.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen again
+      description: The smallest set of steps you can find. Your `agentlane.json`, or the part of it that matters, helps.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: '`npx agentlane --version`'
+      placeholder: 0.7.2
+    validations:
+      required: true
+  - type: dropdown
+    id: host
+    attributes:
+      label: Where it ran
+      options:
+        - Mac, Apple silicon
+        - Mac, Intel
+        - Linux x64
+        - Linux arm64
+        - The Docker image
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: The app
+      multiple: true
+      options:
+        - Web
+        - iOS simulator
+        - Android emulator
+  - type: dropdown
+    id: agent
+    attributes:
+      label: The agent
+      multiple: true
+      options:
+        - Claude Code
+        - Codex
+        - Cursor
+        - GitHub Copilot
+        - Gemini CLI
+        - Antigravity
+        - None, I ran it by hand
+        - Another
