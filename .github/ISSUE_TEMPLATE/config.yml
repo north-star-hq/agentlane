@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: A question or an idea
+    url: https://github.com/north-star-hq/agentlane/discussions
+    about: Ask how to set something up, or share an idea before it's a feature request.
+  - name: A security vulnerability
+    url: https://github.com/north-star-hq/agentlane/security/advisories/new
+    about: Report it privately, as SECURITY.md describes. Please don't open a public issue.
