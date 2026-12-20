@@ -80,9 +80,9 @@ All on an Apple M4 Max with 48 GB of memory.
 - The warm lane's Browser column: the same bench on the example's web app, Playwright 1.64.0 with Chrome for Testing, a 0.2.0 development build.
 - The UI-test suite: a private iOS app's XCUITest suite, 197 UI tests that run and 88 that skip themselves, plus 1,028 unit tests, run with `xcodebuild test-without-building` from a prebuilt build. On one simulator the script runs it as one destination; on two and three it passes one destination per simulator with `-parallel-testing-enabled YES -parallelize-tests-among-destinations`, and Xcode deals whole test classes to the simulators. Every run left out the same UI test class with `-skip-testing`, and in every run one UI test, the same one, failed, so `xcodebuild` and `exec` exited 65. Each figure is one run through `agentlane exec --devices 1`, `2` and `3` on a lane, on 2026-12-05, with a development build after 0.6.4, iPhone 17 Pro simulators on iOS 26.5 and Xcode 26.6 on macOS 26.2. Wall time runs from `exec` starting to its exit, so it includes preparing the borrowed simulators, pool simulators used before, booted and given the capture hygiene: 17 s for one and 31 s for two. It also includes shutting them down, 3 s and 7 s. Other agents' builds and test runs shared the Mac for the whole one-simulator run and the first 15 minutes of the two-simulator run, so those two figures are upper bounds. No other agent's build or simulator ran beside the three-simulator run.
 
-`bench/README.md` in the agentlane repository has the method, and `agentlane bench` runs it on your machine:
+`bench/README.md` in the agentlane repository has the method, and `agentlane bench` runs it on your machine. In a clone of the repository set up as that file's "Rerunning it" section describes, these run the warm lane on the example app and on its web app, from the clone's root:
 
 ```sh
-npx agentlane bench --worktree examples/expo-app
-npx agentlane bench --platform web --cells warm
+node src/cli.ts bench --worktree examples/expo-app --cells warm
+node src/cli.ts bench --worktree examples/expo-app --platform web --cells warm
 ```
