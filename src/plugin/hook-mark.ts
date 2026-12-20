@@ -23,6 +23,17 @@ function marksDir(stateDir: string): string {
   return path.join(stateDir, 'hook-marks');
 }
 
+function probeFolder(token: string): string {
+  return `hook-probe-${token}`;
+}
+
+export function createHookProbe(stateDir: string): { dir: string; token: string } {
+  const token = crypto.randomBytes(16).toString('hex');
+  const dir = path.join(stateDir, probeFolder(token));
+  fs.mkdirSync(marksDir(dir), { recursive: true, mode: 0o700 });
+  return { dir, token };
+}
+
 function real(dir: string): string {
   try {
     return fs.realpathSync(dir);
@@ -38,7 +49,8 @@ function markFile(stateDir: string, agent: Agent, project: string): string {
 
 export function writeHookMark(stateDir: string, mark: HookMark): void {
   const dir = marksDir(stateDir);
-  fs.mkdirSync(dir, { recursive: true });
+  const privateProbe = mark.probe !== null && path.basename(stateDir) === probeFolder(mark.probe);
+  if (!privateProbe) fs.mkdirSync(dir, { recursive: true });
   const project = real(mark.project);
   const file = markFile(stateDir, mark.agent, project);
   const temp = `${file}.${String(process.pid)}.tmp`;

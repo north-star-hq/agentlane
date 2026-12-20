@@ -647,6 +647,108 @@ test('doctor fails a hook that points at a missing toolkit, naming the fix, and 
   }
 });
 
+test('two doctors probing the same project at once each see their own hook run', async () => {
+  const f = fixture('hooks-together');
+  try {
+    const dir = f.repo('app');
+    await init(dir, f.env(), '--agents', 'claude');
+    const log = path.join(f.root, 'calls.log');
+    installToolkit(
+      dir,
+      log,
+      `"${process.execPath}" "${toolkitEntry(dir)}" "$@" || exit $?
+      if [ -n "$READY" ]; then
+        touch "$READY"
+        n=0
+        while [ ! -f "$PEER" ]; do
+          n=$((n + 1))
+          if [ "$n" -gt 300 ]; then exit 1; fi
+          sleep 0.02
+        done
+      fi`,
+    );
+    const program = `
+      import { agentHookChecks, MARK_MAX_AGE_MS } from ${JSON.stringify(import.meta.resolve('../../src/agents/hook-check.ts'))};
+      const [check] = agentHookChecks(process.cwd(), ['claude'], process.env, Date.now() + MARK_MAX_AGE_MS + 60_000);
+      if (!check.ok || check.warning) throw Error(check.detail);
+      console.log(check.detail);
+    `;
+    const probe = async (ready: string, peer: string) => {
+      const env = f.env({ READY: path.join(f.root, ready), PEER: path.join(f.root, peer) });
+      return (await execFileAsync(process.execPath, ['--input-type=module', '-e', program], { cwd: dir, env })).stdout;
+    };
+    const results = await Promise.allSettled([probe('first', 'second'), probe('second', 'first')]);
+    for (const result of results) {
+      if (result.status === 'rejected') throw result.reason;
+      assert.match(result.value, /^doctor ran the guard hook .* and it reached /);
+    }
+    assert.match(agentHookChecks(dir, ['claude'], f.env())[0]?.detail ?? '', /^the pre-tool-use hook .* reached /);
+    assert.equal(calls(log).length, 2);
+    assert.deepEqual(fs.readdirSync(f.state), ['hook-marks']);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('doctor fails a hook check when it cannot create the probe folder', async () => {
+  const f = fixture('hooks-no-probe-folder');
+  try {
+    const dir = f.repo('app');
+    await init(dir, f.env(), '--agents', 'claude');
+    installToolkit(dir, path.join(f.root, 'calls.log'));
+    write(f.state, 'not a directory');
+    const [line] = agentHookChecks(dir, ['claude'], f.env());
+    assert.equal(line?.ok, false, line?.detail);
+    assert.ok(line.fix.includes(f.state));
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('a hook that reaches the toolkit after doctor gave up cannot recreate its probe folder', async () => {
+  const f = fixture('hooks-late-probe');
+  try {
+    const dir = f.repo('app');
+    await init(dir, f.env(), '--agents', 'claude');
+    const saved = path.join(f.root, 'probe');
+    writeToolkit(dir, `printf '%s\\n' "$AGENTLANE_STATE_DIR" "$AGENTLANE_HOOK_PROBE" > "${saved}"`);
+    assert.equal(agentHookChecks(dir, ['claude'], f.env())[0]?.ok, false);
+    const [scratch, token] = calls(saved);
+    assert.ok(scratch && token);
+    const env = f.env({ AGENTLANE_STATE_DIR: scratch, AGENTLANE_HOOK_PROBE: token });
+    const late = spawnSync(process.execPath, [toolkitEntry(dir), 'hook', 'pre-tool-use', '--agent', 'claude'], {
+      cwd: dir,
+      env,
+      input: JSON.stringify({ cwd: dir, tool_input: { command: 'echo hello' } }),
+      encoding: 'utf8',
+    });
+    assert.equal(late.status, 0, late.stderr);
+    assert.equal(fs.existsSync(scratch), false);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('a guard that leaves a mark and then fails cannot make the next doctor pass', async () => {
+  const f = fixture('hooks-failed-probe');
+  try {
+    const dir = f.repo('app');
+    await init(dir, f.env(), '--agents', 'claude');
+    const log = path.join(f.root, 'calls.log');
+    installToolkit(dir, log, `"${process.execPath}" "${toolkitEntry(dir)}" "$@"\nexit 9`);
+    for (let i = 0; i < 2; i++) {
+      const [line] = agentHookChecks(dir, ['claude'], f.env());
+      assert.equal(line?.ok, false);
+      assert.match(line.detail, /it reached .* then exited 9/);
+    }
+    assert.equal(calls(log).length, 2);
+    assert.equal(readHookMark(f.state, 'claude', dir), null);
+    assert.deepEqual(fs.readdirSync(f.state), []);
+  } finally {
+    f.cleanup();
+  }
+});
+
 for (const route of ['settings', 'plugin'] as const) {
   test(`doctor stops trusting a hook's mark once the toolkit changes, its version differs or the mark is a day old, on the ${route} route`, async () => {
     const f = fixture(`hooks-stale-mark-${route}`);

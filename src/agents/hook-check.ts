@@ -1,12 +1,11 @@
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { CLI, TOOL } from '../name.ts';
 import type { HookMark } from '../plugin/hook-mark.ts';
-import { HOOK_PROBE_ENV, readHookMark } from '../plugin/hook-mark.ts';
+import { createHookProbe, HOOK_PROBE_ENV, readHookMark, writeHookMark } from '../plugin/hook-mark.ts';
 import type { Agent } from '../registry/owner.ts';
-import { stateDir } from '../registry/paths.ts';
+import { STATE_DIR_ENV, stateDir } from '../registry/paths.ts';
 import { claudePluginInstall } from './claude-plugin.ts';
 import { isToolkitHook } from './launcher.ts';
 import { listedRange, nearestPackage, toolVersion } from './package.ts';
@@ -184,32 +183,65 @@ export function hookExit(result: SpawnSyncReturns<string>): string {
   return `exited ${String(result.status)}${result.stderr.trim() ? `: ${firstLine(result.stderr)}` : ''}`;
 }
 
-function probe(root: string, agent: Agent, route: Route, bin: string, env: NodeJS.ProcessEnv): HookCheck {
-  const name = `hooks ${agent}`;
-  const token = crypto.randomBytes(8).toString('hex');
-  const result = spawnSync('/bin/sh', ['-c', route.command], {
+function runGuard(root: string, route: Route, env: NodeJS.ProcessEnv, scratch: string, token: string) {
+  return spawnSync('/bin/sh', ['-c', route.command], {
     cwd: root,
-    env: { ...env, CLAUDE_PROJECT_DIR: root, CURSOR_PROJECT_DIR: root, ...route.env, [HOOK_PROBE_ENV]: token },
+    env: {
+      ...env,
+      CLAUDE_PROJECT_DIR: root,
+      CURSOR_PROJECT_DIR: root,
+      ...route.env,
+      [STATE_DIR_ENV]: scratch,
+      [HOOK_PROBE_ENV]: token,
+    },
     input: JSON.stringify({ cwd: root, tool_input: { command: PROBE_COMMAND } }),
     encoding: 'utf8',
     timeout: PROBE_TIMEOUT_MS,
   });
-  const last = readHookMark(stateDir(env), agent, root);
-  const mark = last?.probe === token ? last : null;
+}
+
+function probe(root: string, agent: Agent, route: Route, bin: string, env: NodeJS.ProcessEnv): HookCheck {
+  const name = `hooks ${agent}`;
   const how = `doctor ran the guard hook in ${route.where} on a command it allows, and it`;
+  const shared = stateDir(env);
+  let result: SpawnSyncReturns<string> | undefined;
+  let mark: HookMark | null = null;
+  let passed: boolean;
+  try {
+    const { dir, token } = createHookProbe(shared);
+    try {
+      result = runGuard(root, route, env, dir, token);
+      const last = readHookMark(dir, agent, root);
+      if (last?.probe === token) mark = last;
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    passed = result.status === 0 && (!result.error || wasWaitedFor(result));
+    if (mark && passed) {
+      if ((readHookMark(shared, agent, root)?.at ?? 0) <= mark.at) writeHookMark(shared, mark);
+      return { name, ok: true, detail: ran(mark, how), fix: '' };
+    }
+  } catch (error) {
+    const status = result ? `${how} ${hookExit(result)}. ` : '';
+    return {
+      name,
+      ok: false,
+      detail: `${status}doctor could not verify the hook in ${route.where}: ${(error as Error).message}`,
+      fix: `check that ${shared} is a writable directory, then ${CLI} doctor`,
+    };
+  }
   const exit = hookExit(result);
-  if (mark && result.status === 0) return { name, ok: true, detail: ran(mark, how), fix: '' };
   const toolkit = toolkitManifest(bin);
   const fix = missingFix(route, toolkit, agent) ?? `${CLI} init --agents ${agent}, then ${CLI} doctor`;
   if (mark) return { name, ok: false, detail: `${ran(mark, how)}, then ${exit}`, fix };
-  if (result.status === 0 && toolkit && older(toolkit.version, toolVersion()))
+  if (passed && toolkit && older(toolkit.version, toolVersion()))
     return {
       name,
       ok: false,
       detail: `${how} exited 0 without leaving a mark: the toolkit it runs, ${bin}, is ${TOOL} ${toolkit.version}, which leaves none (doctor is ${toolVersion()})`,
       fix: `update the toolkit at ${bin} to ${TOOL} ${toolVersion()}, then ${CLI} doctor`,
     };
-  if (result.status === 0)
+  if (passed)
     return {
       name,
       ok: false,
