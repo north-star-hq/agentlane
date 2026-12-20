@@ -164,6 +164,94 @@ async function staleRecord(w: World, s: Server, repository: string): Promise<voi
   assert.ok(!fs.existsSync(s.up), 'the sweep stopped the server');
 }
 
+type LaneStep = [checkout: 'main' | 'clone', action: 'claim' | 'park' | 'wake' | 'release'];
+
+function* laneOrders(): Generator<LaneStep[]> {
+  const main: LaneStep[] = [
+    ['main', 'claim'],
+    ['main', 'park'],
+    ['main', 'wake'],
+    ['main', 'release'],
+  ];
+  for (let join = 0; join <= main.length; join++) {
+    for (let leave = join; leave <= main.length; leave++) {
+      yield [...main.slice(0, join), ['clone', 'claim'], ...main.slice(join, leave), ['clone', 'release'], ...main.slice(leave)];
+    }
+  }
+}
+
+async function checkLaneOrder(order: LaneStep[], rejoin: 'before cleanup' | 'after cleanup'): Promise<void> {
+  const fiveMinutes = 5 * 60_000;
+  const w = world();
+  const s = server();
+  const lanes = new Map<string, Lane>();
+  const users = new Set<string>();
+  const expected: string[] = [];
+  const history: string[] = [];
+  try {
+    const registry = w.registry();
+    for (const [index, [checkout, action]] of order.entries()) {
+      history.push(`${checkout} ${action}`);
+      const at = history.join(', ');
+      const repo = w.folder(checkout);
+      if (action === 'claim') lanes.set(checkout, await lane(w, `lane-${checkout}`, repo));
+      const current = lanes.get(checkout);
+      assert.ok(current, at);
+      const ref = refOf(current);
+      if (action === 'claim' || action === 'wake') {
+        if (action === 'wake') assert.equal(registry.beginWake(ref, 'wake', null).kind, 'taken', at);
+        await up(w, current, s.spec(repo));
+        if (action === 'wake') registry.finishWake(ref, 'wake');
+        users.add(checkout);
+        if (expected.at(-1) !== 'start') expected.push('start');
+      } else {
+        if (action === 'park') assert.ok(parkNow(registry, ref), at);
+        else registry.release(ref, current.owner);
+        users.delete(checkout);
+      }
+
+      if (users.size > 0) {
+        assert.deepEqual(olderSweep(w), [], `${at}: an older sweep would stop the server immediately`);
+        await w.clock.advance(fiveMinutes);
+        assert.deepEqual(olderSweep(w), [], `${at}: an older sweep would stop the server while needed`);
+      } else {
+        await w.clock.advance(fiveMinutes - 1);
+      }
+      assert.deepEqual(await sweep(w), [], at);
+      assert.deepEqual(s.lines(), expected, at);
+      assert.ok(fs.existsSync(s.up), at);
+
+      if (users.size === 0 && (rejoin === 'after cleanup' || index === order.length - 1)) {
+        history.push('five idle minutes');
+        const idle = history.join(', ');
+        await w.clock.advance(1);
+        assert.equal((await sweep(w)).length, 1, idle);
+        expected.push('stop');
+        assert.ok(!fs.existsSync(s.up), idle);
+        await w.clock.advance(fiveMinutes);
+        assert.deepEqual(olderSweep(w), [], idle);
+        assert.deepEqual(await sweep(w), [], idle);
+        assert.deepEqual(s.lines(), expected, idle);
+      }
+    }
+  } finally {
+    w.close();
+  }
+}
+
+test('in every order a clone can join and leave across a park and wake, the shared server stops once after five idle minutes', async () => {
+  const orders = [...laneOrders()];
+  assert.equal(
+    new Set(orders.map(order => JSON.stringify(order))).size,
+    15,
+    'every pair of positions for the clone in six steps',
+  );
+  for (const order of orders) {
+    await checkLaneOrder(order, 'before cleanup');
+    await checkLaneOrder(order, 'after cleanup');
+  }
+});
+
 test("a start from the main checkout writes its own record running and the stale records of lane-less clones stopped, so an older sweep never stops the server under the main checkout's lane", async () => {
   const w = world();
   const s = server();

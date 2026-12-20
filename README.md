@@ -102,6 +102,10 @@ agentlane is the same idea as a git worktree, for the running app. A worktree gi
 
 [Playwright](https://github.com/microsoft/playwright) drives Chromium, Firefox and WebKit with one API, and its `playwright-cli` is built for coding agents. agentlane drives the browser with it by default. A lane gives each agent its own Chrome for Testing, with a profile no other lane can read, and agentlane's hook stops one agent's commands from reaching another lane's browser.
 
+### agentlane and Bombadil
+
+[Bombadil](https://github.com/antithesishq/bombadil) runs property-based tests on web apps. It tries different sequences of actions and checks the page after each one. [Run it in your lane's browser](https://north-star-hq.github.io/agentlane/docs/browsers.html#explore-with-bombadil) with one command and inspect the trace after you release the lane.
+
 ### agentlane and Maestro
 
 [Maestro](https://github.com/mobile-dev-inc/Maestro) tests Android, iOS and web apps through YAML flows, and its MCP server lets coding agents drive a live device. agentlane drives every simulator and emulator with it and keeps a Maestro session warm between calls. Its patched Maestro gives each iOS simulator's runner a port of its own, so a second simulator doesn't start cold on every call.

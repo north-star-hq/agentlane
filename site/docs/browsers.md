@@ -98,6 +98,30 @@ export default defineConfig({
 });
 ```
 
+## Explore with Bombadil
+
+[Bombadil](https://github.com/antithesishq/bombadil) chooses what to try next based on the page it sees. Its [default checks](https://antithesishq.github.io/bombadil/browser/3.3-default-properties-and-action-generators.html) catch problems such as uncaught JavaScript exceptions.
+
+Use a test account and disposable data. Bombadil can submit forms or click Sign out in the same browser your agent uses.
+
+In a project set up for web lanes, try a 30-second run with the default Playwright driver. `exec` starts the web lane if needed. `npx` fetches Bombadil without adding a project dependency.
+
+```sh
+npx agentlane exec --platform web -- sh -c '
+  npx --yes @antithesishq/bombadil@0.9.0 browser test-external \
+    --remote-debugger "$AGENTLANE_BROWSER_CDP" \
+    --time-limit 30s \
+    --output-path "$AGENTLANE_EVIDENCE/bombadil-$$.bin" \
+    "$AGENTLANE_WEB_URL"
+'
+```
+
+Keep the single quotes so the shell reads the variables after `exec` sets them. [`test-external`](https://antithesishq.github.io/bombadil/browser/5.1.2-bombadil-browser-test-external.html) connects to the lane's running Chrome browser, including any login your `signin` hook set up.
+
+To check an app rule, such as whether a list stays sorted when someone adds an item, pass a [specification file](https://antithesishq.github.io/bombadil/browser/3.1-structure.html) after `"$AGENTLANE_WEB_URL"`. If you find a bug, turn the steps that reproduce it into a Playwright test.
+
+To open the trace, run `npx --yes @antithesishq/bombadil@0.9.0 browser inspect` followed by the quoted path Bombadil prints. Run `npx agentlane release` when you're done. The trace stays in the [evidence folder](evidence.md) for seven days after release.
+
 ## Installing the browsers
 
 `up` installs the driver and its browsers on first use. To do it ahead of time, or to see what is installed:
