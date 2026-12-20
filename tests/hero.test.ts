@@ -66,9 +66,12 @@ test('the README and docs describe the same film and offer a still for each layo
   assert.ok(readme.includes(landing.sentence));
   for (const size of ['', '-mobile']) {
     const base = `media/marquee${size}`;
-    assert.ok(readme.includes(`(prefers-reduced-motion: reduce)" srcset="${base}.jpg"`));
-    assert.ok(readme.includes(`"${base}.webp"`));
-    for (const extension of ['jpg', 'webp']) assert.ok(fs.statSync(path.join(root, `${base}.${extension}`)).size > 0);
+    const still = readme.indexOf(`(prefers-reduced-motion: reduce)" srcset="${base}.jpg"`);
+    const query = size ? ' media="(max-width: 600px)"' : '';
+    const movie = readme.indexOf(`<source type="image/avif"${query} srcset="${base}.avif">`);
+    const poster = readme.indexOf(size ? `<source${query} srcset="${base}.jpg">` : `<img src="${base}.jpg"`);
+    assert.ok(still >= 0 && movie > still && poster > movie, `Check reduced motion, animation and fallback order for ${base}`);
+    for (const extension of ['jpg', 'avif']) assert.ok(fs.statSync(path.join(root, `${base}.${extension}`)).size > 0);
   }
 });
 

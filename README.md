@@ -23,8 +23,10 @@
   <picture>
     <source media="(max-width: 600px) and (prefers-reduced-motion: reduce)" srcset="media/marquee-mobile.jpg">
     <source media="(prefers-reduced-motion: reduce)" srcset="media/marquee.jpg">
-    <source media="(max-width: 600px)" srcset="media/marquee-mobile.webp">
-    <img src="media/marquee.webp" width="960" alt="Three sessions test a movie catalog on one Mac. The browser saves Neon Vale, the iPhone simulator saves Northline and the Android emulator saves Sun County. Android opens Neon Vale and can still add it. All 12 screenshots survive cleanup.">
+    <source type="image/avif" media="(max-width: 600px)" srcset="media/marquee-mobile.avif">
+    <source media="(max-width: 600px)" srcset="media/marquee-mobile.jpg">
+    <source type="image/avif" srcset="media/marquee.avif">
+    <img src="media/marquee.jpg" width="960" alt="Three sessions test a movie catalog on one Mac. The browser saves Neon Vale, the iPhone simulator saves Northline and the Android emulator saves Sun County. Android opens Neon Vale and can still add it. All 12 screenshots survive cleanup.">
   </picture>
 </a>
 
