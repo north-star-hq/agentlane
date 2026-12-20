@@ -67,7 +67,7 @@ A figure from a flagged batch is an upper bound, not the toolkit's speed. Publis
 - The toolkit's version and git commit, and whether the checkout had uncommitted changes.
 - Maestro: the pinned build's version, the sha256 of its release zip (the install verifies it), the sha256 of the CLI jar it ran, and what `maestro --version` printed. A run with `AGENTLANE_MAESTRO` set says so.
 
-The report is `bench-<UTC start time>.md`, with the raw samples in `bench-<UTC start time>.json` beside it, in `<state dir>/bench/` (`~/.local/state/agentlane/bench/`) unless `--out` names a folder.
+The report is `bench-<UTC start time>.md`, with the raw samples in `bench-<UTC start time>.json` beside it, in `<state dir>/bench/` unless `--out` names a folder. The state folder is `~/.local/state/agentlane` (or under `$XDG_STATE_HOME`), or 0.2.x's `~/.local/state/agent-env` on a Mac where 0.2.x kept a registry and this version has none of its own, and `AGENTLANE_STATE_DIR` moves it.
 
 ## Rerunning it
 

@@ -22,7 +22,7 @@
   <img src="media/demo.gif" width="960" alt="Three Claude Code sessions on one Mac, side by side. Each runs agentlane up and gets a lane of its own: the first an iOS simulator with metro 41100, api 41200 and web 41300, the second and third a browser with api 41202 and web 41302, and api 41201 and web 41301. The web sessions add a place to their own copy of the app, the iOS session taps Add one three times and types a name, and each releases its lane when it is done.">
 </p>
 
-<p align="center"><sub>Three Claude Code sessions on one Mac, recorded as they ran and shown at 4 to 8 times speed. <a href="media/demo.mp4">Download it as an MP4</a>.</sub></p>
+<p align="center"><sub>Three Claude Code sessions on one Mac, recorded as they ran and shown at 4 to 8 times speed. The same clip as an MP4: <a href="media/demo.mp4">media/demo.mp4</a>.</sub></p>
 
 Two agents work on your app at once, and both start its dev server on port 3000. The second gets `EADDRINUSE`, kills whatever holds the port and starts its own. From then on the first agent tests the second agent's code, and nothing tells it so. Then both reach for the same iPhone simulator.
 
@@ -84,7 +84,7 @@ How we measured, all on an Apple M4 Max with 48 GB of memory:
 - **iOS build.** Single runs of agentlane 0.2.0 on the example app, a fresh worktree taking the build from the shared cache against building it.
 - **Android boot.** Two boots each of a Pixel 8 emulator on Android 36, from its Quick Boot snapshot in 1.6 to 1.8 s against a cold boot.
 
-In a clone of this repository, `npx agentlane bench` reruns the first row's agentlane side on your own Mac: warm reads, screenshots and taps on the example app, with `--pair` on two simulators side by side. Its published run reads the screen in 0.15 s. Stock Maestro's side and the build and boot rows were timed apart from the bench.
+In a clone of this repository, set up as [bench/README.md](bench/README.md#rerunning-it) describes, `node src/cli.ts bench --worktree examples/expo-app --cells warm` times reads, screenshots, taps and flows on a warm lane of the example app on your own Mac, and `--pair <second checkout>/examples/expo-app` alternates them over two simulators, as the published run did. The bench produced the warm-lane figures in the full method, where a read takes 0.15 s. The table's rows were timed apart from it: the 0.12 s read came from an earlier agentlane build.
 
 [The full method, and what makes it fast](https://north-star-hq.github.io/agentlane/docs/speed.html)
 

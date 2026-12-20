@@ -6,7 +6,7 @@ summary: "Each lane has an evidence folder that stays after release. `agentlane 
 
 ## The evidence folder
 
-Every lane has a folder in agentlane's state, `~/.local/state/agentlane/lanes/<id>/evidence` (`~/.local/state/agent-env/claims/<id>/evidence` on a Mac where 0.2.x kept its registry, as [the registry](lanes.md#the-registry) explains). Hooks and `exec` commands get its path in `AGENTLANE_EVIDENCE`. It survives `release`, and goes seven days after the lane ends, with the rest of the lane's files.
+Every lane has a folder in agentlane's state, `~/.local/state/agentlane/lanes/<id>/evidence` (`~/.local/state/agent-env/claims/<id>/evidence` on a Mac where 0.2.x kept its registry and this version has none of its own, as [the registry](lanes.md#the-registry) explains). Hooks and `exec` commands get its path in `AGENTLANE_EVIDENCE`. It survives `release`, and goes seven days after the lane ends, with the rest of the lane's files.
 
 ```sh
 npx agentlane evidence list
