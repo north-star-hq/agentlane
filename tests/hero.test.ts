@@ -9,6 +9,7 @@ import { AGENT_NAMES, COMMAND, LANES, TYPED } from '../scripts/hero/scene.ts';
 import { seamless } from '../scripts/hero/timeline.ts';
 import type { Face } from '../scripts/hero/type.ts';
 import { FACES, font } from '../scripts/hero/type.ts';
+import { loadLanding } from '../site/build/content.ts';
 import { CLI } from '../src/name.ts';
 import { AGENTS } from '../src/registry/owner.ts';
 
@@ -55,6 +56,21 @@ function declarationsAt(body: string, percent: string): string {
   assert.ok(frame !== undefined, `no ${percent}% frame in ${body.slice(0, 80)}`);
   return frame.replace(/;?animation-timing-function:[^;]*/, '');
 }
+
+test('the README and docs describe the same film and offer a still for each layout', () => {
+  const root = path.resolve(import.meta.dirname, '..');
+  const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
+  const landing = loadLanding();
+  assert.ok(readme.includes(`alt="${landing.heroAlt}"`));
+  assert.ok(readme.includes(landing.headline));
+  assert.ok(readme.includes(landing.sentence));
+  for (const size of ['', '-mobile']) {
+    const base = `media/marquee${size}`;
+    assert.ok(readme.includes(`(prefers-reduced-motion: reduce)" srcset="${base}.jpg"`));
+    assert.ok(readme.includes(`"${base}.webp"`));
+    for (const extension of ['jpg', 'webp']) assert.ok(fs.statSync(path.join(root, `${base}.${extension}`)).size > 0);
+  }
+});
 
 test('the committed hero SVGs are what the generator makes now', () => {
   for (const theme of THEMES) {

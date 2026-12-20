@@ -1,7 +1,7 @@
 ---
 title: A database per lane
 short: Give each lane its own copy of the data, created by up and dropped at release.
-summary: A resource is data a lane gets its own copy of, such as a database. You give agentlane a command that creates it and one that removes it. `up` runs the first once per lane and passes the values it exports to every server, hook and command in the lane; the second runs when the lane ends, even after a crash.
+summary: "Tell agentlane how to create a database for one lane and how to remove it at release. The API and tests can then use the same connection details inside that lane."
 ---
 
 ## Declare a resource

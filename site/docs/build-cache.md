@@ -1,7 +1,7 @@
 ---
 title: "The build cache"
 short: "One build per set of inputs, shared by every worktree."
-summary: "Building an iOS or Android app takes minutes, so `up` builds through a cache keyed on the inputs you name in `buildCache`. A worktree whose inputs match an earlier build installs that build instead of building again. When another worktree is already building the same key, `up` waits for that build and installs it."
+summary: "Two worktrees with the same native inputs can install one build. Change only JavaScript and a new worktree can skip recompilation. Change a native dependency and the cache key changes with it when you include that dependency in the inputs."
 ---
 
 ## Inputs and the cache key

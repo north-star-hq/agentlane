@@ -1,18 +1,30 @@
 ---
 title: "Questions"
-short: "Physical devices, what leaves your machine, Linux, monorepos, CI and cost."
-summary: "Answers to what people ask before they adopt agentlane: which devices and hosts it covers, what runs on your machine and what leaves it, how it fits a monorepo or a CI job, and what it costs."
+short: "Coverage, cleanup, supported devices, privacy and CI."
+summary: "Find out what a new agent learns, what happens when a session ends, and which parts of agentlane run on your machine."
 ---
+
+## Does setup test every screen?
+
+Setup maps features from the repository, including routes, deep links and menus. It writes three to five detailed pages, tries a feature in each app and runs the project's existing suites. A page can be in the map before anyone has tested the path. The [feature map](skills.md#create-verification-skill) marks those pages so the next agent knows what still needs a live check.
+
+## Who updates the map?
+
+An agent following the [development loop](skills.md#dev-loop) updates a changed user path with the code and adds missing pages as it verifies features. You can ask for a [full check](skills.md#maintain-verification-skill) after a redesign or a large merge. The check reports app regressions separately from stale instructions.
+
+## What happens if I walk away?
+
+The lane parks after 30 minutes without a call by default. For a five-minute window, [set `parkMinutes` to 5](lanes.md#parking). The next call can wake the app with the same data. To keep it open while someone reviews it, use [`keep`](lanes.md#holding-a-lane-up).
 
 ## Does it work with physical devices?
 
-No. A lane holds an iOS simulator or an Android emulator from agentlane's pool. Those are what several agents can share on one machine without stepping on each other, and what `up` can create, boot, set up and reset on its own. Physical phones are outside what agentlane manages.
+No. Mobile lanes use iOS simulators and Android emulators. agentlane can create them, boot them and return them to a shared pool.
 
 ## Does agentlane send anything off my machine?
 
-agentlane has no telemetry. It makes network requests only to download its pinned tools on first use: its Maestro build from agentlane's GitHub releases, Playwright and agent-browser from the npm registry, and Chrome for Testing and ffmpeg from Playwright's CDN. Each download is checked against a sha256 the package pins. [Where it runs](requirements.md#what-agentlane-downloads) lists them.
+agentlane runs locally and has no telemetry of its own. It downloads [pinned tools](requirements.md#what-agentlane-downloads) and verifies their checksums. Our Maestro build removes the analytics, update check, error reporter and screen report.
 
-Stock Maestro calls its makers' servers for analytics, an update check, error reports and a report after `maestro test`. agentlane's build removes all four, its build fails when any of that code is still in it, and a live check watches a whole Maestro session for connections off the machine. Your own app and its servers reach whatever they reach; when a dev server's CLI sends usage telemetry, the `setup` skill turns it off in the service's start command.
+Your agent may send screen text, screenshots and command results to its model. Browser tools, your own application and any cloud commands you choose can make their own network requests. Use test data and accounts you can share with the agent.
 
 ## Does it run on Linux or an Intel Mac?
 
@@ -40,11 +52,11 @@ As many as the machine has room for. Ports come from blocks of 20 per service ty
 
 ## Can subagents of one session share a lane?
 
-They shouldn't, and they don't need to. A lane belongs to a session and a folder, so subagents that each work in their own worktree each get their own lane, with its own device, ports and data.
+Subagents that share an owner and folder share a lane. Use one worktree per subagent when they need independent data or control of different devices. [How agentlane identifies a lane](lanes.md#one-lane-per-session-and-folder) explains the boundary.
 
 ## Does agentlane change my app's code?
 
-Only where it can't work otherwise. A server that hard-codes its port has to read it from `AGENTLANE_<NAME>_PORT`, and a mobile app has to take its API address at launch rather than from the build. The `setup` skill makes those changes, keeps your existing flows and tests passing, and lists every change in its summary.
+`init` connects the toolkit to the project. During [setup](setup.md), your agent may change code that prevents the app from running in a lane. For example, a server may need to read its port from the environment, or a mobile client may need to accept the API address at launch. Review the diff and the before-and-after test results before committing.
 
 ## What happens to a lane's data when it ends?
 

@@ -1,7 +1,7 @@
 ---
 title: "Browsers for web apps"
 short: "Each web lane gets its own browser profile and driver session."
-summary: "On the web, a lane gets its own browser: a profile, a debugging port and a driver session. agentlane installs the pinned driver, Playwright or agent-browser, with its browsers into its own data folder. `up` opens the web app in the lane's browser and signs in through the project's `signin` hook, which saves the session for the browser to start with."
+summary: "Each web lane opens with its own Chrome profile and driver session. A project can load a test login before the first check. Use Playwright, agent-browser or your existing browser tests against that same running app."
 ---
 
 ## The lane's browser

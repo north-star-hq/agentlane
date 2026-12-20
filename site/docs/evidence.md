@@ -1,12 +1,12 @@
 ---
 title: "Evidence"
 short: "Screenshots, video, traces and logs that outlive the lane."
-summary: "Each lane has an evidence folder that stays after release. `agentlane evidence` writes screenshots, videos, traces and logs there, and a failed run, or a failed command under `exec`, keeps its own evidence there without being asked. Maestro tests run under a lane write their output there too."
+summary: "A test tells the next agent what to repeat. A screenshot, recording or trace lets you see what happened on this run. agentlane keeps these files for seven days after release, even after it removes the test database."
 ---
 
 ## The evidence folder
 
-Every lane has a folder in agentlane's state, `~/.local/state/agentlane/lanes/<id>/evidence`. Hooks and `exec` commands get its path in `AGENTLANE_EVIDENCE`. It survives `release`, and goes seven days after the lane ends, with the rest of the lane's files.
+Every lane has a folder in agentlane's state, `~/.local/state/agentlane/lanes/<id>/evidence` (`~/.local/state/agent-env/claims/<id>/evidence` on a Mac where 0.2.x kept its registry and this version has none of its own, as [the registry](lanes.md#the-registry) explains). Hooks and `exec` commands get its path in `AGENTLANE_EVIDENCE`. It survives `release`, and goes seven days after the lane ends, with the rest of the lane's files.
 
 ```sh
 npx agentlane evidence list
@@ -20,7 +20,14 @@ Each `evidence` command prints the path of what it wrote, so an agent can cite t
 npx agentlane evidence screenshot
 ```
 
-The same picture as `screenshot`, kept in the evidence folder: a JPEG from a device, a PNG from a browser.
+The command saves a JPEG from a device or a PNG from a browser. When you have both in a lane, choose the target explicitly.
+
+```sh
+npx agentlane evidence screenshot --browser
+npx agentlane evidence screenshot --device
+```
+
+The [Places walkthrough](verify.md#check-the-same-record-on-mobile) uses the two captures to compare the record on the web page with the one on the iPhone.
 
 ## Video
 

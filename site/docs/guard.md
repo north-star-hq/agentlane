@@ -1,7 +1,7 @@
 ---
 title: "The device guard and session hooks"
-short: "Hooks that keep agents off each other's devices and browsers, and stop them leaving containers running."
-summary: "Before an agent's shell command runs, agentlane's guard hook denies `simctl`, `adb`, `emulator` and `avdmanager` commands aimed at a device another lane holds, browser driver commands aimed at another lane's browser, and `docker` or `podman` commands that leave a container running after they end. When a session ends, the release hook frees every lane the session holds, in each agent that has a session-end event. `init` writes both hooks into every agent's project settings, and `doctor` proves they run."
+short: "Keep commands on the right device and clean up lanes at session end."
+summary: "The guard checks shell commands before they run. If a command targets a device or browser another lane holds, the agent gets a reason and a way to reach its own. A separate hook releases lanes when the host reports the session has ended."
 ---
 
 Lanes keep agents apart only if agents use them. An agent that types `xcrun simctl install booted app.app` reaches whichever simulator is booted, which may be another agent's. The guard hook closes that gap, and denies the containers an agent would leave running when it starts a database by hand. The release hook makes sure lanes don't outlive their sessions.
@@ -71,29 +71,31 @@ When the guard lets through a command aimed at the session's own device or brows
 
 ## The session-end release
 
-When a session ends, the release hook frees every lane the session holds, in every folder: it stops their services, runs their teardowns and frees their devices and browsers. The hook only starts the release in a detached process and returns, because agents give session-end hooks little time:
+The release hook starts a detached process so cleanup can continue after the host stops waiting. It releases the lanes the session holds across folders, stops their services, runs the teardown commands and frees devices and browsers.
 
 - Claude Code gives its session-end hooks 1.5 seconds, raised to the largest `timeout` a hook in a settings file declares. `init` writes the hook into `.claude/settings.json` with a 10-second timeout, so it gets 10 seconds. A plugin's timeouts don't raise the budget, so the plugin's own session-end hook gets 1.5 seconds, and it does nothing but start the release.
 - Codex caps a session-end hook at 3 seconds, which is what `init` declares.
 
 Where Claude Code runs both the plugin's hooks and the ones in `.claude/settings.json`, both guards give the same answer, and the session's lanes are released once. In Claude Code, `/clear` and `/resume` keep the lanes, because the Claude Code process that owns them is still running.
 
-A session that crashes or is killed with SIGKILL fires no hook. Claude Code does fire its session-end hook when its terminal closes. A lane whose session ended without the hook is found by the sweep: within 5 minutes while an agentlane MCP server runs on the machine, otherwise at the next agentlane command. The sweep parks the lane at once and ends it 30 minutes later, unless the session comes back first. [What a lane holds](lanes.md#when-the-owner-is-gone) has the rules.
+Cursor, GitHub Copilot and Gemini CLI can send an end event while the owning process is still alive. The worker waits up to 30 seconds for it to exit. If the process stays alive, the worker leaves cleanup to the [sweep](lanes.md#the-sweep).
+
+A crash can bypass the hook entirely. When the sweep finds a lane whose owner has exited, it parks the lane and gives the session [30 minutes to return](lanes.md#when-the-owner-is-gone) before teardown.
 
 ## Per agent
 
-`init` writes both hooks into each agent's own project settings, so they run whether or not a plugin is installed.
+`init` writes the hooks each host supports into its project settings. The hooks can run without a plugin.
 
 | Agent          | Guard runs on                       | Release runs on                    |
 | -------------- | ----------------------------------- | ---------------------------------- |
 | Claude Code    | `PreToolUse`, for `Bash` and `Monitor` | `SessionEnd`                    |
 | Codex          | `PreToolUse`, for `Bash`            | `SessionEnd`                       |
 | Cursor         | `beforeShellExecution`              | `sessionEnd`, once the Cursor process exits |
-| GitHub Copilot | `preToolUse`                        | `sessionEnd`                       |
-| Gemini CLI     | `BeforeTool`, for `run_shell_command` | `SessionEnd`                     |
+| GitHub Copilot | `preToolUse` | `sessionEnd`, once the owning process exits |
+| Gemini CLI | `BeforeTool`, for `run_shell_command` | `SessionEnd`, once the owning process exits |
 | Antigravity    | `PreToolUse`, for `run_command`     | None                               |
 
-Antigravity gets the guard only, because it has no session-end event. Its `Stop` event fires when the agent's execution loop ends, with a `fullyIdle` field that is true once the agent and its background commands have finished. That marks the end of a turn, not of the session, so a release on it would end the lane after every turn. Using each agent's turn-end event as an idle signal is later work. Until then an Antigravity lane is parked 30 minutes after its last call, as every lane is, and ends 30 minutes after the sweep finds Antigravity gone.
+Antigravity has no session-end event. Its `Stop` event can fire after each turn, so agentlane leaves the lane available for the next turn. The agent should run `release` when finished. The sweep handles abandoned lanes.
 
 Both hooks run the project's own `node_modules/.bin/agentlane hook pre-tool-use` or `hook session-end`, with `--agent` naming the agent. They look for it from the folder the hook runs in upwards, then in the other worktrees of the same repository, so a session started in a main checkout whose worktrees have the toolkit still reaches it. Where they find none, they exit quietly and block nothing.
 

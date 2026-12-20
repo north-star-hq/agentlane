@@ -1,7 +1,7 @@
 ---
 title: "Install for your agent"
 short: "What init detects, installs and writes for each agent, and the Claude Code plugin."
-summary: "Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI and Antigravity can run side by side on one machine, each in a lane with its own simulator, ports and database. agentlane works the same from each. `npx agentlane init` finds the agents your project uses, adds agentlane as a dev dependency, and writes each agent's own files from one source: the skills, the MCP server and the hooks. In Claude Code, a plugin can bring the skills and the MCP server instead; the hooks always go in the project's settings."
+summary: "Run `npx agentlane init` in the project and choose the coding agents you use. Each one gets access to the same project guide and the version of agentlane your lockfile pins."
 ---
 
 ## One command
@@ -65,7 +65,7 @@ The hooks and the MCP server that `init` writes run `node_modules/.bin/agentlane
 
 ## What init writes
 
-Every agent gets the same skills, the same MCP server and the same two hooks, in the file and format that agent reads. Antigravity, which has no session-end event, gets the guard hook only.
+`init` connects the same skills and MCP tools to each agent using its own configuration format. All six support the guard. Antigravity lacks the session-end event the other five use for release.
 
 | Agent          | Skills                                                  | MCP server                | Guard and release hooks                         |
 | -------------- | ------------------------------------------------------- | ------------------------- | ----------------------------------------------- |

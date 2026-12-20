@@ -1,7 +1,7 @@
 ---
 title: "Where it runs"
 short: "Hosts, platforms and the tools each platform needs."
-summary: "Web apps run on Macs and on Linux, x64 and arm64. iOS apps need a Mac with Xcode, and Android apps a Mac with the Android SDK. agentlane pins the browser it drives for each host, and on Linux `doctor` names any system library Chrome lacks. No Intel Mac has run agentlane yet, so that host is untested."
+summary: "Run web apps on macOS or Linux. Use a Mac for iOS simulators and Android emulators. You need Node 24 or later and Git on every host."
 ---
 
 ## Hosts
@@ -59,4 +59,4 @@ Once agentlane has installed and checked a newer pin of one of these, it removes
 
 agentlane's own logs have limits too. A lane's recorded steps keep the newest 512 KiB once they pass 1 MiB. Each emulator's log moves to `<name>.1` when it passes 5 MiB at a boot, and `session-end.log` and `sweep.log` when they pass 1 MiB. `init` keeps its five newest backups per project. Evidence folders are never cut; each goes with its lane's folder, seven days after the lane ends.
 
-agentlane itself has no telemetry, and its Maestro build has Maestro's analytics, update check and error reporter taken out. The registry of lanes lives in `~/.local/state/agentlane/` (or `$XDG_STATE_HOME/agentlane`), and `AGENTLANE_STATE_DIR` moves it.
+agentlane itself has no telemetry, and its Maestro build has Maestro's analytics, update check and error reporter taken out. The registry of lanes lives in `~/.local/state/agentlane/` (or `$XDG_STATE_HOME/agentlane`), or in 0.2.x's `~/.local/state/agent-env/` on a Mac where 0.2.x kept one and this version has none of its own, and `AGENTLANE_STATE_DIR` moves it.

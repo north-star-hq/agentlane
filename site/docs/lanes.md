@@ -1,18 +1,21 @@
 ---
 title: "What a lane holds"
 short: "Ports, a device or browser, data and processes, claimed per session and folder."
-summary: "Lanes let you run several AI coding agents on one machine, each with its own simulator, ports and database. A lane is one agent session's running copy of the project: its ports, its simulator, emulator or browser, its resources such as the database, and the processes started on them. A lane belongs to the session that made it and the folder it was made in. One registry per machine keeps every lane apart, across projects and agents. A lane nobody calls on is parked after 30 minutes, and a lane whose owner is gone ends 30 minutes after it was found gone."
+summary: "A lane is a running copy of your project for one session in one folder. It can hold a browser and a mobile device at the same time, both talking to the same API and test database. Another session can run the same app alongside it with different data."
 ---
 
-## Two agents on one machine, with and without lanes
+## Two agents on one machine
 
-Run two coding agents on one machine and they meet at port 8081, the booted simulator and the dev database. Worktrees separate their files. Lanes separate everything that runs:
+A worktree separates the code an agent edits. A lane separates what that code runs. In the [Places walkthrough](verify.md), two sessions open the same project on one Mac.
 
-| Two agents, no lanes                                         | Two agents, each in a lane                                |
-| ------------------------------------------------------------ | --------------------------------------------------------- |
-| The second `expo start` fails: port 8081 is in use           | Metro on 41100 and 41101                                  |
-| `simctl install booted` lands on the other agent's simulator | Each has its own simulator, and the guard blocks `booted` |
-| Both run migrations on one database                          | A `DATABASE_URL` per lane                                 |
+| What we checked | First lane | Second lane |
+| --- | --- | --- |
+| Web app | `localhost:41300` | `localhost:41301` |
+| API | Port `41200` | Port `41201` |
+| After adding a place in the first browser | The browser and iPhone show it | The API still returns the original list |
+| After releasing the first lane | The test database is gone | The API still answers on `41201` |
+
+These are the ports from one run. agentlane picks free ports on your machine and passes them to the services and tests. Use different worktrees when the agents also need to edit different copies of the code.
 
 ## What's in a lane
 
@@ -27,7 +30,7 @@ Run two coding agents on one machine and they meet at port 8081, the booted simu
 
 One lane can hold a device and a browser at once, so a project with a mobile app and a web app runs both in one lane. A lane brought up with `up --no-app` holds only its resources. [Environment variables](environment.md) lists every variable.
 
-The server a lane's database lives in isn't the lane's own. It is a [shared service](shared.md), one per repository, which the lanes of all its worktrees use together. A lane whose resources or services name it in `needs` keeps it running while the lane is active, neither parked nor ended, and agentlane stops it 5 minutes after the last such lane parks or ends.
+If your databases live on a [shared server](shared.md), all worktrees of the repository can use one server while each lane gets a separate database. A lane whose resources or services name it in `needs` keeps it running while the lane is active, neither parked nor ended, and agentlane stops it 5 minutes after the last such lane parks or ends.
 
 ## Claim and release
 
@@ -43,17 +46,21 @@ npx agentlane release
 
 ## One lane per session and folder
 
-A lane belongs to two things: the agent session that claimed it and the folder it was claimed in. agentlane identifies the session from the agent's own process (the Claude Code process, a Codex thread, the Cursor or Copilot process), so every command the session runs in that folder finds the same lane without being told its id.
+The registry uses the owner and the worktree to find a lane. For an identified Codex thread it uses the thread ID. Most other agents use the owning process and its start time. Commands from that owner in the same folder reach the same lane without a lane ID.
 
 - The same session in a second worktree gets a second lane. That is how parallel subagents of one session stay apart: each works in its own worktree.
-- A second session in the same folder gets its own lane too.
+- A distinct owner in the same folder gets a different lane. Two chats that share an owning process and folder can share a lane.
 - Releasing touches only the caller's lane. A lane of another live session is refused, with its holder named and the command that recovers.
 
 A script with no agent around it can pin the owner with `AGENTLANE_OWNER_PID`, the pid of a process that lives as long as the lane should. Without it, a lane claimed from a terminal, a CI job or cron belongs to the shell that ran agentlane. Every hook, service and command agentlane runs for that lane then gets `AGENTLANE_OWNER_PROCESS`, naming that shell by its pid and start time. So an `agentlane exec` in a script under `exec`, in a hook or resource of `up`, or in a service that `restart` starts again finds the same lane rather than bringing up another for its own shell. The nested call needs an agentlane later than 0.6.4: one made through another install at 0.6.4 or older, such as a project's `node_modules/.bin/agentlane`, doesn't read `AGENTLANE_OWNER_PROCESS`, so it finds no lane for its own shell and exits 3. An agent started under one of them, as by `agentlane exec -- claude`, still has lanes of its own, and its session end releases only those. Once that shell has ended, such a call refuses with exit 2 rather than take a process that reused its pid for the owner.
 
 ## The registry
 
-One SQLite registry per machine, in `~/.local/state/agentlane/registry.sqlite`, holds every lane of every project and agent. Every claim takes the registry's lock, so two agents starting at the same moment can't take the same port or device. The lock covers only the registry's own bookkeeping: creating, listing and shutting down simulators and emulators happen outside it, so one lane's slow device work doesn't hold up another lane's claim or release. `status` shows the lanes:
+The local SQLite registry coordinates port and device claims across projects. Each claim locks the registry just long enough to update the records. Slow device operations run outside that lock, so creating a simulator in one lane doesn't block another lane from releasing its ports.
+
+`status` prints the registry path on the first line. It normally lives at `~/.local/state/agentlane/registry.sqlite`. [Environment variables](environment.md) can move it.
+
+On a Mac with a 0.2.x registry and no newer registry, agentlane keeps using `~/.local/state/agent-env`. Both versions then see the same claims. In that folder, lane files live under `claims/` instead of `lanes/`, and pool devices use the prefixes `agent-env-pool-` and `agent-env-emu-`.
 
 ```text
 lanes (1):
@@ -103,24 +110,26 @@ No lane takes over another, however long it has gone unused. A claim short of a 
 
 ## A lane's life
 
-A lane ends when its session says so, gives back what costs memory when nobody uses it, and ends on its own once its owner is gone:
+Parking frees the expensive parts of a running app while keeping its data. Releasing ends the lane and runs the cleanup commands. Neither action shuts down the coding agent.
 
-| What happened                                              | What agentlane does                                      | When                                                   |
-| ---------------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------ |
-| The agent runs `release`, or the session-end hook runs     | Releases the lane                                         | At once                                                |
-| No call on the lane                                        | Parks it                                                  | 30 minutes after its last call                         |
-| The session ran `agentlane keep`                           | Keeps it up past that                                     | For the time asked: 1 hour by default, 24 at most      |
-| The owner is gone                                          | Parks it                                                  | Within 5 minutes while an agentlane MCP server runs, otherwise at the next agentlane command |
-| The owner is still gone                                    | Ends it, with everything `release` does                   | 30 minutes after it was found gone                     |
-| The owner's Claude Code session or Codex thread comes back | Gives it the lane back, with its ports and data           | Any time in those 30 minutes                           |
+| Event | What happens | When |
+| --- | --- | --- |
+| You run `release` | The lane ends and agentlane runs its teardown commands. | On request |
+| The agent reports the session ended | A [session hook](guard.md#the-session-end-release) releases its lanes on supported hosts. | Once the host confirms the end |
+| A live session stops using a lane | The lane parks unless you used `keep`. | After 30 minutes by default |
+| No active lane needs a shared server | The [shared server](shared.md#when-it-stops) stops. | After 5 minutes |
+| The owner process disappears | The sweep parks its lane. | Usually within 5 minutes with an active MCP server, otherwise when a sweep next runs |
+| The owner stays gone | The sweep ends the lane. | 30 minutes after it discovered the owner was gone |
 
-A live owner's database is never dropped by a timer: only a release, the session-end hook or a gone owner ends a lane.
+These are the thresholds for the [sweep](#the-sweep). When agentlane isn't running, cleanup waits until it runs again. A live owner's database stays intact during an idle break.
 
 ### What counts as a call
 
 Idle time runs from the lane's last call. Every command and MCP tool that acts on the lane is a call: `up`, `exec`, `restart`, `doctor`, `keep`, `touch`, `look`, `run`, `screenshot`, `record`, `driver start`, `driver stop`, `evidence` and `device`. A long `exec` command, a long `up` hook and a long tool call each count once a minute while they run, so a 40-minute test suite never looks idle. A `simctl`, `adb`, `playwright-cli` or `agent-browser` command that the [guard](guard.md) lets through on the lane's own device or browser counts too. `status`, `lanes`, `driver status` and `evidence list` only read, and don't count.
 
 ### Parking
+
+For a five-minute idle window, set `"parkMinutes": 5` in the machine's [`config.json`](#the-registry). The default is 30 minutes since the last call on the lane. The setting applies across projects.
 
 A parked lane has stopped its dev servers, its browser, its driver and Maestro, and any screen recording. It has shut its simulator or emulator down and given it back to the pool, and removed the bundler pin, the dial defaults and the `adb reverse` rules it set. It keeps its ports, its resources such as its database, its browser's saved login, and its record. `status` says since when it has been parked and what its next call brings back, and `lanes --json` has a `park` field.
 
@@ -146,18 +155,18 @@ A lane's owner is gone when its process has exited, its pid now belongs to anoth
 
 In those 30 minutes, the owner's own session can take the lane back. A Claude Code session that calls on the lane from its folder with the same `CLAUDE_CODE_SESSION_ID`, or a Codex thread with the same thread id, becomes its owner again, finds its ports and resource values unchanged, and its next call wakes the lane. This is how a lane survives a Claude Code background session that was stopped while idle and started again, or a crashed session that was resumed. No other session gets the lane, in that window or after it. Once the window has passed, the same session gets a new lane. Other agents and scripts have no session id that outlives their process, so their lanes get the same 30 minutes and nothing can take them back. `status` shows an `owner gone` line with when the lane ends and which session can still take it back.
 
-The session-end hook releases at once, with no window, because it reports that the session is over.
+A [confirmed session end](guard.md#the-session-end-release) skips the recovery window.
 
 ### The sweep
 
-There is no daemon and nothing to install. Every agentlane command checks, as it starts, whether the sweep has work to do, from one registry read. When it does, the command starts the sweep in a process of its own and carries on without waiting. Each running MCP server does the same every minute. The sweep:
+Most CLI commands check the registry for work that is due. If they find any, they start a separate process to handle it and continue without waiting. Each running MCP server checks once a minute. The sweep handles these tasks.
 
-- parks the lanes past the park window that no hold keeps up;
-- asks the process table about the owners that no call or check has shown alive in the last few minutes, and parks the lanes of those that are gone;
-- ends the lanes whose owner has been gone for 30 minutes;
-- stops a screen recording that an ended lane left running;
-- stops a [shared service](shared.md#when-it-stops) 5 minutes after the last lane that needs it parks or ends, and tries a failed stop again a minute later;
-- removes an ended lane's folder, its evidence with it, seven days after the lane ended.
+- Park idle lanes that have no active hold.
+- Check the processes that own lanes and park any lanes whose owners have exited.
+- Release lanes whose owners have been gone for 30 minutes.
+- Stop any recording that an ended lane left running.
+- Stop an unused [shared service](shared.md#when-it-stops) after five minutes and retry a failed stop a minute later.
+- Remove the files of a released lane, including its evidence, after seven days.
 
 When there is nothing to do, no sweep starts, and a sweep in which every owner was seen lately runs no `ps`. With no agentlane process running, such as no agent session with the MCP server open, work that is due, a shared service's stop included, happens at the next agentlane command. To run it on a schedule of your own, such as cron or launchd, call `reap`, which runs it now, prints what it did, and exits 1 when something failed, such as a shared service's stop:
 

@@ -1,6 +1,6 @@
 # Feature map
 
-Every page starts from a lane brought up with `node_modules/.bin/agentlane up` (mobile) or `up --platform web` (web), doctor `ready`, and the lane's database as its first `up` seeded it: the test account `tester@example.com` / `example-password` and the places Harbor walk (25 min), Covered market (40 min) and Small gallery (55 min), plus whatever earlier runs on this lane added. The web app starts signed out; the mobile app has no sign-in.
+Every page starts from a lane brought up with `node_modules/.bin/agentlane up` (mobile) or `up --platform web` (web), doctor `ready`, and the lane's database as its first `up` seeded it: the test account `tester@example.com` / `example-password` and the places Harbor walk (25 min), Covered market (40 min) and Small gallery (55 min), plus whatever earlier runs on this lane added. The lane's browser opens signed in with the saved test account. The sign-in tests start signed out. The mobile app has no sign-in.
 
 | Page                             | Feature                                                | Apps   |
 | -------------------------------- | ------------------------------------------------------ | ------ |

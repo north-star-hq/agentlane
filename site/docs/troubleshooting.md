@@ -1,12 +1,12 @@
 ---
 title: "Troubleshooting"
 short: "Common failures and their fixes."
-summary: "Most failures come with their fix: `up` and `doctor` name it on the line that failed. This page collects the ones that need more than that line, such as a full device pool, a server another checkout left on a port, missing browser libraries on Linux, or a Maestro download that macOS has quarantined."
+summary: "Start with the failed step in `up` or the failing check in `doctor`. Both print a suggested fix. Use the cases below when the fix needs more context."
 ---
 
 ## Reading a failure
 
-Every refusal and every failed check ends in the fix. `up` stops at the first step that fails, prints the step and the last lines of its log, and names the log file. `doctor` puts a `fix:` line under each failure. Do the fix it names rather than working around it; most of them are `up` again, which keeps what is healthy and redoes what isn't.
+`up` stops at the first failed step and prints the last lines of its log. `doctor` puts a `fix:` line under each failure. After correcting the issue, run `up` again. It keeps healthy services and retries what failed.
 
 | Exit code | Meaning                                                                 |
 | --------- | ----------------------------------------------------------------------- |
@@ -15,6 +15,16 @@ Every refusal and every failed check ends in the fix. `up` stops at the first st
 | 3         | Refused: another session holds what you asked for, or this folder has no lane. |
 
 When `up` and `doctor` find no `agentlane.json`, or no agent wired, they say so and name the `setup` skill. Ask your agent to set the project up with agentlane.
+
+## Doctor cannot confirm the owner
+
+If `doctor` reports `no process recorded` and `can't tell` for a lane, check that you ran the commands in the same live session and folder. In a script or CI job, use the process that owns the whole run. For example, put this line before the first `up` in a shell script.
+
+```sh
+export AGENTLANE_OWNER_PID=$$
+```
+
+Run the checks and `release` in the same script. This setting overrides automatic session detection for the commands that inherit it. [Lane ownership](lanes.md#one-lane-per-session-and-folder) describes the normal behavior.
 
 ## The pool is full
 

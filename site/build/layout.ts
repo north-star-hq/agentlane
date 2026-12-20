@@ -73,12 +73,33 @@ function themed(root: string, name: string, alt: string, width: number, height: 
 }
 
 function hero(root: string, alt: string): string {
-  return (['light', 'dark'] as const)
-    .map(
-      theme =>
-        `<picture class="only-${theme}"><source media="(prefers-reduced-motion: reduce)" srcset="${root}assets/hero-${theme}-still.svg"><img class="hero-img" src="${root}assets/hero-${theme}.svg" alt="${attr(alt)}" width="960" height="540"${theme === 'dark' ? ' loading="lazy"' : ''}></picture>`,
-    )
-    .join('');
+  return `<video controls muted loop playsinline preload="none" poster="${root}assets/marquee.jpg" aria-label="${attr(alt)}">
+    <source media="(max-width: 600px)" src="${root}assets/marquee-mobile.mp4" type="video/mp4">
+    <source src="${root}assets/marquee.mp4" type="video/mp4">
+    <a href="${root}assets/marquee.mp4">Watch the demo</a>
+  </video>
+  <script>(function () {
+    var video = document.querySelector('#film video');
+    var phone = matchMedia('(max-width: 600px)');
+    var motion = matchMedia('(prefers-reduced-motion: reduce)');
+    function poster() {
+      video.poster = phone.matches ? '${root}assets/marquee-mobile.jpg' : '${root}assets/marquee.jpg';
+    }
+    function play() {
+      if (motion.matches) video.pause();
+      else video.play().catch(function () {});
+    }
+    poster();
+    play();
+    motion.addEventListener('change', play);
+    phone.addEventListener('change', function () {
+      var time = video.currentTime, resume = !video.paused;
+      poster();
+      video.load();
+      video.currentTime = time;
+      if (resume) play();
+    });
+  })();</script>`;
 }
 
 function docHref(root: string, slug: string): string {
@@ -116,7 +137,6 @@ export function shell(page: Shell): string {
 <title>${escapeHtml(page.title)}</title>
 <meta name="description" content="${attr(page.description)}">
 <link rel="icon" href="${root}assets/mark.svg" type="image/svg+xml">
-<link rel="preload" href="${root}assets/fonts/overpass.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="${root}assets/tokens.css">
 <link rel="stylesheet" href="${root}assets/site.css">
 <link rel="alternate" type="text/markdown" href="${page.markdown}">
@@ -180,6 +200,7 @@ export function landingBody(root: string, landing: Landing, sections: Section[],
     )
     .join('');
   const about = landing.about.paragraphs.map(p => `<p>${renderInline(p)}</p>`).join('');
+  const comparisons = landing.speed.map(s => `<span>${renderInline(s.comparison)}</span>`).join('');
   const stats = landing.speed.map(s => `<div><dt>${escapeHtml(s.value)}</dt><dd>${escapeHtml(s.label)}</dd></div>`).join('');
   const path = sections
     .map(section => {
@@ -202,23 +223,29 @@ export function landingBody(root: string, landing: Landing, sections: Section[],
     .join('');
   return `<div class="landing">
 <section class="intro" aria-labelledby="headline">
-  <div class="intro-text"><a class="pill" href="${attr(landing.badge.href)}"><span class="pill-dot"></span>${escapeHtml(landing.badge.text)}</a><h1 id="headline">${headline(landing)}</h1><p class="pitch">${renderInline(landing.sentence)}</p><p class="figure-line">${renderInline(landing.figure)}</p><div class="ctas">${buttons}</div><div class="works-with"><p>Works with</p><ul>${agents}</ul></div></div>
-  <section class="install" aria-labelledby="install-title">
-    <h2 id="install-title">Start in your project</h2>
-    <ol class="steps">${steps}</ol>
-    <p class="install-more"><a href="${docHref(root, 'getting-started')}">Getting started</a> walks through each step.</p>
-  </section>
+  <div class="intro-text"><a class="pill" href="${attr(landing.badge.href)}"><span class="pill-dot"></span>${escapeHtml(landing.badge.text)}</a><h1 id="headline">${headline(landing)}</h1><p class="pitch">${renderInline(landing.sentence)}</p></div>
+  <div class="figure-line"><a href="${docHref(root, 'speed')}#how-these-were-measured">${comparisons}</a></div>
+  <figure class="hero" id="film">
+    ${hero(root, landing.heroAlt)}
+    <figcaption>The browser saves <em>Neon Vale</em>. Android opens the same film and still offers to add it. Each lane has its own database.<small>Three CLI sessions on one Mac. We shortened waits and added illustrative agent names.</small></figcaption>
+  </figure>
+  <div class="setup">
+    <section class="install" aria-labelledby="install-title">
+      <h2 id="install-title">Set up agentlane</h2>
+      <ol class="steps">${steps}</ol>
+      <p class="install-more"><a href="${docHref(root, 'install')}">Instructions for your agent</a></p>
+    </section>
+    <div class="ctas">${buttons}</div>
+  </div>
+  <div class="works-with"><p>Works with</p><ul>${agents}</ul></div>
 </section>
-<figure class="hero">
-  <div class="hero-stage">${hero(root, landing.heroAlt)}</div>
-</figure>
 <section class="cards" aria-label="What each agent gets"><ul class="card-grid">${cards}</ul></section><section class="about" aria-labelledby="about-title"><h2 id="about-title">${escapeHtml(landing.about.title)}</h2>${about}</section>
 <section class="speed-strip" aria-labelledby="speed-title">
-  <div class="path-head"><h2 id="speed-title">Fast where agents spend their time</h2><p><a href="${docHref(root, 'speed')}#how-these-were-measured">How we measured</a></p></div>
+  <div class="path-head"><h2 id="speed-title">What we measured</h2><p><a href="${docHref(root, 'speed')}#how-these-were-measured">How we measured</a></p></div>
   <dl class="stats">${stats}</dl>
 </section>
 <section class="path" aria-labelledby="path-title">
-  <div class="path-head"><h2 id="path-title">The docs, in order</h2><p>From the first command to the full reference.</p></div>
+  <div class="path-head"><h2 id="path-title">Explore the docs</h2></div>
   <ol class="path-sections">${path}</ol>
 </section>
 <section class="recent" aria-labelledby="recent-title">

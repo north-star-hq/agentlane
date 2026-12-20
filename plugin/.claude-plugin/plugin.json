@@ -1,6 +1,6 @@
 {
   "name": "agentlane",
-  "description": "Run several AI coding agents on one machine, each with its own ports, dev servers, database and simulator, emulator or browser. Works with Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI and Antigravity, on web, iOS and Android.",
+  "description": "Give each AI coding agent its own running app and a shared map of how to test it. Run web, iOS and Android side by side with Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI and Antigravity.",
   "author": {
     "name": "North Star"
   },

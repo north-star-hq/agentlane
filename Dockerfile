@@ -63,7 +63,7 @@ CMD ["mcp"]
 
 ARG VERSION
 LABEL org.opencontainers.image.title="agentlane" \
-      org.opencontainers.image.description="Run several AI coding agents on one machine, each with its own ports, dev servers, database and simulator, emulator or browser. Works with Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI and Antigravity, on web, iOS and Android." \
+      org.opencontainers.image.description="Give each AI coding agent its own running app and a shared map of how to test it. Run web, iOS and Android side by side with Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI and Antigravity." \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.source="https://github.com/north-star-hq/agentlane" \
       org.opencontainers.image.url="https://north-star-hq.github.io/agentlane/docs/docker.html" \

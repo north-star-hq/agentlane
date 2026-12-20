@@ -1,7 +1,7 @@
 ---
 title: "Simulators and emulators"
 short: "A pool of simulators and emulators, one per lane."
-summary: "A mobile lane holds one iOS simulator or Android emulator from a pool shared by every project on the machine. `claim` picks the newest iPhone and iOS runtime by default, or `pixel_8` and the newest system image on Android. Capture hygiene sets the location, the appearance and the keyboard so screenshots are stable, `exec --devices` lends one command more simulators or emulators while it runs, and `prune` deletes the devices no lane holds."
+summary: "Each mobile lane gets an iOS simulator or Android emulator from a shared pool. You can choose the device type, set its location or permissions, and borrow extra simulators to split a test suite."
 ---
 
 ## The pool

@@ -13,21 +13,17 @@ const COPIED: [from: string, to: string][] = [
   ['brand/mark.svg', 'assets/mark.svg'],
   ['brand/lockup-light.svg', 'assets/lockup-light.svg'],
   ['brand/lockup-dark.svg', 'assets/lockup-dark.svg'],
-  ['media/hero-light.svg', 'assets/hero-light.svg'],
-  ['media/hero-dark.svg', 'assets/hero-dark.svg'],
+  ['media/marquee.mp4', 'assets/marquee.mp4'],
+  ['media/marquee-mobile.mp4', 'assets/marquee-mobile.mp4'],
+  ['media/marquee.jpg', 'assets/marquee.jpg'],
+  ['media/marquee-mobile.jpg', 'assets/marquee-mobile.jpg'],
+  ['site/assets/places-web.png', 'assets/places-web.png'],
+  ['site/assets/places-ios.jpg', 'assets/places-ios.jpg'],
   ['site/assets/site.css', 'assets/site.css'],
   ['site/assets/fonts/overpass.woff2', 'assets/fonts/overpass.woff2'],
   ['site/assets/fonts/overpass-mono.woff2', 'assets/fonts/overpass-mono.woff2'],
   ['site/assets/fonts/OFL.txt', 'assets/fonts/OFL.txt'],
 ];
-
-const REDUCED_MOTION = '@media (prefers-reduced-motion:reduce){*{animation:none!important}.fx{visibility:hidden}}';
-
-export function stillHero(svg: string): string {
-  if (!svg.includes(REDUCED_MOTION))
-    throw new Error("the hero's reduced-motion rule changed; update REDUCED_MOTION in site/build/build.ts");
-  return svg.replace(REDUCED_MOTION, '*{animation:none!important}.fx{visibility:hidden}');
-}
 
 function write(out: string, file: string, content: string): void {
   const target = path.join(out, file);
@@ -53,14 +49,15 @@ export function landingMarkdown(landing: Landing, sections: Section[]): string {
     [
       `# ${landing.title}: ${landing.headline}`,
       landing.sentence,
-      landing.figure,
+      landing.speed.map(s => s.comparison).join(' · '),
+      `[Watch the 20-second film](assets/marquee.mp4) · [Portrait version](assets/marquee-mobile.mp4)\n\n${landing.heroAlt}`,
       `${landing.badge.text}.`,
       landing.buttons.map(b => `[${b.label}](${markdownHref(b.href)})`).join(' · '),
       `Works with ${landing.agents.join(', ')}.`,
       `## Start in your project\n\n${steps}`,
       `## What each agent gets\n\n${cardList(landing)}`,
       `## ${landing.about.title}\n\n${landing.about.paragraphs.map(asMarkdownLinks).join('\n\n')}`,
-      `## Fast where agents spend their time\n\n${landing.speed.map(st => `- **${st.value}** ${st.label}`).join('\n')}\n\n[How we measured](docs/speed.md#how-these-were-measured)`,
+      `## What we measured\n\n${landing.speed.map(st => `- **${st.value}** ${st.label}`).join('\n')}\n\n[How we measured](docs/speed.md#how-these-were-measured)`,
       docs,
       '## Changelog\n\n[Every release](changelog.md)',
     ].join('\n\n') + '\n'
@@ -110,11 +107,6 @@ export function buildSite(out: string = DEFAULT_OUT): string[] {
   for (const [from, to] of COPIED) {
     fs.mkdirSync(path.dirname(path.join(out, to)), { recursive: true });
     fs.copyFileSync(path.join(REPO, from), path.join(out, to));
-  }
-
-  for (const theme of ['light', 'dark']) {
-    const svg = fs.readFileSync(path.join(REPO, 'media', `hero-${theme}.svg`), 'utf8');
-    write(out, `assets/hero-${theme}-still.svg`, stillHero(svg));
   }
 
   const written: string[] = [];

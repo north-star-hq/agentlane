@@ -63,14 +63,13 @@ export interface Landing {
   headline: string;
   marked: { before: string; text: string; after: string };
   sentence: string;
-  figure: string;
   buttons: Link[];
   install: InstallStep[];
   agents: string[];
   heroAlt: string;
   cards: Card[];
   about: { title: string; paragraphs: string[] };
-  speed: { value: string; label: string }[];
+  speed: { comparison: string; value: string; label: string }[];
 }
 
 function frontMatter(file: string): { data: Record<string, unknown>; body: string } {
@@ -155,7 +154,6 @@ export function loadLanding(file = path.join(SITE, 'index.md')): Landing {
     'headline',
     'marked',
     'sentence',
-    'figure',
     'buttons',
     'install',
     'agents',
@@ -215,7 +213,6 @@ export function loadLanding(file = path.join(SITE, 'index.md')): Landing {
     headline,
     marked: { before: sentence.slice(0, at), text: marked, after: sentence.slice(at + marked.length) },
     sentence: text(data.sentence, file, 'sentence'),
-    figure: text(data.figure, file, 'figure'),
     buttons,
     install,
     agents: list(data.agents, file, 'agents', (value, name) => text(value, file, name)),
@@ -226,8 +223,12 @@ export function loadLanding(file = path.join(SITE, 'index.md')): Landing {
       paragraphs: list(about.paragraphs, file, 'about.paragraphs', (value, name) => text(value, file, name)),
     },
     speed: list(data.speed, file, 'speed', (value, name) => {
-      const stat = only(fields(value, file, name), file, `${name}.`, ['value', 'label']);
-      return { value: text(stat.value, file, `${name}.value`), label: text(stat.label, file, `${name}.label`) };
+      const stat = only(fields(value, file, name), file, `${name}.`, ['comparison', 'value', 'label']);
+      return {
+        comparison: text(stat.comparison, file, `${name}.comparison`),
+        value: text(stat.value, file, `${name}.value`),
+        label: text(stat.label, file, `${name}.label`),
+      };
     }),
   };
 }

@@ -36,13 +36,15 @@ describe('the docs site', () => {
     assert.deepEqual(pages.sort(), ['changelog.html', 'index.html', ...docs].sort());
   });
 
-  test('serves a still hero to readers who ask for less motion', () => {
-    const landing = fs.readFileSync(path.join(out, 'index.html'), 'utf8');
-    for (const theme of ['light', 'dark']) {
-      assert.ok(landing.includes(`<source media="(prefers-reduced-motion: reduce)" srcset="assets/hero-${theme}-still.svg">`));
-      const still = fs.readFileSync(path.join(out, `assets/hero-${theme}-still.svg`), 'utf8');
-      assert.ok(!still.includes('prefers-reduced-motion'));
-      assert.ok(still.includes('<style>') && still.includes('*{animation:none!important}'));
+  test('offers the desktop and phone films with a poster and no automatic playback for reduced motion', () => {
+    const home = fs.readFileSync(path.join(out, 'index.html'), 'utf8');
+    assert.match(home, /<video controls muted loop playsinline preload="none" poster="assets\/marquee\.jpg"/);
+    assert.ok(home.includes('<source media="(max-width: 600px)" src="assets/marquee-mobile.mp4"'));
+    assert.ok(home.includes('<source src="assets/marquee.mp4"'));
+    assert.ok(home.includes('(prefers-reduced-motion: reduce)'));
+    assert.doesNotMatch(home, /<video[^>]*\bautoplay\b/);
+    for (const file of ['marquee-mobile.jpg', 'marquee.jpg', 'marquee-mobile.mp4', 'marquee.mp4']) {
+      assert.ok(fs.statSync(path.join(out, 'assets', file)).size > 0, file);
     }
   });
 
@@ -95,7 +97,7 @@ describe('the docs site', () => {
       for (const line of [
         landing.headline,
         landing.sentence,
-        ...landing.cards.map(c => `${c.title}](${c.href.replace(/\.html$/, '.md')}).** ${c.text}`),
+        ...landing.cards.map(c => `${c.title}](${c.href.replace(/\.html(?=#|$)/, '.md')}).** ${c.text}`),
       ])
         assert.ok(text.includes(line), `${file} lacks ${line}`);
     }
@@ -186,11 +188,11 @@ describe('the docs site', () => {
     });
 
     test('finds a missing asset', () => {
-      fs.renameSync(path.join(copy, 'assets/hero-dark.svg'), path.join(copy, 'hero.moved'));
+      fs.renameSync(path.join(copy, 'assets/marquee.jpg'), path.join(copy, 'hero.moved'));
       try {
-        assert.ok(checkSite(copy).includes("index.html: assets/hero-dark.svg points at a file the site doesn't have"));
+        assert.ok(checkSite(copy).includes("index.html: assets/marquee.jpg points at a file the site doesn't have"));
       } finally {
-        fs.renameSync(path.join(copy, 'hero.moved'), path.join(copy, 'assets/hero-dark.svg'));
+        fs.renameSync(path.join(copy, 'hero.moved'), path.join(copy, 'assets/marquee.jpg'));
       }
     });
 
@@ -338,7 +340,7 @@ describe('the docs site', () => {
 
     test('names the card that is missing a field', () => {
       assert.throws(
-        load(t => t.replace('    href: docs/devices.html\n', '')),
+        load(t => t.replace('    href: docs/lanes.html\n', '')),
         /index\.md: front matter needs cards\[1\]\.href/,
       );
     });
@@ -352,8 +354,8 @@ describe('the docs site', () => {
 
     test('rejects a link inside a card, which is a link already', () => {
       assert.throws(
-        load(t => t.replace('kept after the agent is done.', 'kept in [the evidence folder](docs/evidence.html).')),
-        /the card "Proof you can open" is a link already/,
+        load(t => t.replace(/(cards:\n[^]*?\n {4}text:) .+/, '$1 Open [the evidence folder](docs/evidence.html).')),
+        /the card ".+" is a link already/,
       );
     });
   });

@@ -148,6 +148,48 @@ printf '{"extraKnownMarketplaces":{"agentlane":{"source":{"source":"directory","
 CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1 claude -p --settings /tmp/agentlane-marketplace.json '...'
 ```
 
+## Run Places on web, iOS and Android at once
+
+The README film uses Marquee, a movie catalog. You can try the same setup with Places, the example in this folder. On one Mac, open a session in `examples/expo-app` in each worktree. [Build the local toolkit and install the dependencies](#the-toolkit-and-its-claude-code-plugin) in each one first. For the two mobile lanes you also need [the iOS and Android toolchains](https://north-star-hq.github.io/agentlane/docs/requirements.html).
+
+Start one lane per session. Each `up` runs `doctor` before it reports ready.
+
+| Session | Command                                                        | Our Places run                                     |
+| ------- | -------------------------------------------------------------- | -------------------------------------------------------- |
+| Web     | `node_modules/.bin/agentlane up --platform web --no-setup`     | Chrome at `localhost:41300` and the API on 41200         |
+| iOS     | `node_modules/.bin/agentlane up --platform ios --no-setup`     | iPhone 17 simulator, Metro on 41100 and the API on 41201 |
+| Android | `node_modules/.bin/agentlane up --platform android --no-setup` | Pixel 8 emulator, Metro on 41101 and the API on 41202    |
+
+The mobile lanes also start Vite, which used 41301 and 41302 in our run. That makes eight servers. Each lane has a separate SQLite file. Your ports can differ. `--no-setup` skips the dependency install you already ran.
+
+In each session, save the opening screen.
+
+```sh
+node_modules/.bin/agentlane evidence screenshot
+```
+
+In the web session, run the [six Playwright tests](web/tests). Reload the lane's browser to see the rows the tests added.
+
+```sh
+node_modules/.bin/agentlane exec -- npx playwright test
+node_modules/.bin/agentlane exec -- playwright-cli reload
+```
+
+Run the same [four Maestro flows](.maestro) in each mobile session. The shell inside `exec` reads the ports for that lane.
+
+```sh
+node_modules/.bin/agentlane exec -- sh -c 'maestro test -e METRO_PORT="$AGENTLANE_METRO_PORT" -e API_PORT="$AGENTLANE_API_PORT" .maestro'
+```
+
+In each session, save the final screen and release the lane. The screenshots stay at the paths printed by `evidence screenshot` for [seven days after release](https://north-star-hq.github.io/agentlane/docs/evidence.html).
+
+```sh
+node_modules/.bin/agentlane evidence screenshot
+node_modules/.bin/agentlane release
+```
+
+You can also connect [the browser and one mobile app to the same database](https://north-star-hq.github.io/agentlane/docs/verify.html#check-the-same-record-on-mobile). Start both platforms from one session in one worktree. Add a place on web and tap Reload on the mobile API screen.
+
 ## Checks
 
 ```bash

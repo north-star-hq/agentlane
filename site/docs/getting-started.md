@@ -1,7 +1,7 @@
 ---
 title: Getting started
-short: One command in your project, then one sentence to your agent.
-summary: agentlane lets you run several AI coding agents on one machine, each with its own simulator, ports and database. To start, run `npx agentlane init` in your project, then ask your agent to set the project up with agentlane. Setup reads how your project runs, writes `agentlane.json` and a run skill, and brings each app up in a lane until `agentlane doctor` reports ready.
+short: Connect your coding agent, then have it learn your app.
+summary: "Set up a project once. The next time you ask for a change, a fresh agent can start its own copy of the app and follow the project's instructions to test that change."
 ---
 
 ## What you need
@@ -14,40 +14,47 @@ summary: agentlane lets you run several AI coding agents on one machine, each wi
 
 [Where it runs](requirements.md) has the full list, including the system libraries Chrome needs on Linux.
 
+If you'd like to try agentlane before changing your own project, [run the Places example](verify.md). It already has a config, a feature map and tests.
+
 ## 1. Run init in your project
 
-At the root of your project:
+From the root of your repository, run:
 
 ```sh
 npx agentlane init
 ```
 
-`init` does two things.
+Select the agents you use. `init` detects the ones it recognizes, adds agentlane as a development dependency and connects the [skills, MCP server and hooks](parts.md) for the agents you choose. It backs up files it changes and shows any trust prompts you need to accept.
 
-**It wires your agents.** It looks for each agent's files in the project, such as `CLAUDE.md`, `.codex/` or `.cursor/`, and for the variable an agent sets in the shell it runs commands in, and it prints what it found for each one. In a terminal it lists all six agents with the ones it found checked: press Enter to accept, or type the numbers or names you want instead. For each agent it writes the skills in `.agents/skills/`, the MCP server in that agent's config, and two hooks: one stops the agent from touching another lane's simulator, emulator or browser, and one releases the agent's lane when its session ends.
-
-**It installs agentlane.** When your `package.json` doesn't list agentlane, `init` adds it as a dev dependency with the package manager the project uses: the `packageManager` field first, then the lockfile. The hooks and the MCP server run `node_modules/.bin/agentlane`, so each checkout uses the version in its own lockfile.
-
-Commit the files `init` writes. Running it again changes nothing. When it does change a file, it backs the file up first, and it refuses a file it can't parse without writing anything.
-
-To name the agents yourself, pass `--agents` with any of `claude`, `codex`, `cursor`, `copilot`, `gemini` and `antigravity`, or `--all`:
+For a scripted install, name the agents explicitly. For example, this installs for Claude Code and Codex.
 
 ```sh
 npx agentlane init --agents claude,codex
 ```
 
-> [!TIP]
-> In Claude Code you can load agentlane as a plugin instead. `init` then leaves Claude Code's skills and MCP server to the plugin, and still writes the hooks into `.claude/settings.json`. [Install for your agent](install.md) covers both.
+[Install for your agent](install.md) lists the files, options and plugin setup for all six agents.
 
 ## 2. Ask your agent to set the project up
 
-Start your agent in the project and ask it:
+Start your coding agent in the project and send this prompt.
 
 ```text
 Set this project up with agentlane.
 ```
 
-That starts agentlane's setup skill. You can also start it by name:
+The agent reads your repository, checks which tests already pass and asks about anything it can't infer, such as where to get a test account. It starts the app on each configured platform, checks the running services and tries the instructions it wrote. The first native build can take several minutes.
+
+Review the changes together. Two files are good places to start.
+
+| Open | What to look for |
+| --- | --- |
+| [`agentlane.json`](config.md) | How each service starts, how the app finds its API, which data each lane gets and how to sign in. |
+| [`.agents/skills/run/features/README.md`](skills.md) | The starting state and a map of the features your agent found, with a page for each one. |
+
+Read the setup report for the checks that passed, the paths the agent hasn't tried and anything it needs from you. Commit the config, hooks, guide and tests you want the team to share. A [fresh worktree](up.md) gets those instructions with the code.
+
+<details>
+<summary>Loading the setup skill by name</summary>
 
 | Agent                   | How to start setup                                |
 | ----------------------- | ------------------------------------------------- |
@@ -57,42 +64,39 @@ That starts agentlane's setup skill. You can also start it by name:
 | GitHub Copilot CLI      | `/setup`                                          |
 | Gemini CLI, Antigravity | Ask for the setup skill by name                   |
 
-Setup works best on your agent's strongest model at its highest effort. In Claude Code, that is `/model opus` and `/effort xhigh`.
+</details>
 
-Setup reads how the project runs its apps, servers, data and sign-in. It asks you once, in one message, about the trade-offs and the facts it can't find. Then it:
-
-1. writes `agentlane.json`, which says what a lane of this project holds: its services and their ports, the mobile app or the web app, data such as a database, and how to sign in;
-2. writes the project's run skill, which tells any agent how to launch, drive and check the app;
-3. brings each app up in a lane until `agentlane doctor` reports ready, runs the project's flows and tests there, and releases the lane.
-
-It ends with a summary: each file it wrote, each decision and its reason, and what is left for you, such as a trust prompt your agent shows once. [How setup decides](setup.md) goes through each step.
+The [setup skill](setup.md) teaches an agent how to configure the project. The CLI command `agentlane setup` runs a setup hook the project already defines.
 
 ## 3. Your first prompt
 
-From now on, an agent that needs the app running starts its own lane. Try a prompt such as:
+Open a fresh agent session in the project. Ask for the result you want and how you'd like to check it. These examples use [Places](https://github.com/north-star-hq/agentlane/tree/main/examples/expo-app).
 
-```text
-Bring the app up in your lane, sign in, and send me a screenshot of the home screen.
-```
+**Check a feature**
 
-The agent runs `node_modules/.bin/agentlane up`. In a fresh worktree, `up` claims free ports and a simulator, emulator or browser that no other lane holds, creates the lane's data, starts the servers, builds the mobile app or opens the web app, signs in and runs `doctor`. Run a second agent in a second worktree and it gets a lane of its own.
+> Save a place, reload the app and check that it's still there. Show me a screenshot and the test.
+
+The agent can use the [feature guide](https://github.com/north-star-hq/agentlane/blob/main/examples/expo-app/.agents/skills/run/features/web-places.md) to open a signed-in browser. The test verifies the place on the page and reads the record back from the API.
+
+**Give the agent a bug report**
+
+> Fix the bug that lets me save a place after signing out. Check that the API rejects the write and leave a regression test.
+
+The example already has a passing test for this case. It checks that the sign-in form returns, then submits a new place and expects HTTP `401`. [Run both checks](verify.md) to see the difference.
 
 ## 4. When you're done
 
-When the agent's session ends, the session-end hook releases its lane: it stops the lane's servers, runs the teardown of its data and frees its device. A session that crashes, or runs in Antigravity, which has no session-end hook, leaves its lane to agentlane's sweep, which parks the lane within minutes of finding the session gone and ends it 30 minutes later.
-
-A lane nobody calls on for 30 minutes is parked before that: its servers stop and its device goes back to the pool, and the agent's next call brings them back with the same data. When the agent leaves the app running for you to look at, it holds the lane with `agentlane keep` and tells you until when.
-
-To end a lane yourself, run this in the worktree that holds it:
+Ask the agent to leave the app running if you want to try the fix yourself. It can use [`keep`](lanes.md#holding-a-lane-up) and tell you when the hold expires. Otherwise it should release the lane. To do that yourself, run this in the session and folder that own it.
 
 ```sh
 npx agentlane release
 ```
 
-The lane's evidence folder, with its screenshots, videos and logs, stays after the release.
+Release stops the lane's processes and runs your cleanup commands. [Evidence](evidence.md) stays for seven days. If you step away, an idle lane [parks](lanes.md#parking) after 30 minutes by default and wakes with its data on the next call.
 
 ## Next
 
-- [What a lane holds](lanes.md) explains the model behind every command.
-- [The skills](skills.md) shows what each skill gives your agent.
-- [CLI](cli.md) lists every command.
+- [What a lane holds](lanes.md) explains how agents work in parallel on one machine.
+- [How setup decides](setup.md) walks through the files your agent writes.
+- [Verify a change](verify.md) takes one feature through the browser, API and mobile app.
+- [CLI](cli.md) covers individual commands.

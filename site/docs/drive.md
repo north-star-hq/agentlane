@@ -1,10 +1,10 @@
 ---
 title: "See and drive the app"
-short: "`look`, `run`, `screenshot` and `record`, on a device or in a browser."
-summary: "`look` prints what is on screen, one line per element. `run` takes Maestro YAML and prints what changed. `screenshot` saves the screen. Each one acts on the simulator, emulator or browser this session claimed for this folder, and never on another lane's. `record` turns a session's passing steps into a flow you can commit."
+short: "Read the screen, try an action and turn working steps into a repeatable test."
+summary: "Ask for the interactive controls on a screen. Tap one and see what changed. If a step fails, agentlane reports how far it got so the agent can decide what to try next."
 ---
 
-The same verbs work from a shell and over MCP. From a shell they are `agentlane look`, `run` and `screenshot`. Over MCP they are the [`look`, `run` and `screenshot` tools](mcp.md). None of them takes a device id: they act on what the session claimed for the folder it runs in.
+Use [`look` and `screenshot`](mcp.md) on web and mobile through the CLI or MCP. On mobile, `run` drives the lane's device with Maestro YAML. On web, the agent uses [Playwright or agent-browser](browsers.md#playwright-or-agent-browser) through `exec`. Each call uses your session and folder to find its target.
 
 ## Reading the screen
 
@@ -41,13 +41,24 @@ In a browser, the first line is `Page: "<title>" at <url>`, then one line per el
 
 ```sh
 npx agentlane run --yaml '- tapOn: { id: home-increment }' --app-id com.example.expoapp
-npx agentlane run .maestro/home.yaml --env API_PORT=41201
-echo '- tapOn: Details' | npx agentlane run -
+npx agentlane run --yaml '- tapOn: { id: home-open-api }' --app-id com.example.expoapp
 ```
 
-Text that changes on its own, such as clocks and counters, is left out of the diff. So an empty diff after a tap means the tap changed nothing visible. `--quick` taps without waiting for the screen to settle, for exploring; its results aren't proof.
+The driver filters out numbers it has seen change on their own, such as a ticking timer. An empty diff means it detected no change in the screen reads. For a custom view or a canvas, inspect the screenshot as well.
 
-A failed step comes back with its kind, the step, whether the action reached the device (yes, no or unknown), the screen as it is now, and selectors that would match. "No" means nothing happened and a corrected retry is safe; "unknown" means look first, because the app may have moved. An absence check that Maestro passed is checked once more against the screen the step left, so a nearly empty read can't pass it by accident.
+Use `--quick` with inline YAML to explore. File flows keep their own waits. For a regression test, run with the normal waits and assert the result. [Our Maestro fork](speed.md#our-maestro-patches) removes two waits from quick taps on Android.
+
+### Decide whether to retry
+
+If the agent tapped **Save** and the connection failed, tapping again could create a second record. A failed `run` reports whether **the failing step** reached the device when it can tell. Earlier steps may already have changed the app. If the driver can't identify the failed step in a flow, read the current state before you retry.
+
+| Report | Next move |
+| --- | --- |
+| No | Check the suggested selectors, correct the failed step and retry it. |
+| Yes | Inspect the resulting screen and any saved data before deciding whether to repeat the action. |
+| Unknown | Read the app's state first. The action may have succeeded. |
+
+A nearly empty accessibility tree can make a missing-label assertion pass by accident. For inline steps that can run individually, `run` rechecks absence as it goes. For a file or steps that must run together, it can recheck only assertions about the final screen. If the tree is too sparse to prove that previously unseen text is gone, the agent gets a failed assertion and a prompt to check the screenshot or select by ID.
 
 A `takeScreenshot` in the YAML lands in the lane's logs folder, under `shots/`, and `run` prints each file's path.
 
@@ -73,11 +84,11 @@ npx agentlane record clear
 
 Steps that came from a flow file keep its `${NAME}` placeholders, so the saved flow needs the same values at replay. Steps you typed keep what you typed, such as a claimed port: swap those for the flow's variables before you commit.
 
-In a browser, the steps become a Playwright test beside the project's others, written by role and label rather than refs. The `drive` skill walks agents through both.
+On web the agent writes a Playwright test alongside yours, using roles and labels that survive navigation. [Verify a change](verify.md#save-a-place-and-reload) shows the difference between inspecting a page and running a repeatable test.
 
 ## The warm driver
 
-Each lane keeps one Maestro session running for its device, started by `up` and reused by every `look`, `run` and `screenshot`. Each call skips Maestro's start-up, so a look returns in a few tenths of a second and a tap in under a second. [What makes it fast](speed.md) has the details.
+The driver keeps a Maestro session running for each active device. If the project configures a driver, `up` starts it ahead of the first call. Otherwise the first call starts it. Later calls reuse the same JVM and runner. [What makes it fast](speed.md) explains the measurements.
 
 ```sh
 npx agentlane driver status
@@ -92,7 +103,7 @@ The driver starts on its own at the first call when it isn't running. It stops w
 The project's own Maestro flows run through `exec`, where `maestro` is agentlane's build, bound to the lane's device, with JDK 17 and the lane's runner token:
 
 ```sh
-npx agentlane exec -- maestro test -e API_PORT="$AGENTLANE_API_PORT" .maestro/api.yaml
+npx agentlane exec -- sh -c 'maestro test -e METRO_PORT="$AGENTLANE_METRO_PORT" -e API_PORT="$AGENTLANE_API_PORT" .maestro/api.yaml'
 ```
 
-Each run's output, its `takeScreenshot` files included, lands in the lane's evidence folder. [Evidence](evidence.md) says where.
+Run this in the Places example after bringing up a mobile lane. The single quotes leave the variables for the shell inside `exec`, which knows both ports. The [API flow](https://github.com/north-star-hq/agentlane/blob/main/examples/expo-app/.maestro/api.yaml) compares the app's configured API address with the port the server reports. Find the output and any screenshots in the [evidence folder](evidence.md).

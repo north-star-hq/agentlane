@@ -1,7 +1,7 @@
 - title: Start
   pages: [getting-started, install, requirements, docker]
 - title: How it works
-  pages: [lanes, setup, parts, skills, speed]
+  pages: [lanes, setup, skills, verify, speed, parts]
 - title: Features
   pages: [up, services, devices, browsers, resources, shared, drive, evidence, doctor, build-cache, guard]
 - title: Reference

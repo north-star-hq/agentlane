@@ -1,7 +1,7 @@
 ---
 title: "Ports and dev servers"
 short: "Each service gets a free port and a ready check."
-summary: "Services are the long-running processes an app needs, such as Metro, an API or a web dev server. Each gets a port from its type's block, passed as `AGENTLANE_<NAME>_PORT`, and `up` waits for its ready check before it moves on. `doctor` checks that the process on each port runs this worktree's code, not a server another checkout left behind."
+summary: "Give each server a start command and a readiness check. agentlane picks a free port, passes it to the server and tells the app where to connect. Restart one service to change a flag without signing in again."
 ---
 
 ## Declaring a service

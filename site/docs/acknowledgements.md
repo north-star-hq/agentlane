@@ -12,6 +12,6 @@ summary: "agentlane builds on open-source projects. This page credits each one a
 - **[Chrome for Testing](https://github.com/GoogleChromeLabs/chrome-for-testing)** by Google Chrome Labs gives automation exact, versioned Chrome builds, which is how every lane on every host runs the same browser.
 - **[pstack](https://github.com/cursor/plugins/tree/main/pstack)** by Lauren Tan is a set of skills for shipping careful, verifiable work with agents. Parts of agentlane's `dev-loop` skill and both verification skills are adapted from pstack's `create-verification-skill` and `maintain-verification-skill`: the run skill, the feature map and what counts as proof. They are used under the MIT License, Copyright (c) 2026 Lauren Tan, and each of those skills' folders carries the licence.
 
-[agentlane and Simlock, agent-device, portless, worktrunk, Playwright, Maestro, Conductor and Paradev](neighbours.md) covers the tools agentlane works beside and what a lane adds to each.
+[How agentlane fits your toolchain](neighbours.md) explains how lanes work with other tools for coding, testing and device management.
 
 The Android robot in the animation is Google's, used under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).

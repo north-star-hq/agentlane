@@ -1,7 +1,7 @@
 ---
 title: "Doctor"
-short: "Is this instance worth driving? Read-only checks, each with its fix."
-summary: "`agentlane doctor` answers one question before an agent trusts a running app: is this instance worth driving? It checks the lane, the toolchain, the device, the installed app, the launch, the services and capture hygiene, read-only. It exits 1 when a check fails, and names the fix for each failure."
+short: "Check which app, build and services the agent is about to test."
+summary: "A server can return HTTP 200 while running another worktree's code. `agentlane doctor` checks who owns the port, which build is installed and where the app points. A failed check names the problem and suggests a fix."
 ---
 
 ```sh

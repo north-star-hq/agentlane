@@ -1,12 +1,10 @@
 ---
 title: "How setup decides"
-short: "What the setup skill reads, asks and writes."
-summary: "The setup skill takes a project from no agentlane wiring to every app coming up in its own lane. It decides from what the repository already does: how the apps, servers, data and sign-in work, which flows and tests exist, and which agents the project uses. It asks you only about real trade-offs and facts it can't find, then records each decision and its reason."
+short: "What setup learns from your code, what it asks you and how it verifies the result."
+summary: "Your agent works out how to run and test the project from a fresh checkout. It saves the commands in the repository and tries them in a new lane before handing the project back."
 ---
 
-Setup has no presets. Your agent reads the project and decides per project, following the skill's seven steps. It changes your own code only where agentlane can't work without it, such as a server that hard-codes its port. It's done when `doctor` reports ready on every platform the config declares, every committed flow and test suite has a result in a lane, none that passed before fails now, every lane it claimed is released, and you have its summary.
-
-Start it by asking your agent to set the project up with agentlane. [Getting started](getting-started.md) lists each agent's command for it.
+Run [`init`](getting-started.md) and ask your agent to "Set this project up with agentlane." The agent follows the `setup` skill. It can adapt project code where needed, for example to let a server accept a different port. Review those changes along with the config and tests.
 
 ## Survey
 
@@ -50,21 +48,21 @@ It keeps the notes `init` prints for each agent: those are the trust prompts you
 
 ## Config and run skill
 
-Setup hands this part to the `create-verification-skill` skill, with its survey and decisions as the answers. That skill writes `agentlane.json`, adapts the committed Maestro flows and Playwright suites to run in a lane while they keep passing where they ran before, and writes the run skill in `.agents/skills/run/` with its feature map. [The skills](skills.md) shows what each one holds.
+The agent uses [`create-verification-skill`](skills.md#create-verification-skill) to turn the survey into two things future sessions can use.
 
-The config has to pass `doctor`'s `config` check, which validates it against the schema `node_modules/.bin/agentlane schema` prints.
+- **A runnable config.** [`agentlane.json`](config.md) tells the CLI what to start, where services listen and how to create and clean up the data for one lane. The agent adjusts existing Playwright tests and Maestro flows to use the lane's addresses. `doctor` checks the config against the schema.
+- **A map of the user paths.** The agent reads the project's feature index or discovers features through routes, tabs, menus, commands, deep links and docs. It writes a [run skill and feature pages](skills.md#what-lives-in-your-project) in `.agents/skills/run/`.
+
+The map separates discovery from testing. Setup fills in three to five important features in detail and flags pages it hasn't driven. A full page records the starting state, ways to reach the screen, controls, expected results and what can fool the test. For example, the [Places page](https://github.com/north-star-hq/agentlane/blob/main/examples/expo-app/.agents/skills/run/features/web-places.md) explains why a test should look for a unique place instead of counting rows.
 
 ## Bringing each platform up
 
-For each platform the config declares, the agent runs `up --platform <name>` and reads every `FAIL` line and its fix. It fixes the cause where it lives, such as the config, a hook, a server that ignores its port or a missing precondition, and runs `up` again, which reuses the lane and keeps healthy services. A first native build can take many minutes, so the agent runs it in the background and follows the build log `up` names.
+For each configured platform, the agent runs `up --platform <name>`, follows the fixes from [`doctor`](doctor.md) and tries again until the app is ready or it finds a blocker. The first native build can take several minutes.
 
-Then it runs every committed flow and suite once in the lane, through `exec`, and records each result by name. Where setup changed code those flows run through, it runs them before and after the change, so a failure setup caused shows up as a change. Last, it runs `release`.
+The agent follows its new guide in a fresh lane, drives one mapped feature per app and checks that cleanup leaves the evidence intact. It runs the project's committed suites and flows through `exec`, compares the results with the baseline and releases the lane. If setup wrote instructions for data-only tests, the agent tries those too.
 
 ## The summary
 
-Setup ends with a short summary in a fixed order:
+Review the files the agent changed and the decisions behind them. The report should show `doctor` results per platform, the before and after result for each suite, any paths the agent couldn't test, and the accounts or trust prompts it still needs you to handle.
 
-1. **Wrote**: each file it created or changed, and what the file is for.
-2. **Decided**: each decision with its reason, and each assumption.
-3. **Checked**: the `doctor` result per platform, and every committed flow and suite with its baseline mark and its result in the lane.
-4. **You need to**: the trust prompts `init` named, secrets or accounts it couldn't create, and reviewing and committing the changes, which it leaves to you.
+Commit the files you reviewed. The [development loop](skills.md#dev-loop) tells the next agent to keep the feature pages current as it works. Use the [maintenance pass](skills.md#maintain-verification-skill) to check the entire map.

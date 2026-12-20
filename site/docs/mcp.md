@@ -1,7 +1,7 @@
 ---
 title: "MCP server"
 short: "The `look`, `run` and `screenshot` tools over MCP."
-summary: "`agentlane mcp` serves `look`, `run` and `screenshot` over MCP on stdio, for agents that call tools rather than shell commands. The tools act on the lane this session claimed for this folder, and `look` and `screenshot` read a browser lane too. `init` writes the server into each agent's config."
+summary: "Let an agent inspect the current screen, run a mobile flow and take screenshots without passing a device ID. The MCP server uses the same lane as the CLI in the agent's session and folder."
 ---
 
 ## Starting the server

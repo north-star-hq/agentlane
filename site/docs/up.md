@@ -1,8 +1,19 @@
 ---
-title: "Bring a worktree up"
-short: "`agentlane up`, from a bare worktree to the running app."
-summary: "`agentlane up` takes a worktree from bare to the running app on its own simulator or emulator, or to its web app's services in its own browser. It runs the preflight, claims the lane, runs setup, starts the shared services the lane needs, creates resources, builds through the build cache, starts the services, applies capture hygiene, launches and signs in, then runs doctor. Run it again and it reuses the lane."
+title: "Run the app in a lane"
+short: "Start a browser, a mobile app or just the data for a test."
+summary: "Run `agentlane up` to get a working app on free ports. Run it again to keep healthy services and replace any that failed their checks. Each session can work in the same lane while it edits, tests and retries."
 ---
+
+## Pick a starting point
+
+| What your change needs | Start with |
+| --- | --- |
+| A browser and the services for the web app | `npx agentlane up --platform web` |
+| An iPhone simulator or an Android emulator | `npx agentlane up --platform ios` or `--platform android` |
+| Just the database for an integration test | `npx agentlane up --no-app` |
+| The Playwright suite in a configured web project | `npx agentlane exec --platform web -- npx playwright test` |
+
+In the last case, `exec` starts the lane if needed and runs the suite with its environment. Two commands arriving together in the same session and folder wait for a single startup. The next run reuses the lane. [Verify a change](verify.md) shows the commands in a real project.
 
 ## The steps
 
@@ -25,7 +36,7 @@ npx agentlane up
 | hygiene             | Sets the device's location, appearance, keyboard and status bar so screenshots are stable.                    |
 | launch              | Launches the app on the lane's bundler and API ports.                                                         |
 | signin              | Runs your `signin` hook.                                                                                      |
-| driver              | Starts the warm Maestro session, so the first `look` is fast.                                                 |
+| driver              | Starts Maestro when the project configures a driver, so the first `look` can reuse it.                                                 |
 | doctor              | Runs every [doctor](doctor.md) check and prints the result.                                                   |
 
 The `shared` step shows only when `agentlane.json` declares shared services. A web app skips the device steps. It claims a browser, opens the web app in it, and signs in through the same `signin` hook, which writes the saved login the browser starts with. This is `up --platform web` on the example app in the agentlane repository, on Linux:

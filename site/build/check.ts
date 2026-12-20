@@ -25,7 +25,7 @@ function htmlReferences(html: string): Reference[] {
   const refs: Reference[] = [];
   for (const tag of html.matchAll(/<([a-z]+)\b[^>]*>/gi)) {
     const name = (tag[1] ?? '').toLowerCase();
-    for (const attr of tag[0].matchAll(/\s(href|src)="([^"]*)"/g)) {
+    for (const attr of tag[0].matchAll(/\s(href|src|poster)="([^"]*)"/g)) {
       refs.push({ value: decode(attr[2] ?? ''), loads: !(name === 'a' && attr[1] === 'href') });
     }
     for (const attr of tag[0].matchAll(/\ssrcset="([^"]*)"/g)) {
@@ -58,6 +58,7 @@ export function checkSite(dir: string): string[] {
   problems.push(...checkMarkdownCopies(dir, all));
 
   for (const file of all) {
+    if (!file.endsWith('.html') && !file.endsWith('.css')) continue;
     const text = fs.readFileSync(path.join(dir, file), 'utf8');
     let refs: Reference[];
     if (file.endsWith('.html')) {
@@ -66,10 +67,8 @@ export function checkSite(dir: string): string[] {
       if (!/<meta name="viewport"/i.test(text)) problems.push(`${file}: no viewport`);
       if (!/<title>[^<\s][^<]*<\/title>/.test(text)) problems.push(`${file}: no <title>`);
       refs = htmlReferences(text);
-    } else if (file.endsWith('.css')) {
-      refs = cssReferences(text);
     } else {
-      continue;
+      refs = cssReferences(text);
     }
     for (const { value, loads } of refs) {
       if (/^(https?:)?\/\//i.test(value)) {
@@ -115,10 +114,18 @@ function checkMarkdownCopies(dir: string, all: readonly string[]): string[] {
   for (const name of ['llms.txt', 'llms-full.txt']) if (!all.includes(name)) problems.push(`${name}: missing at the root`);
   if (!all.includes('llms.txt')) return problems;
   const index = fs.readFileSync(path.join(dir, 'llms.txt'), 'utf8');
-  const listed = new Set(markdownLinks(index));
-  for (const link of listed) {
+  const listed = new Set(
+    markdownLinks(
+      index
+        .split('\n')
+        .filter(line => line.startsWith('- ['))
+        .join('\n'),
+    ),
+  );
+  for (const link of new Set(markdownLinks(index))) {
     if (/^[a-z]+:/i.test(link) || link.startsWith('/')) problems.push(`llms.txt: ${link} is not relative`);
-    else if (!all.includes(path.normalize(link))) problems.push(`llms.txt: ${link} points at a file the site doesn't have`);
+    else if (!all.includes(path.normalize(link.split('#', 1)[0] ?? '')))
+      problems.push(`llms.txt: ${link} points at a file the site doesn't have`);
   }
   for (const copy of all.filter(f => /^docs\/[^/]+\.md$/.test(f) || f === 'changelog.md')) {
     if (!listed.has(copy)) problems.push(`llms.txt: doesn't list ${copy}`);

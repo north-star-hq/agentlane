@@ -1,17 +1,14 @@
 ---
 title: agentlane
-problem: Run several AI coding agents on one machine, each with its own simulator, ports and database
+problem: Run and test your app in parallel with AI coding agents
 description: >-
-  Run several AI coding agents on one machine, each with its own ports, dev servers, database and simulator, emulator
-  or browser. Works with Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI and Antigravity, on web, iOS and
-  Android.
+  Give each AI coding agent its own running app and a shared map of how to test it. Run web, iOS and Android side by side with Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI and Antigravity.
 badge:
   text: Free, open source, runs on your machine
   href: https://github.com/north-star-hq/agentlane
 headline: Stop your coding agents fighting over ports, simulators and databases.
 marked: fighting
-sentence: The fast, light way to run a copy of your app for every agent, with tools to see it and drive it, all at the same time.
-figure: '**Reads the screen 50x faster** than stock Maestro.'
+sentence: Every agent gets its own running copy of your app. Your agents keep a test guide in the repo, so a fresh session knows where to click and what to check.
 buttons:
   - label: Get started
     href: docs/getting-started.html
@@ -32,50 +29,49 @@ agents:
   - Gemini CLI
   - Antigravity
 heroAlt: >-
-  Claude Code, Codex and Cursor, each shown with its mark, run agentlane up and get their own ports, dev server,
-  database and a browser, iOS simulator or Android emulator. Each types an item into its own copy of the Basket app,
-  ticks items off and takes screenshots, then Codex finishes and its ports and device are released.
+  Three sessions test a movie catalog on one Mac. The browser saves Neon Vale, the iPhone simulator saves Northline and the Android emulator saves Sun County. Android opens Neon Vale and can still add it. All 12 screenshots survive cleanup.
 cards:
   - icon: plug
-    title: Its own ports
-    text: Ports, dev servers and a database for each agent, so no two start a server on the same port.
-    href: docs/services.html
+    title: Run only what you need
+    text: A web test skips the mobile build. Start with just a database, then open the app against the same data.
+    href: docs/up.html
   - icon: phone
-    title: Its own device
-    text: An iOS simulator, Android emulator or browser that no other agent can touch.
-    href: docs/devices.html
+    title: Give each agent a lane
+    text: Each session gets its own ports and servers. Connect a browser and a phone to one database while a second agent tests against another.
+    href: docs/lanes.html
   - icon: eye
-    title: See and drive
-    text: '`look`, `run` and `screenshot` work the same way on all three.'
-    href: docs/drive.html
+    title: Map the app once
+    text: Setup finds features in routes, menus and deep links. As an agent changes a flow, it updates the instructions the next agent will use.
+    href: docs/skills.html
   - icon: shield
-    title: Checked first
-    text: "`doctor` confirms every server runs this worktree's code before the agent trusts it."
+    title: Catch the wrong checkout
+    text: A server can answer on the right port and still run the wrong code. `doctor` checks which process is listening and where it started.
     href: docs/doctor.html
   - icon: play
-    title: Proof you can open
-    text: Videos, traces, logs and screenshots, kept after the agent is done.
-    href: docs/evidence.html
+    title: Turn a fix into a test
+    text: Save working taps as a Maestro flow. On web, have the agent write a Playwright test that checks the screen and the API.
+    href: docs/verify.html
   - icon: cycle
-    title: Cleans up
-    text: When the agent is done, its servers stop, its database goes and its device returns to the pool.
-    href: docs/guard.html
+    title: Get your machine back
+    text: Idle lanes give up their devices and wake with their data intact. Release a lane and you keep the screenshots and traces for seven days.
+    href: docs/lanes.html#a-lanes-life
 about:
-  title: What is agentlane?
+  title: What happens when you ask for a fix?
   paragraphs:
     - >-
-      agentlane is a free, open-source toolkit that gives each AI coding agent its own **lane**: a running copy of
-      your project with its own ports, dev servers and database, and its own iOS simulator, Android emulator or
-      browser. Agents use it through the `agentlane` CLI, an MCP server, and skills that teach them the loop, on web
-      apps, iOS and Android.
+      "I signed out and I can still save changes. Fix it and leave a regression test."
     - >-
-      New here? [What a lane holds](docs/lanes.html) explains the idea, and [Getting started](docs/getting-started.html)
-      takes you from one command to a ready lane.
+      A fresh agent opens the [feature map](docs/skills.html), finds the sign-in steps and starts the web app in its own [lane](docs/lanes.html). It can reproduce the bug, edit the code and retry on the same running server.
+    - >-
+      Getting back to the sign-in screen is half the check. The [test](docs/verify.html) also tries to save a new record and expects the API to return `401`. You can run that check again on the next change.
 speed:
-  - value: 0.15 s
-    label: to read an iOS screen
-  - value: 0.16 s
-    label: to read a page in the lane's browser
-  - value: 6.5 s
-    label: to get an iOS build from the shared cache, against 91.5 s to build it
+  - comparison: '**50×** faster iOS screen reads'
+    value: 0.12 s
+    label: per screen read with two iOS simulators, against 6.5 s with stock Maestro 2.8.0
+  - comparison: '**14×** faster iOS builds from cache'
+    value: 6.5 s
+    label: to get a cached iOS build in a new worktree, against 91.5 s to rebuild
+  - comparison: '**8×** faster Android emulator starts with Quick Boot'
+    value: 1.6–1.8 s
+    label: to start an Android emulator with Quick Boot, against 14.6 s for a cold boot
 ---

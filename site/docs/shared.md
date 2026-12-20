@@ -1,7 +1,7 @@
 ---
 title: "A server the lanes share"
 short: "One database server per repository, started when a lane needs it and stopped when none does."
-summary: "A shared service is a server the lanes of one repository use together, such as the Postgres server each lane's database lives in. You give agentlane the commands that start it, stop it and check it. A lane whose resources or services name it in `needs` starts it, and agentlane stops it 5 minutes after the last lane that needs it parks or ends. It never removes one, so the data stays."
+summary: "Run one database server for a repository and give each lane a separate database inside it. The first lane starts the server. Five minutes after the last active lane lets go, the server stops and its data stays on disk."
 ---
 
 ## Why a shared service
