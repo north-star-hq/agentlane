@@ -154,7 +154,7 @@ The README film uses Marquee, a movie catalog. You can try the same setup with P
 
 Start one lane per session. Each `up` runs `doctor` before it reports ready.
 
-| Session | Command                                                        | Our Places run                                     |
+| Session | Command                                                        | Our Places run                                           |
 | ------- | -------------------------------------------------------------- | -------------------------------------------------------- |
 | Web     | `node_modules/.bin/agentlane up --platform web --no-setup`     | Chrome at `localhost:41300` and the API on 41200         |
 | iOS     | `node_modules/.bin/agentlane up --platform ios --no-setup`     | iPhone 17 simulator, Metro on 41100 and the API on 41201 |
