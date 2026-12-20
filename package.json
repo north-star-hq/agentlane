@@ -38,7 +38,8 @@
     "dist",
     "schema",
     "skills",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "NOTICE"
   ],
   "engines": {
     "node": ">=24"

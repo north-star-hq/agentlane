@@ -19,9 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
-The files under maestro/ patch Maestro, which is licensed under the Apache
-License, Version 2.0; see maestro/LICENSE-maestro and maestro/NOTICE. The
-skills under skills/create-verification-skill, skills/dev-loop and
-skills/maintain-verification-skill adapt parts of cursor/plugins (pstack) under
-the MIT License; each of those folders holds its LICENSE.

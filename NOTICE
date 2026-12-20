@@ -1,0 +1,19 @@
+agentlane
+Copyright (c) 2026 North Star
+
+agentlane is licensed under the MIT License; the text is in LICENSE. Parts of
+this repository come from other projects, under their own licences:
+
+The files under maestro/ patch Maestro, which is licensed under the Apache
+License, Version 2.0; see maestro/LICENSE-maestro and maestro/NOTICE. The
+skills under skills/create-verification-skill, skills/dev-loop and
+skills/maintain-verification-skill adapt parts of cursor/plugins (pstack) under
+the MIT License; each of those folders holds its LICENSE.
+
+The Overpass fonts under scripts/hero/fonts and site/assets/fonts are licensed
+under the SIL Open Font License, Version 1.1; each of those folders holds its
+OFL.txt.
+
+The Android robot is reproduced or modified from work created and shared by
+Google and used according to terms described in the Creative Commons 3.0
+Attribution License.
