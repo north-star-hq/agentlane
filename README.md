@@ -7,6 +7,7 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/agentlane"><img src="https://img.shields.io/npm/v/agentlane" alt="npm"></a>
+  <a href="https://www.npmjs.com/package/agentlane"><img src="https://img.shields.io/npm/dm/agentlane" alt="npm downloads a month"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <a href="https://github.com/north-star-hq/agentlane/actions/workflows/ci.yml"><img src="https://github.com/north-star-hq/agentlane/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
 </p>
@@ -17,10 +18,19 @@
 
 <p align="center"><strong>Reads the screen 50x faster than stock Maestro.</strong></p>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="media/hero-dark.svg">
-  <img src="media/hero-light.svg" width="960" alt="Claude Code, Codex and Cursor, each shown with its mark, run agentlane up and get their own ports, dev server, database and a browser, iOS simulator or Android emulator. Each types an item into its own copy of the Basket app, ticks items off and takes screenshots, then Codex finishes and its ports and device are released.">
-</picture>
+<p align="center">
+  <img src="media/demo.gif" width="960" alt="Three Claude Code sessions on one Mac, side by side. Each runs agentlane up and gets a lane of its own: the first an iOS simulator with metro 41100, api 41200 and web 41300, the second and third a browser with api 41202 and web 41302, and api 41201 and web 41301. The web sessions add a place to their own copy of the app, the iOS session taps Add one three times and types a name, and each releases its lane when it is done.">
+</p>
+
+<p align="center"><sub>Three Claude Code sessions on one Mac, recorded as they ran and shown at 4 to 8 times speed. <a href="media/demo.mp4">Watch it as a video</a>.</sub></p>
+
+Two agents work on your app at once, and both start its dev server on port 3000. The second gets `EADDRINUSE`, kills whatever holds the port and starts its own. From then on the first agent tests the second agent's code, and nothing tells it so. Then both reach for the same iPhone simulator.
+
+The fix is one line in your project, and your agent sets up the rest. Every agent then gets a lane of its own:
+
+```sh
+npx agentlane init
+```
 
 Whether you run several Claude Code sessions on one app, Codex and Cursor side by side, or agents testing iOS and Android at once, agentlane keeps them apart.
 
@@ -32,6 +42,11 @@ agentlane calls each copy a **lane**. Every lane has:
 - [`doctor`](https://north-star-hq.github.io/agentlane/docs/doctor.html), which checks that every server runs this worktree's code before the agent trusts it.
 - [Videos, traces, logs and screenshots](https://north-star-hq.github.io/agentlane/docs/evidence.html) the agent keeps as proof.
 - [Cleanup](https://north-star-hq.github.io/agentlane/docs/guard.html) when the agent is done: servers stop, databases go, and devices go back to the pool.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="media/hero-dark.svg">
+  <img src="media/hero-light.svg" width="960" alt="Claude Code, Codex and Cursor, each shown with its mark, run agentlane up and get their own ports, dev server, database and a browser, iOS simulator or Android emulator. Each types an item into its own copy of the Basket app, ticks items off and takes screenshots, then Codex finishes and its ports and device are released.">
+</picture>
 
 It works with Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI and Antigravity, on web apps, iOS and Android. It runs on your machine, with no account.
 
@@ -63,7 +78,15 @@ An agent reads its screen in **0.12 s**, where stock Maestro takes 6.5 s.
 | iOS build in a fresh worktree | 6.5 s from the shared cache | 91.5 s                 |
 | Boot an Android emulator      | Under 2 s from Quick Boot   | 14.6 s cold            |
 
-[How we measured, and what makes it fast](https://north-star-hq.github.io/agentlane/docs/speed.html)
+How we measured, all on an Apple M4 Max with 48 GB of memory:
+
+- **Read the screen.** 16 reads per simulator with two iOS simulators running, on another app, stock Maestro 2.8.0 against an early agentlane build with its runner-port patch.
+- **iOS build.** Single runs of agentlane 0.2.0 on the example app, a fresh worktree taking the build from the shared cache against building it.
+- **Android boot.** Two boots each of a Pixel 8 emulator on Android 36, from its Quick Boot snapshot in 1.6 to 1.8 s against a cold boot.
+
+In a clone of this repository, `npx agentlane bench` reruns the first row's agentlane side on your own Mac: warm reads, screenshots and taps on the example app, with `--pair` on two simulators side by side. Its published run reads the screen in 0.15 s. Stock Maestro's side and the build and boot rows were timed apart from the bench.
+
+[The full method, and what makes it fast](https://north-star-hq.github.io/agentlane/docs/speed.html)
 
 ## The skills
 
@@ -157,10 +180,12 @@ The Android robot in the animation is Google's, used under [CC BY 3.0](https://c
 
 The [docs site](https://north-star-hq.github.io/agentlane/) has per-agent setup, the config and CLI reference, platform requirements and troubleshooting, with an `llms.txt` for agents. [`examples/expo-app/`](examples/expo-app/) is the app agentlane is tested on, and [`CHANGELOG.md`](CHANGELOG.md) lists every release.
 
+Ask a question or share an idea in [Discussions](https://github.com/north-star-hq/agentlane/discussions). For a bug, [open an issue](https://github.com/north-star-hq/agentlane/issues/new/choose) with the output of `npx agentlane doctor`.
+
 Star the repository if agentlane helps you. It helps other people find it.
 
 ## License
 
-[MIT](LICENSE). The patched Maestro is Apache-2.0; [`maestro/`](maestro/) holds its patches and notice.
+[MIT](LICENSE). The patched Maestro is Apache-2.0; [`maestro/`](maestro/) holds its patches and notice, and [`NOTICE`](NOTICE) lists every third-party notice.
 
 Made by North Star.
