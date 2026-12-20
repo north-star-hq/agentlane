@@ -22,7 +22,7 @@
   <img src="media/demo.gif" width="960" alt="Three Claude Code sessions on one Mac, side by side. Each runs agentlane up and gets a lane of its own: the first an iOS simulator with metro 41100, api 41200 and web 41300, the second and third a browser with api 41202 and web 41302, and api 41201 and web 41301. The web sessions add a place to their own copy of the app, the iOS session taps Add one three times and types a name, and each releases its lane when it is done.">
 </p>
 
-<p align="center"><sub>Three Claude Code sessions on one Mac, recorded as they ran and shown at 4 to 8 times speed. <a href="media/demo.mp4">Watch it as a video</a>.</sub></p>
+<p align="center"><sub>Three Claude Code sessions on one Mac, recorded as they ran and shown at 4 to 8 times speed. <a href="media/demo.mp4">Download it as an MP4</a>.</sub></p>
 
 Two agents work on your app at once, and both start its dev server on port 3000. The second gets `EADDRINUSE`, kills whatever holds the port and starts its own. From then on the first agent tests the second agent's code, and nothing tells it so. Then both reach for the same iPhone simulator.
 
