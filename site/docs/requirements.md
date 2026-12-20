@@ -59,4 +59,4 @@ Once agentlane has installed and checked a newer pin of one of these, it removes
 
 agentlane's own logs have limits too. A lane's recorded steps keep the newest 512 KiB once they pass 1 MiB. Each emulator's log moves to `<name>.1` when it passes 5 MiB at a boot, and `session-end.log` and `sweep.log` when they pass 1 MiB. `init` keeps its five newest backups per project. Evidence folders are never cut; each goes with its lane's folder, seven days after the lane ends.
 
-agentlane itself has no telemetry, and its Maestro build has Maestro's analytics, update check and error reporter taken out. The registry of lanes lives in `~/.local/state/agentlane/` (or `$XDG_STATE_HOME/agentlane`), and `AGENTLANE_STATE_DIR` moves it.
+agentlane itself has no telemetry, and its Maestro build has Maestro's analytics, update check and error reporter taken out. The registry of lanes lives in `~/.local/state/agentlane/` (or `$XDG_STATE_HOME/agentlane`), or in 0.2.x's `~/.local/state/agent-env/` on a Mac where 0.2.x kept one, and `AGENTLANE_STATE_DIR` moves it.

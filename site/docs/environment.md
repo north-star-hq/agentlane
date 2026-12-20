@@ -58,7 +58,7 @@ It also sets the driver's own variables that bind it to the lane: `PLAYWRIGHT_CL
 
 | Variable                         | What it changes                                                                       |
 | -------------------------------- | ------------------------------------------------------------------------------------- |
-| `AGENTLANE_STATE_DIR`            | Where the registry and the lanes' folders live. Default `~/.local/state/agentlane` (or under `$XDG_STATE_HOME`). |
+| `AGENTLANE_STATE_DIR`            | Where the registry and the lanes' folders live. Default `~/.local/state/agentlane` (or under `$XDG_STATE_HOME`), or `~/.local/state/agent-env` on a Mac where 0.2.x kept a registry and this version has none. |
 | `AGENTLANE_OWNER_PID`            | The pid of the process that owns the lanes a command claims, for scripts that run outside an agent. |
 | `AGENTLANE_JAVA_HOME`            | The JDK 17 for Maestro and the Android build, ahead of `JAVA_HOME`.                   |
 | `AGENTLANE_MAESTRO`              | A Maestro binary to use instead of the pinned build, such as a local build. `doctor` flags it as not the release. |

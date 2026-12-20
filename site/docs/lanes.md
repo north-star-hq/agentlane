@@ -53,7 +53,7 @@ A script with no agent around it can pin the owner with `AGENTLANE_OWNER_PID`, t
 
 ## The registry
 
-One SQLite registry per machine, in `~/.local/state/agentlane/registry.sqlite`, holds every lane of every project and agent. Every claim takes the registry's lock, so two agents starting at the same moment can't take the same port or device. The lock covers only the registry's own bookkeeping: creating, listing and shutting down simulators and emulators happen outside it, so one lane's slow device work doesn't hold up another lane's claim or release. `status` shows the lanes:
+One SQLite registry per machine, in `~/.local/state/agentlane/registry.sqlite`, holds every lane of every project and agent. On a Mac where agentlane 0.2.x, then called agent-env, kept a registry and this version has none of its own, agentlane uses 0.2.x's folder, `~/.local/state/agent-env`, so both versions hand out ports and devices from one registry. Everything this page puts under `~/.local/state/agentlane` is then there, each lane's folder is under `claims/` instead of `lanes/`, and new pool devices are named `agent-env-pool-` and `agent-env-emu-`. `status` prints the registry's folder on its first line. Every claim takes the registry's lock, so two agents starting at the same moment can't take the same port or device. The lock covers only the registry's own bookkeeping: creating, listing and shutting down simulators and emulators happen outside it, so one lane's slow device work doesn't hold up another lane's claim or release. `status` shows the lanes:
 
 ```text
 lanes (1):
