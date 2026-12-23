@@ -138,7 +138,7 @@ export function iosParts(
     build: run(BUILD),
     preconditions: [
       {
-        name: 'CocoaPods is installed',
+        name: 'CocoaPods',
         run: 'command -v pod',
         fix: 'install CocoaPods: brew install cocoapods',
         platforms: ['ios'],

@@ -1,5 +1,4 @@
 import { spawnSync } from 'node:child_process';
-import fs from 'node:fs';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import type { SimTools } from '../devices/tools.ts';
@@ -14,13 +13,6 @@ const BUNDLE_MS = 300_000;
 /** How long the app must keep running after its launch: one that lacks something native ends within a moment of it. */
 const STEADY_MS = 5000;
 const SHOWN_LINES = 12;
-
-/** What to say as Expo's iOS app starts to build for a lane whose files are in `dir`, which holds what a build that was cut off left. */
-export function expoBuildNote(dir: string): string {
-  return fs.existsSync(path.join(dir, 'expo-ios'))
-    ? 'an earlier up was cut off in this iOS build, so this one goes on from where that stopped'
-    : 'building the iOS app, which takes minutes. Later lanes reuse the build until the native code changes';
-}
 
 /** The bundle id a built iOS app says it has; null when it can't be read. */
 function bundleIdOf(app: string): string | null {

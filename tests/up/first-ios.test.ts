@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -7,6 +7,7 @@ import { EXPO_IOS_SCRIPT } from '../../src/project/expo.ts';
 import { systemProcesses } from '../../src/processes.ts';
 import { readRegistryStatus } from '../../src/registry/registry.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
+import { stopExpoBuild } from '../../src/up/expo-build.ts';
 import { alive, METRO, toolchain, until, world, type World } from '../support/up-world.ts';
 
 const LIMIT = { timeout: 90_000 };
@@ -141,7 +142,7 @@ test(
     assert.equal(first.code, 0, first.text);
     const { 'agentlane.json': written = '', ...rest } = contents(w);
     assert.deepEqual(rest, before);
-    assert.deepEqual(inExpo(w), ['App.app', 'App.key']);
+    assert.deepEqual(inExpo(w), ['App.app']);
     assert.deepEqual(JSON.parse(written), {
       app: { platform: 'ios', bundleId: ID, launch: 'bundler-pin', output: '.expo/agentlane/App.app' },
       web: { service: 'metro' },
@@ -159,7 +160,7 @@ test(
       },
       preconditions: [
         {
-          name: 'CocoaPods is installed',
+          name: 'CocoaPods',
           run: 'command -v pod',
           fix: 'install CocoaPods: brew install cocoapods',
           platforms: ['ios'],
@@ -221,7 +222,10 @@ for (const [what, spoil, says] of FAILS) {
     assert.match(ran.text, /wrote no agentlane\.json[\s\S]*released lane/);
     assert.doesNotMatch(ran.text, /the lane stays/);
     assert.deepEqual(contents(w), before);
-    assert.equal(inExpo(w).includes('build'), false);
+    assert.deepEqual(
+      inExpo(w).filter(name => name !== 'App.app'),
+      [],
+    );
     assert.deepEqual(lanes(w), []);
   });
 }
@@ -248,45 +252,82 @@ test('where an Expo project can start neither on iOS nor in the browser, up refu
   assert.deepEqual(lanes(expo.w), []);
 });
 
-test('an iOS build that was killed goes on from where it stopped, after what still runs of it has ended', LIMIT, async t => {
-  const expo = bare(t);
-  const { w, hold } = expo;
+interface Builds {
+  lane: string;
+  build: () => { kill: () => Promise<void>; code: Promise<unknown> };
+  worker: () => number;
+}
+
+/** The build script for a lane of its own, started as `up` does, in a group a test can kill as an agent's time limit does. */
+function builds(t: TestContext, { w, env }: Expo): Builds {
   const lane = path.join(w.root, 'lane');
-  const env = { ...expo.env, AGENTLANE_PLATFORM: 'ios', AGENTLANE_DEVICE: 'a-device' };
-  const started: ChildProcess[] = [];
+  const given = { ...env, AGENTLANE_PLATFORM: 'ios', AGENTLANE_DEVICE: 'a-device' };
+  t.after(() => stopExpoBuild(lane));
   const build = () => {
-    const child = spawn('sh', [EXPO_IOS_SCRIPT, 'build', lane], {
-      cwd: w.project,
-      env,
-      detached: true,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    started.push(child);
-    const waits = new Promise(resolve => {
-      child.stdout.on('data', (said: Buffer) => {
-        if (said.includes('waiting for the iOS build')) resolve(undefined);
-      });
-    });
-    return { pid: child.pid ?? 0, waits, code: new Promise(resolve => child.once('exit', resolve)) };
+    const child = spawn('sh', [EXPO_IOS_SCRIPT, 'build', lane], { cwd: w.project, env: given, detached: true, stdio: 'ignore' });
+    const pid = child.pid ?? 0;
+    const kill = () => {
+      process.kill(-pid, 'SIGKILL');
+      return until(() => !alive(pid));
+    };
+    return { kill, code: new Promise(resolve => child.once('exit', resolve)) };
   };
-  t.after(() => {
-    for (const { pid } of started) if (pid !== undefined && alive(pid)) process.kill(-pid, 'SIGKILL');
-  });
-  const compiling = (times: number) => until(() => expo.trace().filter(step => step === 'xcodebuild').length === times, 30_000);
+  return { lane, build, worker: () => Number(fs.readFileSync(path.join(lane, 'expo-ios', 'pid'), 'utf8')) };
+}
 
-  fs.writeFileSync(hold, '');
-  const first = build();
-  await compiling(1);
-  process.kill(-first.pid, 'SIGKILL');
-  await until(() => !alive(first.pid));
-  const second = build();
-  await compiling(2);
-  assert.deepEqual(expo.trace(), ['prebuild', 'pods', 'xcodebuild', 'xcodebuild']);
+const compiling = (expo: Expo, times: number) =>
+  until(() => expo.trace().filter(step => step === 'xcodebuild').length === times, 30_000);
 
-  const third = build();
-  await third.waits;
-  fs.rmSync(hold);
-  assert.deepEqual(await Promise.all([second.code, third.code]), [0, 0]);
-  assert.deepEqual(expo.trace(), ['prebuild', 'pods', 'xcodebuild', 'xcodebuild']);
-  assert.deepEqual(inExpo(w), ['App.app', 'App.key']);
+test('an iOS build outlives the up that was cut off in it, and the next up takes what it built', LIMIT, async t => {
+  const expo = bare(t);
+  const { build, worker } = builds(t, expo);
+  fs.writeFileSync(expo.hold, '');
+  const cut = build();
+  await compiling(expo, 1);
+  await cut.kill();
+  assert.equal(alive(worker()), true);
+  const next = build();
+  fs.rmSync(expo.hold);
+  assert.equal(await next.code, 0);
+  assert.deepEqual(expo.trace(), ['prebuild', 'pods', 'xcodebuild']);
+  assert.deepEqual(inExpo(expo.w), ['App.app']);
+});
+
+test(
+  'an iOS build that was killed itself runs again on the pods it had, and one whose native code changed runs again whole',
+  LIMIT,
+  async t => {
+    const expo = bare(t);
+    const { build, worker } = builds(t, expo);
+    fs.writeFileSync(expo.hold, '');
+    const cut = build();
+    await compiling(expo, 1);
+    await cut.kill();
+    process.kill(-worker(), 'SIGKILL');
+    const again = build();
+    await compiling(expo, 2);
+    assert.deepEqual(expo.trace().slice(3), ['xcodebuild']);
+    await again.kill();
+    fs.writeFileSync(
+      path.join(expo.w.project, 'app.json'),
+      JSON.stringify({ expo: { name: 'Fake', slug: 'fake', version: '2' } }),
+    );
+    const changed = build();
+    fs.rmSync(expo.hold);
+    assert.equal(await changed.code, 0);
+    assert.deepEqual(expo.trace().slice(4), ['prebuild', 'pods', 'xcodebuild']);
+  },
+);
+
+test('a lane that ends takes the iOS build that a cut-off up left running with it', LIMIT, async t => {
+  const expo = bare(t);
+  const { lane, build, worker } = builds(t, expo);
+  fs.writeFileSync(expo.hold, '');
+  const cut = build();
+  await compiling(expo, 1);
+  await cut.kill();
+  const pid = worker();
+  assert.match((await stopExpoBuild(lane)) ?? '', /^ended the iOS build/);
+  assert.equal(alive(pid), false);
+  assert.deepEqual(inExpo(expo.w), []);
 });

@@ -86,7 +86,7 @@ export const isIosStart = (first: FirstUp): first is FirstUp<WorkedOutIos> => fi
  */
 async function chooseExpoApp(deps: EnvDeps, project: Project): Promise<WorkedOut | WorkedOutIos> {
   let lack: { found: string; fix: string };
-  let later = (file: string) => `; then delete ${file} and run ${CLI} up again`;
+  let machine = true;
   try {
     const plan = workOutIos(project);
     const config = iosConfig(plan, UNKNOWN_ID);
@@ -102,7 +102,7 @@ async function chooseExpoApp(deps: EnvDeps, project: Project): Promise<WorkedOut
   } catch (error) {
     if (!(error instanceof CantWorkOut)) throw error;
     lack = error;
-    later = () => '';
+    machine = false;
   }
   let web: WorkedOut;
   try {
@@ -115,8 +115,11 @@ async function chooseExpoApp(deps: EnvDeps, project: Project): Promise<WorkedOut
       `for iOS: ${lack.fix}; or for the browser: ${error.fix}. Then run ${CLI} up again`,
     );
   }
-  const instead = `up starts this Expo app in the browser, since it can't build it for iOS here (${lack.found}). For iOS: ${lack.fix}${later(web.file)}`;
-  return { ...web, notes: [instead, ...web.notes] };
+  const instead = `up starts this Expo app in the browser, since it can't build it for iOS here (${lack.found})`;
+  const then = machine
+    ? `For iOS, delete the ${CONFIG_FILE} that up writes for the browser, and run ${CLI} up again once this is done: ${lack.fix}`
+    : `For iOS: ${lack.fix}`;
+  return { ...web, notes: [`${instead}. ${then}`, ...web.notes] };
 }
 
 export async function beginFirstUp(deps: EnvDeps, start: string, platform: ProjectPlatform | undefined): Promise<FirstUp> {

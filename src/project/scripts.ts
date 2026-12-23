@@ -133,7 +133,7 @@ const TOOL_ENVIRONMENT =
   /^(?:-m|--(?:mode|env|environment|env-mode|configuration|node-env|define-process-env-node-env|dotenv|env-file|stage))$/;
 
 const NODE_RUNNERS = ['node', 'tsx', 'ts-node', 'ts-node-esm', 'ts-node-dev', 'tsnd', 'babel-node', 'bun'];
-const MOBILE = ['expo', 'react-native', 'eas'];
+const MOBILE = ['react-native', 'eas'];
 const EXPO_FLAG =
   /^(?:-c|--clear|-d|--dev-client|-g|--go|--max-workers|-m|--host|--lan|--localhost|--offline|--scheme|-p|--port)$/;
 const EXPO_VALUED = /^(?:--max-workers|-m|--host|--scheme|-p|--port)$/;
@@ -388,17 +388,18 @@ function delegateOf(words: readonly string[]): Delegate | null {
 /** `expo start`. Of two port flags it takes the last. */
 function readExpo(words: readonly string[]): Server | NotServer {
   const [, sub = ''] = words;
-  if (sub !== 'start' && sub !== '' && !sub.startsWith('-')) return { kind: 'mobile', found: 'which starts a mobile app' };
+  const expo = (found: string): NotServer => ({ kind: 'expo', found });
+  if (sub !== 'start' && sub !== '' && !sub.startsWith('-'))
+    return expo(`which runs expo ${sub}, and up starts only Expo's dev server`);
   const { flags, rest } = flagsOf(words.slice(sub === 'start' ? 2 : 1), EXPO_VALUED);
   for (const { name, value } of flags) {
-    if (EXPO_OPENS.test(name))
-      return { kind: 'expo', found: `whose ${name} opens the app on a device or in a browser that no lane owns` };
+    if (EXPO_OPENS.test(name)) return expo(`whose ${name} opens the app on a device or in a browser that no lane owns`);
     if (name === '--no-dev')
       return { kind: 'production', found: 'which serves a production bundle, and up never starts production' };
     if (!EXPO_FLAG.test(name) || value === 'tunnel')
-      return unknown(`with ${name}${value === null ? '' : ` ${value}`}, which up doesn't start`);
+      return expo(`with ${name}${value === null ? '' : ` ${value}`}, which up doesn't start by itself`);
   }
-  if (rest.length > 0) return unknown(`which gives it ${shown(rest)}, and up doesn't know what that does`);
+  if (rest.length > 0) return expo(`which gives it ${shown(rest)}, and up doesn't know what that does`);
   return {
     kind: 'server',
     args: PORT_FLAG,
@@ -421,7 +422,8 @@ const elsewhere = (delegate: Delegate | null): NotServer => ({
 function readProgram(words: readonly string[], port: string | null, pkg: Package, nesting = 0): Server | NotServer {
   const [bin = ''] = words;
   if (RUNS_SEVERAL.includes(bin)) return { kind: 'several', found: 'which starts several things' };
-  if (MOBILE.includes(bin) && bin !== 'expo') return { kind: 'mobile', found: 'which starts a mobile app' };
+  if (MOBILE.includes(bin))
+    return { kind: 'mobile', found: "which starts a mobile app, and up works one out only from Expo's dev server" };
   if (words.some(saysProduction)) {
     const what = words.find(saysProduction) ?? '';
     return { kind: 'production', found: `which runs with ${shown(what)}, and up never starts production` };

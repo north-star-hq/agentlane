@@ -262,7 +262,7 @@ function chooseServer(
   const mayServeAssets = read ? own?.kind === 'unknown' || (read.kind === 'server' && read.assets) : others.length === 0;
   if (home && beside && (beside.app || mayServeAssets)) {
     return refuse(
-      `${path.posix.join(home.folder, beside.marker)} says this folder's app is in ${beside.language}, and up works out only Node web apps${says === '' ? '' : `; ${says}, which may serve only that app's scripts and styles`}`,
+      `${path.posix.join(home.folder, beside.marker)} says this folder's app is in ${beside.language}, and up works out only Node web apps and Expo apps${says === '' ? '' : `; ${says}, which may serve only that app's scripts and styles`}`,
       `${byHand(`write ${CONFIG_FILE} with a service that starts the ${beside.language} app, and one for each other server it needs`)}${alone}`,
     );
   }
@@ -277,7 +277,7 @@ function chooseServer(
   if (own && own.kind !== 'elsewhere') {
     const next = {
       several: `write ${CONFIG_FILE} with a service for each server it starts and anything it prepares in the setup hook`,
-      mobile: `write ${CONFIG_FILE} with an app block for it. up starts only Expo's dev server by itself`,
+      mobile: `write ${CONFIG_FILE} with an app block for it`,
       expo: `write ${CONFIG_FILE} with an app block for it, or add a dev or start script that runs \`expo start\` and nothing else, and run up again`,
       production: `add a dev script that starts the app for development, or write ${CONFIG_FILE} with the command that does`,
       unknown: `write ${CONFIG_FILE} with the command that starts the app on the lane's port, or add a dev script that runs its server`,
@@ -321,8 +321,8 @@ function chooseServer(
     );
   }
   return refuse(
-    `there is no package.json in this folder, above it or below it${languages.length > 0 ? `, only ${languages.join(', ')}` : ''}, and up works out only Node web apps`,
-    byHand(`run up in the folder of a web app; for a project of another kind, write ${CONFIG_FILE} at its root`),
+    `there is no package.json in this folder, above it or below it${languages.length > 0 ? `, only ${languages.join(', ')}` : ''}, and up works out only Node web apps and Expo apps`,
+    byHand(`run up in the folder of a web or Expo app; for a project of another kind, write ${CONFIG_FILE} at its root`),
   );
 }
 
@@ -587,11 +587,9 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
 
 export function workOutWeb(project: Project): WorkedOut {
   const { server, top, start } = project;
-  if (isExpo(project)) {
-    const lack = expoFolderSeen(top, server.pkg.folder) ?? webLack(server.pkg);
-    if (lack) throw new CantWorkOut(start, lack.found, lack.fix);
-  }
   const { plan, command, cwd, hooks, setup } = common(project, WEB_SERVICE, ownServerEnv(top, server, start));
+  const lack = isExpo(project) ? webLack(server.pkg) : null;
+  if (lack) throw new CantWorkOut(start, lack.found, lack.fix);
   return {
     ...plan,
     platform: WEB_PLATFORM,
@@ -619,7 +617,7 @@ export function workOutWeb(project: Project): WorkedOut {
 
 /** The config of an Expo project that has none, for its iOS app. */
 export function workOutIos(project: Project): WorkedOutIos {
-  const { server, top, start, files } = project;
+  const { server, start, files } = project;
   const { pkg } = server;
   if (!isExpo(project)) {
     throw new CantWorkOut(
@@ -628,12 +626,12 @@ export function workOutIos(project: Project): WorkedOutIos {
       byHand(`write ${CONFIG_FILE} with an app block for the mobile app`),
     );
   }
+  const { plan, command, cwd, hooks, setup } = common(project, METRO_SERVICE, server.start.env);
   const own = byHand(`write ${CONFIG_FILE} with an app block and the project's own build in its build hook`);
-  const lack = expoFolderSeen(top, pkg.folder) ?? iosLack(pkg, server.start, files, own);
+  const lack = iosLack(pkg, server.start, files, own);
   if (lack) throw new CantWorkOut(start, lack.found, lack.fix);
   const app = readExpoApp(pkg);
   const web = webLack(pkg) === null;
-  const { plan, command, cwd, hooks, setup } = common(project, METRO_SERVICE, server.start.env);
   const sets = shellLine(server.start.expo?.sets ?? []);
   const parts = (bundleId: string) => iosParts(app, { bundleId, start: command, sets, cwd, readySeconds: READY_SECONDS });
   const appJson = path.posix.join(pkg.folder, 'app.json');
@@ -677,7 +675,10 @@ export function workOutIos(project: Project): WorkedOutIos {
   };
 }
 
-/** What a config needs whichever app it is for: the server on the port of `service`, the install, and what the project shows of its data. */
+/**
+ * What a config needs whichever app it is for: the server on the port of `service`, the install, and what the project
+ * shows of its data. Throws CantWorkOut for what stops any of its apps.
+ */
 function common(
   { start, top, files, packages, home, server, env }: Project,
   service: string,
@@ -692,6 +693,8 @@ function common(
   const { pkg } = server;
   const appDir = path.join(top, pkg.folder);
   const configDir = pkg === home ? appDir : top;
+  const lack = server.start.expo && expoFolderSeen(top, pkg.folder);
+  if (lack) throw new CantWorkOut(start, lack.found, lack.fix);
   const install = installing(top, packages, configDir, appDir, start, env);
   const others = otherWorktrees(top);
   const envFolders = [...new Set([pkg.folder, ''])];

@@ -1,13 +1,14 @@
 #!/bin/sh
 # Builds the iOS app of an Expo project that has no ios folder of its own, for the hooks `agentlane up` writes.
 # Run in the project's folder with a lane's variables:
-#   expo-ios.sh key                 prints what the app's native code depends on
+#   expo-ios.sh key                   prints what the app's native code depends on
 #   expo-ios.sh build <lane folder>   builds it for the lane's simulator into .expo/agentlane/App.app
-# A build that was killed goes on from where it stopped at the next one for the same lane.
+#   expo-ios.sh stop <lane folder>    ends a build that was left running, and removes what it made
+# Xcode keeps nothing of a build that is killed, and an agent may kill the command that started this one after two
+# minutes. So the build runs in a session of its own, and the next `expo-ios.sh build` for the lane waits for it.
 set -eu
 
 out=.expo/agentlane
-work=$out/build
 app=$out/App.app
 
 die() {
@@ -26,25 +27,16 @@ native_key() {
   echo "$hash cocoapods $(pod --version)"
 }
 
-# Whether what an earlier up started still runs, as when only that up was killed.
-still_running() {
-  before=$(cat "$derived/pid" 2>/dev/null) || before=
-  if [ -n "$before" ] && ps -o command= -p "$before" | grep -qF "expo-ios.sh build $lane"; then return; fi
-  pgrep -f -- "-derivedDataPath $derived/" >/dev/null
-}
-
 # Expo's prebuild writes to package.json and app.json as well as to ios, so it runs on a copy.
 generate() {
-  mkdir -p "$work" "$derived/home"
+  mkdir -p "$work" "$state/home"
   rsync -a --delete \
     --exclude=/node_modules --exclude=/.expo --exclude=/.git --exclude=/android --exclude=/ios \
     ./ "$work/"
-  if ! rm -rf "$work/ios"; then
-    sleep 2
-    rm -rf "$work/ios"
-  fi
+  rm -rf "$work/ios"
+  expo=$(package_file expo/bin/cli)
   # Expo names an app that has no bundle id after the Expo account signed in on this Mac, unless it finds none.
-  (cd "$work" && CI=1 __UNSAFE_EXPO_HOME_DIRECTORY="$derived/home" node "$expo" prebuild --platform ios --no-install)
+  (cd "$work" && CI=1 __UNSAFE_EXPO_HOME_DIRECTORY="$state/home" node "$expo" prebuild --platform ios --no-install)
   cd "$work/ios"
   if ! pod install; then pod install --repo-update; fi
   cd "$project"
@@ -60,50 +52,105 @@ compile() {
     -configuration Debug \
     -sdk iphonesimulator \
     -destination "platform=iOS Simulator,id=$AGENTLANE_DEVICE" \
-    -derivedDataPath "$derived/xcode" \
+    -derivedDataPath "$state/xcode" \
     -quiet \
     COMPILER_INDEX_STORE_ENABLE=NO \
     build
-  mv "$derived/xcode/Build/Products/Debug-iphonesimulator/$scheme.app" "$app"
+  mv "$state/xcode/Build/Products/Debug-iphonesimulator/$scheme.app" "$app"
 }
 
-build() {
-  [ "${AGENTLANE_PLATFORM-}" = ios ] ||
-    die "this hook builds only the iOS app: add a build for ${AGENTLANE_PLATFORM-another platform} to hooks.build in agentlane.json"
-  expo=$(package_file expo/bin/cli)
-  waited=
-  while still_running; do
-    [ -n "$waited" ] || echo "waiting for the iOS build that an earlier up left running for this lane"
-    waited=yes
-    sleep 1
-  done
-  mkdir -p "$out" "$derived"
-  echo $$ >"$derived/pid"
-  key=$(native_key) || key=
-  if [ -n "$waited" ] && [ -n "$key" ] && [ -d "$app" ] && [ "$(cat "$out/App.key" 2>/dev/null)" = "$key" ]; then return; fi
+make_app() {
+  mkdir -p "$out"
   rm -rf "$app"
+  key=$(cat "$state/key")
   if [ -z "$key" ] || [ "$(cat "$work/ios/.agentlane" 2>/dev/null)" != "$key" ]; then
     generate
     printf '%s' "$key" >"$work/ios/.agentlane"
   fi
   compile
-  printf '%s' "$key" >"$out/App.key"
 }
 
-case ${1-} in
-  key) native_key ;;
+running() {
+  pid=$(cat "$state/pid" 2>/dev/null) && ps -o command= -p "$pid" | grep -qF "expo-ios.sh work $lane"
+}
+
+start() {
+  mkdir -p "$state"
+  rm -f "$state/code"
+  printf '%s' "$1" >"$state/key"
+  printf '%s' "$project" >"$state/project"
+  PID_FILE="$state/pid" node -e '
+    const { spawn } = require("node:child_process");
+    const worker = spawn("sh", process.argv.slice(1), { detached: true, stdio: ["ignore", "inherit", "inherit"] });
+    require("node:fs").writeFileSync(process.env.PID_FILE, String(worker.pid));
+    worker.unref();
+  ' "$0" work "$lane"
+}
+
+wait_for_build() {
+  while [ ! -e "$state/code" ] && running; do sleep 1; done
+}
+
+stop() {
+  if running; then kill -TERM "-$pid"; fi
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if ! running; then break; fi
+    sleep 1
+  done
+  if running; then kill -KILL "-$pid"; fi
+  if [ -e "$state/project" ]; then
+    cd "$(cat "$state/project")"
+    remove "$work"
+  fi
+  remove "$state"
+}
+
+# Compilers that outlive xcodebuild for a moment may still write there.
+remove() {
+  if ! rm -rf "$1"; then
+    sleep 3
+    rm -rf "$1"
+  fi
+}
+
+usage="usage: expo-ios.sh key | build <lane folder> | stop <lane folder>"
+if [ "${1-}" = key ]; then
+  native_key
+  exit
+fi
+lane=${2:?"$usage"}
+project=$PWD
+state=${lane:?}/expo-ios
+work=$out/build-$(basename "$lane")
+
+case $1 in
   build)
-    lane=${2:?the folder of the lane}
-    project=$PWD
-    derived=$lane/expo-ios
+    [ "${AGENTLANE_PLATFORM-}" = ios ] ||
+      die "this hook builds only the iOS app: add a build for ${AGENTLANE_PLATFORM-another platform} to hooks.build in agentlane.json"
+    trap 'stop; exit 130' INT
+    key=$(native_key) || key=
+    if running || [ -e "$state/code" ]; then
+      echo "waiting for the iOS build that an earlier up started for this lane"
+      wait_for_build
+    fi
+    if [ ! -e "$state/code" ] || [ "$(cat "$state/key")" != "$key" ]; then start "$key"; fi
+    wait_for_build
+    [ -e "$state/code" ] || die "the iOS build was killed"
+    code=$(cat "$state/code")
+    rm -rf "$state"
+    exit "$code"
+    ;;
+  work)
+    trap 'exit 143' TERM
     set +e
     (
       set -e
-      build
+      make_app
     )
     code=$?
-    rm -rf "$work" "$derived"
-    exit "$code"
+    rm -rf "$work" "${state:?}/xcode" "${state:?}/home"
+    echo "$code" >"$state/code"
     ;;
-  *) die "usage: expo-ios.sh key | build <lane folder>" ;;
+  stop) stop ;;
+  *) die "$usage" ;;
 esac

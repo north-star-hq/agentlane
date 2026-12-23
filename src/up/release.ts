@@ -14,6 +14,7 @@ import type { ClaimedBrowser, LaneInfo } from '../registry/types.ts';
 import { describeStop, stopService } from '../services/services.ts';
 import { laneDir, hookLog, readUpRecord, type UpRecord } from './lane-files.ts';
 import type { EnvDeps } from './deps.ts';
+import { stopExpoBuild } from './expo-build.ts';
 import { dialArguments } from './doctor.ts';
 
 export interface Teardown {
@@ -153,6 +154,8 @@ export async function tearDownLane(deps: TeardownDeps, stateDir: string, lane: L
   result.problems.push(...recordings.problems);
   if (hasBrowser(lane)) await stopBrowser(deps, stateDir, lane, control, result);
   await stopRecordedProcesses(deps, lane.processes, result);
+  const ended = await stopExpoBuild(dir);
+  if (ended !== null) result.notes.push(ended);
 
   await clearDeviceState(deps, lane, record, result);
 

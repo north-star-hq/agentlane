@@ -100,7 +100,7 @@ agentlane up:   bundle id: read from the build   (app.json names none)
 
 It builds the app itself and doesn't use Expo Go, so a project with config plugins or native packages starts the same way as a new one. Expo's prebuild changes `package.json` and `app.json`, so it runs on a copy in `.expo/agentlane`, which `up` deletes after the build. `up` writes `agentlane.json` once Metro has bundled the app's JavaScript and the app keeps running on the simulator.
 
-The first build takes minutes. If your agent's time limit cuts `up` off, run it again: it goes on from the packages, pods and compiled files it already has, and says so. The build then goes into the [build cache](build-cache.md), under a key from Expo's own fingerprint of the native code, so the next worktree installs it in seconds.
+The first build takes minutes. If your agent's time limit cuts `up` off, the build goes on without it. Run `up` again: it says that it goes on with that build, waits for it and carries on. `agentlane release` ends a build left running. The finished build goes into the [build cache](build-cache.md), under a key from Expo's own fingerprint of the native code, so the next worktree installs it in seconds.
 
 If the project has a web app too, `npx agentlane up --platform web` opens it from the same Metro server. `up` starts the web app by itself on a machine that can't build for iOS, such as one with no Xcode, no simulator runtime or no CocoaPods, and on Linux. It then says what iOS needs.
 

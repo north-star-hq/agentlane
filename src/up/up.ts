@@ -99,7 +99,8 @@ import type { DoctorReport } from './doctor.ts';
 import { bringUpMark } from './exec-up.ts';
 import { bundlerPort, diagnose, dialArguments, reversePorts, SHARED_DATABASE } from './doctor.ts';
 import { beginFirstUp, firstUpFailure, isIosStart, isWebStart, proveFirstUp, type FirstUp } from './first-up.ts';
-import { bundleCode, expoBuildNote, proveApp, takeBundleId } from './first-ios.ts';
+import { expoBuildNote, stopExpoBuild } from './expo-build.ts';
+import { bundleCode, proveApp, takeBundleId } from './first-ios.ts';
 import { driverVariables } from './maestro-env.ts';
 import { androidBuildEnvironment, projectFindings, toolchainFindings, Unmet } from './preflight.ts';
 import { clearDeviceState, type Teardown } from './release.ts';
@@ -794,6 +795,7 @@ async function dropFirstUp(ctx: Ctx, first: FirstUp, owner: Owner, own: boolean)
     }
   }
   if (release) {
+    await stopExpoBuild(ctx.dir);
     const cleared: Teardown = { lane: ref.id, notes: [], problems: [] };
     await clearDeviceState(deps, ctx.lane, readUpRecord(ctx.dir), cleared);
     for (const line of cleared.problems) say(line);
@@ -997,8 +999,15 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
   const run = new Run(deps);
   const start = options.worktree ?? deps.cwd;
   const withApp = options.app !== false;
-  const mayWorkOut = withApp && !options.waking && options.platform !== 'android';
-  const first = mayWorkOut && findProjectConfig(start) === null ? await beginFirstUp(deps, start, options.platform) : null;
+  const mayWorkOut = withApp && !options.waking;
+  const missing = findProjectConfig(start) === null;
+  if (missing && options.platform === 'android') {
+    throw new UsageError(
+      `no ${CONFIG_FILE} in ${start} or the folders above it in this repository, and up works one out only for a web app or an Expo app on iOS`,
+      setupFix(`write one with an app block for Android ('${CLI} schema' prints its JSON Schema)`),
+    );
+  }
+  const first = mayWorkOut && missing ? await beginFirstUp(deps, start, options.platform) : null;
   const located = first?.config ?? locateConfig(start);
   if (!withApp && !options.waking && located.resources.length === 0) {
     throw new UsageError(
