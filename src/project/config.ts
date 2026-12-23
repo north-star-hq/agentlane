@@ -10,7 +10,15 @@ import type { Appearance, Coordinate } from '../devices/tools.ts';
 import type { Platform } from '../devices/backend.ts';
 import { CLI, CONFIG_FILE, ENV_PREFIX, FORMER, SCHEMA_FILE, TOOL } from '../name.ts';
 import { UsageError } from '../registry/refusal.ts';
-import type { HOOK_NAMES, LAUNCH_MODES, PRECONDITION_STAGES, PROJECT_PLATFORMS, SETUP_PARTS, SETUP_STATES } from './schema.ts';
+import type {
+  DATABASE_STATES,
+  HOOK_NAMES,
+  LAUNCH_MODES,
+  PRECONDITION_STAGES,
+  PROJECT_PLATFORMS,
+  SETUP_PARTS,
+  SETUP_STATES,
+} from './schema.ts';
 import {
   BUILT_IN_SERVICE_TYPES,
   DEFAULT_DIAL_VALUE,
@@ -31,7 +39,10 @@ export type HookName = (typeof HOOK_NAMES)[number];
 export type PreconditionStage = (typeof PRECONDITION_STAGES)[number];
 export type ProjectPlatform = (typeof PROJECT_PLATFORMS)[number];
 export type SetupPart = (typeof SETUP_PARTS)[number];
-export type SetupState = (typeof SETUP_STATES)[number];
+/** What a config says of each part of its setup that isn't done. */
+export type SetupMarks = Partial<Record<Exclude<SetupPart, 'database'>, (typeof SETUP_STATES)[number]>> & {
+  database?: (typeof DATABASE_STATES)[number];
+};
 
 export interface DeviceConfig {
   type?: string;
@@ -141,7 +152,7 @@ export interface ProjectConfig {
   buildCache: BuildCacheConfig | null;
   driver: { flows: string | null } | null;
   /** What is left to set up; null for a config that keeps no such list. */
-  setup: Partial<Record<SetupPart, SetupState>> | null;
+  setup: SetupMarks | null;
 }
 
 /** The config as `up` sees it for a platform: the one it was loaded with, or the one `forPlatform` chose. */
@@ -222,7 +233,7 @@ interface RawConfig {
   hygiene?: { location?: Coordinate; appearance?: Appearance };
   buildCache?: unknown;
   driver?: { flows?: string };
-  setup?: Partial<Record<SetupPart, SetupState>>;
+  setup?: SetupMarks;
 }
 
 function problem(pathText: string, message: string): SchemaProblem {

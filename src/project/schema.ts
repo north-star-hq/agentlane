@@ -8,7 +8,8 @@ export const LAUNCH_MODES = ['dev-client', 'bundler-pin', 'hook'] as const;
 export const HOOK_NAMES = ['setup', 'build', 'launch', 'signin', 'teardown'] as const;
 export const PRECONDITION_STAGES = ['claim', 'build'] as const;
 export const SETUP_PARTS = ['database', 'signin', 'guide'] as const;
-export const SETUP_STATES = ['open', 'none'] as const;
+export const SETUP_STATES = ['open', 'none', 'later'] as const;
+export const DATABASE_STATES = [...SETUP_STATES, 'shared'] as const;
 export const PLATFORMS = ['ios', 'android'] as const;
 export const WEB_PLATFORM = 'web';
 export const PROJECT_PLATFORMS = [...PLATFORMS, WEB_PLATFORM] as const;
@@ -78,10 +79,10 @@ const needs = {
   uniqueItems: true,
   description: 'The shared services this uses, by their names under `shared`.',
 } as const;
-const setupPart = (what: string) =>
+const setupPart = <States extends readonly string[]>(states: States, what: string) =>
   ({
-    enum: SETUP_STATES,
-    description: `${what} "none" when this project needs none. Remove it once this part is done; \`doctor\` then checks the work.`,
+    enum: states,
+    description: `${what} later: the person was asked and said not now. none: this project needs none. Remove it once this part is done; \`doctor\` then checks the work.`,
   }) as const;
 const hook = (when: string) =>
   ({ type: 'string', minLength: 1, description: `A shell command run with \`sh -c\` ${when}.` }) as const;
@@ -396,13 +397,14 @@ export const projectSchema = {
       type: 'object',
       additionalProperties: false,
       description:
-        "What is left to set up. `up` writes it when it works out a web project's config by itself, and `doctor` lists each part as done, open or not needed. Keep it once every part is done, empty. Without it, `doctor` lists no parts.",
+        "What is left to set up. `up` writes it when it works out a web project's config by itself, and `doctor` lists where each part stands. Keep it once every part is done, empty. Without it, `doctor` lists no parts.",
       properties: {
         database: setupPart(
-          'open: the lanes may share one development database, and `up` and `doctor` warn about it until each lane has its own under `resources`.',
+          DATABASE_STATES,
+          'open: the lanes may share one development database, and `up` and `doctor` warn about it until a resource exports the variable the app reads for its own. shared: the lanes share one on purpose, and `up` and `doctor` say so every time.',
         ),
-        signin: setupPart('open: the app has a sign-in, and no `signin` hook signs a lane in yet.'),
-        guide: setupPart("open: no agent has written the project's run skill, which says how to check the app."),
+        signin: setupPart(SETUP_STATES, 'open: the app has a sign-in, and no `signin` hook signs a lane in yet.'),
+        guide: setupPart(SETUP_STATES, "open: no agent has written the project's run skill, which says how to check the app."),
       },
     },
     driver: {

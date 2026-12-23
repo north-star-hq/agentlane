@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -255,6 +256,9 @@ test('an agent or a CI job that runs init in a terminal is asked nothing, and ge
     ['README.md', { GROK_AGENT: '1' }, '.cursor/hooks.json'],
     ['CLAUDE.md', { AI_AGENT: 'some-new-agent' }, '.mcp.json'],
     ['CLAUDE.md', { AGENT: 'amp' }, '.mcp.json'],
+    ['CLAUDE.md', { CLINE_ACTIVE: 'true' }, '.mcp.json'],
+    ['CLAUDE.md', { QWEN_CODE: '1' }, '.mcp.json'],
+    ['CLAUDE.md', { ROO_ACTIVE: 'true' }, '.mcp.json'],
     ['CLAUDE.md', { CI: 'true' }, '.mcp.json'],
   ];
   for (const [file, env, wired] of cases) {
@@ -273,6 +277,101 @@ test('an agent or a CI job that runs init in a terminal is asked nothing, and ge
   }
 });
 
+test('an agent init has never heard of gets the command to run after half a minute without a key, and a person who pressed one is left to choose', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const asked = (output: PassThrough) =>
+    new Promise<void>(resolve => {
+      let text = '';
+      output.on('data', (chunk: Buffer) => {
+        text += chunk.toString();
+        if (text.includes('Antigravity')) resolve();
+      });
+    });
+  const p = project({ 'package.json': PACKAGE, 'CLAUDE.md': '# app\n' });
+  try {
+    const nobody = { input: new PassThrough(), output: new PassThrough() };
+    const picker = asked(nobody.output);
+    const silent = init(p, [], { terminal: nobody });
+    await picker;
+    t.mock.timers.tick(31_000);
+    const gaveUp = await silent;
+    assert.equal(gaveUp.code, 2);
+    assert.match(gaveUp.stderr, /to run it without a question: node_modules\/\.bin\/agentlane init --agents claude\n$/);
+    assert.deepEqual(fs.readdirSync(p.dir).sort(), ['.git', 'CLAUDE.md', 'package.json']);
+
+    const person = { input: new PassThrough(), output: new PassThrough() };
+    const menu = asked(person.output);
+    const slow = init(p, [], { terminal: person });
+    await menu;
+    const pressed = once(person.input, 'keypress');
+    person.input.write(KEY.down);
+    await pressed;
+    t.mock.timers.tick(3_600_000);
+    t.mock.timers.reset();
+    person.input.write(KEY.enter);
+    assert.equal((await slow).code, 0);
+    assert.ok(p.has('.mcp.json'));
+  } finally {
+    p.cleanup();
+  }
+});
+
+function filesUnder(dir: string): string[] {
+  return fs
+    .readdirSync(dir, { recursive: true, encoding: 'utf8' })
+    .filter(file => !file.startsWith('.git/'))
+    .sort();
+}
+
+test('init that can’t write one of its files writes none, names it, and says what a sandboxed agent asks its person', async () => {
+  const locked: [string, (p: Project) => void, RegExp][] = [
+    [
+      'a read-only AGENTS.md',
+      p => {
+        fs.chmodSync(path.join(p.dir, 'AGENTS.md'), 0o444);
+      },
+      /can't write AGENTS\.md \(EACCES/,
+    ],
+    [
+      'a folder no file can be made in',
+      p => {
+        fs.mkdirSync(path.join(p.dir, '.codex'), { mode: 0o555 });
+      },
+      /can't write \.codex\/config\.toml, \.codex\/hooks\.json \(EACCES/,
+    ],
+    [
+      'a package.json the package manager can’t change',
+      p => {
+        fs.chmodSync(path.join(p.dir, 'package.json'), 0o444);
+      },
+      /can't write \S+\/package\.json \(EACCES/,
+    ],
+  ];
+  for (const [what, lock, says] of locked) {
+    const p = project({ 'package.json': PACKAGE, 'AGENTS.md': '# Mine\n' });
+    const installer = recordingInstaller();
+    try {
+      lock(p);
+      const before = filesUnder(p.dir);
+      const run = await init(p, ['--agents', 'codex'], { installer });
+      assert.equal(run.code, 1, what);
+      assert.match(run.stderr, says, what);
+      assert.match(
+        run.stderr,
+        /sandbox, ask the person .* outside it: node_modules\/\.bin\/agentlane init --agents codex\n/,
+        what,
+      );
+      assert.doesNotMatch(run.stdout, /created|updated/, what);
+      assert.deepEqual(filesUnder(p.dir), before, what);
+      assert.equal(fs.readFileSync(path.join(p.dir, 'AGENTS.md'), 'utf8'), '# Mine\n', what);
+      assert.equal(installer.calls.length, 0, what);
+      assert.equal(fs.existsSync(p.env.AGENTLANE_STATE_DIR ?? ''), false, what);
+    } finally {
+      p.cleanup();
+    }
+  }
+});
+
 test('init names the parts of setup that are open, and nothing for a project that is set up or keeps no such list', async () => {
   const config = (setup?: object) =>
     JSON.stringify({
@@ -282,6 +381,10 @@ test('init names the parts of setup that are open, and nothing for a project tha
     });
   const cases: [string, RegExp | null][] = [
     [config({ database: 'open', signin: 'none', guide: 'open' }), /Still to do: database, verification skill\. Run `/],
+    [
+      config({ database: 'none', signin: 'later', guide: 'open' }),
+      /Still to do: verification skill\. Run `.*\nPut off by the person you work for: sign-in\. Leave that until they ask for it; `node_modules\/\.bin\/agentlane skills get setup`/,
+    ],
     [config({ database: 'none', signin: 'none', guide: 'none' }), null],
     [config(), null],
   ];

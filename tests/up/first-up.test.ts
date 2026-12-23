@@ -108,13 +108,26 @@ test(
     assert.equal(claimed.code, 0, claimed.text);
     assert.match(
       claimed.text,
-      /warn {2}database: open; agentlane\.json no longer has setup\.database, .* no resource gives a lane a database of its own/,
+      /warn {2}database: open; agentlane\.json no longer has setup\.database, .* no resource gives a lane its own DATABASE_URL \(in web\.mjs\)/,
     );
     assert.match(claimed.text, /ok {4}sign-in: not needed; setup\.signin is "none"/);
     assert.match(claimed.text, /warn {2}verification skill: open; agentlane\.json no longer has setup\.guide, .* no run skill/);
 
     w.write({ ...unmarked, setup: { database: 'none' } });
-    assert.match((await run(w, 'doctor')).text, /ok {4}database: not needed; setup\.database is "none"/);
+    assert.match(
+      (await run(w, 'doctor')).text,
+      /warn {2}database: in doubt; setup\.database is "none", though .*DATABASE_URL in web\.mjs/,
+    );
+
+    for (const [mark, status, says] of [
+      ['shared', 'shared', "this project's lanes use one database together"],
+      ['later', 'put off', "this project's lanes may use one development database together"],
+    ] as const) {
+      w.write({ ...unmarked, setup: { database: mark } });
+      const announced = await run(w, 'up');
+      assert.equal(announced.code, 0, announced.text);
+      assert.match(announced.text, new RegExp(`agentlane up: database: ${says}[\\s\\S]*ok {4}database: ${status}; ${says}`));
+    }
   },
 );
 

@@ -253,6 +253,54 @@ export function planFile(root: string, file: string, group: Edit[]): FilePlan[] 
   return cleanupOnly && plan.status === 'unchanged' ? [] : [plan];
 }
 
+/** Creates and removes a file, with the folders it needs, or opens the one that is there; throws where that isn't allowed. */
+function tryToWrite(at: string): void {
+  const made: string[] = [];
+  try {
+    for (let dir = path.dirname(at); !fs.existsSync(dir); dir = path.dirname(dir)) made.unshift(dir);
+    for (const dir of made) fs.mkdirSync(dir);
+    const there = fs.existsSync(at);
+    fs.closeSync(fs.openSync(at, there ? 'r+' : 'wx'));
+    if (!there) fs.rmSync(at);
+  } finally {
+    for (const dir of made.reverse()) if (fs.existsSync(dir)) fs.rmdirSync(dir);
+  }
+}
+
+/** What to try for a change: the file itself, or a new one beside and inside a link or folder that goes away. */
+function trials(root: string, { file, status, desired }: FilePlan): string[] {
+  const at = path.join(root, file);
+  if (status !== 'remove' && desired?.kind !== 'link') return [at];
+  const name = `.${TOOL}-${String(process.pid)}`;
+  const folder = fs.lstatSync(at, { throwIfNoEntry: false })?.isDirectory() === true;
+  return [path.join(path.dirname(at), name), ...(folder ? [path.join(at, name)] : [])];
+}
+
+export interface Unwritable {
+  file: string;
+  problem: string;
+}
+
+/**
+ * The files init can't write here, found by trying each and leaving nothing behind, since a sandbox can refuse a path
+ * whose folder it lets others write. `beside` are paths init needs besides the plan's own files.
+ */
+export function unwritable({ root, files }: InitPlan, beside: readonly string[]): Unwritable[] {
+  const changes = files.filter(changed).map(plan => ({ file: plan.file, tries: trials(root, plan) }));
+  return [...changes, ...beside.map(at => ({ file: at, tries: [at] }))].flatMap(({ file, tries }) => {
+    try {
+      tries.forEach(tryToWrite);
+      return [];
+    } catch (error) {
+      return [{ file, problem: (error as Error).message.split(',')[0] ?? '' }];
+    }
+  });
+}
+
+export function changed(plan: FilePlan): boolean {
+  return plan.status === 'create' || plan.status === 'update' || plan.status === 'remove';
+}
+
 function backup(root: string, file: string, into: string): void {
   const from = path.join(root, file);
   try {
@@ -267,7 +315,7 @@ function backup(root: string, file: string, into: string): void {
 
 export function applyInit(plan: InitPlan, backupDir: string): { written: FilePlan[]; backups: string | null } {
   if (plan.files.some(f => f.status === 'refused')) throw new Error('a refused plan is never applied');
-  const written = plan.files.filter(f => f.status === 'create' || f.status === 'update' || f.status === 'remove');
+  const written = plan.files.filter(changed);
   let backed = false;
   for (const file of written) {
     if (file.status !== 'create') {

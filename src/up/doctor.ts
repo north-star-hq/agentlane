@@ -1,3 +1,4 @@
+import { detectAgents, initCommand } from '../agents/detect.ts';
 import { setupStatus } from '../agents/setup-status.ts';
 import { setupFix } from '../agents/skills.ts';
 import { agentHookChecks } from '../agents/hook-check.ts';
@@ -74,8 +75,6 @@ function variantCheck(verdict: VariantVerdict, expected: string): DoctorCheck {
 }
 
 const UP = `${CLI} up`;
-
-export { SHARED_DATABASE } from '../agents/setup-status.ts';
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -269,7 +268,7 @@ function setupChecks(config: ProjectConfig, state: string): DoctorCheck[] {
   return setupStatus(config, state).map(({ name, status, detail, fix }) => ({
     name,
     ok: true,
-    ...(status === 'open' ? { warning: true } : {}),
+    ...(status === 'open' || status === 'in doubt' ? { warning: true } : {}),
     detail: `${status}; ${detail}`,
     fix,
   }));
@@ -280,13 +279,15 @@ function wiringChecks(config: ProjectConfig | null, folder: string, env: NodeJS.
   const wired = agentWiringChecks(root, env);
   if (wired.length > 0) return [...wired, ...agentHookChecks(root, agentsSetUp(root), env)];
   if (!config) return wired;
+  const found = detectAgents(root, env);
+  const others = found.length > 0 ? '' : `, or name only those you use: --agents with any of ${AGENTS.join(',')}`;
   return [
     {
       name: 'wiring',
       ok: true,
       warning: true,
       detail: "no agent's skills, MCP server or hooks are set up in this project",
-      fix: setupFix(`run ${CLI} init --agents with the ones you use (${AGENTS.join(',')})`),
+      fix: setupFix(`run ${initCommand(found)}${others}`),
     },
   ];
 }

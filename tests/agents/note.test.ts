@@ -66,6 +66,8 @@ interface Case {
   agents: string;
   /** Every instructions file there is afterwards, by whether it holds the note. */
   after: Record<string, boolean>;
+  /** The agents init says get no note. */
+  without?: RegExp;
 }
 
 const CASES: Case[] = [
@@ -106,7 +108,32 @@ const CASES: Case[] = [
     agents: 'claude',
     after: { 'AGENTS.md': true, 'CLAUDE.md': false },
   },
-  { what: 'CLAUDE.md alone', files: { 'CLAUDE.md': OWN }, agents: 'claude', after: { 'CLAUDE.md': true } },
+  {
+    what: 'CLAUDE.md alone, which a new AGENTS.md would hide from agents that read one of the two',
+    files: { 'CLAUDE.md': OWN },
+    agents: 'claude,codex,copilot,cursor',
+    after: { 'CLAUDE.md': true },
+    without: /Codex doesn't read the project's CLAUDE\.md, .* so Codex gets the skills and no note\.\nGrok Build's .* its app/i,
+  },
+  {
+    what: 'GEMINI.md alone, which Zed reads only while there is neither AGENTS.md nor CLAUDE.md',
+    files: { 'GEMINI.md': OWN },
+    agents: 'claude,copilot,antigravity',
+    after: { 'GEMINI.md': true },
+    without: /Claude Code doesn't read the project's GEMINI\.md, .* so Claude Code gets the skills and no note\./,
+  },
+  {
+    what: 'a CLAUDE.md that holds the note and nothing else',
+    files: { 'CLAUDE.md': `${NOTE}\n` },
+    agents: 'codex',
+    after: { 'AGENTS.md': true, 'CLAUDE.md': true },
+  },
+  {
+    what: 'a file only Codex reads, where Claude Code gets a CLAUDE.md',
+    files: { 'TEAM.md': OWN, '.codex/config.toml': 'project_doc_fallback_filenames = ["TEAM.md"]\n' },
+    agents: 'claude',
+    after: { 'CLAUDE.md': true },
+  },
   {
     what: 'a CLAUDE.md Codex falls back to, which a new AGENTS.md would hide from it',
     files: { 'CLAUDE.md': OWN, '.codex/config.toml': 'project_doc_fallback_filenames = ["TEAM.md", "CLAUDE.md"]\n' },
@@ -127,11 +154,13 @@ const CASES: Case[] = [
   },
 ];
 
-for (const { what, files, agents, after } of CASES) {
+for (const { what, files, agents, after, without } of CASES) {
   test(`init writes one note where each agent reads it, and a second run changes nothing: ${what}`, async t => {
     const p = project(t, files);
     const first = await p.init('--agents', agents);
     assert.equal(first.code, 0, first.out);
+    if (without) assert.match(first.out, without);
+    else assert.doesNotMatch(first.out, /no note/);
     const present = ['AGENTS.md', 'CLAUDE.md', '.claude/CLAUDE.md', 'GEMINI.md'].filter(p.has);
     assert.deepEqual(Object.fromEntries(present.map(file => [file, notes(p.read(file)) === 1])), after, first.out);
     for (const file of present) assert.ok(notes(p.read(file)) <= 1, file);
@@ -149,6 +178,15 @@ test('in a folder below one with a CLAUDE.md, where Claude Code reads no AGENTS.
   assert.equal(p.has('AGENTS.md'), false);
 });
 
+test('init creates no CLAUDE.md in a package that would hide the AGENTS.md above it from Claude Code', async t => {
+  const team = { 'AGENTS.md': OWN, 'apps/web/TEAM.md': OWN };
+  const p = project(t, { ...team, 'apps/web/.codex/config.toml': 'project_doc_fallback_filenames = ["TEAM.md"]\n' }, 'apps/web');
+  const run = await p.init('--agents', 'claude');
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /Claude Code gets the skills and no note/);
+  assert.equal(p.has('CLAUDE.md') || p.has('AGENTS.md'), false);
+});
+
 const OLD = '<!-- agentlane:start (an older wording) -->\nOld text.\n<!-- agentlane:end -->';
 
 test('init leaves every byte of the person’s own text, and puts a changed or repeated note right where the first one stands', async t => {
@@ -157,13 +195,31 @@ test('init leaves every byte of the person’s own text, and puts a changed or r
     [`${OWN}\n`, `${OWN}\n\n${NOTE}\n`],
     [`${OWN}  \r\nMore.\r\n`, `${OWN}  \r\nMore.\r\n\r\n${NOTE.replaceAll('\n', '\r\n')}\r\n`],
     [`Before.\n\n${OLD}\n\nAfter.\n\n\n`, `Before.\n\n${NOTE}\n\nAfter.\n\n\n`],
-    [`Before.\n\n${OLD}\n\nBetween.\n\n${NOTE}\n`, `Before.\n\n${NOTE}\n\nBetween.\n`],
+    [`Before.\n\n${OLD}\n\nBetween.\n\n${NOTE}\n`, `Before.\n\n${NOTE}\n\nBetween.\n\n`],
+    [`A\n${OLD}\nB\n${OLD}\nC`, `A\n${NOTE}\nB\nC`],
+    [`A\r\n${OLD}\r\nB\r\n${OLD}\r\nC`, `A\r\n${NOTE.replaceAll('\n', '\r\n')}\r\nB\r\nC`],
   ];
   for (const [before, after] of cases) {
     const p = project(t, { 'AGENTS.md': before });
     const run = await p.init('--agents', 'codex');
     assert.equal(run.code, 0, run.out);
     assert.equal(p.read('AGENTS.md'), after);
+  }
+});
+
+test('a note init takes out leaves every line around it whole', async t => {
+  const cases: [string, string][] = [
+    [`@AGENTS.md\n${OLD}\nNever push to main.\n`, '@AGENTS.md\nNever push to main.\n'],
+    [`@AGENTS.md\r\n${OLD}\r\n\r\nNever push.`, '@AGENTS.md\r\n\r\nNever push.'],
+    [`${OLD}\n@AGENTS.md`, '@AGENTS.md'],
+    [`@AGENTS.md\n${OLD}`, '@AGENTS.md\n'],
+    [`@AGENTS.md and ${OLD}\nNever push.\n`, '@AGENTS.md and \nNever push.\n'],
+  ];
+  for (const [before, after] of cases) {
+    const p = project(t, { 'AGENTS.md': OWN, 'CLAUDE.md': before });
+    const run = await p.init('--agents', 'claude');
+    assert.equal(run.code, 0, run.out);
+    assert.equal(p.read('CLAUDE.md'), after);
   }
 });
 

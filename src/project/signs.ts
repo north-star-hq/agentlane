@@ -175,3 +175,75 @@ export function missingEnvFiles(top: string, dirs: readonly string[], others: re
   }
   return missing;
 }
+
+/** What marks a variable that a test or a CI job reads in place of the app's own. */
+const FOR_TESTS = /(?:^|_)(?:TESTS?|TESTING|E2E|CI)(?:_|$)/;
+/** What a variable about data ends in when it says how to use a database and not which one it is. */
+const NOT_WHICH =
+  /(?:^PG|_)(?:USER|USERNAME|PASS|PASSWORD|PWD|KEY|TOKEN|SECRET|CERT|CA|SSL|SSLMODE|TLS|DRIVER|DIALECT|TYPE|PROVIDER|ADAPTER|VERSION|REGION|ENABLED|DEBUG|LOG|LOGS|LOGGING|POOL|SIZE|MAX|MIN|LIMIT|COUNT|RETRIES|TTL|MS|SECONDS|TIMEOUT|EMAIL|DOMAIN|APP_ID|SENDER_ID|MEASUREMENT_ID)$/;
+/** What a database's container image creates its first database from, which the app itself may never read. */
+const FOR_THE_IMAGE = /^(?:POSTGRES_DB|MYSQL_DATABASE|MARIADB_DATABASE|MONGO_INITDB_DATABASE)$/;
+const NAMES_API = new RegExp(`^(?:${API_NAME})$`);
+
+export function saysWhichDatabase(name: string): boolean {
+  return READS_DATA.test(name) && ![NAMES_API, FOR_TESTS, NOT_WHICH].some(other => other.test(name));
+}
+
+const OTHER_CODE = ['py', 'rb', 'go', 'rs', 'php', 'ex', 'exs', 'java', 'kt', 'cs'].map(ext => `.${ext}`);
+const TEST_CODE = /(?:[._-](?:test|spec|e2e)|\/test_[^/]*)\.\w+$/;
+/** `env.NAME`, or the name in quotes as what a call or an index is given: `env("NAME")`, `ENV['NAME']`, `config.get('NAME')`. */
+const READ = /\benv[!?]?\.([A-Z][A-Z0-9_]*)\b|[([]\s*["'`]([A-Z][A-Z0-9_]*)["'`]/g;
+const TAKEN_APART = /\{([^{}]*)\}\s*=\s*[\w.]*\benv\b/g;
+const MAY_READ = ['env[!?]*[.][A-Z]', '[[(][[:space:]]*["\'`][A-Z]', '[}][[:space:]]*=[[:space:]]*[A-Za-z._]*env'];
+
+function namesRead(code: string): string[] {
+  const named = [...code.matchAll(READ)].map(m => m[1] ?? m[2] ?? '');
+  const taken = [...code.matchAll(TAKEN_APART)].flatMap(m => (m[1] ?? '').match(/\b[A-Z][A-Z0-9_]*\b/g) ?? []);
+  return [...named, ...taken].filter(name => name.includes('_') || name.startsWith('PG'));
+}
+
+function codeThatMayRead(top: string, files: readonly string[]): string[] {
+  const exts = [...CODE, ...OTHER_CODE];
+  if (!fs.existsSync(path.join(top, '.git'))) return files.filter(file => exts.includes(path.extname(file)));
+  const found = spawnSync(
+    'git',
+    [
+      ...['-C', top, 'grep', '--untracked', '-I', '-l', '-z', '-E', ...MAY_READ.flatMap(pattern => ['-e', pattern])],
+      ...['--', ...exts.map(ext => `*${ext}`), ':(exclude)*node_modules/*'],
+    ],
+    { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] },
+  );
+  return lines(found.stdout, '\0');
+}
+
+export interface DataSource {
+  top: string;
+  files: readonly string[];
+  /** The folder the project's config is in, relative to `top`. */
+  home: string;
+  /** The folders whose env files the app reads, in this worktree and in the others. */
+  envDirs: readonly string[];
+  /** Folders, relative to `top`, of code the project's lanes don't run. */
+  without: readonly string[];
+  /** Files, relative to `top`, that make and reset a lane's data and aren't the app. */
+  scripts: ReadonlySet<string>;
+}
+
+/** The variables that tell the app which database to use, each with a file that reads or sets it. */
+export function dataVariables({ top, files, home, envDirs, without, scripts }: DataSource): Map<string, string> {
+  const found = new Map<string, string>();
+  const note = (name: string, file: string) => {
+    if (saysWhichDatabase(name) && !found.has(name)) found.set(name, file);
+  };
+  const isApp = (file: string) => {
+    const shown = home !== '' && file.startsWith(`${home}/`) ? file.slice(home.length + 1) : file;
+    if (TEST_FILE.test(shown) || TEST_CODE.test(`/${shown}`) || /(?:^|\/)\.[^/]+\//.test(shown)) return false;
+    return !scripts.has(file) && !without.some(dir => file.startsWith(`${dir}/`));
+  };
+  for (const file of codeThatMayRead(top, files).filter(isApp))
+    for (const name of namesRead(readText(path.join(top, file)))) note(name, file);
+  for (const dir of envDirs)
+    for (const file of envFilesIn(dir))
+      for (const name of envNames(path.join(dir, file))) if (!FOR_THE_IMAGE.test(name)) note(name, file);
+  return found;
+}

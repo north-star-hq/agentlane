@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { CLI } from '../name.ts';
 import type { Agent } from '../registry/owner.ts';
 import { agentMarker, AGENTS } from '../registry/owner.ts';
 
@@ -45,8 +46,13 @@ export function detectAgents(root: string, env: NodeJS.ProcessEnv): Detection[] 
   });
 }
 
-/** Set in the shells of agents init knows no variable of their own for, and in CI. */
-const NOBODY_TYPES = ['AI_AGENT', 'AGENT', 'CLAUDECODE', 'CI'];
+/** An init that asks nothing: for the agents found here, or for every agent where none was. */
+export function initCommand(detected: readonly Detection[]): string {
+  return `${CLI} init ${detected.length === 0 ? '--all' : `--agents ${detected.map(d => d.agent).join(',')}`}`;
+}
+
+/** Set in the shells of agents init writes no files for, or by CI. */
+const NOBODY_TYPES = ['AI_AGENT', 'AGENT', 'CLAUDECODE', 'CLINE_ACTIVE', 'QWEN_CODE', 'ROO_ACTIVE', 'CI'];
 
 /** Whether an agent or a CI job runs this command, so nobody answers a question even in a terminal. */
 export function runsUnattended(env: NodeJS.ProcessEnv): boolean {

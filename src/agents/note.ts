@@ -5,6 +5,7 @@ import { foldersInRepository, readText } from '../project/worktree.ts';
 import type { Agent } from '../registry/owner.ts';
 import { codexHome } from '../registry/owner.ts';
 import { jsonObjectAt } from './claude-plugin.ts';
+import { AGENT_NAMES } from './detect.ts';
 import { fetchCommand } from './skills.ts';
 import { outlineToml } from './toml.ts';
 
@@ -29,9 +30,17 @@ const START = `<!-- ${TOOL}:start\\b[^>]*-->`;
 const BLOCK = new RegExp(`${START}(?:(?!${START})[^])*?${END}`, 'g');
 const MARKER = new RegExp(`${START}|${END}`);
 
+/** `text` without its characters from `start` to `end`, nor the line break after them where they are whole lines. */
+function without(text: string, start: number, end: number): string {
+  const after = text.slice(end);
+  const wholeLines = start === 0 || text[start - 1] === '\n';
+  return text.slice(0, start) + (wholeLines ? after.replace(/^\r?\n/, '') : after);
+}
+
 /**
- * `text` with one copy of the note, where it already stands or at the end, or with none when `wanted` is false. Null
- * when one of its markers lacks the other, so where the note ends can't be told.
+ * `text` with one copy of the note, where it already stands or at the end, or with none when `wanted` is false. All of
+ * the person's own text stays as it is, blank lines around a note taken out included. Null when one of the note's
+ * markers lacks the other, so where the note ends can't be told.
  */
 export function withNote(text: string, wanted: boolean): string | null {
   if (MARKER.test(text.replace(BLOCK, ''))) return null;
@@ -40,7 +49,7 @@ export function withNote(text: string, wanted: boolean): string | null {
   const [first, ...others] = [...text.matchAll(BLOCK)];
   let out = text;
   for (const { index, 0: block } of (wanted || !first ? others : [first, ...others]).reverse())
-    out = out.slice(0, index).replace(/\r?\n$/, '') + out.slice(index + block.length).replace(/^\r?\n/, '');
+    out = without(out, index, index + block.length);
   if (!wanted) return out;
   if (first) return out.slice(0, first.index) + note + out.slice(first.index + first[0].length);
   const gap = text === '' || text.endsWith(newline.repeat(2)) ? '' : text.endsWith(newline) ? newline : newline.repeat(2);
@@ -66,16 +75,16 @@ function imports(root: string, file: string, other: string): boolean {
 }
 
 /**
- * The file Codex reads where there is no AGENTS.md: the first of `project_doc_fallback_filenames` that exists. Codex
- * reads one file for each folder, so an AGENTS.md created beside it would hide it.
+ * The file Codex reads where there is no AGENTS.md: the first of `project_doc_fallback_filenames` that exists, or would
+ * once init creates `created`. Codex reads one file for each folder, so an AGENTS.md created beside it would hide it.
  * https://learn.chatgpt.com/docs/agent-configuration/agents-md
  */
-function codexFallback(root: string, env: NodeJS.ProcessEnv): string | null {
+function codexFallback(root: string, env: NodeJS.ProcessEnv, created?: string): string | null {
   for (const config of [path.join(root, '.codex', 'config.toml'), path.join(codexHome(env), 'config.toml')]) {
     try {
       const names = outlineToml(readText(config)).keys.find(k => k.path.join('.') === 'project_doc_fallback_filenames');
       const listed = [...(names?.value ?? '').matchAll(/"([^"]+)"|'([^']+)'/g)].map(m => m[1] ?? m[2] ?? '');
-      const found = listed.find(name => exists(root, name));
+      const found = listed.find(name => name === created || exists(root, name));
       if (found !== undefined) return found;
     } catch {
       continue;
@@ -84,11 +93,11 @@ function codexFallback(root: string, env: NodeJS.ProcessEnv): string | null {
   return null;
 }
 
-/** Whether a folder above `root` in its repository has a CLAUDE.md. */
-function claudeFileAbove(root: string): boolean {
+/** Whether a folder above `root` in its repository has one of these files. */
+function above(root: string, files: readonly string[]): boolean {
   return foldersInRepository(root)
     .slice(1)
-    .some(dir => CLAUDE_FILES.some(file => exists(dir, file)));
+    .some(dir => files.some(file => exists(dir, file)));
 }
 
 /** The files Gemini CLI reads in a project: GEMINI.md, unless the project's settings name others. */
@@ -97,6 +106,40 @@ function geminiFiles(root: string): string[] {
   const named = (settings?.context as { fileName?: unknown } | undefined)?.fileName;
   const names = (Array.isArray(named) ? named : [named]).filter(name => typeof name === 'string');
   return names.length > 0 ? names : ['GEMINI.md'];
+}
+
+/** What these agents read beside AGENTS.md in a project's folder. */
+const ALSO_READ: Record<'cursor' | 'copilot' | 'antigravity', readonly string[]> = {
+  // https://docs.grok.com/build/features/project-rules
+  cursor: ['AGENT.md', 'CLAUDE.md'],
+  // https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-custom-instructions
+  copilot: [...CLAUDE_FILES, 'GEMINI.md'],
+  // https://antigravity.google/docs/rules
+  antigravity: ['GEMINI.md'],
+};
+
+/**
+ * The instructions file of the project that some agent stops reading once init creates `file`; null when there is none.
+ * A file that holds nothing but the note doesn't count.
+ *
+ * OpenCode and Amp read a folder's CLAUDE.md only while it has no AGENTS.md, Zed reads the first it finds of AGENT.md,
+ * AGENTS.md, CLAUDE.md and GEMINI.md, and Claude Code reads AGENTS.md only while there is no CLAUDE.md in the folder or
+ * above it. https://opencode.ai/docs/rules https://ampcode.com/docs/customize/agents-md
+ * https://zed.dev/docs/ai/instructions https://code.claude.com/docs/en/memory#agents-md
+ */
+function hiddenBy(file: string, root: string, env: NodeJS.ProcessEnv): string | null {
+  const own = (name: string) => exists(root, name) && withNote(readText(path.join(root, name)), false)?.trim() !== '';
+  const fallback = exists(root, SHARED) ? null : codexFallback(root, env);
+  const codex = fallback !== null && (file === SHARED || codexFallback(root, env, file) !== fallback) ? [fallback] : [];
+  switch (file) {
+    case SHARED:
+      return [...codex, 'AGENT.md', 'CLAUDE.md', 'GEMINI.md'].find(own) ?? null;
+    case 'CLAUDE.md':
+      if (!above(root, CLAUDE_FILES) && (own(SHARED) || above(root, [SHARED]))) return SHARED;
+      return [...codex, ...(exists(root, SHARED) || exists(root, 'AGENT.md') ? [] : ['GEMINI.md'])].find(own) ?? null;
+    default:
+      return codex.find(own) ?? null;
+  }
 }
 
 /** Where a note goes, and the files that must hold none because they bring that one in. */
@@ -112,24 +155,26 @@ function ownOrShared(root: string, own: readonly string[], shared: string, other
   return { file: here[0] ?? otherwise, without: [] };
 }
 
-/**
- * Claude Code reads AGENTS.md only while there is no CLAUDE.md in the folder or above it, so init never creates a
- * CLAUDE.md that would hide one. https://code.claude.com/docs/en/memory#agents-md
- */
-function homeOf(agent: Agent, root: string, shared: string): Home {
+function homeOf(agent: Agent, root: string, env: NodeJS.ProcessEnv): Home {
+  const fallback = exists(root, SHARED) ? null : codexFallback(root, env);
+  const shared = fallback ?? SHARED;
   switch (agent) {
-    case 'claude':
-      return ownOrShared(root, CLAUDE_FILES, shared, shared !== SHARED || claudeFileAbove(root) ? 'CLAUDE.md' : SHARED);
+    case 'claude': {
+      const created = [...(above(root, CLAUDE_FILES) ? [] : [SHARED]), 'CLAUDE.md'];
+      const harmless = created.find(file => exists(root, file) || hiddenBy(file, root, env) === null);
+      return ownOrShared(root, CLAUDE_FILES, shared, harmless ?? created[0] ?? SHARED);
+    }
     case 'gemini': {
       const files = geminiFiles(root);
-      if (files.includes(shared)) return { file: shared, without: [] };
+      if (files.includes(shared) && exists(root, shared)) return { file: shared, without: [] };
       return ownOrShared(root, files, shared, files[0] ?? 'GEMINI.md');
     }
     case 'codex':
+      return { file: shared, without: [] };
     case 'cursor':
     case 'copilot':
     case 'antigravity':
-      return { file: shared, without: [] };
+      return { file: [SHARED, ...ALSO_READ[agent]].find(file => exists(root, file)) ?? SHARED, without: [] };
   }
 }
 
@@ -158,12 +203,24 @@ function follow(root: string, file: string): { file: string } | { left: string }
   return { file: inside };
 }
 
+const NO_NOTE = 'gets the skills and no note';
+
 export function notePlaces(root: string, agents: readonly Agent[], env: NodeJS.ProcessEnv): NotePlaces {
-  const shared = exists(root, SHARED) ? SHARED : (codexFallback(root, env) ?? SHARED);
   const places: NotePlace[] = [];
   const left = new Set<string>();
   for (const agent of agents) {
-    const home = homeOf(agent, root, shared);
+    const home = homeOf(agent, root, env);
+    const hidden = exists(root, home.file) ? null : hiddenBy(home.file, root, env);
+    if (hidden !== null) {
+      left.add(
+        `${AGENT_NAMES[agent]} doesn't read the project's ${hidden}, and a new ${home.file} would hide that file from other agents, so ${AGENT_NAMES[agent]} ${NO_NOTE}.`,
+      );
+      continue;
+    }
+    if (agent === 'cursor' && home.file !== SHARED)
+      left.add(
+        `Grok Build's terminal program reads the note in ${home.file}. Its app doesn't read that file, so the app ${NO_NOTE}.`,
+      );
     for (const [file, wanted] of [[home.file, true] as const, ...home.without.map(f => [f, false] as const)]) {
       const followed = follow(root, file);
       if ('file' in followed) places.push({ file: followed.file, agent, wanted });

@@ -5,6 +5,8 @@ import { parseArgs } from 'node:util';
 import { backupProject, keepNewestBackups } from '../disk-limits.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { findConfigFile, loadProjectConfig } from '../project/config.ts';
+import { some } from '../project/detect.ts';
+import { shellQuote } from '../registry/format.ts';
 import type { Agent } from '../registry/owner.ts';
 import { agentNamed, AGENTS } from '../registry/owner.ts';
 import { stateDir } from '../registry/paths.ts';
@@ -14,11 +16,11 @@ import { commandUsage, groupUsage, type UsageGroup } from '../usage.ts';
 import type { PluginSource } from './claude-plugin.ts';
 import { describePluginSource } from './claude-plugin.ts';
 import type { Terminal } from './detect.ts';
-import { describeDetections, detectAgents, runsUnattended } from './detect.ts';
-import type { FilePlan, InitPlan } from './init.ts';
-import { applyInit, planInit } from './init.ts';
-import type { InitScreen, InstallStep } from './init-screen.ts';
-import { terminalScreen } from './init-screen.ts';
+import { describeDetections, detectAgents, initCommand, runsUnattended } from './detect.ts';
+import type { FilePlan, InitPlan, Unwritable } from './init.ts';
+import { applyInit, changed, planInit, unwritable } from './init.ts';
+import type { InitScreen, InstallStep, ToSetUp } from './init-screen.ts';
+import { NobodyThere, terminalScreen } from './init-screen.ts';
 import type { InstallResult, Installer } from './package.ts';
 import {
   addCommand,
@@ -30,6 +32,7 @@ import {
   shellLine,
   toolVersion,
 } from './package.ts';
+import type { PartStatus } from './setup-status.ts';
 import { setupStatus } from './setup-status.ts';
 import { fetchCommand, listSkills, SETUP_SKILL, SKILLS_DIR } from './skills.ts';
 
@@ -49,7 +52,8 @@ export const AGENT_HELP: UsageGroup<AgentCommand> = {
                        cursor is Grok Build, called Cursor until November 2026; grok names it too.
                        Without --agents or --all, init wires the agents whose files the project has
                        (CLAUDE.md, .codex/, .cursor/, ...) or whose session runs it. A person in a
-                       terminal is asked to confirm or change them; an agent or a CI job never is.
+                       terminal is asked to confirm or change them; an agent or a CI job never is,
+                       and a list nobody answers closes after 30 seconds with nothing written.
                        It ends by naming what is left to set up and the command that says how.
                        Where the project's package.json doesn't list ${TOOL}, init adds it as a dev
                        dependency at its own version with the project's package manager, creating a
@@ -59,10 +63,10 @@ export const AGENT_HELP: UsageGroup<AgentCommand> = {
                        or the session running init), the plugin brings Claude Code's skills and MCP
                        server, and init removes the copies of its skills an earlier init wrote. The
                        hooks always go in each agent's project settings, plugin or not.
-                       A second run changes nothing; a changed file is backed up first, and a file
-                       init can't parse is refused, with nothing written. --check writes and
-                       installs nothing, and exits 1 when a file would change. The folder defaults
-                       to the one with ${TOOL}.json, else the worktree.
+                       A second run changes nothing; a changed file is backed up first, and when
+                       init can't parse or write one of its files, it writes none. --check writes
+                       and installs nothing, and exits 1 when a file would change. The folder
+                       defaults to the one with ${TOOL}.json, else the worktree.
 `,
     skills: `  skills list          The toolkit's skills, each with what it is for.
   skills get <name>    Print a skill's content for this installed version; the skill files in a
@@ -152,6 +156,13 @@ function folderIgnoredByGit(dir: string, name: string): boolean {
   return spawnSync('git', ['-C', dir, 'check-ignore', '-q', `${name}/`]).status === 0;
 }
 
+/** The folder whose package.json init adds the toolkit to; null where the nearest one lists it. */
+function folderToChange(root: string): string | null {
+  const found = nearestPackage(root, resolveFolder(root).worktree);
+  if (found === null) return root;
+  return listedRange(found) === null ? found : null;
+}
+
 async function provideToolkit(
   root: string,
   env: NodeJS.ProcessEnv,
@@ -233,16 +244,39 @@ function report(plan: InitPlan, check: boolean): string {
   return `${lines.join('\n')}\n`;
 }
 
-/** What is left to set up in a project, for init's last line; empty when nothing is. */
-function leftToSetUp(root: string, env: NodeJS.ProcessEnv): string[] {
+/** The parts of a project's setup that init's last lines name: those still to do, and those the person put off. */
+function leftToSetUp(root: string, env: NodeJS.ProcessEnv): ToSetUp {
   const file = findConfigFile(root);
-  if (file === null) return [CONFIG_FILE];
+  if (file === null) return { open: [CONFIG_FILE], later: [] };
   try {
     const parts = setupStatus(loadProjectConfig(file), stateDir(env));
-    return parts.filter(part => part.status === 'open').map(part => part.name);
+    const named = (status: PartStatus['status']) => parts.filter(part => part.status === status).map(part => part.name);
+    return { open: named('open'), later: named('put off') };
   } catch {
-    return [];
+    return { open: [], later: [] };
   }
+}
+
+function describeSetup({ open, later }: ToSetUp, root: string): string[] {
+  const how = `\`${fetchCommand(SETUP_SKILL)}\``;
+  return [
+    ...(open.length === 0
+      ? []
+      : [`Then set the project up. Still to do: ${open.join(', ')}. Run ${how} in ${root} and follow what it prints.`]),
+    ...(later.length === 0
+      ? []
+      : [
+          `Put off by the person you work for: ${later.join(', ')}. Leave that until they ask for it; ${how}, run in ${root}, then says how.`,
+        ]),
+  ];
+}
+
+const FILES_SHOWN = 3;
+
+function cantWrite(files: readonly Unwritable[], again: string): string {
+  const names = files.map(({ file }) => file);
+  const why = [...new Set(files.map(({ problem }) => problem))].join('; ');
+  return `can't write ${some(names, FILES_SHOWN)} (${why}), so it changed nothing\nto fix: if you are an agent whose commands run in a sandbox, ask the person you work for to let you run this outside it: ${again}\nif there is no sandbox, make ${files.length === 1 ? 'that file' : 'those files'} writable and run it again`;
 }
 
 async function init(args: string[], deps: AgentCliDeps): Promise<number> {
@@ -258,12 +292,41 @@ async function init(args: string[], deps: AgentCliDeps): Promise<number> {
   });
   const root = projectRoot(deps.cwd, values.dir);
   const screen = deps.terminal && !runsUnattended(deps.env) ? terminalScreen(deps.terminal) : null;
-  const agents = await agentsToWire(values, root, deps, screen);
+  const inFolder = values.dir === undefined ? '' : ` --dir ${shellQuote(values.dir)}`;
+  let agents: Agent[] | null;
+  try {
+    agents = await agentsToWire(values, root, deps, screen);
+  } catch (error) {
+    if (!(error instanceof NobodyThere)) throw error;
+    screen?.stop(error.message);
+    const found = detectAgents(root, deps.env);
+    const others = found.length > 0 ? '' : `   (or name only the agents used here: --agents with any of ${AGENTS.join(',')})`;
+    deps.stderr(`${TOOL} init: to run it without a question: ${initCommand(found)}${inFolder}${others}\n`);
+    return 2;
+  }
   if (agents === null) {
     screen?.stop('No agents chosen, so init wrote nothing.');
     return 2;
   }
   const plan = planInit(root, agents, listSkills(deps.skillsDir ?? SKILLS_DIR), deps.env);
+  const changes = plan.files.filter(changed);
+  const stamp = new Date((deps.now ?? Date.now)()).toISOString().replace(/[:.]/g, '-');
+  const backupsDir = path.join(stateDir(deps.env), 'init-backups');
+  const project = backupProject(root);
+  const backup = `${stamp}-${project}`;
+  if (!values.check && !plan.files.some(f => f.status === 'refused')) {
+    const packages = folderToChange(root);
+    const blocked = unwritable(plan, [
+      ...(changes.some(f => f.status !== 'create') ? [path.join(backupsDir, backup)] : []),
+      ...(packages === null ? [] : [path.join(packages, 'package.json'), path.join(packages, 'node_modules', `.${TOOL}`)]),
+    ]);
+    if (blocked.length > 0) {
+      const says = cantWrite(blocked, `${CLI} init --agents ${agents.join(',')}${inFolder}`);
+      screen?.stop('Wrote nothing.');
+      deps.stderr(`${TOOL} init: ${says}\n`);
+      return 1;
+    }
+  }
   if (screen) screen.files(plan, values.check);
   else deps.stdout(report(plan, values.check));
   const refusals = plan.files.filter(f => f.status === 'refused');
@@ -277,18 +340,13 @@ async function init(args: string[], deps: AgentCliDeps): Promise<number> {
     }
     return 1;
   }
-  const changes = plan.files.filter(f => f.status === 'create' || f.status === 'update' || f.status === 'remove');
   if (values.check) {
     if (screen) screen.checked(changes.length);
     else if (changes.length > 0) deps.stderr(`${TOOL} init --check: ${String(changes.length)} file(s) would change\n`);
     return changes.length > 0 ? 1 : 0;
   }
-  const stamp = new Date((deps.now ?? Date.now)()).toISOString().replace(/[:.]/g, '-');
-  const backupsDir = path.join(stateDir(deps.env), 'init-backups');
-  const project = backupProject(root);
-  const backup = `${stamp}-${project}`;
   const { backups } = applyInit(plan, path.join(backupsDir, backup));
-  keepNewestBackups(backupsDir, project, INIT_BACKUPS_KEPT, backup);
+  if (backups !== null) keepNewestBackups(backupsDir, project, INIT_BACKUPS_KEPT, backup);
   const toolkit = await provideToolkit(
     root,
     deps.env,
@@ -318,10 +376,7 @@ async function init(args: string[], deps: AgentCliDeps): Promise<number> {
   else out.push('Nothing to change.');
   out.push('Next:');
   for (const agent of agents) out.push(`  ${agent}: ${NEXT[agent](plan.claudePlugin)}.`);
-  if (toSetUp.length > 0)
-    out.push(
-      `Then set the project up. Still to do: ${toSetUp.join(', ')}. Run \`${fetchCommand(SETUP_SKILL)}\` in ${root} and follow what it prints.`,
-    );
+  out.push(...describeSetup(toSetUp, root));
   deps.stdout(`${out.join('\n')}\n`);
   if (toolkit.failed === null) return 0;
   const { command, dir, problem } = toolkit.failed;
