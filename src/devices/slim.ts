@@ -404,6 +404,11 @@ export function planSlim(runtime: string, keep: Keep, uses: readonly FeatureUse[
   return { off: new Set([...SLIMMABLE].filter(s => !on.has(s))), needed, uses, full };
 }
 
+/** The plan for a simulator that is to run, too, whatever one with `off` turned off runs. */
+export function runningAlso(plan: SlimPlan, off: readonly string[]): SlimPlan {
+  return { ...plan, off: new Set(off.filter(s => plan.off.has(s))) };
+}
+
 /** The services the plan needs that are off in a simulator with `off` turned off. */
 export function servicesLacking(plan: SlimPlan, off: readonly string[]): string[] {
   const needed = plan.full === null ? servicesOf(plan.needed) : SLIMMABLE;

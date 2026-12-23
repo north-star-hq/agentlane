@@ -4,6 +4,7 @@ import { applyAndroidHygiene, ensureReverse } from '../devices/android.ts';
 import type { DeviceBackend, Platform } from '../devices/backend.ts';
 import { applyHygiene, type HygieneOptions } from '../devices/hygiene.ts';
 import { ensureSchemeApproval, type SchemeApprovalReport } from '../devices/launch.ts';
+import { runningAlso, type SlimPlan } from '../devices/slim.ts';
 import type { SimTools } from '../devices/tools.ts';
 import { DEVICES_ENV, LOAN_ENV } from '../hooks/env.ts';
 import { CLI, TOOL } from '../name.ts';
@@ -198,6 +199,16 @@ async function countSimulator(deps: EnvDeps, state: string, sim: SimTools, udid:
   }
 }
 
+/** What a simulator borrowed beside `own` goes without: nothing the lane's app needs, and nothing `own` has on. */
+async function borrowedPlan(sim: SimTools, slim: SlimSource, own: ClaimedDevice): Promise<SlimPlan> {
+  const plan = slimPlan(slim, own.runtime);
+  try {
+    return runningAlso(plan, await sim.readServicesOff(own.id));
+  } catch {
+    return plan;
+  }
+}
+
 /**
  * Approves the app's scheme on each simulator, boots it and applies the hygiene; the reason each one is unfit, or null
  * for one ready.
@@ -205,10 +216,12 @@ async function countSimulator(deps: EnvDeps, state: string, sim: SimTools, udid:
 async function prepareSimulators(
   deps: EnvDeps,
   sim: SimTools,
+  own: ClaimedDevice,
   devices: readonly ClaimedDevice[],
   setup: DeviceSetup,
 ): Promise<(string | null)[]> {
   const { approval, hygiene, slim } = setup;
+  const plan = await borrowedPlan(sim, slim, own);
   // The keyboard step's `defaults write ... DevicePreferences -dict-add` reads the Simulator app's whole DevicePreferences
   // from the host's defaults and writes it back with one device's entry added, so two at once can drop each other's.
   let hygieneTurn: Promise<unknown> = Promise.resolve();
@@ -221,7 +234,7 @@ async function prepareSimulators(
         throw new Error(`${device.name}: ${firstLine(error)}`, { cause: error });
       }
       try {
-        await bootSimulator(sim, device.id, slimPlan(slim, device.runtime), approved?.needsReboot ?? false);
+        await bootSimulator(sim, device.id, plan, approved?.needsReboot ?? false);
       } catch (error) {
         throw new Error(`${device.name} did not boot (${firstLine(error)})`, { cause: error });
       }
@@ -269,14 +282,14 @@ async function prepareEmulators(
   return settled.map(s => (s.status === 'fulfilled' ? null : firstLine(s.reason)));
 }
 
-/** What boots and prepares borrowed devices of the lane's platform here; null when this machine has none. */
+/** What boots and prepares devices borrowed beside `own` here; null when this machine has nothing for its platform. */
 function preparer(
   deps: EnvDeps,
-  platform: Platform,
+  own: ClaimedDevice,
 ): ((devices: readonly ClaimedDevice[], setup: DeviceSetup) => Promise<(string | null)[]>) | null {
-  if (platform === 'ios') {
+  if (own.platform === 'ios') {
     const sim = deps.sim;
-    return sim ? (devices, setup) => prepareSimulators(deps, sim, devices, setup) : null;
+    return sim ? (devices, setup) => prepareSimulators(deps, sim, own, devices, setup) : null;
   }
   const backend = deps.devices.android;
   return backend ? (devices, setup) => prepareEmulators(deps, backend, devices, setup) : null;
@@ -346,7 +359,7 @@ export async function lendDevices(deps: EnvDeps, state: string, lane: Lane, aske
     say(describe(noun, asked, [], []));
     return nothingLent;
   }
-  const prepare = preparer(deps, own.platform);
+  const prepare = preparer(deps, own);
   if (!prepare) {
     say(describe(noun, asked, [], [NO_TOOLS[own.platform]]));
     return nothingLent;

@@ -15,8 +15,10 @@ import {
   SimctlTimeout,
 } from '../src/devices/simctl.ts';
 import { writeServicesOff } from '../src/devices/services-off.ts';
+import { planSlim } from '../src/devices/slim.ts';
 import { createXcrunTools } from '../src/devices/xcrun.ts';
 import { UsageError } from '../src/registry/refusal.ts';
+import { bootSimulator } from '../src/up/simulator.ts';
 import { fakeXcrun, xcrunsOn } from './support/fake-xcrun.ts';
 import { CATALOG, tempDir } from './support/fakes.ts';
 import { useOwnerFolders } from './support/isolate.ts';
@@ -145,7 +147,12 @@ test('a simulator starts without the services it was told to leave off, and what
   const fails = path.join(root, 'fails');
   fs.writeFileSync(
     path.join(root, 'xcrun'),
-    `#!/bin/sh\nif [ "$2" = boot ]; then /bin/cp '${list}' '${started}'; if [ -e '${fails}' ]; then exit 1; fi; fi\n`,
+    `#!/bin/sh
+case "$2" in
+  boot) /bin/cp '${list}' '${started}'; if [ -e '${fails}' ]; then exit 1; fi ;;
+  list) echo '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-26-5":[{"udid":"${udid}","name":"a","state":"Booted"}]}}' ;;
+esac
+`,
     { mode: 0o755 },
   );
   const off = new Set(['com.apple.healthd']);
@@ -174,6 +181,12 @@ test('a simulator starts without the services it was told to leave off, and what
       fs.rmSync(fails);
       assert.equal(isOff(list), false, 'a boot that failed left the list for the next');
     }
+    writeServicesOff(udid, off, off);
+    assert.equal(
+      await bootSimulator(tools, udid, planSlim('com.apple.CoreSimulator.SimRuntime.iOS-26-5', [], []), false),
+      'already booted',
+    );
+    assert.equal(isOff(list), false, 'a list whose start was interrupted is still there once the simulator is found running');
     writeServicesOff(udid, off, off);
     simctlBackend.shutdown(udid);
     assert.equal(isOff(list), false, 'a list no boot used is still there once the simulator is given back');

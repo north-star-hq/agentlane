@@ -167,6 +167,46 @@ test("a lane's simulators have what its own app uses, whatever another worktree 
   for (const id of ids) assert.equal(sim.get(id).services.off.has(PUSH), false, 'push is off, and the app here is built for it');
 });
 
+test('a lane that has built nothing keeps its simulator running, and the ones it borrows have what it has on, whatever other worktrees build', async t => {
+  const w = world(t);
+  pushApp(w);
+  const sim = linked(w);
+  const worktree = (name: string, frameworks: string[], entitlements: string[]) => {
+    const dir = path.join(w.root, name);
+    fs.cpSync(w.project, dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'app-code'), machO(frameworks, entitlements));
+    return w.deps({ sim, cwd: dir });
+  };
+  const deviceAt = async (dir: string) => {
+    const claimed = await claim(w, sim, dir, '--boot', '--json');
+    assert.equal(claimed.code, 0, claimed.out);
+    return (JSON.parse(claimed.out) as { lane: { device: { id: string } } }).lane.device.id;
+  };
+  const pushOff = (id: string) => sim.get(id).services.off.has(PUSH);
+  const early = path.join(w.root, 'early');
+  fs.cpSync(w.project, early, { recursive: true });
+  const without = await deviceAt(early);
+  assert.equal(pushOff(without), true);
+
+  await up(worktree('uses-push', ['UIKit'], ['aps-environment']), OPTIONS);
+  const shutdowns = callsTo(sim, 'shutdown');
+  assert.equal(await deviceAt(early), without);
+  assert.equal(callsTo(sim, 'shutdown'), shutdowns, 'a claim restarted a simulator for a feature only another worktree builds');
+
+  const own = await deviceAt(w.project);
+  assert.equal(pushOff(own), false, 'the last build on the Mac used push');
+  await up(worktree('uses-none', ['UIKit'], []), OPTIONS);
+  await runUpCommand(
+    'exec',
+    ['--devices', '2', '--', 'sh', '-c', 'printf %s "$AGENTLANE_DEVICES" > devices.out'],
+    w.deps({ sim }),
+    () => undefined,
+  );
+  const [first, lent = ''] = w.read('devices.out').split(',');
+  assert.equal(first, own);
+  assert.equal(pushOff(lent), false, "the borrowed simulator goes without push, and the lane's own has it on");
+});
+
 test('a simulator counts as one that runs every service until agentlane has started it without them, and again once something else restarts it', async t => {
   const w = world(t);
   const sim = linked(w);
