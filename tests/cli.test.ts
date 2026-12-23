@@ -219,17 +219,23 @@ test('up with no config anywhere above exits 2 and says how to get the schema', 
   assert.match(result.stderr, new RegExp(`no agentlane\\.json in .* or the folders above it[^]*${RUN} schema`));
 });
 
-test('exec without a lane in a folder with no config refuses with exit 3, naming claim and the config to write', () => {
+test('exec without a lane in a folder with no config refuses with exit 3, naming up and the config to write', () => {
   const dir = tempDir('cli-exec');
-  const result = cli(['exec', '--', 'env'], { ...registryEnv(), AGENTLANE_OWNER_PID: String(process.pid) }, dir);
-  assert.equal(result.code, 3, result.stderr);
-  assert.equal(result.stdout, '');
-  assert.match(
-    result.stderr,
-    new RegExp(
-      `holds no lane in .*, and there is no agentlane\\.json in .* or the folders above it to bring one up from: there is no package\\.json .*\\nto recover: ${RUN} claim {3}\\(a lane with no config\\), or .* write agentlane\\.json`,
-    ),
-  );
+  const env = { ...registryEnv(), AGENTLANE_OWNER_PID: String(process.pid) };
+  const none = 'holds no lane in .*, and there is no agentlane\\.json in .* or the folders above it to bring one up from';
+  for (const [options, says] of [
+    [[], `there is no package\\.json .*\nto recover: run ${RUN} up in the folder of a web app; .* write agentlane\\.json`],
+    [
+      ['--no-app'],
+      `up works a config out only for a web app\nto recover: write agentlane\\.json .*; then run ${RUN} up --no-app\n$`,
+    ],
+  ] as const) {
+    const result = cli(['exec', ...options, '--', 'env'], env, dir);
+    assert.equal(result.code, 3, result.stderr);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, new RegExp(`${none}: ${says}`));
+    assert.doesNotMatch(result.stderr, /\bclaim\b/);
+  }
 });
 
 test('status works on a Mac with no registry yet and creates nothing', () => {

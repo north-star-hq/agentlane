@@ -1,6 +1,6 @@
 import { detectAgents, initCommand } from '../agents/detect.ts';
 import { setupStatus, type PartStatus } from '../agents/setup-status.ts';
-import { setupFix } from '../agents/skills.ts';
+import { askFirst, setupFix } from '../agents/skills.ts';
 import { agentHookChecks } from '../agents/hook-check.ts';
 import { agentsSetUp, agentWiringChecks } from '../agents/wiring-check.ts';
 import { browserChecks, hasBrowser } from '../browser/lane-browser.ts';
@@ -301,11 +301,19 @@ function setupChecks(setup: readonly PartStatus[]): DoctorCheck[] {
   }));
 }
 
-function wiringChecks(config: ProjectConfig | null, folder: string, env: NodeJS.ProcessEnv): DoctorCheck[] {
+function wiringChecks(
+  config: ProjectConfig | null,
+  folder: string,
+  env: NodeJS.ProcessEnv,
+  setup: readonly PartStatus[],
+): DoctorCheck[] {
   const root = config?.dir ?? folder;
   const wired = agentWiringChecks(root, env);
   if (wired.length > 0) return [...wired, ...agentHookChecks(root, agentsSetUp(root), env)];
   if (!config) return wired;
+  const detail = "no agent's skills, MCP server or hooks are set up in this project";
+  const has = (status: PartStatus['status']) => setup.some(part => part.status === status);
+  if (has('put off') && !has('open')) return [{ name: 'wiring', ok: true, detail: `put off; ${detail}`, fix: '' }];
   const found = detectAgents(root, env);
   const others = found.length > 0 ? '' : `, or name only those you use: --agents with any of ${AGENTS.join(',')}`;
   return [
@@ -313,8 +321,8 @@ function wiringChecks(config: ProjectConfig | null, folder: string, env: NodeJS.
       name: 'wiring',
       ok: true,
       warning: true,
-      detail: "no agent's skills, MCP server or hooks are set up in this project",
-      fix: setupFix(`run ${initCommand(found)}${others}`),
+      detail,
+      fix: setupFix(askFirst(`run ${initCommand(found)}${others}`)),
     },
   ];
 }
@@ -336,8 +344,8 @@ export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<Docto
           ),
         },
   );
-  if (config) checks.push(...setupChecks(input.setup ?? setupStatus(config, stateDir(deps.env))));
-  checks.push(...wiringChecks(config, input.folder, deps.env));
+  const setup = config ? (input.setup ?? setupStatus(config, stateDir(deps.env))) : [];
+  checks.push(...setupChecks(setup), ...wiringChecks(config, input.folder, deps.env, setup));
   const asked = input.platform;
   const held = lane?.device;
   const mismatch = asked !== undefined && asked !== 'web' && held && held.platform !== asked ? { asked, held } : undefined;

@@ -24,6 +24,7 @@ import {
   type Problem,
 } from './commands.ts';
 import { shellSteps, withoutCredentials } from './shell.ts';
+import { QUOTED_TEXT, withoutConfigComments } from './worktree.ts';
 
 export type { Manifest, Package } from './commands.ts';
 
@@ -201,9 +202,8 @@ function toolProblem(tool: Tool, words: readonly string[], pkg: Package): Proble
 
 const WRANGLER_CONFIGS = ['wrangler.json', 'wrangler.jsonc', 'wrangler.toml'];
 const FOLDERS_ABOVE = 16;
-const QUOTED = String.raw`("""[\s\S]*?"""|'''[\s\S]*?'''|"(?:[^"\\\n]|\\.)*"|'[^'\n]*')`;
-const BUILD_COMMAND = new RegExp(String.raw`(?:^|[\s{,])"?command"?\s*[=:]\s*${QUOTED}`, 'g');
-const IN_THE_CLOUD = /(?:^|[\s{,])"?(?:experimental_)?remote"?\s*[=:]\s*true/;
+const BUILD_COMMAND = new RegExp(String.raw`(?:^|[\s{,.])["']?command["']?\s*[=:]\s*${QUOTED_TEXT}`, 'g');
+const IN_THE_CLOUD = /(?:^|[\s{,.])["']?(?:experimental_)?remote["']?\s*[=:]\s*true/;
 
 /**
  * The files `wrangler dev` may take its config from when it is given none: by each name the nearest, from its script's
@@ -223,7 +223,7 @@ function wranglerConfigs(words: readonly string[], pkg: Package): string[] {
 /** What the config of `wrangler dev` makes it do beside serving this folder's code for development. */
 function wranglerProblem(given: readonly string[], words: readonly string[], pkg: Package): Problem | null {
   for (const file of given.length > 0 ? given : wranglerConfigs(words, pkg)) {
-    const text = pkg.read(file).replace(/(^|\s)(?:\/\/|#).*$/gm, '$1');
+    const text = withoutConfigComments(pkg.read(file));
     if (text.trim() === '') return unknown(`which takes its config from ${shown(file)}, and up can't read that`);
     for (const [, quoted = ''] of text.matchAll(BUILD_COMMAND)) {
       const bare = quoted.replace(/^("""|'''|["'])([\s\S]*)\1$/, '$2');

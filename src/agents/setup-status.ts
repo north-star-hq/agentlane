@@ -9,7 +9,7 @@ import { workedOutHere } from '../project/other-configs.ts';
 import { SETUP_PARTS } from '../project/schema.ts';
 import { foldersInRepository, readText } from '../project/worktree.ts';
 import { listed, some } from '../registry/format.ts';
-import { fetchCommand, parseSkill, SETUP_SKILL, VERIFICATION_SKILL } from './skills.ts';
+import { askFirst, fetchCommand, parseSkill, SETUP_SKILL, VERIFICATION_SKILL } from './skills.ts';
 
 const CHANGES_SEEN = 'so what one lane writes can change what another sees';
 const MAY_SHARE = `this project's lanes may use one development database together, ${CHANGES_SEEN}`;
@@ -43,7 +43,7 @@ interface Part {
   /** What the project's files say against a mark of "none", with what settles it; null when nothing does. */
   against: (project: Project, key: string) => Judged | null;
   finish: string;
-  /** The other answers the config can give, as what follows "take the mark out". */
+  /** The other answers the config can give, for a project that doesn't need the part. */
   otherwise: (key: string) => string;
   skill: string;
 }
@@ -56,6 +56,12 @@ interface Project extends DataProject {
 const RUN_SKILLS = ['.agents/skills/run', '.claude/skills/run'];
 const SIGNS_SHOWN = 3;
 const ADD_SIGNIN = 'add a signin hook that signs each lane in';
+
+/** The fix of a part that is open or in doubt. `instead` is what else settles it. */
+function fixOf(part: SetupPart, finish: string, instead: string): string {
+  const { skill } = PARTS[part];
+  return `${askFirst(finish)}. The ${skill} skill says how: ${fetchCommand(skill)}. After a no, set setup.${part} to "later" in ${CONFIG_FILE}. Or ${instead}`;
+}
 
 /** The files the config's own commands run to make and reset a lane's data, which are no part of the app. */
 function laneScripts({ dir, hooks, resources, shared }: ProjectConfig, top: string): Set<string> {
@@ -92,7 +98,7 @@ function dataAgainstNone(project: Project, key: string): Judged | null {
     return {
       status: 'in doubt',
       detail: `${key} is "none", though ${evidence.missing}`,
-      fix: `${evidence.finish ?? ''}; or ${evidence.otherwise ?? ''}`,
+      fix: fixOf('database', evidence.finish ?? PARTS.database.finish, evidence.otherwise ?? PARTS.database.otherwise(key)),
     };
   }
   const signs = project.signs(false).database;
@@ -158,7 +164,11 @@ const PARTS: Record<SetupPart, Part> = {
       return {
         status: 'in doubt',
         detail: `${key} is "none", though the project has ${some(found, SIGNS_SHOWN)}`,
-        fix: `${ADD_SIGNIN}, then take ${key} out of ${CONFIG_FILE}; leave "none" only if nobody signs in to the app`,
+        fix: fixOf(
+          'signin',
+          `${ADD_SIGNIN}, then take ${key} out of ${CONFIG_FILE}`,
+          'leave "none" if nobody signs in to the app',
+        ),
       };
     },
     finish: ADD_SIGNIN,
@@ -170,7 +180,7 @@ const PARTS: Record<SetupPart, Part> = {
     evidence: runSkill,
     against: () => null,
     finish: 'write the run skill and its feature pages in .agents/skills/run/',
-    otherwise: key => `set ${key} to "none" to go without one`,
+    otherwise: key => `set ${key} to "none" if the project needs no guide`,
     skill: VERIFICATION_SKILL,
   },
 };
@@ -186,7 +196,7 @@ function marksOf(config: ProjectConfig, stateDir: string): SetupMarks | null {
 }
 
 function judge(part: SetupPart, marks: SetupMarks, project: Project): Judged {
-  const { open = '', evidence, against, finish, otherwise, skill } = PARTS[part];
+  const { open = '', evidence, against, finish, otherwise } = PARTS[part];
   const key = `setup.${part}`;
   const mark = marks[part];
   const takeOut = `take ${key} out of ${CONFIG_FILE}`;
@@ -207,7 +217,11 @@ function judge(part: SetupPart, marks: SetupMarks, project: Project): Judged {
   return {
     status: 'open',
     detail: mark === undefined ? `${CONFIG_FILE} has no ${key}, but ${found.missing}` : detail,
-    fix: `${found.finish ?? finish}${typeof mark === 'string' ? `, then ${takeOut}` : ''}; or ${found.otherwise ?? otherwise(key)}. The ${skill} skill says how: ${fetchCommand(skill)}`,
+    fix: fixOf(
+      part,
+      `${found.finish ?? finish}${typeof mark === 'string' ? `, then ${takeOut}` : ''}`,
+      found.otherwise ?? otherwise(key),
+    ),
   };
 }
 

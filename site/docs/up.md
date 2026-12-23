@@ -58,6 +58,7 @@ agentlane up: signin: node scripts/signin.mjs   (log: ~/.local/state/agentlane/l
 agentlane up: doctor: ready (0.1 s)
 agentlane up: ready in 2.0 s; logs in ~/.local/state/agentlane/lanes/4b5850b6
 agentlane up: the web app is at http://localhost:41300/
+agentlane up: when your task is done, end this lane: npx agentlane release   (agentlane also ends it once your session ends)
 ```
 
 ## In a project with no config yet
@@ -87,6 +88,7 @@ It starts Next.js, Vite, SvelteKit, Astro, React Router, Nuxt and other common d
 | An install script it doesn't know, in any `package.json` of the repository | Write `agentlane.json` with an install in the `setup` hook that you know is safe to run in every lane. |
 | Several apps in one repository | Pick one of those it says it can start: `npx agentlane up --worktree apps/web`. It says what stops each of the others. |
 | A server with a number for its port in the code or the script | Make it read the port from the environment. |
+| A file that Node loads before the server, by `NODE_OPTIONS` or a flag such as `-r`, when `NODE_OPTIONS` names a file of the project or `up` can't work out which file it is, as with `$PWD/setup.cjs` | Write `agentlane.json` with the command that starts the app, once you know what that file runs. |
 | A server that speaks HTTPS, such as `next dev --experimental-https` | Take the flag out, or write `agentlane.json` with a start command without it. A lane opens its web app over HTTP. |
 | No start script, or an app in another language, also when Vite serves its styles and scripts | Write `agentlane.json`, or [ask your agent to set the project up](getting-started.md). |
 | A config on the default branch, or one somebody wrote in another worktree | Bring that one here with the command `up` prints. |
@@ -108,15 +110,16 @@ agentlane up: run the project's tests in this lane: npx -y agentlane exec -- npm
 agentlane up: database: this project's lanes may use one development database together, so what one lane writes can change what another sees
 agentlane up: not set up yet: a database for each lane and a guide to checking this app
 agentlane up: ask the person you work for: "Shall I finish setting up agentlane in this project? Still missing: a database for each lane and a guide to checking this app. It adds agentlane to package.json and some files for you to review."
-agentlane up: after a yes, run: npx -y agentlane init
+agentlane up: after a yes, run: npx -y agentlane init --agents claude
 agentlane up: after a no, set "database" and "guide" to "later" under "setup" in ~/code/shop/agentlane.json, and up won't ask again. Either way, carry on with your task
+agentlane up: when your task is done, end this lane: npx -y agentlane release   (agentlane also ends it once your session ends)
 ```
 
-The tests line shows when `package.json` has a script whose name says it runs the tests once: `test`, `test:run`, `test:ci`, `test:unit`, `test:e2e` or `e2e`. A part set to `"later"` is not asked about again. The warning about a shared database stays until each lane has its own. Once an agent is connected, a yes leads to `skills get setup` and no longer to `init`. Once nothing is open and no database is shared, `up` ends on the web app's address.
+The tests line shows when `package.json` has a script whose name says it runs the tests once: `test`, `test:run`, `test:ci`, `test:unit`, `test:e2e` or `e2e`. A part set to `"later"` is not asked about again. The warning about a shared database stays until each lane has its own. Once an agent is connected, a yes leads to `skills get setup` and no longer to `init`. Once nothing is open and no database is shared, only the web app's address and the way to end the lane are left.
 
 An env file that git ignores isn't in a fresh worktree. When another worktree has one, `up` names it and leaves the copying to you, since it may hold secrets. It leaves out what may be a credential when it prints a script.
 
-**Until each lane has a database of its own, your lanes may share one.** `up` says so each time it starts the app, and so does `doctor`. [Setup](setup.md) gives each lane its own. An env file `up` couldn't read, one outside the app's folder that a script loads, and a dev server that sends requests to another machine count as data the lanes may share. When `up` finds none of these and no sign of a database, it says that it found no data the lanes share, and `doctor` [looks again](doctor.md#what-is-left-to-set-up) each time. That is what it found and no more: if they do share some, set [`setup.database`](config.md#setup) to `"open"`.
+**Until each lane has a database of its own, your lanes may share one.** `up` says so each time it starts the app, and so does `doctor`. [Setup](setup.md) gives each lane its own. An env file that a script names counts under any name. One `up` couldn't read, one outside the app's folder that a script loads, and a dev server that sends requests to another machine count as data the lanes may share. When `up` finds none of these and no sign of a database, it says that it found no data the lanes share, and `doctor` [looks again](doctor.md#what-is-left-to-set-up) each time. That is what it found and no more: if they do share some, set [`setup.database`](config.md#setup) to `"shared"`.
 
 ## Choosing a platform
 
@@ -133,7 +136,7 @@ A service limited by `platforms`, such as Metro for the mobile app, is left out 
 
 Run `up` again in the same folder and it reuses the lane. It keeps every healthy service. A service that fails its check is replaced, and the line names the old pid and the check that failed. `--no-setup` skips the setup hook when it already ran in this worktree.
 
-When a step fails, the lane stays, so the next `up` picks up where it stopped. If an `up` was cut off while the install it worked out ran, as by an agent's time limit, the next one deletes what that install left and installs again, also when only your project's own install scripts were still to run. It deletes only a `node_modules` it saw that install make. One that something has changed since stays, and `up` installs again over it. One it can't tell the maker of stays as it is, and `up` says so. `up` releases the lane only when it made the lane in this run and a precondition refused before anything started, or when a project with no config didn't start.
+When a step fails, the lane stays, so the next `up` picks up where it stopped. If an `up` was cut off while the install it worked out ran, as by an agent's time limit, the next one deletes what that install left and installs again, also when only your project's own install scripts were still to run. It deletes only a `node_modules` it saw that install make. One that something has changed since stays, and each `up` installs over it until an install succeeds. One it can't tell the maker of stays as it is, and `up` says so. `up` releases the lane only when it made the lane in this run and a precondition refused before anything started, or when a project with no config didn't start.
 
 ## Only the data: `--no-app`
 

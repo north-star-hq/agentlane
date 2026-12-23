@@ -394,7 +394,7 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
     if (result.inside && held?.park?.state === 'waking') held = { ...held, park: null };
   }
   if (!held) {
-    throw new NotClaimed(`${describeOwner(owner)} holds no lane in ${folder.worktree}`, `${CLI} up   (or ${CLI} claim)`);
+    throw new NotClaimed(`${describeOwner(owner)} holds no lane in ${folder.worktree}`, `${CLI} up`);
   }
   const entry = { stateDir: state, processes: deps.processes, clock: deps.clock };
   const lane = await enterLane(entry, held.lane, held.park, upWaker(deps), line => {

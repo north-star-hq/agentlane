@@ -55,6 +55,8 @@ export interface WorkedOut {
   /** The config, with a ready check that fits what the server answered. */
   config: (answered: Answered) => Record<string, unknown>;
   guesses: Guess[];
+  /** What to do if the lanes share data that wasn't found; null where some was. */
+  advice: string | null;
   notes: string[];
   /** The script that starts the server, as a person runs it. */
   runs: string;
@@ -503,7 +505,19 @@ function ownServerEnv({ top, start }: Project, { pkg, start: script }: Server): 
   const refuse = (why: string, fix: string): never => {
     throw new CantWorkOut(start, `and ${why}`, fix, saysOf(pkg, script));
   };
-  const launcher = [file, ...loads.map(load => resolveEntry(path.resolve(dir, load)))].find(
+  const aliases = aliasesOf(dir, pkg.manifest);
+  const preloads = loads.map(load => {
+    const named = load.startsWith('#') ? aliases(load) : [path.resolve(dir, load)];
+    return { load, files: named.map(resolveEntry).filter(at => at !== null) };
+  });
+  const unfound = preloads.find(({ files }) => files.length === 0);
+  if (unfound) {
+    return refuse(
+      `up can't find ${unfound.load}, which it runs before the server`,
+      byHand(`write ${CONFIG_FILE} with the command that starts the app, once you know what that file runs`),
+    );
+  }
+  const launcher = [file, ...preloads.flatMap(({ files }) => files)].find(
     one => one !== null && RUNS_PROGRAMS.test(withoutComments(readText(one))),
   );
   if (typeof launcher === 'string') {
@@ -528,7 +542,7 @@ function ownServerEnv({ top, start }: Project, { pkg, start: script }: Server): 
       `make the server take its port from the environment, such as process.env.PORT ?? ${port}, and run ${CLI} up again`,
     );
   }
-  if (!serves(file, aliasesOf(dir, pkg.manifest))) {
+  if (!serves(file, aliases)) {
     return refuse(
       `nothing in ${shown} or the files it loads shows that it serves a web app`,
       byHand(`write ${CONFIG_FILE} with the command that serves the app, if it has one`),
@@ -808,11 +822,12 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
       setup,
     }),
     guesses,
+    advice:
+      data.mark === undefined
+        ? `if the lanes do share data, set setup.database to "shared" in ${CONFIG_FILE}, so up and doctor say so every time`
+        : null,
     notes: [
       ...(unseen === null ? [] : [unseen]),
-      ...(data.mark !== undefined
-        ? []
-        : [`if the lanes do share data, set setup.database to "open" in ${CONFIG_FILE}, so up and doctor say so every time`]),
       ...(around && around.kind !== 'server' && !('delegate' in around)
         ? [
             `up starts only this app. The ${around.script} script in the top folder's package.json is \`${around.command}\`, and up doesn't run it`,

@@ -50,6 +50,11 @@ export function fetchCommand(name: string, cli: string = CLI): string {
 export const SETUP_SKILL = 'setup';
 export const VERIFICATION_SKILL = 'create-verification-skill';
 
+/** A fix that sets the project up further, which is the person's to decide: `up` tells an agent to ask them the same. */
+export function askFirst(afterYes: string): string {
+  return `ask the person you work for first. After a yes, ${afterYes}`;
+}
+
 export function setupFix(byHand: string): string {
   return `${byHand}; or let an agent do it with the ${SETUP_SKILL} skill: /${TOOL}:${SETUP_SKILL} in Claude Code with the plugin, and in any agent, ask it to run '${fetchCommand(SETUP_SKILL)}' at the project root and follow what it prints`;
 }
