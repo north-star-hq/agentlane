@@ -124,6 +124,14 @@ function readPackage(dir: string): LanePackage | null {
   return { dir, file: path.join(dir, 'package.json'), scripts };
 }
 
+/** A command substitution, as `splitCommands` writes it in a word. */
+const SUBSTITUTED = '$(…)';
+
+/** `dirname "$0"`, which prints the folder of the shell script it stands in. */
+function namesOwnFolder(words: readonly string[]): boolean {
+  return words[0] === 'dirname' && /^\$(0|\{0\}|BASH_SOURCE|\{BASH_SOURCE(\[0\])?\})$/.test(words.at(-1) ?? '');
+}
+
 /** Reads what commands run in `top`, and nothing outside it, where another project's code may be. */
 class StartReading {
   /** The commands run, those of the package and shell scripts it could read in the place of the call to them. */
@@ -131,26 +139,39 @@ class StartReading {
   /** Whether it left out a command that ran in another folder, or too deep in other scripts. */
   partial = false;
   private readonly top: string;
+  private readonly preScripts: boolean;
   private readonly read = new Set<string>();
 
-  constructor(top: string) {
+  /** With `preScripts` it also reads the `pre` script a package manager runs before the one it is asked for. */
+  constructor(top: string, preScripts = false) {
     this.top = top;
+    this.preScripts = preScripts;
   }
 
-  text(text: string, dir: string, depth = 0): void {
+  /** `file` is the shell script the text is from, for a `cd` to the script's own folder. */
+  text(text: string, dir: string, depth = 0, file: string | null = null): void {
     let at = dir;
-    for (const { words } of splitCommands(text)) {
-      const texts = words.map(w => w.text);
-      if (texts[0] === 'cd') at = path.resolve(at, texts[1] ?? '.');
-      else this.command(texts, at, null, depth);
+    let own: string | null = null;
+    const commands = splitCommands(text).map(({ words }) => words.map(w => w.text));
+    for (const [i, words] of commands.entries()) {
+      const [program, to = '.'] = words;
+      if (program === 'cd') {
+        at = path.resolve(at, own === null ? to : own + to.slice(SUBSTITUTED.length));
+        own = null;
+        continue;
+      }
+      const [next, target] = commands[i + 1] ?? [];
+      const entered = next === 'cd' && target?.startsWith(SUBSTITUTED) === true;
+      own = file !== null && entered && namesOwnFolder(words) ? path.dirname(file) : null;
+      if (own === null) this.command(words, at, null, depth);
     }
   }
 
   /** Reads a script the first time it is run; false after that. */
-  private once(key: string, text: string, dir: string, depth: number): boolean {
+  private once(key: string, text: string, dir: string, depth: number, file: string | null = null): boolean {
     if (this.read.has(key)) return false;
     this.read.add(key);
-    this.text(text, dir, depth + 1);
+    this.text(text, dir, depth + 1, file);
     return true;
   }
 
@@ -177,7 +198,7 @@ class StartReading {
       const inline = optionValue(args, ['-c', '-lc']);
       const text = inline ?? shellScript(file, true);
       if (text !== null) {
-        this.once(`${dir} ${inline ?? file}`, text, dir, depth);
+        this.once(`${dir} ${inline ?? file}`, text, dir, depth, inline === null ? file : null);
         return;
       }
     }
@@ -199,7 +220,7 @@ class StartReading {
       return true;
     }
     const before = scripts[`pre${name}`];
-    if (typeof before === 'string') this.once(`${home} pre${name}`, before, home, depth);
+    if (this.preScripts && typeof before === 'string') this.once(`${home} pre${name}`, before, home, depth);
     this.found.push({ dir: home, words: [], port: null });
     const first = this.once(
       `${home} ${name} ${String(port)}`,
@@ -231,7 +252,7 @@ function startsNothing({ dir, words }: StartCommand): boolean {
 
 /** Whether a package script may start a server, itself or through another script. Only a script read in full may not. */
 export function mayStartServer(dir: string, script: string, worktree: string): boolean {
-  const reading = new StartReading(worktree);
+  const reading = new StartReading(worktree, true);
   reading.text(`npm run ${shellQuote(script)}`, dir);
   return reading.partial || !reading.found.every(startsNothing);
 }

@@ -256,9 +256,10 @@ class ScriptReading {
     } else if (!scope.inLane) this.needsExec = platform;
   }
 
-  private isAnother(device: string): boolean {
+  /** Whether a device a script names is a simulator or emulator other than the lane's. `simulated` when it can be no phone. */
+  private isAnother(device: string, simulated = false): boolean {
     const own = this.site.lane.device;
-    return SIMULATED.test(device) && ![own?.id, own?.serial, own?.name].includes(device);
+    return (simulated ? /^[^$]+$/ : SIMULATED).test(device) && ![own?.id, own?.serial, own?.name].includes(device);
   }
 
   /** `expo run:ios` and the commands like it, which build the app and pick a simulator or emulator themselves. */
@@ -275,8 +276,10 @@ class ScriptReading {
     const opens = program === 'expo' && /^(start$|-)/.test(sub) ? args.find(arg => arg in EXPO_OPENS) : undefined;
     const platform = opens === undefined ? (runs as Platform | undefined) : EXPO_OPENS[opens];
     if (platform === undefined || args.some(arg => ['--list-devices', '--interactive'].includes(arg))) return;
-    const named = opens === undefined ? optionValue(args, ['-d', '--device', '--udid', '--simulator', '--deviceId']) : null;
-    if (named !== null && !this.isAnother(named)) return;
+    const device = opens === undefined ? optionValue(args, ['-d', '--device', '--udid', '--deviceId']) : null;
+    const simulator = opens === undefined ? optionValue(args, ['--simulator']) : null;
+    const named = device ?? simulator;
+    if (named !== null && !this.isAnother(named, device === null)) return;
     const which = named === null ? `picks ${DEVICE_NOUN[platform]} of its own` : `picks ${named}, not this lane's device`;
     const run = `${this.command(platform, 'up', null)} instead, which opens the app on this lane's device`;
     this.add(at, `runs ${program} ${sub}${opens === undefined || opens === sub ? '' : ` ${opens}`}, which ${which}`, null, run);
@@ -296,7 +299,7 @@ class ScriptReading {
           this.add(
             at,
             `runs adb ${picks}, which passes over the lane's device`,
-            keeping(DEVICE, picks),
+            keeping(`-s ${DEVICE}`, picks),
             this.execCommand('android'),
           );
         else if (!scope.inLane && this.site.config.baseApp) this.needsExec = 'android';

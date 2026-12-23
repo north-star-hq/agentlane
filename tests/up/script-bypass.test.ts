@@ -97,13 +97,25 @@ test('each script that goes around the lane is named with its line, what it reac
       api: 'curl -f localhost:4100/health',
       unit: "xcodebuild test -destination 'platform=iOS Simulator,name=iPhone 16'",
       inside: 'agentlane exec -- npm run ios',
+      emulator: 'adb -e install app.apk',
+      named: 'react-native run-ios --simulator="iPhone SE (3rd generation)"',
+      rooted: 'sh scripts/rooted.sh',
+      predev: 'wrangler types',
+      seed: 'curl -X POST http://localhost:8787/seed',
     },
     {
       'api.mjs': 'createServer(serve).listen(Number(process.env.PORT ?? 4100));',
       'scripts/booted.sh': BOOTED_SH,
+      'scripts/rooted.sh': 'set -e\ncd "$(dirname "$0")/.."\nBASE_URL=http://localhost:3000 npx playwright test\n',
       'scripts/health.sh': 'URL="http://localhost:3000"\nsleep 1\ncurl -sf "$URL/health"\n',
     },
-    { services: { web: WEB, api: { type: 'api', start: 'PORT=$AGENTLANE_API_PORT exec node api.mjs', ready: READY } } },
+    {
+      services: {
+        web: WEB,
+        api: { type: 'api', start: 'PORT=$AGENTLANE_API_PORT exec node api.mjs', ready: READY },
+        worker: { type: 'api', start: 'wrangler dev --port $AGENTLANE_WORKER_PORT', ready: READY },
+      },
+    },
   );
   const port = "use AGENTLANE_WEB_PORT for the port there, keeping 3000 as the default when it isn't set, then run ";
   const device = (old: string) => `use AGENTLANE_DEVICE there, keeping ${old} as the default when it isn't set, then run `;
@@ -120,6 +132,10 @@ test('each script that goes around the lane is named with its line, what it reac
     android: /runs react-native run-android, .* \| run \S+ up instead, /,
     api: /^package\.json:19 opens localhost:4100, .* \| use AGENTLANE_API_PORT for the port there, keeping 4100 /,
     unit: /on the simulator name=iPhone 16, .* \| use id=AGENTLANE_DEVICE there, keeping name=iPhone 16 /,
+    emulator: / runs adb -e, .* \| use -s AGENTLANE_DEVICE there, keeping -e as the default /,
+    named: / picks iPhone SE \(3rd generation\), not this lane's device \| run \S+ release, /,
+    rooted: /^scripts\/rooted\.sh:3 sets BASE_URL to http:\/\/localhost:3000, /,
+    seed: / opens http:\/\/localhost:8787, .* \| use AGENTLANE_WORKER_PORT for the port there, /,
     'scripts that drive a device': /: run \S+ exec -- npm run flows, and install the same way \| $/,
   };
   assertSaid(said(dir, 'android'), expected);
@@ -178,6 +194,8 @@ test('a script that is right in the lane, or whose target its text alone leaves 
       start: 'expo start --dev-client',
       prebuild: 'expo prebuild',
       mine: 'expo run:ios --device "$AGENTLANE_DEVICE"',
+      chosen: 'react-native run-ios --simulator "$SIMULATOR"',
+      beside: 'sh e2e/run.sh',
       patched: '~/maestro/bin/maestro --device "$AGENTLANE_DEVICE" test .maestro',
       sibling: 'cd ../backend && maestro test .maestro',
       contained: 'docker compose exec web curl http://localhost:3000/',
@@ -190,6 +208,7 @@ test('a script that is right in the lane, or whose target its text alone leaves 
     },
     {
       'scripts/safe.sh': SAFE_SH,
+      'e2e/run.sh': 'cd "$(dirname "$0")"\nBASE_URL=http://localhost:3000 npx playwright test\n',
       'e2e/playwright.config.ts': "export default {\n  webServer: { command: 'npm run dev', port: 3000 },\n};\n",
       '../backend/api.mjs': 'createServer(serve).listen(process.env.PORT ?? 4000);',
       'stub.mjs': 'createServer(serve).listen(process.env.PORT ?? 3900);',
