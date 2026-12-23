@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { CLI, FORMER, TOOL } from '../name.ts';
+import { BIN, CLI, FORMER, TOOL } from '../name.ts';
 
 export const SKILLS_DIR = fileURLToPath(new URL('../../skills/', import.meta.url));
 
@@ -13,7 +13,7 @@ export interface Skill {
   body: string;
 }
 
-const FRONTMATTER = /^---\n([\s\S]*?)\n---\n/;
+const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/;
 
 export function parseSkill(text: string, file: string): Skill {
   const match = FRONTMATTER.exec(text);
@@ -48,6 +48,12 @@ export function fetchCommand(name: string, cli: string = CLI): string {
 }
 
 export const SETUP_SKILL = 'setup';
+export const VERIFICATION_SKILL = 'create-verification-skill';
+
+/** A fix that sets the project up further, which is the person's to decide: `up` tells an agent to ask them the same. */
+export function askFirst(afterYes: string): string {
+  return `ask the person you work for first. After a yes, ${afterYes}`;
+}
 
 export function setupFix(byHand: string): string {
   return `${byHand}; or let an agent do it with the ${SETUP_SKILL} skill: /${TOOL}:${SETUP_SKILL} in Claude Code with the plugin, and in any agent, ask it to run '${fetchCommand(SETUP_SKILL)}' at the project root and follow what it prints`;
@@ -58,14 +64,14 @@ export function stubOf(skill: Skill): string {
 ${skill.frontmatter}
 ---
 
-Run \`${fetchCommand(skill.name)}\` from the project root and follow what it prints. It prints this skill for the version of the toolkit installed in this project.
+Run \`${fetchCommand(skill.name, BIN)}\` from the project root and follow what it prints. It prints this skill for the version of the toolkit installed in this project.
 `;
 }
 
 export function isStubOf(text: string, name: string): boolean {
   try {
     const skill = parseSkill(text, name);
-    return skill.name === name && [CLI, FORMER.cli].some(cli => skill.body.includes(fetchCommand(name, cli)));
+    return skill.name === name && [BIN, FORMER.cli].some(cli => skill.body.includes(fetchCommand(name, cli)));
   } catch {
     return false;
   }

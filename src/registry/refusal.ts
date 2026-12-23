@@ -8,6 +8,7 @@ export const REFUSAL_CODES = [
   'registry-busy',
   'resource-busy',
   'lane-busy',
+  'wrong-code',
 ] as const;
 
 export type RefusalCode = (typeof REFUSAL_CODES)[number];
@@ -67,5 +68,19 @@ export class NotClaimed extends Error {
     super(`${problem}\nto recover: ${recovery}`);
     this.name = 'NotClaimed';
     this.recovery = recovery;
+  }
+}
+
+/** What agentlane can't work without, besides a folder for its state. */
+export type Need = 'processes' | 'ports';
+
+/** The system kept agentlane from something it needs. */
+export class Denied extends Error {
+  readonly need: Need;
+
+  constructor(need: Need, problem: string) {
+    super(problem);
+    this.name = 'Denied';
+    this.need = need;
   }
 }

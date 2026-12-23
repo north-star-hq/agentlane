@@ -1,23 +1,22 @@
 # Mobile: the API screen
 
-Home's API button opens a screen that reads `GET /items` from the API the app was launched with and lists the places, with the port that served them and a Reload button. It has two other states: an error when the API can't be reached, and "No API configured" when the app was launched without `-apiBaseUrl`.
+## Commands
 
-## How a user reaches it
+```bash
+node_modules/.bin/agentlane exec -- sh -c 'maestro test -e METRO_PORT="$AGENTLANE_METRO_PORT" -e API_PORT="$AGENTLANE_API_PORT" .maestro/api.yaml'
+```
 
-Home, then the API button (`home-open-api`). `up` launches the app with `-apiBaseUrl http://localhost:$AGENTLANE_API_PORT`, so the screen reads this lane's database.
+Two states have flows of their own. `.maestro/states/no-api.yaml` launches without `-apiBaseUrl` and takes only `METRO_PORT`. `.maestro/states/api-down.yaml` takes both ports and needs the API stopped.
 
-## Drive and prove
+To check that both apps read the lane's one database, add a place in the web app, then tap `api-reload`: the place is in the list.
 
-| Action                                                 | Result to look for                                                                                                 |
-| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
-| Tap `home-open-api`                                    | `api-result`, `api-served-by` reading `Served by port $AGENTLANE_API_PORT`, `api-item-harbor` … `api-item-gallery` |
-| Add a place through the web app, then tap `api-reload` | the new place in the list: both apps read the same lane's database                                                 |
-| Launch with the API stopped                            | `api-error` and "Could not reach the API"                                                                          |
-| Launch without `-apiBaseUrl`                           | `api-unconfigured`                                                                                                 |
+## Controls
 
-The replayable proof is `.maestro/api.yaml`; the two other states are `.maestro/states/api-down.yaml` and `.maestro/states/no-api.yaml` (see the README for their launch conditions).
+- `home-open-api` on Home opens the screen, and `api-reload` reads the API again.
+- Loaded: `api-result`, `api-base-url`, `api-served-by`, which reads `Served by port $AGENTLANE_API_PORT`, and `api-item-harbor`, `api-item-market` and `api-item-gallery`.
+- API stopped: `api-error`. Launched without `-apiBaseUrl`: `api-unconfigured`.
 
 ## Traps
 
-- A place added on this lane shows in the list too; `api.yaml` checks the seeded places by testID and doesn't count rows.
-- The flows take `METRO_PORT` and `API_PORT` as parameters; run them through `agentlane exec -- sh -c '...'` so the lane's values reach them.
+- A place added on this lane is in the list too, so check the seeded places by testID and don't count rows.
+- The single quotes above matter: the shell inside `exec` knows the lane's ports, and yours doesn't.

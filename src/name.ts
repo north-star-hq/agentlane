@@ -1,11 +1,18 @@
 export const TOOL = 'agentlane';
-export const CLI = `node_modules/.bin/${TOOL}`;
+/** Where a project's install puts the toolkit, for what is written into the project's files. */
+export const BIN = `node_modules/.bin/${TOOL}`;
+/** What starts a printed command. src/started.ts sets it to one that runs where this process's output is read. */
+export let CLI: string = BIN;
 export const ENV_PREFIX = 'AGENTLANE';
 export const POOL_NAME_PREFIX = `${TOOL}-pool-`;
 export const EMULATOR_NAME_PREFIX = `${TOOL}-emu-`;
 export const TEMPLATE_NAME_PREFIX = `${TOOL}-template-`;
 export const CONFIG_FILE = `${TOOL}.json`;
 export const SCHEMA_FILE = `${TOOL}.schema.json`;
+
+export function printAs(command: string): void {
+  CLI = command;
+}
 
 export function envName(suffix: string): string {
   return `${ENV_PREFIX}_${suffix}`;

@@ -52,6 +52,8 @@ interface HookPlace {
   cwd: string;
   env: NodeJS.ProcessEnv;
   log: string;
+  /** Called with the shell's pid once it runs. */
+  onStart?: (pid: number) => void;
 }
 
 /**
@@ -85,6 +87,7 @@ function runShell(command: string, out: number, options: HookOptions): Promise<C
       stdio: [beforeRun ? 'pipe' : 'ignore', out, out],
       detached: timeoutMs !== undefined,
     });
+    if (child.pid !== undefined) options.onStart?.(child.pid);
     let timedOut = false;
     const timer =
       timeoutMs === undefined

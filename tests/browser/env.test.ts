@@ -31,7 +31,7 @@ test("the lane's playwright-cli runs the pinned CLI with every argument, and ref
   );
   const install = run(file, 'install-browser', 'chromium');
   assert.equal(install.code, 2);
-  assert.match(install.err, /agentlane browser install installs them/);
+  assert.match(install.err, /To install them: npx -y agentlane browser install$/m);
 });
 
 test("the lane's agent-browser refuses install and upgrade, and finds the pinned ffmpeg first on PATH", () => {
@@ -46,7 +46,7 @@ test("the lane's agent-browser refuses install and upgrade, and finds the pinned
   for (const verb of ['install', 'upgrade']) {
     const refused = run(file, verb);
     assert.equal(refused.code, 2);
-    assert.match(refused.err, /pinned and installed by agentlane \(node_modules\/\.bin\/agentlane browser install\)/);
+    assert.match(refused.err, /pinned and installed by agentlane, .*To install them: npx -y agentlane browser install$/m);
   }
 });
 

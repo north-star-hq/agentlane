@@ -917,16 +917,26 @@ test("restart gives one service a new process on the same port with this call's 
   assert.equal((await items()).flag, null, 'a variable passed to up but not to restart outlived the restart');
 });
 
-test("on a lane a process owns, up's services and the one restart starts again name that process in AGENTLANE_OWNER_PROCESS", async t => {
+test("on a lane a process owns, up's services, the one restart starts again, and the shared ready checks restart and doctor run name that process in AGENTLANE_OWNER_PROCESS", async t => {
   const w = world(t);
   const api = CONFIG.services.api;
   const noted = { ...api, start: `env | grep '^AGENTLANE_OWNER_PROCESS=' >> owner.env; ${api.start}` };
-  w.write({ ...CONFIG, services: { ...CONFIG.services, api: noted } });
+  const db = {
+    start: 'touch db.log',
+    stop: 'rm -f db.log',
+    ready: "test -f db.log && { env | grep '^AGENTLANE_OWNER_PROCESS=' > ready.env; true; }",
+  };
+  w.write({ ...CONFIG, shared: { db }, services: { ...CONFIG.services, api: { ...noted, needs: ['db'] } } });
   const first = await up(w.deps(), OPTIONS);
   assert.equal(first.doctor.ok, true, failures(first));
-  assert.equal(await runUpCommand('restart', ['api'], w.deps(), () => undefined), 0, w.lines.join('\n'));
   const me = identityOf(systemProcesses, process.pid);
   assert.ok(me);
+  for (const args of [['restart', 'api'], ['doctor']]) {
+    fs.rmSync(path.join(w.project, 'ready.env'));
+    const [command = '', ...rest] = args;
+    assert.equal(await runUpCommand(command, rest, w.deps(), () => undefined), 0, w.lines.join('\n'));
+    assert.equal(w.read('ready.env'), `AGENTLANE_OWNER_PROCESS=${String(me.pid)}:${me.start}\n`, command);
+  }
   assert.equal(first.lane.owner.process?.pid, me.pid);
   assert.deepEqual(
     w.read('owner.env').trim().split('\n'),

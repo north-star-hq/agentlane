@@ -5,11 +5,18 @@ export interface Word {
 
 export interface SimpleCommand {
   words: Word[];
+  /** The line it starts on, the script's first being 0. */
+  line: number;
+  /** Whether it runs only when something else says so: a branch, a function's body, or what follows `||` or a test. */
+  conditional: boolean;
 }
 
 const SEPARATORS = new Set([';', '&', '|', '(', ')', '\n']);
 const RESERVED = new Set(['if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', '!', '{', '}', 'time']);
 const HEADERS = new Set(['for', 'case', 'select', 'function']);
+/** What each word that leads a command does to the count of branches and function bodies open around it. */
+const BLOCKS: Record<string, number> = { then: 1, elif: -1, fi: -1, case: 1, esac: -1, '{': 1, '}': -1 };
+const TESTS = new Set(['[', '[[', 'test']);
 const ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const MAX_EXPANSIONS = 1000;
 
@@ -116,9 +123,19 @@ class Lexer {
   private braces: number[] = [];
   private heredocs: string[] = [];
   private skipNextWord = false;
+  private readonly firstLine: number;
+  private readonly inBranch: boolean;
+  private line = 0;
+  private counted = 0;
+  private startLine = 0;
+  private blocks = 0;
+  private leading = true;
+  private chained = false;
 
-  constructor(src: string) {
+  constructor(src: string, firstLine = 0, inBranch = false) {
     this.src = src;
+    this.firstLine = firstLine;
+    this.inBranch = inBranch;
   }
 
   run(): SimpleCommand[] {
@@ -131,7 +148,17 @@ class Lexer {
     return this.src[this.pos + offset] ?? '';
   }
 
+  private lineHere(): number {
+    for (; this.counted < this.pos; this.counted++) if (this.src[this.counted] === '\n') this.line++;
+    return this.firstLine + this.line;
+  }
+
+  private conditional(): boolean {
+    return this.inBranch || this.blocks > 0 || this.chained;
+  }
+
   private append(text: string, literal = true): void {
+    if (this.word === null && this.words.length === 0) this.startLine = this.lineHere();
     this.word ??= { text: '', literal: true };
     this.word.text += text;
     if (!literal) this.word.literal = false;
@@ -140,20 +167,32 @@ class Lexer {
   private endWord(): void {
     if (this.word === null) return;
     if (this.skipNextWord) this.skipNextWord = false;
-    else this.words.push({ word: this.word, braces: this.braces });
+    else {
+      this.words.push({ word: this.word, braces: this.braces });
+      const { text, literal } = this.word;
+      if (this.leading && literal) this.blocks = Math.max(0, this.blocks + (BLOCKS[text] ?? 0));
+      this.leading &&= literal && RESERVED.has(text);
+    }
     this.word = null;
     this.braces = [];
   }
 
-  private endCommand(): void {
+  private endCommand(separator = ''): void {
     this.endWord();
     const words = expandWords(this.words);
-    if (words.length > 0) this.commands.push({ words });
+    if (words.length > 0) {
+      this.commands.push({ words, line: this.startLine, conditional: this.conditional() });
+      const head = words.find(w => !RESERVED.has(w.text))?.text ?? '';
+      if (separator === '||') this.chained = true;
+      else if (separator === '&&') this.chained ||= TESTS.has(head);
+      else if (separator !== '|') this.chained = false;
+    } else if (separator === ';') this.chained = false;
     this.words = [];
+    this.leading = true;
   }
 
   private nested(script: string): void {
-    this.commands.push(...splitCommands(script));
+    this.commands.push(...splitCommands(script, this.lineHere(), this.conditional()));
   }
 
   private step(): void {
@@ -174,8 +213,9 @@ class Lexer {
       return;
     }
     if (SEPARATORS.has(c)) {
-      this.endCommand();
-      this.pos++;
+      const separator = '&|'.includes(c) && this.peek(1) === c ? c + c : c;
+      this.endCommand(separator);
+      this.pos += separator.length;
       return;
     }
     if (c === '<' || c === '>') {
@@ -340,11 +380,11 @@ function dropReserved(command: SimpleCommand): SimpleCommand | null {
   const words = command.words.slice(first);
   const head = words[0];
   if (!head || (head.literal && HEADERS.has(head.text))) return null;
-  return { words };
+  return { ...command, words };
 }
 
-export function splitCommands(script: string): SimpleCommand[] {
-  return new Lexer(script)
+export function splitCommands(script: string, firstLine = 0, inBranch = false): SimpleCommand[] {
+  return new Lexer(script, firstLine, inBranch)
     .run()
     .map(dropReserved)
     .filter((c): c is SimpleCommand => c !== null);

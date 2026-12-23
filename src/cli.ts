@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import './started.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { AGENT_COMMANDS, AGENT_HELP, AGENT_USAGE, runAgentCommand } from './agents/cli.ts';
@@ -9,6 +10,7 @@ import { createEmulatorBackend } from './devices/emulator.ts';
 import { makesTemplates, simctlBackendFor } from './devices/simctl.ts';
 import { createXcrunTools } from './devices/xcrun.ts';
 import { prewarmEngine } from './driver/client.ts';
+import { machineFailure } from './failure.ts';
 import { DRIVER_COMMANDS, DRIVER_HELP, DRIVER_USAGE, runDriverCommand } from './driver-cli.ts';
 import { TOOL } from './name.ts';
 import {
@@ -95,6 +97,8 @@ async function main(args: string[]): Promise<number> {
     process.stdout.write(help);
     return 0;
   }
+  const stdout = (text: string) => process.stdout.write(text);
+  const stderr = (text: string) => process.stderr.write(text);
   const state = stateDir(process.env);
   const startSweep = sweeper(process.argv[1] ?? '', process.env);
   const site: SweepSite = { dir: state, makesTemplates: makesTemplates(process.env) };
@@ -111,7 +115,7 @@ async function main(args: string[]): Promise<number> {
   const envDeps = (): EnvDeps => ({
     env: process.env,
     cwd: process.cwd(),
-    log: line => process.stderr.write(`${line}\n`),
+    log: line => stderr(`${line}\n`),
     processes: systemProcesses,
     ports: tcpProbe,
     devices,
@@ -124,7 +128,7 @@ async function main(args: string[]): Promise<number> {
         lane,
         env: process.env,
         ...(javaHome === undefined ? {} : { javaHome }),
-        progress: line => process.stderr.write(`${TOOL} up: driver: ${line}\n`),
+        progress: line => stderr(`${TOOL} up: driver: ${line}\n`),
       });
     },
     clock: systemClock,
@@ -155,8 +159,8 @@ async function main(args: string[]): Promise<number> {
     return runRegistryCommand(command, rest, {
       env: process.env,
       cwd: process.cwd(),
-      stdout: text => process.stdout.write(text),
-      stderr: text => process.stderr.write(text),
+      stdout,
+      stderr,
       processes: systemProcesses,
       ports: tcpProbe,
       devices,
@@ -171,8 +175,8 @@ async function main(args: string[]): Promise<number> {
     const code = await runHookCommand(rest, {
       env: process.env,
       cwd: process.cwd(),
-      stdout: text => process.stdout.write(text),
-      stderr: text => process.stderr.write(text),
+      stdout,
+      stderr,
       processes: systemProcesses,
       ports: tcpProbe,
       devices,
@@ -185,14 +189,14 @@ async function main(args: string[]): Promise<number> {
     return code;
   }
   if ((UP_COMMANDS as readonly string[]).includes(command)) {
-    return runUpCommand(command, rest, envDeps(), text => process.stdout.write(text));
+    return runUpCommand(command, rest, envDeps(), stdout);
   }
   if ((DRIVER_COMMANDS as readonly string[]).includes(command)) {
     return runDriverCommand(command, rest, {
       env: process.env,
       cwd: process.cwd(),
-      stdout: text => process.stdout.write(text),
-      stderr: text => process.stderr.write(text),
+      stdout,
+      stderr,
       stdin: process.stdin,
       output: process.stdout,
       processes: systemProcesses,
@@ -210,8 +214,8 @@ async function main(args: string[]): Promise<number> {
     return runAgentCommand(command, rest, {
       env: process.env,
       cwd: process.cwd(),
-      stdout: text => process.stdout.write(text),
-      stderr: text => process.stderr.write(text),
+      stdout,
+      stderr,
       install: realInstaller,
       terminal: process.stdin.isTTY && process.stdout.isTTY ? { input: process.stdin, output: process.stdout } : null,
     });
@@ -221,8 +225,8 @@ async function main(args: string[]): Promise<number> {
       env: process.env,
       cwd: process.cwd(),
       argv: args,
-      stdout: text => process.stdout.write(text),
-      stderr: text => process.stderr.write(text),
+      stdout,
+      stderr,
       processes: systemProcesses,
       onSignal: handler => {
         process.on('SIGINT', handler);
@@ -238,4 +242,16 @@ async function main(args: string[]): Promise<number> {
   return 2;
 }
 
-process.exitCode = await main(process.argv.slice(2));
+async function run(args: string[]): Promise<number> {
+  try {
+    return await main(args);
+  } catch (error) {
+    const [command = '', ...rest] = args;
+    const failed = await machineFailure(error, { command, args: rest, env: process.env });
+    if (failed === null) throw error;
+    process.stderr.write(`${failed.text}\n`);
+    return failed.code;
+  }
+}
+
+process.exitCode = await run(process.argv.slice(2));

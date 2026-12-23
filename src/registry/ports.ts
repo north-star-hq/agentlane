@@ -1,4 +1,5 @@
 import net from 'node:net';
+import { Denied } from './refusal.ts';
 
 export interface PortProbe {
   listening(ports: readonly number[]): Promise<ReadonlySet<number>>;
@@ -7,7 +8,7 @@ export interface PortProbe {
 const NOTHING_THERE = new Set(['ECONNREFUSED', 'EADDRNOTAVAIL', 'ENETUNREACH', 'EAFNOSUPPORT', 'EHOSTUNREACH']);
 
 function answers(host: string, port: number, timeoutMs: number): Promise<boolean> {
-  return new Promise(resolve => {
+  return new Promise((resolve, reject) => {
     const socket = net.connect({ host, port });
     const done = (listening: boolean) => {
       socket.destroy();
@@ -24,7 +25,9 @@ function answers(host: string, port: number, timeoutMs: number): Promise<boolean
       done(true);
     });
     socket.once('error', (error: NodeJS.ErrnoException) => {
-      done(!NOTHING_THERE.has(error.code ?? ''));
+      if (error.code === 'EPERM' || error.code === 'EACCES')
+        reject(new Denied('ports', `the system lets this command reach no local port (${error.message})`));
+      else done(!NOTHING_THERE.has(error.code ?? ''));
     });
   });
 }

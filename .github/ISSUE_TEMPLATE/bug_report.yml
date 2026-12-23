@@ -65,7 +65,7 @@ body:
       options:
         - Claude Code
         - Codex
-        - Cursor
+        - Grok Build (Cursor)
         - GitHub Copilot
         - Gemini CLI
         - Antigravity

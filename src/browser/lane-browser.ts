@@ -232,8 +232,6 @@ export interface BrowserCheck {
   fix: string;
 }
 
-const UP = `${CLI} up`;
-
 /** Playwright's own command that installs, through apt, the system libraries its Chromium builds need. */
 export function installDepsCommand(installed: InstalledDriver, root = process.getuid?.() === 0): string {
   return `${root ? '' : 'sudo '}${process.execPath} ${path.join(installed.playwrightCore, 'cli.js')} install-deps chromium`;
@@ -290,7 +288,7 @@ export async function browserChecks(
         running.length > 0
           ? `a browser runs on the lane's profile (${describeProcesses(running.slice(0, 1))}), but nothing answers on its debugging port ${String(browser.debugPort)}`
           : `the lane's browser is not running: nothing answers on its debugging port ${String(browser.debugPort)}`,
-      fix: `${UP} (it opens the web app in the lane's browser)`,
+      fix: `${CLI} up (it opens the web app in the lane's browser)`,
     });
     return checks;
   }
@@ -311,7 +309,7 @@ export async function browserChecks(
       : `${version} answers on debugging port ${String(browser.debugPort)}, but no browser runs on this lane's profile ${paths.profile}: that port is another browser's`,
     fix: ours
       ? ''
-      : `stop what listens on ${String(browser.debugPort)} (lsof -nP -iTCP:${String(browser.debugPort)} -sTCP:LISTEN), then ${UP}`,
+      : `stop what listens on ${String(browser.debugPort)} (lsof -nP -iTCP:${String(browser.debugPort)} -sTCP:LISTEN), then ${CLI} up`,
   });
   return checks;
 }
