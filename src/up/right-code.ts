@@ -251,18 +251,29 @@ function notAnotherWorktree(system: ServiceSystem, { pid, folder }: Server, work
   return `pid ${String(pid)} answers there from ${folder}, which is no other worktree of this repository`;
 }
 
+/** What a file is, the same for each copy of it: its place in the package that holds it, else in its checkout. */
+function identityOf(file: string, repository: string): string {
+  const at = realOf(file);
+  const inPackage = at
+    .split(/[\\/]node_modules[\\/]/)
+    .slice(1)
+    .at(-1);
+  if (inPackage !== undefined) return `node_modules/${inPackage}`;
+  const checkout = checkoutOf(path.dirname(at));
+  return checkout?.repository === repository ? path.relative(checkout.root, at) : at;
+}
+
 /** What a process runs and where in its checkout, without what differs between copies of one server: its port, host and options. */
 function roleOf(system: ServiceSystem, pid: number, folder: string): string | null {
-  const root = checkoutOf(folder)?.root;
+  const checkout = checkoutOf(folder);
   const [program, ...rest] = (system.processes.info(pid)?.command ?? '').trim().split(/\s+/);
-  if (root === undefined || !program) return null;
+  if (checkout === null || !program) return null;
   const words = rest.flatMap(word => {
     const named = word.replace(/^file:\/\//, '');
     if (/^[-([]|^[\d.:]+$|^localhost\b|:\/\//.test(named)) return [];
-    const at = realOf(path.resolve(folder, named));
-    return at.startsWith(root + path.sep) ? path.relative(root, at) : at;
+    return identityOf(path.resolve(folder, named), checkout.repository);
   });
-  return JSON.stringify([path.relative(root, realOf(folder)), path.basename(program), ...new Set(words)]);
+  return JSON.stringify([path.relative(checkout.root, realOf(folder)), path.basename(program), ...new Set(words)]);
 }
 
 /** Why another worktree's server isn't sure to be a copy of what the lane serves, as a shared one isn't; null when it is one. */

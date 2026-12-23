@@ -137,6 +137,16 @@ test("only another worktree's copy of what the lane serves is called wrong, and 
     return (await judgeAddress(system, site, 'http://localhost:3000')).kind;
   };
   assert.equal(await judge('node node_modules/.bin/vite', main), 'elsewhere');
+  const vite = path.join(main, 'node_modules', 'vite', 'bin', 'vite.js');
+  write(path.dirname(vite), 'vite.js', ['']);
+  fs.mkdirSync(path.join(main, 'node_modules', '.bin'));
+  fs.symlinkSync(vite, path.join(main, 'node_modules', '.bin', 'vite'));
+  fs.symlinkSync(path.join(main, 'node_modules'), path.join(mine, 'node_modules'));
+  assert.equal(
+    await judge('node node_modules/.bin/vite', main),
+    'elsewhere',
+    "with this worktree's node_modules linked to main's",
+  );
   assert.equal(await judge('node node_modules/.bin/vite', mine), 'here');
   assert.equal(await judge('node mail.mjs 3000', main), 'cant-tell', 'a server the worktrees share');
   assert.equal(await judge('node node_modules/.bin/vite', path.join(main, 'web')), 'cant-tell', 'another app of the repository');
