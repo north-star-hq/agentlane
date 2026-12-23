@@ -181,7 +181,7 @@ function chooseServer(
     );
   }
   return refuse(
-    `there is no package.json in this folder, above it or below it${languages.length > 0 ? `, only ${languages.join(', ')}` : ''}, and up works out Node web apps`,
+    `there is no package.json in this folder, above it or below it${languages.length > 0 ? `, only ${languages.join(', ')}` : ''}, and up works out only Node web apps`,
     byHand(`run up in the folder of a web app; for a project of another kind, write ${CONFIG_FILE} at its root`),
   );
 }
