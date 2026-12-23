@@ -23,6 +23,7 @@ import { configPlatform, laneDir, readUpRecord } from './up/lane-files.ts';
 import type { EnvDeps } from './up/deps.ts';
 import { diagnose, renderDoctor, withChecks } from './up/doctor.ts';
 import { testChecks } from './up/doctor-tests.ts';
+import { scriptChecks } from './up/script-bypass.ts';
 import { execInLane } from './up/exec.ts';
 import { EXEC_OPTIONS, splitExecArgs } from './up/exec-args.ts';
 import { parseDevices } from './up/exec-devices.ts';
@@ -332,7 +333,8 @@ async function runDoctor(args: string[], deps: EnvDeps, stdout: (text: string) =
     installed: record?.installed,
     park: lane?.park ?? null,
   });
-  const result = withChecks(lanes, await tests);
+  const scripts = config && lane && !lane.park ? scriptChecks(deps.env, deps.cwd, config, lane) : [];
+  const result = withChecks(lanes, [...(await tests), ...scripts]);
   stdout(values.json ? `${JSON.stringify(result, null, 2)}\n` : renderDoctor(result));
   return result.ok ? 0 : EXIT_FAILED;
 }
