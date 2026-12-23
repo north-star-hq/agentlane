@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { hookEnvironment, laneEnvironment, resourceVariables } from '../hooks/env.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { commandWith } from '../printed.ts';
@@ -12,7 +13,7 @@ import { recordCall } from '../registry/touch.ts';
 import type { ServiceProcess } from '../registry/types.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { ServiceFailed } from '../services/services.ts';
-import { configPlatform, laneDir, readUpRecord, upPlatforms } from './lane-files.ts';
+import { configPlatform, laneDir, readUpRecord, unwrittenConfig, upPlatforms } from './lane-files.ts';
 import type { LaneServices } from './lane-services.ts';
 import {
   claimedPort,
@@ -73,6 +74,8 @@ export async function restart(deps: EnvDeps, names: readonly string[], worktree?
         `${CLI} up   (it claims a lane, starts every service and launches the app)`,
       );
     }
+    const unwritten = unwrittenConfig(readUpRecord(laneDir(state, found.id)), deps.processes);
+    if (unwritten) throw new NotClaimed(`${unwritten.found}, and restart has no service to go by`, unwritten.fix);
     recordCall(state, { id: found.id, token: found.token }, deps.clock.now());
     const lane = await enterLane(
       { stateDir: state, processes: deps.processes, clock: deps.clock },
@@ -86,7 +89,7 @@ export async function restart(deps: EnvDeps, names: readonly string[], worktree?
     const dir = laneDir(state, lane.id);
     const record = readUpRecord(dir);
     const file = record?.config ?? findProjectConfig(folder.worktree);
-    if (!file) {
+    if (!file || !fs.existsSync(file)) {
       throw new UsageError(
         `no ${CONFIG_FILE} in ${folder.worktree} or above it, so its services are unknown`,
         `write one at the project's root; '${CLI} schema' prints its JSON Schema`,

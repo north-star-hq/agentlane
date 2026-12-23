@@ -74,7 +74,7 @@ agentlane up:   sign-in: none   (no sign of one in the dependencies, env files o
 agentlane up:   this does what `npm install` and `npm run dev` would do here, and nothing worse
 ```
 
-Then it starts the server on the lane's port. Once the server answers there, `up` writes `agentlane.json`, the only file of its own in the project. Change a wrong guess in that file, and commit it so other worktrees start from it. If the server fails or never answers, `up` writes nothing, releases the lane it made and prints the end of the server's log.
+Then it starts the server on the lane's port. Once the server answers there, `up` writes `agentlane.json`, the only file of its own in the project. Change a wrong guess in that file, and commit it so other worktrees start from it. If the server fails or never answers, `up` writes nothing, releases the lane it made and prints the end of the server's log. If that `up` is killed before the app answers, run it again: until then `exec` and `restart` do nothing in its lane, and say so.
 
 It starts Next.js, Vite, SvelteKit, Astro, React Router, Nuxt and other common dev servers, and a Node server of your own that takes its port from the environment.
 
@@ -127,13 +127,15 @@ agentlane up:   start: EXPO_NO_TYPESCRIPT_SETUP=1 exec npm run start -- --port "
 agentlane up:   bundle id: read from the build   (app.json names none)
 ```
 
-It builds the app itself and doesn't use Expo Go, so a project with config plugins or native packages starts the same way as a new one. Expo's prebuild changes `package.json` and `app.json`, so it runs on a copy in `.expo/agentlane`, which `up` deletes after the build. The copy has the files git lists, plus env files and native files such as `GoogleService-Info.plist` that git ignores beside them. `up` writes `agentlane.json` once Metro has bundled the app's JavaScript and the app keeps running on the simulator.
+It builds the app itself and doesn't use Expo Go, so a project with config plugins or native packages starts the same way as a new one. Expo's prebuild changes `package.json` and `app.json`, so it runs on a copy in `.expo/agentlane`. That copy goes when the build ends, also when no `up` waits for the build any more. It has the files git lists, plus env files and native files such as `GoogleService-Info.plist` that git ignores beside them. `up` writes `agentlane.json` once Metro has bundled the app's JavaScript and the app keeps running on the simulator.
 
 The first build takes minutes. If your agent's time limit cuts `up` off, the build goes on without it. Run `up` again: it waits for that build, or takes it when it's done. A build that still runs when its lane is released or parked ends with it, and so does one that a later `up` of the lane has no use for, since the cache has what it needs.
 
 The finished build goes into the [build cache](build-cache.md), so the next worktree with the same native code installs it in seconds. Its key is Expo's own fingerprint, plus what that misses: native files such as Swift in the app and in the workspace packages it needs, and everything in the folder of a config plugin of your own. The versions of Xcode and CocoaPods count too. A change to other JavaScript builds nothing. If the native code changes while `up` is building it, `up` says so and builds it once more before it opens the app.
 
-Lanes with their own ports in `.env` share a build, because Metro gives the app those values. Where the native code is built with env values, they count. That is so with a package that compiles the env file into the app, such as `react-native-config`, and when a config plugin of your own reads `process.env`. A change to any line then builds the app again, except an `EXPO_PUBLIC_` one that no plugin of yours reads.
+Lanes with their own ports in `.env` share a build, because Metro gives the app those values. Where the native code is built with env values, they count. That is so with a package that compiles the env file into the app, such as `react-native-config`, and when a config plugin of your own reads `process.env`. A change to any line then builds the app again, except an `EXPO_PUBLIC_` one that no plugin of yours reads. So does another value in the shell for a variable that a plugin names, as `process.env.API_URL`, `process.env['API_URL']` or `const { API_URL } = process.env`.
+
+A plugin may also take the environment without naming a variable, as `process.env[name]` or `{ ...process.env }` does. Then `up` can't tell which values the app is built with, so lanes don't share that build, and `up` says which file and line is the reason. The lane keeps its own build until the native code or anything in its environment changes.
 
 An installed package counts by its name and version, as in Expo 58's fingerprint, and by where npm got it. Its files don't count, since some packages write into their own folder as they are built. So `up` doesn't see an edit you make by hand in `node_modules`: `npx agentlane up --no-cache` builds with it. To keep such an edit, make it a patch in the project's `patches` folder, which counts.
 
@@ -172,7 +174,7 @@ A service limited by `platforms`, such as Metro for the mobile app, is left out 
 
 Run `up` again in the same folder and it reuses the lane. It keeps every healthy service. A service that fails its check is replaced, and the line names the old pid and the check that failed. `--no-setup` skips the setup hook when it already ran in this worktree.
 
-When a step fails, the lane stays, so the next `up` picks up where it stopped. If an `up` was cut off while the install it worked out ran, as by an agent's time limit, the next one deletes what that install left and installs again, also when only your project's own install scripts were still to run. It deletes only a `node_modules` it saw that install make. One that something has changed since stays, and each `up` installs over it until an install succeeds. One it can't tell the maker of stays as it is, and `up` says so. `up` releases the lane only when it made the lane in this run and a precondition refused before anything started, or when a project with no config didn't start.
+When a step fails, the lane stays, so the next `up` picks up where it stopped. If an `up` or `agentlane setup` was cut off while the install that `up` worked out ran, as by an agent's time limit, the next one deletes what that install left and installs again, also when only your project's own install scripts were still to run. It deletes only a `node_modules` that install was seen to make. One in which any file has changed since, however deep, stays whole, and each `up` installs over it until an install succeeds. One it can't tell the maker of stays as it is, and `up` says so. `up` releases the lane only when it made the lane in this run and a precondition refused before anything started, or when a project with no config didn't start.
 
 ## Only the data: `--no-app`
 
@@ -299,6 +301,6 @@ The reason in the record names test runners, and servers by scheme, host and por
 npx agentlane release
 ```
 
-`release` in the same folder stops exactly the processes `up` started, the browser and its driver included, runs the teardown hook and each resource's teardown, and frees the lane. The evidence folder stays. When the session ends, its hook does this for you.
+`release` in the same folder stops exactly the processes `up` started, the browser and its driver included, runs the teardown hook and each resource's teardown, and frees the lane. An `agentlane exec` in either runs its command with that lane's variables and brings up no lane. The evidence folder stays. When the session ends, its hook does this for you.
 
 `up` on a [parked](lanes.md#parking) lane brings back its device, its services and its app on the same ports, with the same data.

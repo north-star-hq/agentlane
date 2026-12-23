@@ -457,14 +457,32 @@ function describePage({ path: opens, status }: Answered, leads: string | null): 
     : `. Its first page answers HTTP ${String(status)}; set web.path there if the app lives at another path`;
 }
 
-/** Writes the config unless a file is there by now, and says whether it did. */
-function write(deps: EnvDeps, plan: WorkedOut | WorkedOutIos, config: Record<string, unknown>): boolean {
+/** What a file system without hard links answers when asked for one. */
+const NO_LINKS = ['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'];
+
+/** Makes `file` with all of `text` in it, or not at all; false when a file is there already, which stays as it is. */
+function publish(file: string, text: string): boolean {
+  const whole = `${file}.${String(process.pid)}.tmp`;
   try {
-    fs.writeFileSync(plan.file, `${JSON.stringify(config, null, 2)}\n`, { flag: 'wx' });
+    fs.writeFileSync(whole, text);
+    try {
+      fs.linkSync(whole, file);
+    } catch (error) {
+      if (!NO_LINKS.includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      fs.copyFileSync(whole, file, fs.constants.COPYFILE_EXCL);
+    }
+    return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
     throw error;
+  } finally {
+    fs.rmSync(whole, { force: true });
   }
+}
+
+/** Writes the config unless a file is there by now, and says whether it did. */
+function write(deps: EnvDeps, plan: WorkedOut | WorkedOutIos, config: Record<string, unknown>): boolean {
+  if (!publish(plan.file, `${JSON.stringify(config, null, 2)}\n`)) return false;
   rememberWorkedOut(stateDir(deps.env), plan.file, config);
   return true;
 }

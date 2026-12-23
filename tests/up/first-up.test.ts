@@ -7,7 +7,8 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { systemClock, type Clock } from '../../src/clock.ts';
 import { systemProcesses } from '../../src/processes.ts';
-import { readRegistryStatus } from '../../src/registry/registry.ts';
+import { resolveOwner } from '../../src/registry/owner.ts';
+import { readRegistryStatus, Registry } from '../../src/registry/registry.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import { alive, until, WEB, world, type World } from '../support/up-world.ts';
@@ -68,6 +69,15 @@ async function run(
 
 function lanes(w: World): string[] {
   return readRegistryStatus({ dir: w.state, processes: systemProcesses }).lanes.map(l => l.id);
+}
+
+/** Stops what runs in the session's lane here and ends the lane, as its release does. */
+function endLane(w: World): void {
+  for (const { pid } of w.processes()) realServiceSystem.signalGroup(pid, 'SIGKILL');
+  const { env, processes, ports } = w.deps();
+  const registry = Registry.open({ dir: w.state, processes, ports, devices: {} });
+  registry.releaseOwn(resolveOwner(env, processes), w.project);
+  registry.close();
 }
 
 const WARNING = /warn {2}database: open; this project's lanes may use one development database together/;
@@ -454,31 +464,198 @@ fi
 exec node web.mjs
 `;
 
-test('an up killed while it installs packages is made good by the next one', LIMIT, async t => {
-  const w = bare(t);
-  const modules = path.join(w.project, 'node_modules');
-  fs.rmSync(modules, { recursive: true });
-  const bin = path.join(w.root, 'bin');
-  fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(bin, 'npm'), NPM, { mode: 0o755 });
-  const env = { ...w.deps().env, PATH: `${bin}:${process.env.PATH ?? ''}` };
+/** Starts a command as a process of its own, and returns what kills it with all it runs, as an agent's time limit may. */
+function startApart(t: TestContext, w: World, command: string, env = w.deps().env): () => Promise<void> {
   const cli = path.resolve(import.meta.dirname, '../../src/cli.ts');
-  const up = spawn(process.execPath, [cli, 'up'], { cwd: w.project, env, detached: true, stdio: 'ignore' });
-  const pid = up.pid ?? 0;
+  const child = spawn(process.execPath, [cli, command], { cwd: w.project, env, detached: true, stdio: 'ignore' });
+  const pid = child.pid ?? 0;
   t.after(() => {
     if (alive(pid)) process.kill(-pid, 'SIGKILL');
   });
-  const notes = path.join(w.state, 'installs');
-  const seen = () => fs.readdirSync(notes).some(note => fs.readFileSync(path.join(notes, note), 'utf8').includes('"made":[{'));
-  await until(() => fs.existsSync(path.join(modules, 'half')) && seen(), 30_000);
-  process.kill(-pid, 'SIGKILL');
-  await until(() => !alive(pid), 30_000);
+  return async () => {
+    process.kill(-pid, 'SIGKILL');
+    await until(() => !alive(pid), 30_000);
+  };
+}
 
-  const next = await run(w, 'up', [], { env });
-  assert.equal(next.code, 0, next.text);
-  assert.match(next.text, /an earlier up was cut off while it installed packages/);
-  assert.deepEqual(fs.readdirSync(modules), ['whole']);
+for (const command of ['up', 'setup'] as const) {
+  test(`an install that ${command} was killed in is made good by the next ${command}`, LIMIT, async t => {
+    const w = bare(t);
+    if (command === 'setup') {
+      const start = 'PORT="$AGENTLANE_WEB_PORT" exec npm run dev';
+      w.write({
+        web: { service: 'web' },
+        services: { web: { type: 'web', start, ready: { kind: 'http', path: '/' } } },
+        hooks: { setup: '[ -d node_modules ] || npm ci --no-audit --no-fund || { rm -rf node_modules; exit 1; }' },
+      });
+    }
+    const modules = path.join(w.project, 'node_modules');
+    fs.rmSync(modules, { recursive: true });
+    const bin = path.join(w.root, 'bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'npm'), NPM, { mode: 0o755 });
+    const env = { ...w.deps().env, PATH: `${bin}:${process.env.PATH ?? ''}` };
+    const kill = startApart(t, w, command, env);
+    const notes = path.join(w.state, 'installs');
+    const seen = () => fs.readdirSync(notes).some(note => fs.readFileSync(path.join(notes, note), 'utf8').includes('"made":[{'));
+    await until(() => fs.existsSync(path.join(modules, 'half')) && seen(), 30_000);
+    await kill();
+
+    const next = await run(w, command, [], { env });
+    assert.equal(next.code, 0, next.text);
+    assert.match(next.text, new RegExp(`agentlane ${command}: an earlier install was cut off`));
+    assert.deepEqual(fs.readdirSync(modules), ['whole']);
+  });
+}
+
+const SILENT = `import { existsSync } from 'node:fs';
+import { createServer } from 'node:http';
+if (existsSync('open.log')) createServer((req, res) => res.end('open')).listen(process.env.PORT);
+else setInterval(() => {}, 1000); // createServer(
+`;
+
+test(
+  'after a first up is killed, restart and exec do nothing and say to run up again; while it runs, they say to wait for it',
+  LIMIT,
+  async t => {
+    const w = bare(t, SILENT);
+    const kill = startApart(t, w, 'up');
+    await until(() => w.processes().length === 1, 30_000);
+    const refused = async (says: RegExp) => {
+      for (const [command, args] of [
+        ['restart', ['web']],
+        ['exec', ['--', 'touch', 'ran.log']],
+      ] as const) {
+        const ran = await run(w, command, [...args]);
+        assert.equal(ran.code, 3, ran.text);
+        assert.match(ran.text, says);
+      }
+      assert.equal(fs.existsSync(path.join(w.project, 'ran.log')), false);
+    };
+    await refused(/up is still starting the app in lane \w+[\s\S]*to recover: wait for that up to end/);
+    await kill();
+    await refused(/the last up in lane \w+ ended before the app ran[\s\S]*to recover: .* up --platform web {3}\(starts the app/);
+
+    fs.writeFileSync(path.join(w.project, 'open.log'), '');
+    const again = await run(w, 'up');
+    assert.equal(again.code, 0, again.text);
+    assert.equal((await run(w, 'exec', ['--', 'touch', 'ran.log'])).code, 0);
+    assert.equal((await run(w, 'restart', ['web'])).code, 0);
+  },
+);
+
+test(
+  "a first up whose lane was released meanwhile leaves the session's next lane alone, and says that the lane ended",
+  LIMIT,
+  async t => {
+    const w = bare(t, SILENT);
+    let released = false;
+    let done: () => void = () => undefined;
+    const nextIsUp = new Promise<void>(resolve => (done = resolve));
+    const clock: Clock = { now: () => systemClock.now(), sleep: ms => (released ? nextIsUp : systemClock.sleep(ms)) };
+    const first = run(w, 'up', [], { clock });
+    await until(() => w.processes().length === 1, 30_000);
+    const [ended = ''] = lanes(w);
+    released = true;
+    endLane(w);
+    fs.writeFileSync(path.join(w.project, 'open.log'), '');
+    const next = await run(w, 'up');
+    assert.equal(next.code, 0, next.text);
+    const held = lanes(w);
+    done();
+    const { code, text } = await first;
+    assert.equal(code, 3, text);
+    assert.match(
+      text,
+      new RegExp(`because lane ${ended} ended while up was starting[\\s\\S]*lane ${ended} has ended[\\s\\S]* up `),
+    );
+    assert.doesNotMatch(text, /didn't start with what up worked out/);
+    assert.deepEqual(lanes(w), held);
+    assert.equal(await (await fetch(`http://127.0.0.1:${String(WEB)}/`)).text(), 'open');
+    assert.equal((await run(w, 'doctor')).code, 0);
+  },
+);
+
+test('an up whose lane is released once its app is open says who released it', LIMIT, async t => {
+  const w = bare(t);
+  assert.equal((await run(w, 'up')).code, 0);
+  const said: string[] = [];
+  const log = (line: string) => {
+    said.push(line);
+    if (/^agentlane up: browser: .* s\)$/.test(line)) endLane(w);
+  };
+  assert.equal(await runUpCommand('up', [], { ...w.deps(), log }, () => undefined), 3, said.join('\n'));
+  assert.match(said.join('\n'), /lane \w+ has ended\n {2}held by .*released it/);
 });
+
+test('a server that was just started when its lane is released is stopped', LIMIT, async t => {
+  const w = bare(t);
+  const { system } = w.deps();
+  const pids: number[] = [];
+  t.after(() => {
+    for (const pid of pids) system.signalGroup(pid, 'SIGKILL');
+  });
+  const spawnGroup: typeof system.spawnGroup = (command, options) => {
+    const pid = system.spawnGroup(command, options);
+    pids.push(pid);
+    endLane(w);
+    return pid;
+  };
+  const ran = await run(w, 'up', [], { system: { ...system, spawnGroup } });
+  assert.equal(ran.code, 3, ran.text);
+  assert.equal(pids.length, 1);
+  await until(() => !pids.some(alive));
+});
+
+test("an up that fails before its claim doesn't count against a lane the session has made since", LIMIT, async t => {
+  const w = bare(t);
+  assert.equal((await run(w, 'up')).code, 0);
+  const localeCharmap = async () => {
+    endLane(w);
+    assert.equal((await run(w, 'up')).code, 0);
+    return 'US-ASCII';
+  };
+  const failed = await run(w, 'up', [], { toolchain: { ...w.deps().toolchain, localeCharmap } });
+  assert.equal(failed.code, 3, failed.text);
+  const ran = await run(w, 'exec', ['--platform', 'web', '--', 'true']);
+  assert.equal(ran.code, 0, ran.text);
+  assert.doesNotMatch(ran.text, /agentlane up: claim/);
+});
+
+test(
+  'a config up works out is there whole or not at all when the disk fills up, and never in place of one that came meanwhile',
+  LIMIT,
+  async t => {
+    const w = bare(t);
+    const file = path.join(w.project, 'agentlane.json');
+    const { writeFileSync } = fs;
+    const during: ((target: string) => void)[] = [
+      target => {
+        writeFileSync(target, '{ "web"');
+        throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+      },
+      () => {
+        writeFileSync(file, '{"web":{"service":"theirs"}}');
+      },
+    ];
+    const mocked = t.mock.method(fs, 'writeFileSync', (...args: Parameters<typeof writeFileSync>) => {
+      const [target] = args;
+      if (typeof target === 'string' && target.startsWith(file)) during.shift()?.(target);
+      writeFileSync(...args);
+    });
+    const before = filesOf(w);
+    const full = await run(w, 'up');
+    assert.equal(full.code, 1, full.text);
+    assert.match(full.text, /the disk is full/);
+    assert.deepEqual(filesOf(w), before);
+
+    const met = await run(w, 'up');
+    mocked.mock.restore();
+    assert.match(met.text, /agentlane\.json appeared meanwhile, so up left that file as it is/);
+    assert.equal(w.read('agentlane.json'), '{"web":{"service":"theirs"}}');
+    assert.deepEqual(filesOf(w), ['agentlane.json', ...before].sort());
+  },
+);
 
 test('exec in a web project with no config brings it up first and then runs its command', LIMIT, async t => {
   const w = bare(t);

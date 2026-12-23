@@ -6,6 +6,8 @@ import { pruneDriverFiles } from '../driver/paths.ts';
 import { deviceRecordingMarked } from '../evidence/files.ts';
 import { evidenceDir } from '../hooks/env.ts';
 import type { Platform } from '../devices/backend.ts';
+import { CONFIG_FILE } from '../name.ts';
+import { commandIn } from '../printed.ts';
 import type { LaunchMode, ProjectPlatform } from '../project/config.ts';
 import { identityOf, type ProcessIdentity, type ProcessTable } from '../processes.ts';
 import { lanesRoot } from '../registry/paths.ts';
@@ -151,6 +153,31 @@ export function fileStamp(file: string): FileStamp | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * What a command that goes by the lane's config says of a lane whose config an `up` worked out and has not written: it
+ * still starts the app, or ended before the app ran. Null for every other lane.
+ */
+export function unwrittenConfig(
+  record: UpRecord | null,
+  processes: ProcessTable,
+): { found: string; fix: string; madeLane: boolean } | null {
+  if (!record?.unwritten || record.platform === null || fs.existsSync(record.config)) return null;
+  const { lane, platform, config } = record;
+  const { madeLane } = record.unwritten;
+  if (!lastUpFailed(record, platform, processes)) {
+    return {
+      found: `up is still starting the app in lane ${lane}, and writes ${CONFIG_FILE} once the app runs`,
+      fix: 'wait for that up to end, then run this again',
+      madeLane,
+    };
+  }
+  return {
+    found: `the last up in lane ${lane} ended before the app ran, so there is no ${CONFIG_FILE} yet`,
+    fix: `${commandIn(path.dirname(config))} up --platform ${platform}   (starts the app and writes that file; then run this again)`,
+    madeLane,
+  };
 }
 
 const LANE_ID = /^[0-9a-f]{8}$/;
