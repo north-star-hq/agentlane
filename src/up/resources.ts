@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { LANE_TOKEN_ENV, laneVariables, hookEnvironment, resourceVariables } from '../hooks/env.ts';
+import { endingVariables, LANE_TOKEN_ENV, laneVariables, hookEnvironment, resourceVariables } from '../hooks/env.ts';
 import { describeExit, HookFailed, runHook, tail } from '../hooks/run.ts';
 import { CLI, TOOL } from '../name.ts';
 import { ownerPin } from '../registry/owner.ts';
@@ -280,6 +280,7 @@ async function tearDownOne(
     await startSharedForTeardown(
       {
         env: hookEnvironment(deps.env, {}, t.cleared),
+        readyEnv: endingVariables({ lane: t.lane, vars: { ...t.env, ...t.exports }, cleared: t.cleared }),
         clock: deps.clock,
         log: line => notes.push(`resource ${t.name}: ${line}`),
       },

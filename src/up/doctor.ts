@@ -63,7 +63,7 @@ export interface DoctorInput {
   installed?: InstalledBuild | undefined;
   /** How the lane is parked; null or absent while it is awake. */
   park?: ParkStatus | null | undefined;
-  /** Variables the shared services' ready checks get, when `up` runs this doctor: its mark and its owner's pin. */
+  /** Variables the shared services' ready checks get: the mark of the process running this doctor and its owner's pin. */
   readyEnv?: Readonly<Record<string, string>> | undefined;
 }
 

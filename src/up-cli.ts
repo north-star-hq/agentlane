@@ -8,6 +8,7 @@ import { DriverError } from './driver/errors.ts';
 import { APP_ENV, DEVICES_ENV } from './hooks/env.ts';
 import { HookFailed } from './hooks/run.ts';
 import { CLI, CONFIG_FILE, envName, TOOL } from './name.ts';
+import { identityOf } from './processes.ts';
 import type { ProjectConfig, ProjectPlatform } from './project/config.ts';
 import { findProjectConfig, forPlatform, loadProjectConfig, ProjectConfigError, withoutApp } from './project/config.ts';
 import { PROJECT_PLATFORMS, schemaText } from './project/schema.ts';
@@ -25,7 +26,7 @@ import { diagnose, renderDoctor } from './up/doctor.ts';
 import { execInLane } from './up/exec.ts';
 import { EXEC_OPTIONS, splitExecArgs } from './up/exec-args.ts';
 import { parseDevices } from './up/exec-devices.ts';
-import type { BringUpEnd } from './up/exec-up.ts';
+import { checkVariables, type BringUpEnd } from './up/exec-up.ts';
 import { Unmet } from './up/preflight.ts';
 import { ResourceFailed } from './up/resources.ts';
 import { restart } from './up/restart.ts';
@@ -322,6 +323,7 @@ async function runDoctor(args: string[], deps: EnvDeps, stdout: (text: string) =
     platform: asked,
     installed: record?.installed,
     park: lane?.park ?? null,
+    readyEnv: checkVariables({ state, owner, worktree: folder.worktree }, identityOf(deps.processes, process.pid)),
   });
   stdout(values.json ? `${JSON.stringify(result, null, 2)}\n` : renderDoctor(result));
   return result.ok ? 0 : EXIT_FAILED;
