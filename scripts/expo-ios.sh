@@ -2,14 +2,14 @@
 # Builds the iOS app of an Expo project that has no ios folder of its own, for the hooks `agentlane up` writes.
 # Run in the project's folder with a lane's variables:
 #   expo-ios.sh key                             prints a key of what the app's native code is made from, or of a build made
-#                                               from it, as long as that is still there
+#                                               from it, unless a package outside its copy changed while it was built
 #   expo-ios.sh build <lane folder>             builds the app, or waits for the build of the same native code there is
 #   expo-ios.sh leave <lane folder> <up's pid>  drops what that up, or one that is gone, came for with the lane
 #   expo-ios.sh park <lane folder>              drops what the lane came for that isn't finished
 #   expo-ios.sh stop <lane folder>              drops everything the lane came for
-# A build is a folder in .expo/agentlane named by its key. It holds the copy of the project it is made from, then App.app
-# or failed, and in for/ a link to each up that came for it. A build no lane is there for ends, and its folder goes. While
-# a copy is made it is in new.<pid>, and the lane has a link to that too.
+# A build is a folder in .expo/agentlane named by its key. It holds the copy of the project it is made from until it ends,
+# then App.app or failed, and in for/ a link to each up that came for it. A build no lane is there for ends, and its folder
+# goes. While a copy is made it is in new.<pid>, and the lane has a link to that too.
 # Xcode keeps nothing of a build that is killed, and an agent may kill the command that started this one after two
 # minutes. So the build runs in a session of its own.
 set -eu
@@ -52,7 +52,7 @@ take_copy() {
   mkdir -p "$new" "$lane/expo-ios"
   ln -sfn "$new" "$lane/expo-ios/$$"
   node "$tools/expo-ios.mjs" copy "$new/app"
-  key=$(node "$tools/expo-ios.mjs" key "$new/app" "$(builders)")
+  key=$(node "$tools/expo-ios.mjs" key "$new/app" "$(builders)" "$lane")
 }
 
 drop_copy() {
@@ -148,7 +148,20 @@ start_over() {
 }
 
 drop_working_files() {
-  rm -rf "${build:?}/work" "${build:?}/xcode" "${build:?}/home"
+  rm -rf "${build:?}/work" "${build:?}/xcode" "${build:?}/home" "${build:?}/built.app"
+}
+
+# The copy has the project's env files, so it goes with the build it was made for, whoever still comes for the app.
+end_build() {
+  if [ "$1" = 0 ]; then
+    if node "$tools/expo-ios.mjs" same "$build/app" "$(builders)" 2>"$build/changed"; then rm "$build/changed"; fi
+    mv "$build/built.app" "$build/App.app"
+  else
+    echo "$1" >"$build/code"
+    mv "$build/code" "$build/failed"
+  fi
+  drop_working_files
+  rm -rf "${build:?}/app" "${build:?}/made-from.json"
 }
 
 # Expo's prebuild writes to package.json and app.json as well as to ios, so it runs on a copy of the copy.
@@ -177,7 +190,7 @@ make_app() {
     -quiet \
     COMPILER_INDEX_STORE_ENABLE=NO \
     build
-  mv "$build/xcode/Build/Products/Debug-iphonesimulator/$scheme.app" "$build/App.app"
+  mv "$build/xcode/Build/Products/Debug-iphonesimulator/$scheme.app" "$build/built.app"
 }
 
 usage="usage: expo-ios.sh key | build <lane folder> | leave <lane folder> <up's pid> | park <lane folder> | stop <lane folder>"
@@ -190,7 +203,11 @@ case ${1-} in
       take_copy
     else
       key=${built##*/}
-      node "$tools/expo-ios.mjs" same "$built/app" "$(builders)"
+      [ -d "$built/App.app" ] || die "the iOS build $key is gone"
+      if [ -e "$built/changed" ]; then
+        cat "$built/changed" >&2
+        exit 1
+      fi
     fi
     echo "$key"
     ;;
@@ -253,12 +270,7 @@ case ${1-} in
       set -e
       make_app
     ) >"$build/log" 2>&1
-    code=$?
-    if [ "$code" != 0 ]; then
-      echo "$code" >"$build/code"
-      mv "$build/code" "$build/failed"
-    fi
-    drop_working_files
+    end_build $?
     ;;
 
   leave)
