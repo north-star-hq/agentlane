@@ -125,7 +125,69 @@ With no lane in the folder, `exec` brings one up first, as `up` does with its de
 
 `--platform` and `--no-app` go before `--` and mean what they mean for `up`: `exec --platform web -- npx playwright test` brings up the web app, and `exec --no-app -- pnpm test` the project's data alone, with no simulator, browser or build. On a lane that is already up, `exec` runs the command in it as it is, and `--no-app` changes nothing there. On a lane not yet up for the platform, or whose last `up` for it failed or ended not ready, `exec --platform` first does what `up --platform` does there, such as adding the web app to a lane brought up with `--no-app`, and refuses where `up` would. On a lane up and ready for that platform, the command runs at once with its variables. `--devices` gives the command more simulators or emulators from the pool while it runs, as [More devices for one command](devices.md#more-devices-for-one-command) describes.
 
-`exec` brings a [parked](lanes.md#parking) lane back before the command starts, and counts as a call on the lane once a minute while the command runs. The command reads what was piped to `exec`, and a Ctrl-C in the terminal reaches it. `exec` exits with the command's exit code.
+`exec` brings a [parked](lanes.md#parking) lane back before the command starts, and counts as a call on the lane once a minute while the command runs. The command reads what was piped to `exec`, and a Ctrl-C in the terminal reaches it. `exec` exits with the command's exit code, unless its tests ran against another worktree's code.
+
+### Whose code a command ran against
+
+A test that passes against another worktree's server proves nothing about yours. So `exec` checks the lane's services before the command starts and again when it ends:
+
+- When a process from another worktree of the repository answers on one of the lane's ports, `exec` runs nothing, names the process, its folder and the way out, and exits 3.
+- When that happens while tests run, `exec` says so and exits 3, even when they passed. Any other command keeps its exit code, and `exec` prints one line that names the process.
+
+A service that your own config starts in another folder, or in a container, stops no command. [`doctor`](doctor.md) reports it.
+
+`exec` checks where Playwright tests point too, however they were started: `npx playwright test`, a package script or a shell script. A config with a fixed `baseURL` reaches whatever server has that port. When that is another worktree's copy of what the lane serves, `exec` ends Playwright before its first test, exits 3, and names the line to change:
+
+```text
+agentlane exec: stopped before any test ran: playwright.config.ts:4 sets baseURL to http://localhost:3000, and pid 4188 answers there with the code of ~/code/shop, not of this worktree ~/code/shop-checkout-fix
+to fix: change playwright.config.ts:4 to baseURL: process.env.PLAYWRIGHT_TEST_BASE_URL ?? 'http://localhost:3000'
+```
+
+Test files can send their tests somewhere else than the config does: they set a `baseURL` of their own, or they write no path and name one of this worktree's servers. Then the config's address stops nothing. The tests run, and what they open settles the result.
+
+A test that opens another worktree's copy past `baseURL` makes `exec` exit 3 once the run ends. agentlane takes that address from the steps Playwright reports. An address that is only written in a test file never stops a run, though it can leave it unverified. Playwright 1.53 to 1.62 leaves the server out of its steps, so there such a run is unverified.
+
+A server counts as another worktree's copy only when it runs the same program from the same place in its checkout, with the same options apart from its port and host. With another option, such as `--mode mock`, or with a server of this worktree on the same port, agentlane can't tell.
+
+What `verified` means depends on what Playwright reports:
+
+- **Up to 1.52, and from 1.63:** every page and request that Playwright reported reached this worktree's code, and nothing agentlane read in the test files leads anywhere else.
+- **From 1.53 to 1.62:** `baseURL` leads to this worktree's code, and the test files write out the path of every page and request they open, as `page.goto('/login')` does. A path from a variable, a template or a link leaves the run unverified there. So does a full address, even the lane's own. An update to Playwright 1.63 or later settles these.
+
+It covers the whole command. One that also runs tests agentlane can't follow, such as `npx playwright test && node tests/smoke.js` or `make e2e`, is unverified, and `exec` names them. Run Playwright in an `exec` of its own to have it verified.
+
+When agentlane can't tell, the command runs and keeps its exit code, and `exec` adds one line on stderr that says why:
+
+```text
+agentlane exec: unverified: agentlane can't see which server Cypress used, so if its tests open the app, their result doesn't prove that this worktree's code ran
+```
+
+That is what these get:
+
+- Cypress, Vitest, Maestro, shell scripts and other runners that agentlane can't ask.
+- Playwright tests that open a server the worktrees share, another repository's, another machine, a container or a proxy.
+- Playwright tests whose files build an address agentlane can't read, take a `baseURL` from somewhere it can't see, or import a file it can't find.
+- Playwright tests whose files are more than agentlane reads: 2,000 files, 4 MB in one of them, or five seconds of processor time.
+- Playwright tests from 1.53 on with a fixture marked `box: true` that does more than set up, because Playwright leaves its steps out of the report.
+- A Playwright run in which no test ran, or that Playwright reported as failed though the command exited 0, as in `npx playwright test | tail -3`.
+
+Treat such a pass as unproven. A command that runs no tests gets no such line. A verified run can still have done one of these, which agentlane doesn't see:
+
+- The app sent its own requests to another server, or a link that a test clicked led to one.
+- A test sent a request without Playwright, to an address it got from a package or a file.
+- The Playwright config or its global setup opened another server.
+- A proxy that runs in this worktree passed requests on to another worktree's server.
+- A test read a whole set of options from a file and gave it to `newContext`, or to `test.use` before Playwright 1.55, with a `baseURL` among them.
+
+An `exec` that a command under `exec` runs belongs to that command, so it checks nothing again and leaves no record of its own.
+
+### What each run leaves behind
+
+Each command under `exec` leaves a record in the `runs` folder of the lane's folder: the command, its exit code, when it started and ended, whether it was `verified`, `unverified` or `wrong-code` and why, and the worktree's branch and commit and whether it had uncommitted changes, before and after. A run of Playwright also keeps how Playwright said it ended, with its counts of passed, failed, flaky and skipped tests and of those that never ran. The newest 50 test runs are kept, and the newest 50 other commands. In the command, agentlane keeps the words it knows to be plain: programs, package scripts, the names of options and variables, numbers, files that exist, addresses on this machine without their login and query, and the tests a known runner is told to run. Of an address on any other machine it keeps the scheme, host and port. Every other word becomes `[secret]`, and so does whatever follows an option such as `--password`.
+
+The value of an option or a variable stays only when it is itself a file, a small number or an address, or when the option belongs to a known runner or package manager and names a test, a project, a browser or the like.
+
+The reason in the record names test runners, and servers by scheme, host and port, and calls any other script `a script`. A record that can't be written changes nothing for the command. Its tests may then be unverified.
 
 `exec` ends with the process that ran it, or with any process above it, such as the terminal or Claude Code. When one of them exits while the command runs, as when an agent's shell is killed, `exec` sends SIGTERM to the command and every process under it, then SIGKILL to whatever still runs 5 seconds later, and exits 129. So a test run or server started under `exec` doesn't outlive the agent that started it. If the caller is already gone when the command would start, the command never runs. Under Codex, its shared app-server daemon and the processes above it don't count, since that daemon outlives the Codex window that started it.
 

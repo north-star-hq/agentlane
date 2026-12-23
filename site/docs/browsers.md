@@ -98,6 +98,8 @@ export default defineConfig({
 });
 ```
 
+A config with a fixed `baseURL` sends the tests to whatever server has that port, which can be another worktree's. `exec` [checks for that](up.md#whose-code-a-command-ran-against) before the first test, by adding a reporter of its own to the run through `PW_TEST_REPORTER`. The reporter prints nothing, and your own reporters run as before.
+
 ## Explore with Bombadil
 
 [Bombadil](https://github.com/antithesishq/bombadil) chooses what to try next based on the page it sees. Its [default checks](https://antithesishq.github.io/bombadil/browser/3.3-default-properties-and-action-generators.html) catch problems such as uncaught JavaScript exceptions.

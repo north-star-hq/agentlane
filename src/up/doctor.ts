@@ -448,7 +448,7 @@ async function serviceChecks(deps: EnvDeps, config: ProjectConfig, lane: LaneInf
     const code =
       elsewhere.length === 0
         ? ''
-        : `; ${elsewhere.map(l => `the listener pid ${String(l.pid)} runs in ${l.cwd ?? '(unknown)'}`).join(', ')}, outside this worktree ${lane.worktree}, so ${String(port)} serves that folder's code`;
+        : `; ${elsewhere.map(l => `the listener pid ${String(l.pid)} runs in ${l.cwd}`).join(', ')}, outside this worktree ${lane.worktree}, so ${String(port)} serves that folder's code`;
     checks.push({
       name: `service ${service.name}`,
       ok: seen.healthy && elsewhere.length === 0,
@@ -591,15 +591,33 @@ function parkCheck(lane: LaneInfo, park: ParkStatus): DoctorCheck {
   };
 }
 
+export function withChecks(report: DoctorReport, more: readonly DoctorCheck[]): DoctorReport {
+  return { ...report, ok: report.ok && more.every(c => c.ok), checks: [...report.checks, ...more] };
+}
+
 function finish(lane: LaneInfo | null, checks: DoctorCheck[]): DoctorReport {
   return { ok: checks.every(c => c.ok), lane: lane?.id ?? null, checks };
 }
 
+/** What the name of a warning about one of the project's package scripts starts with. */
+export const SCRIPT_CHECK = 'script ';
+const MOST_SCRIPTS = 5;
+
 export function renderDoctor(report: DoctorReport): string {
-  const lines = report.checks.map(c => {
-    const head = `${c.ok ? (c.warning ? 'warn' : 'ok  ') : 'FAIL'}  ${c.name}: ${c.detail}`;
-    return c.ok && !c.warning ? head : `${head}\n        fix: ${c.fix}`;
-  });
+  const scripts = report.checks.filter(c => c.name.startsWith(SCRIPT_CHECK));
+  const left = scripts.slice(scripts.length > MOST_SCRIPTS + 1 ? MOST_SCRIPTS : scripts.length);
+  const lines = report.checks
+    .filter(c => !left.includes(c))
+    .map(c => {
+      const head = `${c.ok ? (c.warning ? 'warn' : 'ok  ') : 'FAIL'}  ${c.name}: ${c.detail}`;
+      return c.ok && !c.warning ? head : `${head}\n        fix: ${c.fix}`;
+    });
+  if (left.length > 0) {
+    const names = left.map(c => c.name.slice(SCRIPT_CHECK.length)).join(', ');
+    lines.push(
+      `warn  ${String(left.length)} more scripts go around the lane: ${names}\n        fix: ${CLI} doctor --json has each one's fix`,
+    );
+  }
   const failed = report.checks.filter(c => !c.ok).length;
   lines.push(failed === 0 ? 'ready' : `not ready: ${String(failed)} check${failed === 1 ? '' : 's'} failed`);
   return `${lines.join('\n')}\n`;

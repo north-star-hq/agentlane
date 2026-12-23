@@ -319,7 +319,7 @@ class Interpreter {
     this.aims.push({ aim, command: joined(words), cwd: scope.cwd });
   }
 
-  command(words: readonly Word[], outer: Scope): void {
+  command(words: readonly Word[], outer: Scope = this.scope): void {
     let i = 0;
     const local: Scope = { ...outer, env: new Map(outer.env) };
     for (; i < words.length; i++) {
@@ -748,5 +748,12 @@ class Interpreter {
 export function aimsOf(script: string, env: NodeJS.ProcessEnv, cwd: string | null): AimedCommand[] {
   const interpreter = new Interpreter(env, cwd);
   interpreter.script(script);
+  return interpreter.aims;
+}
+
+/** What one command of a script aims at, its words already split. */
+export function aimsOfCommand(words: readonly Word[], env: NodeJS.ProcessEnv, cwd: string | null): AimedCommand[] {
+  const interpreter = new Interpreter(env, cwd);
+  interpreter.command(words);
   return interpreter.aims;
 }
