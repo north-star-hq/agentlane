@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { systemClock } from '../../src/clock.ts';
+import { DeviceRunningError } from '../../src/devices/backend.ts';
 import type { EnvDeps } from '../../src/up/deps.ts';
 import type { Toolchain } from '../../src/up/preflight.ts';
 import { rememberAnswers } from '../../src/up/answers.ts';
@@ -62,6 +63,14 @@ function deps(): { deps: EnvDeps; sim: FakeSim; devices: FakeDevices; asked: str
     },
   };
 }
+
+test("the pool devices `up` works on keep the word that one that runs isn't to be deleted", () => {
+  const { deps: given, devices } = deps();
+  const id = devices.addByHand('agentlane-template-aaaaaa', true);
+  const remembered = rememberAnswers(given).deps.devices.ios;
+  assert.throws(() => remembered?.delete(id, 'refuse'), DeviceRunningError);
+  assert.equal(devices.all().length, 1);
+});
 
 const states = (sim: FakeSim) => sim.calls.filter(c => c.startsWith('device '));
 
