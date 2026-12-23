@@ -244,9 +244,13 @@ function codeOf(files) {
 }
 
 const COMMENT_OR_STRING = /\/\*[^]*?\*\/|(?<![\\:])\/\/.*|`(?:\\.|[^`\\])*`|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"/g;
-const PROCESS = String.raw`(?:(?<![\w$])(?:(?:global|globalThis)\.)?process|require\(\s*['"](?:node:)?process['"]\s*\))`;
+const PROCESS = String.raw`(?:(?<![\w$])(?:global|globalThis)\s*(?:\?\.)?\[\s*(?:'process'|"process")\s*\]|(?<![\w$])(?:(?:global|globalThis)\.)?process|require\(\s*['"](?:node:)?process['"]\s*\))`;
 /** What follows an object that is used whole, and isn't read by a name. */
 const WHOLE = String.raw`(?![\w$])(?!\s*(?:\?\.|[.[]))`;
+/** A name that the file doesn't hand on to another as it gives the name its value. */
+const KEPT = String.raw`(?<!\bexport\s+(?:const|let|var)\s+(?:[^;\n]*,\s*)?)`;
+/** Text in quotes that may be code between two quotes instead, as what follows a pattern with a quote in it is. */
+const MAY_BE_CODE = new RegExp(String.raw`${PROCESS}\s*(?:\??\.\s*env\b|\[)|=\s*${PROCESS}${WHOLE}`);
 
 /**
  * What a file of code takes from the environment: the names, and the line where it takes it in a way that names none, as
@@ -257,7 +261,7 @@ function envReads(text) {
   const names = new Set([...text.matchAll(/\bprocess\??\.env\??\.(\w+)/g)].map(([, name = '']) => name));
   let code = text.replace(COMMENT_OR_STRING, found => {
     if (found.startsWith('/')) return found.replace(/[^\n]/g, ' ');
-    return !found.startsWith('`') && /\s/.test(found) ? "''" : found;
+    return !found.startsWith('`') && /\s/.test(found) && !(/[;=]/.test(found) && MAY_BE_CODE.test(found)) ? "''" : found;
   });
   /** @param {RegExp | string} pattern @param {(...groups: string[]) => boolean | void} read */
   const strike = (pattern, read) => {
@@ -294,9 +298,9 @@ function envReads(text) {
     const [, , name] = /(?:^|,)\s*env\s*(?:(:|\bas\b)\s*([\w$]+)\s*)?(?:,|$)/.exec(list) ?? [];
     if (/(?:^|,)\s*env\b/.test(list)) called.push(name ?? 'env');
   };
-  strike(String.raw`\{([^{}]*)\}\s*=\s*${PROCESS}${WHOLE}`, bind);
+  strike(String.raw`${KEPT}\{([^{}]*)\}\s*=\s*${PROCESS}${WHOLE}`, bind);
   strike(/import\s*\{([^{}]*)\}\s*from\s*['"](?:node:)?process['"]/, bind);
-  const given = String.raw`(?<![\w$.])([\w$]+)\s*(?::[^=;{}()]*)?=\s*process\.env${WHOLE}`;
+  const given = String.raw`${KEPT}(?<![\w$.])([\w$]+)\s*(?::[^=;{}()]*)?=\s*process\.env${WHOLE}`;
   strike(given, name => void called.push(name));
   for (const name of called) {
     isEnv(name);
@@ -307,7 +311,7 @@ function envReads(text) {
   strike(/(['"])([\w$]+)\1\s+in\s+process\.env/, (_, name) => void names.add(name));
   strike(String.raw`\{([^{}]*)\}\s*(?::[^=;{}]*)?=\s*process\.env${WHOLE}`, take);
   const left = new RegExp(
-    String.raw`(?<![\w$])process\.env\b|\}\s*=\s*${PROCESS}${WHOLE}|(?:from|require\()\s*['"](?:node:)?process['"]`,
+    String.raw`(?<![\w$])process\.env\b|(?<!\btypeof\s+)${PROCESS}(?!\s*(?:\(|:|&&))${WHOLE}|(?:from|require\()\s*['"](?:node:)?process['"]`,
   ).exec(code);
   return { names: [...names], unnamed: left && code.slice(0, left.index).split('\n').length };
 }

@@ -788,7 +788,33 @@ const FROM_THE_SHELL: [string, string][] = [
   ['by destructuring', 'const { API_URL: url } = process.env; module.exports = c => ({ ...c, url });'],
   ['in brackets', "module.exports = c => ({ ...c, url: process.env['API_URL'] });"],
   ['under a name it works out', TAKES_BY_NAME],
+  ['through a name for the process', 'const p = process; module.exports = c => ({ ...c, url: p.env.API_URL });'],
+  [
+    'after a pattern with a quote in it',
+    "const quote = /'/; const { API_URL: url } = process.env; module.exports = c => ({ ...c, name: 'a b', url });",
+  ],
 ];
+
+const HANDED_ON = [
+  'export const env = process.env;',
+  'export const { env } = process;',
+  'const all = process.env; export const env = all;',
+];
+
+for (const helper of HANDED_ON) {
+  test(`a variable that a plugin reads in another file than its helper's \`${helper}\` gets an app of its own`, LIMIT, t => {
+    const expo = bare(t);
+    expo.put('plugins/env.js', helper);
+    expo.put(PLUGIN, "import { env } from './env'; export default c => ({ ...c, url: env.API_URL });");
+    const of = (url: string) => {
+      expo.put('.env.local', `API_URL=${url}`);
+      return key(expo).key;
+    };
+    const one = of('http://localhost:4001');
+    assert.match(one, /^[0-9a-f]{32}$/);
+    assert.notEqual(of('http://localhost:4002'), one);
+  });
+}
 
 for (const [how, code] of FROM_THE_SHELL) {
   test(`a variable of the shell that a plugin reads ${how} gets an app of its own`, LIMIT, t => {
