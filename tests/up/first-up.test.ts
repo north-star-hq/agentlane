@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { systemClock, type Clock } from '../../src/clock.ts';
 import { systemProcesses } from '../../src/processes.ts';
 import { readRegistryStatus } from '../../src/registry/registry.ts';
+import { realServiceSystem } from '../../src/services/system.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import { alive, until, WEB, world, type World } from '../support/up-world.ts';
 
@@ -37,6 +39,12 @@ function bare(t: TestContext, server = SERVER): World {
     fs.writeFileSync(path.join(w.project, name), content);
   }
   return w;
+}
+
+function selfSign(dir: string): void {
+  const files = ['-keyout', 'key.pem', '-out', 'cert.pem', '-days', '2', '-subj', '/CN=localhost'];
+  const made = spawnSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', ...files], { cwd: dir, encoding: 'utf8' });
+  assert.equal(made.status, 0, made.stderr);
 }
 
 function filesOf(w: World): string[] {
@@ -116,7 +124,88 @@ test("up's config expects the status the first page answers with, so the next up
   assert.match((await run(w, 'up', [], over)).text, /service web: already running/);
 });
 
+test(
+  "up opens the page an app's address of its own leads to on the lane's server, whatever that address has on it",
+  LIMIT,
+  async t => {
+    const own = `http://localhost:${String(WEB + 42)}`;
+    const w = bare(
+      t,
+      `import { createServer } from 'node:http';
+createServer((req, res) => {
+  if (req.url === '/') res.writeHead(307, { location: '${own}/login?from=hidden-value' });
+  res.end('page');
+}).listen(process.env.PORT);
+`,
+    );
+    const first = await run(w, 'up');
+    assert.equal(first.code, 0, first.text);
+    assert.ok(first.text.includes(`sends the browser to ${own}/login, which isn't this lane's address`), first.text);
+    assert.doesNotMatch(first.text, /hidden-value/);
+    const config = JSON.parse(w.read('agentlane.json')) as { web: unknown; services: { web: { ready: unknown } } };
+    assert.deepEqual(config.web, { service: 'web', path: '/login' });
+    assert.deepEqual(config.services.web.ready, { kind: 'http', path: '/login' });
+    assert.match((await run(w, 'up')).text, /service web: already running/);
+  },
+);
+
+function accepts(port: number): Promise<boolean> {
+  return new Promise(resolve => {
+    const socket = net.connect(port, '127.0.0.1');
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once('error', () => {
+      resolve(false);
+    });
+  });
+}
+
+test("up waits for a slow server whose debugger answers meanwhile, and doesn't take that for the app's port", LIMIT, async t => {
+  const debuggerPort = WEB + 41;
+  const w = bare(
+    t,
+    `import { existsSync } from 'node:fs';
+import { createServer } from 'node:http';
+const waiting = setInterval(() => {
+  if (!existsSync('connected.log')) return;
+  clearInterval(waiting);
+  createServer((req, res) => res.end('slow')).listen(process.env.PORT);
+}, 20);
+`,
+  );
+  const dev = `node --inspect=127.0.0.1:${String(debuggerPort)} web.mjs`;
+  fs.writeFileSync(path.join(w.project, 'package.json'), JSON.stringify({ type: 'module', scripts: { dev } }));
+  const from = systemClock.now();
+  let now = from;
+  const clock: Clock = {
+    now: () => now,
+    sleep: async ms => {
+      const end = now + ms;
+      await systemClock.sleep(20);
+      if (now - from >= 20_000) fs.writeFileSync(path.join(w.project, 'connected.log'), '');
+      else if (await accepts(debuggerPort)) now = Math.max(now, end);
+    },
+  };
+  const ran = await run(w, 'up', [], { clock });
+  assert.equal(ran.code, 0, ran.text);
+  assert.equal(await (await fetch(`http://127.0.0.1:${String(WEB)}/`)).text(), 'slow');
+});
+
+const PORT_OF_ITS_OWN = `http://localhost:${String(WEB + 42)}`;
+
 const FAILS: [string, string, RegExp][] = [
+  [
+    'sends every page to an address of its own',
+    `import { createServer } from 'node:http';\ncreateServer((q, r) => { r.writeHead(308, { location: '${PORT_OF_ITS_OWN}' + q.url }); r.end(); }).listen(process.env.PORT);\n`,
+    new RegExp(`the app sends the browser to ${PORT_OF_ITS_OWN}/ and not to port \\d+[\\s\\S]*AGENTLANE_WEB_URL`),
+  ],
+  [
+    'speaks only HTTPS',
+    `import { readFileSync } from 'node:fs';\nimport { createServer } from 'node:https';\ncreateServer({ key: readFileSync('key.pem'), cert: readFileSync('cert.pem') }, (q, r) => r.end('x')).listen(process.env.PORT);\n`,
+    /serves only HTTPS on port \d+[\s\S]*add a dev script that serves plain http/,
+  ],
   [
     'exits',
     `console.error('no such table'); process.exit(3); // createServer(`,
@@ -138,6 +227,7 @@ for (const [what, server, says] of FAILS) {
   test(`a worked-out server that ${what} leaves no config, no lane and no process, and up says why`, LIMIT, async t => {
     const w = bare(t, server);
     fs.writeFileSync(path.join(w.project, 'port.mjs'), `export const port = ${String(WEB + 40)};\n`);
+    if (server.includes('key.pem')) selfSign(w.project);
     const pids: number[] = [];
     const system = {
       ...w.deps().system,
@@ -158,6 +248,68 @@ for (const [what, server, says] of FAILS) {
     await until(() => !pids.some(alive));
   });
 }
+
+test(
+  "a failed first up keeps the lane its folder had before, and never prints a credential from the script or the server's output",
+  LIMIT,
+  async t => {
+    const w = bare(t);
+    assert.equal((await run(w, 'up')).code, 0);
+    const held = lanes(w);
+    for (const { pid } of w.processes()) realServiceSystem.signalGroup(pid, 'SIGKILL');
+    fs.rmSync(path.join(w.project, 'agentlane.json'));
+    const dev = 'API_TOKEN=hidden-value node web.mjs';
+    fs.writeFileSync(path.join(w.project, 'package.json'), JSON.stringify({ type: 'module', scripts: { dev } }));
+    const server = `console.error('refused', process.env.API_TOKEN); process.exit(1); // createServer(`;
+    fs.writeFileSync(path.join(w.project, 'web.mjs'), server);
+
+    const failed = await run(w, 'up', [], { clock: fastClock() });
+    assert.equal(failed.code, 1, failed.text);
+    assert.match(failed.text, /refused …/);
+    assert.doesNotMatch(failed.text, /hidden-value/);
+    assert.match(failed.text, /kept lane \w+: this folder had it before this run/);
+    assert.deepEqual(lanes(w), held);
+    assert.deepEqual(w.processes(), []);
+  },
+);
+
+/** An npm whose first install is a long one, and which starts the server for `npm run dev`. */
+const NPM = `#!/bin/sh
+if [ "$1" = ci ]; then
+  mkdir node_modules || exit 1
+  if [ ! -e ../installed ]; then
+    touch ../installed node_modules/half
+    sleep 60
+  fi
+  touch node_modules/whole
+  exit
+fi
+exec node web.mjs
+`;
+
+test('an up killed while it installs packages is made good by the next one', LIMIT, async t => {
+  const w = bare(t);
+  const modules = path.join(w.project, 'node_modules');
+  fs.rmSync(modules, { recursive: true });
+  const bin = path.join(w.root, 'bin');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'npm'), NPM, { mode: 0o755 });
+  const env = { ...w.deps().env, PATH: `${bin}:${process.env.PATH ?? ''}` };
+  const cli = path.resolve(import.meta.dirname, '../../src/cli.ts');
+  const up = spawn(process.execPath, [cli, 'up'], { cwd: w.project, env, detached: true, stdio: 'ignore' });
+  const pid = up.pid ?? 0;
+  t.after(() => {
+    if (alive(pid)) process.kill(-pid, 'SIGKILL');
+  });
+  await until(() => fs.existsSync(path.join(modules, 'half')), 30_000);
+  process.kill(-pid, 'SIGKILL');
+  await until(() => !alive(pid), 30_000);
+
+  const next = await run(w, 'up', [], { env });
+  assert.equal(next.code, 0, next.text);
+  assert.match(next.text, /an earlier up was cut off while it installed packages/);
+  assert.deepEqual(fs.readdirSync(modules), ['whole']);
+});
 
 test('exec in a web project with no config brings it up first and then runs its command', LIMIT, async t => {
   const w = bare(t);

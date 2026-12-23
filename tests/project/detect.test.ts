@@ -143,6 +143,34 @@ const OWN_SERVERS: [string, Record<string, unknown>, RegExp][] = [
     { 'package.json': { scripts: { start: 'node bot.js' } }, 'bot.js': 'client.login()' },
     /nothing in bot\.js .* serves a web app/,
   ],
+  [
+    'a job in it and a server package',
+    { 'package.json': { scripts: { start: 'node digest.js' }, dependencies: { express: '5' } }, 'digest.js': 'mail.sendAll()' },
+    /nothing in digest\.js or the files it loads .* serves a web app/,
+  ],
+  [
+    'a launcher that runs other programs',
+    {
+      'package.json': { scripts: { dev: 'node dev.js' }, dependencies: { next: '16' } },
+      'dev.js': "import { execSync } from 'node:child_process';\nexecSync('prisma migrate reset --force');\nserver.listen(port);",
+    },
+    /dev\.js can run other programs/,
+  ],
+  [
+    'a migration in its install',
+    { 'package.json': { ...VITE, scripts: { dev: 'vite', postinstall: 'prisma generate && prisma migrate deploy' } } },
+    /installing the packages runs `prisma migrate deploy` \(the postinstall script\) in package\.json/,
+  ],
+  [
+    "a migration in a workspace's install",
+    {
+      'package.json': { ...VITE, workspaces: ['packages/*'] },
+      'packages/db/package.json': { scripts: { prepare: 'npm run push', push: 'prisma db push' } },
+    },
+    /installing the packages runs `prisma db push` \(the push script\) in packages\/db\/package\.json/,
+  ],
+  ['a PHP app beside Vite', { 'package.json': VITE, artisan: '' }, /artisan says this folder's app is in PHP/],
+  ['a Go app beside Vite', { 'package.json': VITE, 'go.mod': '' }, /go\.mod says this folder's app is in Go/],
   ['no script', { 'package.json': { scripts: { test: 'jest' } } }, /no dev, develop, start or serve script/],
   ['another language', { 'manage.py': '' }, /no package\.json .* only manage\.py \(Python\)/],
 ];
@@ -152,6 +180,72 @@ for (const [what, files, found] of OWN_SERVERS) {
     assert.match(project(t, files).refusal().message, found);
   });
 }
+
+const STARTS: [string, Record<string, unknown>][] = [
+  [
+    'an install that generates code and wires up git hooks',
+    {
+      'package.json': {
+        ...VITE,
+        scripts: { dev: 'vite', postinstall: 'prisma generate', prepare: "svelte-kit sync || echo ''", preprepare: 'husky' },
+      },
+    },
+  ],
+  [
+    'an install script of a package outside its workspaces',
+    { 'package.json': { ...VITE, workspaces: ['apps/*'] }, 'templates/x/package.json': { scripts: { postinstall: 'sh x.sh' } } },
+  ],
+  [
+    'a list of Python packages beside a server of its own',
+    { 'package.json': { scripts: { dev: 'next dev' }, dependencies: { next: '16' } }, 'requirements.txt': '' },
+  ],
+  [
+    'its server in a file the script loads',
+    {
+      'package.json': { scripts: { dev: 'node index.js' } },
+      'index.js': "import './src/app.js'",
+      'src/app.ts': 'app.listen(port)',
+    },
+  ],
+];
+
+for (const [what, files] of STARTS) {
+  test(`up starts a project with ${what}`, t => {
+    assert.match(configOf(project(t, files).workOut()).start, /exec npm run dev/);
+  });
+}
+
+const AROUND: [string, Record<string, unknown>][] = [
+  ['loads env files for', { 'package.json': { scripts: { dev: 'dotenv -e .env -- turbo run dev' } } }],
+  ['generates code before', { 'package.json': { scripts: { dev: 'turbo run codegen && turbo run dev' } } }],
+  ['comes with another script beside', { 'package.json': { scripts: { dev: 'turbo run dev', predev: 'tsc' } } }],
+  ['names another app than', { 'package.json': { scripts: { dev: 'turbo run dev --filter=api' } } }],
+  [
+    'runs a task that builds packages before',
+    { 'package.json': { scripts: { dev: 'nx dev web' } }, 'nx.json': { targetDefaults: { dev: { dependsOn: ['^build'] } } } },
+  ],
+];
+
+for (const [what, files] of AROUND) {
+  test(`up doesn't drop what a repository's root script does: one that ${what} its one app is refused by name`, t => {
+    const p = project(t, { ...files, 'apps/web/package.json': VITE });
+    const refused = p.refusal();
+    const { dev = '' } = (files['package.json'] as { scripts: Record<string, string> }).scripts;
+    assert.ok(refused.found.includes(`\`${dev}\``), refused.found);
+    assert.ok(refused.fix.includes(`up --worktree ${p.dir}/apps/web`), refused.fix);
+  });
+}
+
+test("what up says and refuses never has a credential from the project's scripts, nor does a server's output it repeats", t => {
+  const dev = 'DATABASE_URL=postgres://app:hidden-value@db.example.com/app node server.js';
+  const p = project(t, { 'package.json': { scripts: { dev } }, 'server.js': 'app.listen(process.env.PORT)' });
+  const plan = p.workOut();
+  assert.equal(configOf(plan).open.database, 'open');
+  assert.doesNotMatch(JSON.stringify([plan.guesses, plan.notes]), /hidden-value/);
+  assert.doesNotMatch(plan.scrub(`> ${dev}\nrefused hidden-value`), /hidden-value/);
+  p.write({ 'server.js': 'app.listen(3000)' });
+  assert.doesNotMatch(p.refusal().message, /hidden-value/);
+});
 
 test("a server that reads its port from a variable of its own gets the lane's port in that one", t => {
   const p = project(t, {
@@ -163,6 +257,16 @@ test("a server that reads its port from a variable of its own gets the lane's po
 
 const USES_DATA: [string, Record<string, unknown>][] = [
   ['a package', { 'package.json': { ...VITE, dependencies: { 'drizzle-orm': '1' } } }],
+  ['a package up has never heard of', { 'package.json': { ...VITE, dependencies: { '@acme/db': '1' } } }],
+  [
+    "a variable in the script's command",
+    { 'package.json': { ...VITE, scripts: { dev: 'DATABASE_URL=postgres://localhost/app vite' } } },
+  ],
+  ['a tool in another script', { 'package.json': { ...VITE, scripts: { dev: 'vite', 'db:push': 'drizzle-kit push' } } }],
+  ["Node's own database", { 'package.json': VITE, 'src/db.ts': "import { DatabaseSync } from 'node:sqlite'" }],
+  ['a connection string of any name', { 'package.json': VITE, 'src/db.ts': 'connect(process.env.CONNECTION_STRING)' }],
+  ['an address in code', { 'package.json': VITE, 'src/db.ts': "connect('mongodb+srv://db.example.com/app')" }],
+  ['an env file for production alone', { 'package.json': VITE, '.env.production': 'MONGO_URL=x' }],
   ['a schema', { 'package.json': VITE, 'prisma/schema.prisma': '' }],
   ['code that reads its URL', { 'package.json': VITE, 'src/db.ts': 'connect(process.env.DATABASE_URL)' }],
   ['a compose file', { 'package.json': VITE, 'compose.yaml': 'services:\n  db:\n    image: "postgres:17"\n' }],
@@ -178,7 +282,9 @@ for (const [what, files] of USES_DATA) {
 
 test('an env file is read for its names and never its values, also the one only the main checkout has, which up names and leaves there', t => {
   const p = project(t, { 'package.json': VITE });
-  assert.deepEqual(configOf(p.workOut()).open, { database: 'none', signin: 'none', guide: 'open' });
+  const bare = p.workOut();
+  assert.deepEqual(configOf(bare).open, { database: 'none', signin: 'none', guide: 'open' });
+  assert.match(bare.notes.join('\n'), /found none\. If the project has one, set setup\.database to "open" in agentlane\.json/);
   p.write({
     '.env.local': 'POSTGRES_URL=postgres://hidden-value\nexport AUTH_SECRET="hidden-value"\n',
     '.env.production': 'A=1',
@@ -219,6 +325,52 @@ test("up never guesses when the default branch or another worktree has a config,
   const [command = ''] = committed.fix.split('   ');
   assert.equal(spawnSync('sh', ['-c', command]).status, 0, command);
   assert.equal(fs.existsSync(path.join(branch, 'agentlane.json')), true, 'the command up gives brings the config here');
+});
+
+/** A repository whose default branch, develop, has a config that its feature branch lacks, and a way to clone it. */
+function shared(t: TestContext): { p: Project; clone: (name: string, ...args: string[]) => string } {
+  const p = project(t, { 'package.json': VITE });
+  p.git('branch', '-m', 'develop');
+  p.git('branch', 'feature');
+  p.write({ 'agentlane.json': '{}' });
+  p.git('add', '-A');
+  p.git('commit', '-qm', 'config');
+  const clone = (name: string, ...args: string[]) => {
+    const at = path.join(path.dirname(p.dir), name);
+    p.git('clone', '-q', ...args, `file://${p.dir}`, at);
+    return at;
+  };
+  return { p, clone };
+}
+
+test("up finds a config on a default branch that only the remote's copy or a bare clone's HEAD names", t => {
+  const { p, clone } = shared(t);
+  const full = clone('full');
+  p.git('-C', full, 'checkout', '-q', 'feature');
+  p.git('-C', full, 'branch', '-q', '-D', 'develop');
+  assert.match(p.refusal(full).found, /the origin\/develop branch has agentlane\.json/);
+  p.git('-C', full, 'remote', 'set-head', 'origin', '-d');
+  assert.match(
+    p.refusal(full).found,
+    /the origin\/develop branch has agentlane\.json/,
+    'git no longer says which is the default',
+  );
+
+  const worktree = path.join(path.dirname(p.dir), 'worktree');
+  p.git('-C', clone('bare.git', '--bare'), 'worktree', 'add', '-q', worktree, 'feature');
+  assert.match(p.refusal(worktree).found, /the develop branch has agentlane\.json/);
+});
+
+test("up starts in a clone without the default branch, and the check it gives finds that branch's config", t => {
+  const { p, clone } = shared(t);
+  const shallow = clone('shallow', '--depth', '1', '-b', 'feature');
+  const note = p.workOut(shallow).notes.find(n => n.includes('default branch')) ?? '';
+  const command = /To check: (.*?) {3}\(/.exec(note)?.[1] ?? '';
+  assert.equal(spawnSync('sh', ['-c', command], { encoding: 'utf8' }).stdout.trim(), 'agentlane.json', note);
+
+  p.git('rm', '-q', 'agentlane.json');
+  p.git('commit', '-qm', 'no config');
+  assert.doesNotMatch(p.workOut(clone('whole', '-b', 'feature')).notes.join('\n'), /default branch/);
 });
 
 test('up names a config elsewhere in this worktree rather than write a second one for its one lane', t => {

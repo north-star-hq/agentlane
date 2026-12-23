@@ -72,19 +72,25 @@ agentlane up:   sign-in: none   (no sign of one in the dependencies, env files o
 
 Then it starts the server on the lane's port. Once the server answers there, `up` writes `agentlane.json`, the only file it writes in the project. Change a wrong guess in that file, and commit it so other worktrees start from it. If the server fails or never answers, `up` writes nothing, releases the lane it made and prints the end of the server's log.
 
-It starts Next.js, Vite, SvelteKit, Astro, React Router, Nuxt and other common dev servers, and a Node server of your own that takes its port from the environment. When it can't tell what to start, it stops before it claims anything, says what it found and says what to do next:
+It starts Next.js, Vite, SvelteKit, Astro, React Router, Nuxt and other common dev servers, and a Node server of your own that takes its port from the environment.
+
+Nobody has approved these commands yet, so `up` runs one only when it knows that it's harmless. Before it starts anything, it reads each command that the start would run: the script with its `pre` and `post` scripts, what nodemon executes, the project's own install scripts, and what a monorepo's root script does around the app. Generating code, such as `prisma generate`, is fine. When it doesn't know a command, or can't tell what to start, it stops before it claims anything, names what it found and says what to do next:
 
 | What it finds | What to do |
 | --- | --- |
-| A script that starts several things, or changes a database before the server starts | Declare each server under [`services`](services.md), and the other steps in the `setup` hook. |
+| A script that starts several things | Declare each server under [`services`](services.md). |
+| A command it doesn't know to be harmless before, after or around the server, such as `prisma migrate deploy` | Write `agentlane.json` with the steps you want in the `setup` hook. |
+| Production: a script, mode, environment or env file with that name | Add a dev script. `up` never starts production. |
 | Several apps in one repository | Pick one: `npx agentlane up --worktree apps/web`. |
-| A server with a number for its port in the code or the script | Make it read the port from the environment. |
-| No start script, or a project that isn't a Node web app | Write `agentlane.json`, or [ask your agent to set the project up](getting-started.md). |
+| A server with a number for its port in the code or the script, or one that serves only HTTPS | Make it read the port from the environment, and serve plain HTTP for development. |
+| No start script, or an app in another language, also when Vite serves its styles and scripts | Write `agentlane.json`, or [ask your agent to set the project up](getting-started.md). |
 | A config on the default branch, or one somebody wrote in another worktree | Bring that one here with the command `up` prints. |
 
-An env file that git ignores isn't in a fresh worktree. When another worktree has one, `up` names it and leaves the copying to you, since it may hold secrets.
+A clone made for one branch, as cloud agents often get, may not have the default branch. `up` then starts the app, says that it couldn't look for a config there, and prints the command that does.
 
-**Until each lane has a database of its own, your lanes may share one.** `up` says so each time it starts the app, and so does `doctor`. [Setup](setup.md) gives each lane its own.
+An env file that git ignores isn't in a fresh worktree. When another worktree has one, `up` names it and leaves the copying to you, since it may hold secrets. It leaves out what may be a credential when it prints a script.
+
+**Until each lane has a database of its own, your lanes may share one.** `up` says so each time it starts the app, and so does `doctor`. [Setup](setup.md) gives each lane its own. When `up` finds no sign of a database, it says that too: if the project has one, set [`setup.database`](config.md#setup) to `"open"`.
 
 ## Choosing a platform
 
@@ -101,7 +107,7 @@ A service limited by `platforms`, such as Metro for the mobile app, is left out 
 
 Run `up` again in the same folder and it reuses the lane. It keeps every healthy service. A service that fails its check is replaced, and the line names the old pid and the check that failed. `--no-setup` skips the setup hook when it already ran in this worktree.
 
-When a step fails, the lane stays, so the next `up` picks up where it stopped. `up` releases the lane only when it made the lane in this run and a precondition refused before anything started, or when a project with no config didn't start.
+When a step fails, the lane stays, so the next `up` picks up where it stopped. If an `up` was cut off while the install it worked out ran, as by an agent's time limit, the next one deletes the half-written `node_modules` and installs again. It deletes only a folder that such an install made and nothing has changed since. `up` releases the lane only when it made the lane in this run and a precondition refused before anything started, or when a project with no config didn't start.
 
 ## Only the data: `--no-app`
 
