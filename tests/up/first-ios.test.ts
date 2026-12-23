@@ -818,6 +818,33 @@ for (const helper of HANDED_ON) {
   });
 }
 
+const IN_A_PACKAGE: [string, string, string][] = [
+  [
+    'exports the environment',
+    'exports.env = process.env;',
+    "const { env } = require('@acme/env'); module.exports = c => ({ ...c, url: env.API_URL });",
+  ],
+  [
+    'reads the variable by its name',
+    'exports.url = process.env.API_URL;',
+    "const { url } = require('@acme/env'); module.exports = c => ({ ...c, url });",
+  ],
+];
+
+for (const [how, helper, code] of IN_A_PACKAGE) {
+  test(`a variable that a plugin takes from a workspace package that ${how} gets an app of its own`, LIMIT, t => {
+    const expo = bare(t);
+    expo.put('packages/env/index.js', helper);
+    expo.put('packages/env/package.json', JSON.stringify({ name: '@acme/env', main: 'index.js' }));
+    fs.mkdirSync(path.join(expo.w.project, 'node_modules/@acme'), { recursive: true });
+    fs.symlinkSync('../../packages/env', path.join(expo.w.project, 'node_modules/@acme/env'));
+    expo.put(PLUGIN, code);
+    const [one, other] = ['http://localhost:4001', 'http://localhost:4002'].map(url => key(expo, { API_URL: url }).key);
+    assert.match(one ?? '', /^[0-9a-f]{32}$/);
+    assert.notEqual(other, one);
+  });
+}
+
 test("a plugin that only writes the word process gets one app for every value of the shell's variables", LIMIT, t => {
   const expo = bare(t);
   expo.put(

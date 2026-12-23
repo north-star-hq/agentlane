@@ -32,7 +32,7 @@ const NATIVE = new RegExp(
 );
 const CODE = /\.[cm]?[jt]sx?$/;
 const CODE_ENDINGS = ['', '.js', '.ts', '.cjs', '.mjs', '.cts', '.mts', '.tsx', '.jsx', '/index.js', '/index.ts'];
-const LOADS = /\b(?:from|import|require\s*\(|import\s*\()\s*['"](\.[^'"]*)['"]/g;
+const LOADS = /\b(?:from|import|require\s*\(|import\s*\()\s*['"]([^'"]+)['"]/g;
 const MAKES_PLUGIN = /config-plugins|\bmods\b/;
 const READS_ENV_FILE = /dotenv|(?<!\w)\.env\b/i;
 /** Variables that tell one call or one simulator from another, and say nothing about the app. */
@@ -225,7 +225,14 @@ function ownPlugins(app, sources, config) {
   return { files, folders: [...folders].sort() };
 }
 
-/** These files of code and those they load by a relative path, each with its text. @param {string[]} files */
+/** The project's own file that `from` loads as `name`: by a relative path, or from a package of its workspace. @param {string} from @param {string} name */
+function ownModule(from, name) {
+  if (name.startsWith('.')) return codeAt(path.resolve(path.dirname(from), name));
+  const file = resolve(path.dirname(from), [name]);
+  return file !== null && path.isAbsolute(file) && !file.includes('/node_modules/') ? file : undefined;
+}
+
+/** These files of code and those of the project's own that they load, each with its text. @param {string[]} files */
 function codeOf(files) {
   /** @type {Map<string, string>} */
   const read = new Map();
@@ -235,7 +242,7 @@ function codeOf(files) {
     const text = textOf(file);
     read.set(file, text);
     for (const [, name = ''] of text.matchAll(LOADS)) {
-      const loaded = codeAt(path.resolve(path.dirname(file), name));
+      const loaded = ownModule(file, name);
       if (loaded !== undefined) visit(loaded);
     }
   };
