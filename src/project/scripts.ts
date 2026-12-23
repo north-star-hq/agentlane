@@ -124,7 +124,7 @@ const TOOL_FLAG =
 const TOOL_ENVIRONMENT =
   /^(?:-m|--(?:mode|env|environment|env-mode|configuration|node-env|define-process-env-node-env|dotenv|env-file|stage))$/;
 
-const NODE_RUNNERS = ['node', 'tsx', 'ts-node', 'ts-node-esm', 'ts-node-dev', 'tsnd', 'bun'];
+const NODE_RUNNERS = ['node', 'tsx', 'ts-node', 'ts-node-esm', 'ts-node-dev', 'tsnd', 'babel-node', 'bun'];
 const MOBILE = ['expo', 'react-native', 'eas'];
 const RUNS_SEVERAL = [
   'concurrently',
@@ -421,14 +421,14 @@ function readCommand(text: string, pkg: Package, nesting: number, port: string |
   const [into] = early;
   if (into?.[0] === 'cd') {
     const there = early.length === 1 && into.length === 2 ? delegateOf(last) : null;
-    return elsewhere(there?.target === null && unwrap(last, scripts).plain ? { ...there, target: into[1] ?? null } : null);
+    return elsewhere(there?.target === null && unwrap(last, pkg).plain ? { ...there, target: into[1] ?? null } : null);
   }
   for (const step of early) {
     const ran = unknownStep(step, pkg, nesting);
     if (ran !== null)
       return { kind: 'several', found: `which runs ${ran} before the server, and up can't tell what that changes` };
   }
-  const run = unwrap(last, scripts);
+  const run = unwrap(last, pkg);
   if (run.kind === 'refused') return run.problem;
   if (run.kind === 'elsewhere' || (run.kind === 'command' && RUNS_ELSEWHERE.includes(run.words[0] ?? '')))
     return elsewhere(run.plain && early.length === 0 ? delegateOf(run.kind === 'command' ? run.words : last) : null);
@@ -464,7 +464,7 @@ export function readScript(pkg: Package, script: string, nesting = 0): StartScri
   if (around) return { ...around, ...named };
   const alone = !scripts.has(`pre${script}`) && !scripts.has(`post${script}`);
   const only = alone ? (shellSteps(text)?.steps ?? []) : [];
-  const run = only.length === 1 ? unwrap(only[0] ?? [], scripts) : null;
+  const run = only.length === 1 ? unwrap(only[0] ?? [], pkg) : null;
   if (run?.kind === 'script' && nesting < MAX_NESTING && !saysProduction(run.name)) return readScript(pkg, run.name, nesting + 1);
   if (saysProduction(script))
     return { kind: 'production', found: 'whose name says production, and up never starts that', ...named };

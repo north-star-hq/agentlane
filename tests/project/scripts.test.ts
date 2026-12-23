@@ -98,6 +98,7 @@ const REFUSED: [string, Record<string, string>][] = [
   ['production', { dev: 'vite --mode production' }],
   ['production', { dev: 'webpack serve --config webpack.prod.js' }],
   ['unknown', { dev: 'dotenv -e .env.staging -- next dev' }],
+  ['unknown', { dev: 'doppler run -- next dev' }],
   ['unknown', { dev: 'APP_ENV=staging next dev' }],
   ['unknown', { dev: 'vite --mode staging' }],
   ['unknown', { dev: 'wrangler dev --remote' }],
@@ -125,6 +126,13 @@ for (const [kind, scripts] of REFUSED) {
 const BESIDE: [string, string, string, unknown, string][] = [
   ['nodemon.json runs on an event', 'nodemon server.js', 'nodemon.json', { events: { start: 'prisma db push' } }, 'unknown'],
   ['nodemon.json runs in place of node', 'nodemon server.js', 'nodemon.json', { exec: 'prisma db push && node' }, 'several'],
+  [
+    "a secret manager's config names",
+    'infisical run -- next dev',
+    '.infisical.json',
+    { defaultEnvironment: 'prod' },
+    'production',
+  ],
   ['nodemon.json sets', 'nodemon server.js', 'nodemon.json', { env: { NODE_ENV: 'production' } }, 'production'],
   ["Cloudflare's config builds first", 'wrangler dev', 'wrangler.json', { build: { command: 'sh migrate.sh' } }, 'unknown'],
   ["Cloudflare's config connects to", 'wrangler dev', 'wrangler.json', { d1_databases: [{ remote: true }] }, 'unknown'],

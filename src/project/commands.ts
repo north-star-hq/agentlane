@@ -79,10 +79,10 @@ export function environmentProblem(flag: string, value: string): Problem | null 
 
 /** Flags of Node, Bun and the programs that run a file with Node, which change how they run it and nothing else. */
 const NODE_FLAG =
-  /^(?:--watch(?:-path|-preserve-output)?|--inspect|--env-file(?:-if-exists)?|-r|--require|--import|--loader|--preload|--experimental-[\w-]+|--no-[\w-]+|--trace-[\w-]+|--enable-source-maps|--max[-_]old[-_]space[-_]size|--max-http-header-size|--openssl-legacy-provider|--preserve-symlinks(?:-main)?|--conditions|-C|--dns-result-order|--expose[-_]gc|--stack-trace-limit|--unhandled-rejections|--use-(?:system|openssl)-ca|--title|--hot|--smol|--bun|--transpile-only|--transpileOnly|-T|--files|--esm|--swc|--project|-P|--compilerOptions|-O|--ignore|-I|--respawn|--cls|--clear(?:-screen)?|--exit-child|--ignore-watch|--deps|--tree-kill|--rs|--poll|--interval|--debounce|--quiet|--tsconfig|--include|--exclude)$/;
+  /^(?:--watch(?:-path|-preserve-output)?|--inspect|--env-file(?:-if-exists)?|-r|--require|--import|--loader|--preload|--experimental-[\w-]+|--no-[\w-]+|--trace-[\w-]+|--enable-source-maps|--max[-_]old[-_]space[-_]size|--max-http-header-size|--openssl-legacy-provider|--preserve-symlinks(?:-main)?|--conditions|-C|--dns-result-order|--expose[-_]gc|--stack-trace-limit|--unhandled-rejections|--use-(?:system|openssl)-ca|--title|--hot|--smol|--bun|--transpile-only|--transpileOnly|-T|--files|--esm|--swc|--project|-P|--compilerOptions|-O|--ignore|-I|--respawn|--cls|--clear(?:-screen)?|--exit-child|--ignore-watch|--deps|--tree-kill|--rs|--poll|--interval|--debounce|--quiet|--tsconfig|--include|--exclude|--presets|--plugins|--extensions)$/;
 /** Those of them that take the next word when they have no `=`. */
 export const NODE_VALUES =
-  /^(?:--watch-path|--env-file(?:-if-exists)?|-r|--require|--import|--loader|--experimental-loader|--preload|--conditions|-C|--dns-result-order|--title|--project|-P|--compilerOptions|-O|--ignore|-I|--ignore-watch|--interval|--debounce|--tsconfig|--include|--exclude)$/;
+  /^(?:--watch-path|--env-file(?:-if-exists)?|-r|--require|--import|--loader|--experimental-loader|--preload|--conditions|-C|--dns-result-order|--title|--project|-P|--compilerOptions|-O|--ignore|-I|--ignore-watch|--interval|--debounce|--tsconfig|--include|--exclude|--presets|--plugins|--extensions)$/;
 const PRELOADS = /^(?:-r|--require|--import|--loader|--experimental-loader|--preload)$/;
 
 export interface Flag {
@@ -142,11 +142,31 @@ const LOADER_VALUED =
 const LOADER_FLAG =
   /^(?:-o|--overload|--override|--no-override|--silent|--quiet|-q|--verbose|--fallback|--no-fallback|--preserve-env|--no-masking|--strict|--recursive|--expand|--expand-envs|-x|--use-shell|--watch)$/;
 
+/** Where the loaders that fetch secrets from a service take the environment from when the command doesn't name one. */
+const DEFAULT_ENVIRONMENT: Record<string, { files: readonly string[]; named: RegExp; otherwise: string | null }> = {
+  doppler: { files: ['doppler.yaml', 'doppler.yml'], named: /^[\s-]*config:\s*["']?([\w-]+)/gm, otherwise: null },
+  infisical: { files: ['.infisical.json'], named: /"defaultEnvironment"\s*:\s*"([\w-]+)"/g, otherwise: 'dev' },
+};
+
+function defaultEnvironmentProblem(bin: string, pkg: Package): Problem | null {
+  const known = DEFAULT_ENVIRONMENT[bin];
+  if (!known) return null;
+  const named = known.files.flatMap(file => [...pkg.read(file).matchAll(known.named)].flatMap(m => m[1] ?? []));
+  const all = named.length === 0 && known.otherwise !== null ? [known.otherwise] : named;
+  if (all.length === 0) return unknown(`whose ${bin} takes its secrets from an environment nothing here names`);
+  return all.map(one => environmentProblem(`${bin}'s config`, one)).find(problem => problem !== null) ?? null;
+}
+
 /** What an env-file loader is told to load, up to the command it runs. */
-function readLoader(bin: string, words: readonly string[]): { problem: Problem } | { problem: null; command: string[] } {
+function readLoader(
+  bin: string,
+  words: readonly string[],
+  pkg: Package,
+): { problem: Problem } | { problem: null; command: string[] } {
   const at = words.indexOf('--');
   const options = at === -1 ? words : words.slice(0, at);
   let i = options[0] === 'run' ? 1 : 0;
+  let named = false;
   for (; i < options.length; i++) {
     const word = options[i] ?? '';
     if (!word.startsWith('-')) break;
@@ -154,6 +174,7 @@ function readLoader(bin: string, words: readonly string[]): { problem: Problem }
     const takes = LOADER_ENVIRONMENT.test(name) || LOADER_SETS.test(name) || LOADER_VALUED.test(name);
     const value = joined ?? (takes ? (options[++i] ?? null) : null);
     const assigned = /^([A-Za-z_]\w*)=(.*)$/s.exec(value ?? '');
+    named ||= LOADER_ENVIRONMENT.test(name);
     const problem = assigned
       ? assignmentProblem(assigned[1] ?? '', assigned[2] ?? '')
       : LOADER_ENVIRONMENT.test(name) && value !== null
@@ -165,6 +186,8 @@ function readLoader(bin: string, words: readonly string[]): { problem: Problem }
   }
   if (at === -1 && bin === 'env-cmd') return { problem: null, command: words.slice(i) };
   if (at === -1 || i < options.length) return { problem: unknown(`whose ${bin} up can't read`) };
+  const problem = named ? null : defaultEnvironmentProblem(bin, pkg);
+  if (problem) return { problem };
   return { problem: null, command: words.slice(at + 1) };
 }
 
@@ -195,7 +218,8 @@ function inOtherFolders(bin: string, words: readonly string[]): boolean {
 }
 
 /** What a step runs once its variables, env-file loaders and package runner are taken off. */
-export function unwrap(given: readonly string[], scripts: ReadonlyMap<string, string>): Unwrapped {
+export function unwrap(given: readonly string[], pkg: Package): Unwrapped {
+  const scripts = scriptsOf(pkg.manifest);
   let words = [...given];
   let port: string | null = null;
   let plain = true;
@@ -216,7 +240,7 @@ export function unwrap(given: readonly string[], scripts: ReadonlyMap<string, st
     const bin = INSTALLED_PROGRAM.exec(first)?.[1] ?? first;
     if (['cross-env', 'cross-env-shell', 'env'].includes(bin)) words = words.slice(1);
     else if (ENV_LOADERS.includes(bin)) {
-      const loader = readLoader(bin, words.slice(1));
+      const loader = readLoader(bin, words.slice(1), pkg);
       if (loader.problem) return { kind: 'refused', problem: loader.problem, plain };
       words = loader.command;
       plain = false;
@@ -284,7 +308,7 @@ export function unknownIn(text: string, pkg: Package, nesting = 0): string | nul
 
 /** `unknownIn` for one command of a line. */
 export function unknownStep(step: readonly string[], pkg: Package, nesting = 0): string | null {
-  const run = unwrap(step, scriptsOf(pkg.manifest));
+  const run = unwrap(step, pkg);
   if (run.kind === 'command' && harmless(run.words)) return null;
   if (run.kind === 'script' && nesting < MAX_NESTING) return unknownInScript(run.name, pkg, nesting + 1);
   return shown(step);
