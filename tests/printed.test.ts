@@ -193,6 +193,25 @@ test('a flow run again as printed, for the lane of another folder, still finds i
   assert.ok(ran.stderr.includes(`cd ${other} && `), ran.stderr);
 });
 
+test('what to run again never repeats what a command under exec or a flow was given', async () => {
+  const env = { ...process.env, AGENTLANE_STATE_DIR: path.join(folder(), 'state') };
+  for (const [command, args, says] of [
+    [
+      'exec',
+      ['--platform', 'web', '--', '/usr/bin/docker', 'login', '-p', 'hunter2'],
+      /exec command again, the one that runs docker, with/,
+    ],
+    ['exec', ['--', 'TOKEN=hunter2 deploy'], /exec command again, with all its arguments/],
+    ['run', ['login.yaml', '--env', 'PASSWORD=hunter2'], /run command again, with all its arguments/],
+    ['run', ['--yaml=- inputText: hunter2'], /run command again, with all its arguments/],
+  ] as const) {
+    printCommandsFor({ cwd: folder(), script: SCRIPT, args: [command, ...args], env: {} });
+    const failed = await machineFailure(Object.assign(new Error('full'), { code: 'ENOSPC' }), { command, args, env });
+    assert.match(failed?.text ?? '', says);
+    assert.doesNotMatch(failed?.text ?? '', /hunter2/);
+  }
+});
+
 test('no file init writes in a project holds a path or a command of the machine it ran on', () => {
   const places = { project: folder('app'), reader: folder('shell'), home: folder('home'), state: folder('state') };
   const manifest = path.join(places.project, 'package.json');

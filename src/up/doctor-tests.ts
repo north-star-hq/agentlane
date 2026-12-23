@@ -6,6 +6,7 @@ import { laneEnvironment, webUrl } from '../hooks/env.ts';
 import { CLI } from '../name.ts';
 import type { ProjectConfig } from '../project/config.ts';
 import { STORAGE_STATE_ENV } from '../project/schema.ts';
+import { shellQuote } from '../registry/format.ts';
 import { stateDir } from '../registry/paths.ts';
 import type { LaneInfo } from '../registry/types.ts';
 import type { EnvDeps } from './deps.ts';
@@ -30,6 +31,8 @@ async function playwrightConfigs(worktree: string): Promise<string[]> {
     .map(name => path.join(worktree, name))
     .filter(file => fs.existsSync(file));
 }
+
+const PLAYWRIGHT_CLIS = ['node_modules/@playwright/test/cli.js', 'node_modules/playwright/cli.js'];
 
 /** The nearest of `names` in `dir` or a folder above it. */
 function above(dir: string, names: readonly string[]): string | null {
@@ -107,7 +110,7 @@ export async function testChecks(deps: EnvDeps, config: ProjectConfig, lane: Lan
     judge: null,
   };
   const checks = files.slice(0, MOST_CONFIGS).map(async (file): Promise<DoctorCheck> => {
-    const cli = above(path.dirname(file), ['node_modules/@playwright/test/cli.js', 'node_modules/playwright/cli.js']);
+    const cli = above(path.dirname(file), PLAYWRIGHT_CLIS);
     if (cli === null) return unchecked(lane.worktree, [file], 'no node_modules folder above it holds Playwright');
     const name = path.relative(lane.worktree, file);
     const cwd = path.dirname(above(path.dirname(file), ['package.json']) ?? file);
@@ -124,7 +127,8 @@ export async function testChecks(deps: EnvDeps, config: ProjectConfig, lane: Lan
         .find(line => /error/i.test(line))
         ?.trim() ??
       (tail(output, 1) || 'Playwright said nothing');
-    const fix = `run ${CLI} exec -- npx playwright test --list --config ${name}, and fix what it prints`;
+    const playwright = above(deps.cwd, PLAYWRIGHT_CLIS) === cli ? 'npx playwright' : `node ${shellQuote(cli)}`;
+    const fix = `run ${CLI} exec -- ${playwright} test --list --config ${shellQuote(file)}   (and fix what it prints)`;
     return { name: `tests ${name}`, ok: true, warning: true, detail: `${name} could not be loaded: ${why}`, fix };
   });
   const rest = files.slice(MOST_CONFIGS);

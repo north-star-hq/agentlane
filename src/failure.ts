@@ -68,7 +68,7 @@ function blockedBy(fence: Fence, state: string): string {
 }
 
 function line(fence: Fence, attempt: Attempt, so: string): string {
-  return `${TOOL} ${attempt.command}: a sandbox keeps this command from ${blockedBy(fence, stateDir(attempt.env))}, ${so}. Run it outside the sandbox. If you can't do that yourself, ask the person: "May I run ${TOOL} outside the sandbox? It runs this project's servers and a browser on this machine." Then run: ${sameCallAgain(attempt.command, attempt.args)}`;
+  return `${TOOL} ${attempt.command}: a sandbox keeps this command from ${blockedBy(fence, stateDir(attempt.env))}, ${so}. Run it outside the sandbox. If you can't do that yourself, ask the person: "May I run ${TOOL} outside the sandbox? It runs this project's servers and a browser on this machine." Then ${sameCallAgain(attempt.command, attempt.args)}`;
 }
 
 /** The line that says a sandbox is why the command failed and what to ask the person; null when it isn't. */
@@ -93,7 +93,7 @@ export async function machineFailure(error: unknown, attempt: Attempt): Promise<
   const state = stateDir(attempt.env);
   const problem = (what: string, fix: string) => ({
     code: EXIT_FAILED,
-    text: `${TOOL} ${attempt.command}: ${what} (${messageOf(error)})\nto fix: ${fix}, then run: ${sameCallAgain(attempt.command, attempt.args)}`,
+    text: `${TOOL} ${attempt.command}: ${what} (${messageOf(error)})\nto fix: ${fix}, then ${sameCallAgain(attempt.command, attempt.args)}`,
   });
   if ((error as NodeJS.ErrnoException).code === 'ENOSPC' || sqliteCode(error) === SQLITE.full)
     return problem('the disk is full', 'free some space');

@@ -88,6 +88,26 @@ function parsed(address: string, base?: string): URL | null {
   }
 }
 
+/** Stands for an address that names no server, whose text may hold anything. */
+const NO_ADDRESS = 'not an address';
+
+/** What says whose code answers at an address: its server, or a file's path. No user, password, query or other path. */
+function placeOf(address: URL): string {
+  return address.protocol === 'file:' ? `file://${address.host}${address.pathname}` : `${address.protocol}//${address.host}`;
+}
+
+/** An address of the config as the report holds it; null when it sets none. */
+function placeIn(value: unknown): string | null {
+  const address = text(value);
+  const at = address === null ? null : parsed(address);
+  return address === null ? null : at === null || (at.host === '' && at.protocol !== 'file:') ? NO_ADDRESS : placeOf(at);
+}
+
+/** A path a step opened, with a mark where its query was. */
+function withoutQuery(path: string): string {
+  return path.replace(/[?#].*$/s, '?…');
+}
+
 class LaneReporter {
   private readonly dir: string | undefined = process.env[RUN_FOLDER_ENV];
   private facts: LaneFacts | null = null;
@@ -147,8 +167,10 @@ class LaneReporter {
     if (path === null ? !TAG_TITLE.test(title) : NO_SERVER.test(path)) return;
     this.report.opens ||= path !== null;
     const opened = { path, at, column: column ?? 0 };
+    const isWritten = this.judgement?.written.some(w => w.at === at && w.column === opened.column && w.path === path);
     const key = JSON.stringify(opened);
-    if (!this.judged.has(key)) this.report.paths.push(opened);
+    if (isWritten !== true && !this.judged.has(key))
+      this.report.paths.push({ ...opened, path: path === null ? null : withoutQuery(path) });
     this.judged.add(key);
   }
 
@@ -214,7 +236,7 @@ class LaneReporter {
     if (!to) return;
     report.opens = true;
     const isFile = to.protocol === 'file:';
-    const url = isFile ? to.href : `${to.protocol}//${to.host}`;
+    const url = placeOf(to);
     if (this.judged.has(url) || url === UNKNOWN_BASE) return;
     this.judged.add(url);
     const service = LOOPBACK.test(to.hostname) ? facts.services.find(s => String(s.port) === to.port) : undefined;
@@ -248,17 +270,17 @@ class LaneReporter {
     if (!facts) return;
     const { config } = this;
     const servers = config.webServer === null || config.webServer === undefined ? [] : [config.webServer].flat();
-    const environmentURL = text(process.env.PLAYWRIGHT_TEST_BASE_URL);
+    const environmentURL = placeIn(process.env.PLAYWRIGHT_TEST_BASE_URL);
     this.report = {
       phase,
       version: config.version ?? 'unknown',
       configFile: text(config.configFile),
-      projects: projects.map(p => ({ name: p.name ?? '', baseURL: text(p.use?.baseURL) })),
+      projects: projects.map(p => ({ name: p.name ?? '', baseURL: placeIn(p.use?.baseURL) })),
       testDirs: [...new Set(projects.map(p => p.testDir).filter(dir => dir !== undefined))],
       environmentURL,
       servers: servers.map(s => {
         const { url, port } = s as { url?: unknown; port?: unknown };
-        return { url: text(url), port: typeof port === 'number' ? port : null };
+        return { url: placeIn(url), port: typeof port === 'number' ? port : null };
       }),
       files,
       ownBase: null,

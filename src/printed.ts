@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BIN, CLI, printAs, TOOL } from './name.ts';
 import { shellQuote } from './registry/format.ts';
+import { splitExecArgs } from './up/exec-args.ts';
 
 /** How this process was started. */
 export interface Call {
@@ -160,10 +161,21 @@ export function commandWith(variables: string): string {
   return started === null ? `${variables} ${CLI}` : commandOf(started, `${variables} `);
 }
 
-/** The call as it was made: in the folder it ran in, where the paths among its arguments start. */
+/** The options of `run` that hold text of the caller's own, such as a password a flow types. */
+const HOLDS_TEXT = /^--(?:env|yaml)(?:=|$)/;
+
+/**
+ * Says to make the call again, as it was made: in the folder it ran in, where the paths among its arguments start. A
+ * command under exec and a flow's text may hold a secret, so those are named without their arguments.
+ */
 export function sameCallAgain(command: string, args: readonly string[]): string {
+  if (command === 'exec' || args.some(arg => HOLDS_TEXT.test(arg))) {
+    const program = command === 'exec' ? path.basename(splitExecArgs(args).command[0] ?? '') : '';
+    const which = /^[\w.@+-]+$/.test(program) ? `, the one that runs ${program}` : '';
+    return `run the same ${TOOL} ${command} command again${which}, with all its arguments, which may hold a secret and so aren't repeated here`;
+  }
   const cli = started === null ? CLI : commandOf({ ...started, args: [command] });
-  return [cli, command, ...args.map(shellQuote)].join(' ');
+  return `run: ${[cli, command, ...args.map(shellQuote)].join(' ')}`;
 }
 
 /** Aims the commands printed from here on at the lane in `worktree`, which may be another folder than the call's. */

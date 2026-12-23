@@ -9,6 +9,7 @@ import { runUpCommand } from '../../src/up-cli.ts';
 import type { EnvDeps } from '../../src/up/deps.ts';
 import { execInLane } from '../../src/up/exec.ts';
 import { laneDir } from '../../src/up/lane-files.ts';
+import type { PlaywrightReport } from '../../src/up/playwright.ts';
 import { readRuns, type RunRecord } from '../../src/up/runs.ts';
 import { up } from '../../src/up/up.ts';
 import { failures, OPTIONS, until, WEB, world, type World } from '../support/up-world.ts';
@@ -41,7 +42,7 @@ const testDir = path.join(process.cwd(), 'tests');
 const projects = urls.map((baseURL, i) => ({ name: 'p' + i, testDir, use: { baseURL } }));
 const file = path.join(testDir, 'a.spec.ts');
 const version = process.env.FAKE_VERSION ?? '1.64.0';
-reporter.onConfigure({ version, configFile, projects, webServer: null });
+reporter.onConfigure({ version, configFile, projects, webServer: process.env.FAKE_SERVER ? { url: process.env.FAKE_SERVER } : null });
 const outcomes = (process.env.FAKE_OUTCOMES ?? 'expected').split(',');
 const tests = outcomes.map(outcome => {
   const status = { expected: 'passed', flaky: 'passed', skipped: 'skipped', unexpected: 'failed' }[outcome];
@@ -356,7 +357,7 @@ test(
       [followed, { ...old, FAKE_TITLE: '{method}' }, 0, hidden],
       [followed, { ...old, FAKE_TITLE: '' }, 0, hidden],
       [followed, { ...old, FAKE_TITLE: 'post' }, 0, hidden],
-      [`'/'`, old, 0, null],
+      [`'/?to=home'`, old, 0, null],
       [boxed, {}, 0, /unverified: tests\/a\.spec\.ts:3 boxes a fixture, so Playwright doesn't say what it opens/],
       [
         `'http://localhost:${String(MAIL)}/'`,
@@ -551,6 +552,21 @@ test(
   },
 );
 
+test('the report Playwright writes for agentlane has no user, password or query of an address', async t => {
+  const s = await site(t);
+  const secret = `http://ada:hunter2@127.0.0.1:${String(s.port)}/hunter2?sig=hunter2`;
+  playwrightConfig(s.w.project, `'${secret}'`, 'undefined');
+  const opened = "test('a', async ({ page }) => {\n  await page.goto('/in?code=' + 'hunter2');\n});\n";
+  fs.writeFileSync(path.join(s.w.project, 'tests', 'a.spec.ts'), opened);
+  const env = { ...s.w.deps().env, FAKE_VERSION: '1.58.0', FAKE_SERVER: secret, PLAYWRIGHT_TEST_BASE_URL: secret };
+  await s.exec(['sh', '-c', 'node_modules/.bin/playwright test; cat "$AGENTLANE_RUN"/*.report.json > report'], { env });
+  const written = fs.readFileSync(path.join(s.w.project, 'report'), 'utf8');
+  assert.doesNotMatch(written, /hunter2|ada/);
+  const { projects, servers, paths } = JSON.parse(written) as PlaywrightReport;
+  const origin = `http://127.0.0.1:${String(s.port)}`;
+  assert.deepEqual([projects[0]?.baseURL, servers[0]?.url, paths[0]?.path], [origin, origin, '/in?…']);
+});
+
 test('a command runs and keeps its exit code when nothing can be read or kept of its runs', LIMIT, async t => {
   const s = await site(t);
   playwrightConfig(s.w.project, 'process.env.PLAYWRIGHT_TEST_BASE_URL');
@@ -594,3 +610,28 @@ test('doctor names the Playwright configs it did not check, and why', LIMIT, asy
   fs.rmSync(path.join(s.w.project, 'node_modules', '@playwright'), { recursive: true });
   assert.match((await doctor())[0] ?? '', /^warn {2}tests: playwright\S*\.config\.ts wasn't checked, because no node_modules/);
 });
+
+test(
+  'the command doctor prints for a Playwright config it could not load finds that config and its Playwright from here',
+  LIMIT,
+  async t => {
+    const s = await site(t);
+    const app = path.join(s.w.project, "ada's app");
+    fs.mkdirSync(app);
+    fs.writeFileSync(path.join(app, 'playwright.config.ts'), '');
+    const loads = `const config = process.argv[process.argv.indexOf('--config') + 1];
+console.log('Error: ' + (require('node:fs').existsSync(config) ? 'a mistake in ' : 'no such file ') + config); process.exit(1);`;
+    executable(path.join(s.w.project, 'node_modules', '@playwright', 'test', 'cli.js'), loads);
+    const printed = async (cwd: string) => {
+      const said: string[] = [];
+      await runUpCommand('doctor', [], { ...s.w.deps(), cwd }, text => said.push(text));
+      const command = /exec -- (.*--config .*?) {3}\(and fix what it prints/.exec(said.join(''))?.[1];
+      assert.ok(command, said.join(''));
+      return command;
+    };
+    assert.match(await printed(app), /^npx playwright test --list /);
+    executable(path.join(app, 'node_modules', '@playwright', 'test', 'cli.js'), loads);
+    const ran = spawnSync('/bin/sh', ['-c', await printed(s.w.project)], { cwd: s.w.project, encoding: 'utf8' });
+    assert.match(ran.stdout, /^Error: a mistake in .*ada's app\/playwright\.config\.ts\n$/, ran.stderr);
+  },
+);
