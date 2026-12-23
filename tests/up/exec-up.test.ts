@@ -725,7 +725,7 @@ test(
     assert.match(
       waited.stderr,
       new RegExp(
-        `which ended with exit 1, so the command did not run:\\nagentlane: pid ${String(first.pid)} ended before its up did, and the lane may be partly up\\nto fix: node_modules/\\.bin/agentlane up`,
+        `which ended with exit 1, so the command did not run:\\nagentlane: pid ${String(first.pid)} ended before its up did, and the lane may be partly up\\nto fix: node ${CLI} up`,
       ),
     );
 

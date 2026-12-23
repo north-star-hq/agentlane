@@ -9,6 +9,7 @@ import { createEmulatorBackend } from './devices/emulator.ts';
 import { simctlBackend } from './devices/simctl.ts';
 import { createXcrunTools } from './devices/xcrun.ts';
 import { prewarmEngine } from './driver/client.ts';
+import { machineFailure } from './failure.ts';
 import { DRIVER_COMMANDS, DRIVER_HELP, DRIVER_USAGE, runDriverCommand } from './driver-cli.ts';
 import { TOOL } from './name.ts';
 import {
@@ -19,6 +20,7 @@ import {
   runHookCommand,
   SESSION_END_OWNER_ENV,
 } from './plugin/hook-cli.ts';
+import { printer } from './printed.ts';
 import { systemProcesses } from './processes.ts';
 import { stateDir } from './registry/paths.ts';
 import { tcpProbe } from './registry/ports.ts';
@@ -46,6 +48,26 @@ Options:
 `;
 
 const GROUPS: readonly UsageGroup<string>[] = [REGISTRY_HELP, UP_HELP, DRIVER_HELP, HOOK_HELP, AGENT_HELP, BENCH_HELP];
+
+/** The commands that print a document: a skill, whose commands are for the project once it has the package, or the schema. */
+const DOCUMENTS: ReadonlySet<string> = new Set(['skills', 'schema']);
+
+const COMMANDS: readonly string[] = GROUPS.flatMap(group => Object.keys(group.entries));
+
+function folder(): string | null {
+  try {
+    return process.cwd();
+  } catch {
+    return null;
+  }
+}
+
+const runnable = printer(COMMANDS, {
+  cwd: folder(),
+  script: process.argv[1] ?? '',
+  args: process.argv.slice(2),
+  env: process.env,
+});
 
 /** The commands that don't pass by the sweep first: those that run it, those that pass by later, and `schema`, which never opens the state folder. */
 const WITHOUT_PASS_BY: ReadonlySet<string> = new Set(['hook', SWEEP_COMMAND, 'reap', 'schema']);
@@ -95,6 +117,9 @@ async function main(args: string[]): Promise<number> {
     process.stdout.write(help);
     return 0;
   }
+  const say = DOCUMENTS.has(command) ? (text: string) => text : runnable;
+  const stdout = (text: string) => process.stdout.write(say(text));
+  const stderr = (text: string) => process.stderr.write(say(text));
   const state = stateDir(process.env);
   const startSweep = sweeper(process.argv[1] ?? '', process.env);
   const passingBy = () => {
@@ -108,7 +133,7 @@ async function main(args: string[]): Promise<number> {
   const envDeps = (): EnvDeps => ({
     env: process.env,
     cwd: process.cwd(),
-    log: line => process.stderr.write(`${line}\n`),
+    log: line => stderr(`${line}\n`),
     processes: systemProcesses,
     ports: tcpProbe,
     devices,
@@ -121,7 +146,7 @@ async function main(args: string[]): Promise<number> {
         lane,
         env: process.env,
         ...(javaHome === undefined ? {} : { javaHome }),
-        progress: line => process.stderr.write(`${TOOL} up: driver: ${line}\n`),
+        progress: line => stderr(`${TOOL} up: driver: ${line}\n`),
       });
     },
     clock: systemClock,
@@ -150,8 +175,8 @@ async function main(args: string[]): Promise<number> {
     return runRegistryCommand(command, rest, {
       env: process.env,
       cwd: process.cwd(),
-      stdout: text => process.stdout.write(text),
-      stderr: text => process.stderr.write(text),
+      stdout,
+      stderr,
       processes: systemProcesses,
       ports: tcpProbe,
       devices,
@@ -166,8 +191,8 @@ async function main(args: string[]): Promise<number> {
     const code = await runHookCommand(rest, {
       env: process.env,
       cwd: process.cwd(),
-      stdout: text => process.stdout.write(text),
-      stderr: text => process.stderr.write(text),
+      stdout,
+      stderr,
       processes: systemProcesses,
       ports: tcpProbe,
       devices,
@@ -180,14 +205,14 @@ async function main(args: string[]): Promise<number> {
     return code;
   }
   if ((UP_COMMANDS as readonly string[]).includes(command)) {
-    return runUpCommand(command, rest, envDeps(), text => process.stdout.write(text));
+    return runUpCommand(command, rest, envDeps(), stdout);
   }
   if ((DRIVER_COMMANDS as readonly string[]).includes(command)) {
     return runDriverCommand(command, rest, {
       env: process.env,
       cwd: process.cwd(),
-      stdout: text => process.stdout.write(text),
-      stderr: text => process.stderr.write(text),
+      stdout,
+      stderr,
       stdin: process.stdin,
       output: process.stdout,
       processes: systemProcesses,
@@ -205,8 +230,8 @@ async function main(args: string[]): Promise<number> {
     return runAgentCommand(command, rest, {
       env: process.env,
       cwd: process.cwd(),
-      stdout: text => process.stdout.write(text),
-      stderr: text => process.stderr.write(text),
+      stdout,
+      stderr,
       install: realInstaller,
       terminal: process.stdin.isTTY && process.stdout.isTTY ? { input: process.stdin, output: process.stdout } : null,
     });
@@ -216,8 +241,8 @@ async function main(args: string[]): Promise<number> {
       env: process.env,
       cwd: process.cwd(),
       argv: args,
-      stdout: text => process.stdout.write(text),
-      stderr: text => process.stderr.write(text),
+      stdout,
+      stderr,
       processes: systemProcesses,
       onSignal: handler => {
         process.on('SIGINT', handler);
@@ -233,4 +258,16 @@ async function main(args: string[]): Promise<number> {
   return 2;
 }
 
-process.exitCode = await main(process.argv.slice(2));
+async function run(args: string[]): Promise<number> {
+  try {
+    return await main(args);
+  } catch (error) {
+    const [command = '', ...rest] = args;
+    const failed = await machineFailure(error, { command, args: rest, env: process.env });
+    if (failed === null) throw error;
+    process.stderr.write(`${runnable(failed.text)}\n`);
+    return failed.code;
+  }
+}
+
+process.exitCode = await run(process.argv.slice(2));

@@ -6,7 +6,7 @@ import { BRINGING_UP_ENV } from '../hooks/env.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { findProjectConfig } from '../project/config.ts';
 import type { ProjectPlatform } from '../project/config.ts';
-import { chainFrom, identityOf, type ProcessIdentity } from '../processes.ts';
+import { chainFrom, ownIdentity, type ProcessIdentity } from '../processes.ts';
 import { formatAge, formatTime } from '../registry/format.ts';
 import { describeOwner, ownerKey, type Owner } from '../registry/owner.ts';
 import { NotClaimed, Refusal } from '../registry/refusal.ts';
@@ -203,8 +203,7 @@ interface Turn {
 /** Takes this seat's turn to bring up its lane, waiting while another live process has it. */
 async function takeTurn(deps: EnvDeps, seat: LaneSeat): Promise<Turn> {
   const file = seatFile(seat, 'lock');
-  const me = identityOf(deps.processes, process.pid);
-  if (!me) throw new Error(`ps could not read this process's start time (pid ${String(process.pid)})`);
+  const me = ownIdentity(deps.processes);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const started = deps.clock.now();
   let waited = false;

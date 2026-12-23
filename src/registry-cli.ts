@@ -901,6 +901,6 @@ async function dispatch(command: string, args: string[], deps: CliDeps): Promise
       return prune(deps, values.yes, values.json);
     }
     default:
-      throw new UsageError(`'${command}' is not a lanes command`, `run ${TOOL} --help`);
+      throw new UsageError(`'${command}' is not a lanes command`, `run ${CLI} --help`);
   }
 }

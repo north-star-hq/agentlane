@@ -218,7 +218,7 @@ test('the CLI refuses a caller with no lane with the claim command, and bad usag
     });
     other.kill('SIGKILL');
     assert.equal(result.status, 3);
-    assert.match(result.stderr, /holds no lane in .*\nto recover: node_modules\/\.bin\/agentlane claim --boot/);
+    assert.match(result.stderr, new RegExp(`holds no lane in .*\\nto recover: node ${CLI} claim --boot`));
     assert.equal(cli(world, ['run']).code, 2);
     assert.equal(cli(world, ['screenshot', '--scale', '3']).code, 2);
     assert.equal(cli(world, ['record', 'save']).code, 2);

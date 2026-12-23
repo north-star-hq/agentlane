@@ -97,6 +97,7 @@ import { bringUpMark } from './exec-up.ts';
 import { bundlerPort, diagnose, dialArguments, reversePorts, SHARED_DATABASE } from './doctor.ts';
 import { beginFirstUp, firstUpFailure, proveFirstUp, type FirstUp } from './first-up.ts';
 import { driverVariables } from './maestro-env.ts';
+import { openParts, whatsNext, type Next } from './next.ts';
 import { androidBuildEnvironment, projectFindings, toolchainFindings, Unmet } from './preflight.ts';
 import { createResources, tearDownEndedResources } from './resources.ts';
 import { startSharedForLane, type SharedStarted } from './shared.ts';
@@ -148,6 +149,8 @@ export interface UpResult {
   steps: StepTime[];
   totalMs: number;
   doctor: DoctorReport;
+  /** What to do next while the project's setup isn't finished; null once it is. */
+  next: Next | null;
 }
 
 function seconds(ms: number): string {
@@ -676,14 +679,17 @@ async function deviceSteps(
   return build;
 }
 
+function missingEnvNotes({ config, lane }: Ctx): string[] {
+  if (config.setup === null) return [];
+  const dirs = [config.dir, ...config.services.map(s => s.cwd), lane.worktree].map(dir => path.relative(lane.worktree, dir));
+  return envNotes(missingEnvFiles(lane.worktree, dirs, otherWorktrees(lane.worktree)));
+}
+
 /** Says what a project that isn't set up yet may trip over, before its app starts. */
 function sayUnfinished(ctx: Ctx): void {
-  const { config, deps, lane } = ctx;
-  if (config.setup === null) return;
-  if (config.setup.database === 'open') deps.log(`${TOOL} up: database: ${SHARED_DATABASE}`);
-  const dirs = [config.dir, ...config.services.map(s => s.cwd), lane.worktree].map(dir => path.relative(lane.worktree, dir));
-  for (const note of envNotes(missingEnvFiles(lane.worktree, dirs, otherWorktrees(lane.worktree))))
-    deps.log(`${TOOL} up: ${note}`);
+  const { config, deps } = ctx;
+  if (config.setup?.database === 'open') deps.log(`${TOOL} up: database: ${SHARED_DATABASE}`);
+  for (const note of missingEnvNotes(ctx)) deps.log(`${TOOL} up: ${note}`);
 }
 
 /** A first up's one service: started as `up` worked it out, and its config written once it answers. */
@@ -1029,6 +1035,11 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       describeClaim,
     );
     for (const note of outcome.notes) deps.log(`${TOOL} up: ${note}`);
+    if (outcome.created && openParts(config).length > 0) {
+      deps.log(
+        `${TOOL} up: a first start can take minutes, so give this command time or run it in the background. If it gets cut off, run ${CLI} up again`,
+      );
+    }
     const browsers = deps.browser ?? realBrowserTools;
     const ended = [
       ...(await stopEndedBrowsers(browsers, registry, state, deps.clock)),
@@ -1184,6 +1195,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       steps: run.steps,
       totalMs: deps.clock.now() - started,
       doctor,
+      next: whatsNext(ctx.config, folder.worktree, deps.cwd, first?.plan.notes ?? missingEnvNotes(ctx)),
     };
   } catch (error) {
     if (!first || first.written || firstLane === null) throw error;

@@ -49,12 +49,12 @@ async function run(
   command: string,
   args: string[] = [],
   over: Parameters<World['deps']>[0] = {},
-): Promise<{ code: number; text: string; out: string }> {
+): Promise<{ code: number; text: string; said: string; out: string }> {
   const lines: string[] = [];
   const out: string[] = [];
   const deps = { ...w.deps(over), log: (line: string) => lines.push(line) };
   const code = await runUpCommand(command, args, deps, text => out.push(text));
-  return { code, text: [...lines, ...out].join('\n'), out: out.join('') };
+  return { code, text: [...lines, ...out].join('\n'), said: lines.join('\n'), out: out.join('') };
 }
 
 function lanes(w: World): string[] {
@@ -64,7 +64,7 @@ function lanes(w: World): string[] {
 const WARNING = /warn {2}database: this project's lanes may use one development database together/;
 
 test(
-  'up in a web project with no config starts it, writes only agentlane.json, keeps node_modules, and warns about the shared database every time, as doctor does',
+  'up in a web project with no config starts it, writes only agentlane.json, keeps node_modules, warns about the shared database every time, as doctor does, and ends on what is left to set up until nothing is',
   LIMIT,
   async t => {
     const w = bare(t);
@@ -101,8 +101,16 @@ test(
     assert.equal(w.read('agentlane.json'), written);
     assert.match((await run(w, 'doctor')).text, WARNING);
 
+    const asks =
+      /\nagentlane up: not set up yet: a database for each lane and a guide to checking this app\nagentlane up: ask the person you work for: "[^"]+" After a yes, run: node_modules\/\.bin\/agentlane init$/;
+    for (const { said } of [first, second]) assert.match(said, asks);
+    const { next } = JSON.parse((await run(w, 'up', ['--json'])).out) as { next: { open: string[]; afterYes: string } };
+    assert.deepEqual([next.open, next.afterYes], [['database', 'guide'], 'node_modules/.bin/agentlane init']);
+
     w.write({ ...(JSON.parse(written) as object), setup: { database: 'none' } });
     assert.doesNotMatch((await run(w, 'doctor')).text, WARNING);
+    const finished = await run(w, 'up');
+    assert.match(finished.said, /\nagentlane up: the web app is at http:\S+$/);
   },
 );
 

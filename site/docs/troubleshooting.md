@@ -8,13 +8,25 @@ summary: "Start with the failed step in `up` or the failing check in `doctor`. B
 
 `up` stops at the first failed step and prints the last lines of its log. `doctor` puts a `fix:` line under each failure. After correcting the issue, run `up` again. It keeps healthy services and retries what failed.
 
+The commands they print run as printed from the folder you're in: `node_modules/.bin/agentlane` where the project has the package, and `npx -y agentlane` where you ran it through npx.
+
 | Exit code | Meaning                                                                 |
 | --------- | ----------------------------------------------------------------------- |
 | 1         | A step or check failed. The output names the fix.                       |
 | 2         | The command line or `agentlane.json` is wrong, such as a field the schema doesn't allow. |
-| 3         | Refused: another session holds what you asked for, or this folder has no lane. |
+| 3         | Refused: another session holds what you asked for, this folder has no lane, or a sandbox keeps agentlane from what it needs. |
 
 In a web project with no `agentlane.json`, `up` [works one out](up.md#in-a-project-with-no-config-yet). When it can't, or no agent is wired, `up` and `doctor` say so and name the `setup` skill. Ask your agent to set the project up with agentlane.
+
+## An agent's sandbox
+
+Some agents run commands in a sandbox. Codex's blocks the network, local ports, the process list and folders outside the project, all things agentlane needs. When a sandbox is why a command failed, the last line says what it blocks and what to ask:
+
+```text
+agentlane up: a sandbox keeps this command from reading the process list, using local ports and reaching the network, which agentlane needs. Run it outside the sandbox. If you can't do that yourself, ask the person: "May I run agentlane outside the sandbox? It runs this project's servers and a browser on this machine." Then run: npx -y agentlane up
+```
+
+Let the agent run agentlane outside its sandbox; in Codex, approve the command when it asks. When npx itself can't download agentlane in the sandbox, the error comes from npm, and the answer is the same.
 
 ## Doctor cannot confirm the owner
 

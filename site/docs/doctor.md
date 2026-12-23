@@ -34,7 +34,7 @@ npx agentlane doctor
 
 ## Reading the output
 
-Each line starts with `ok`, `warn` or `FAIL`. A failed or warning line has a `fix:` line under it with the command or change that clears it. The last line is `ready`, or `not ready` with the count of failed checks. This is `doctor` on a web lane of the example app in the agentlane repository, on Linux:
+Each line starts with `ok`, `warn` or `FAIL`. A failed or warning line has a `fix:` line under it with the command or change that clears it. It ends with `ready`, or with `not ready`, the count of failed checks and each one's fix again. This is `doctor` on a web lane of the example app in the agentlane repository, on Linux:
 
 ```text
 ok    config: /work/agentlane/examples/expo-app/agentlane.json
@@ -56,8 +56,12 @@ And one of two failures from the same machine, before Chrome's system libraries 
 ```text
 FAIL  browser: the lane's browser is not running: nothing answers on its debugging port 41400
         fix: node_modules/.bin/agentlane up (it opens the web app in the lane's browser)
-not ready: 2 checks failed
+not ready: 2 checks failed. To fix:
+  browser: node_modules/.bin/agentlane up (it opens the web app in the lane's browser)
+  web app: node_modules/.bin/agentlane up
 ```
+
+Inside an agent's sandbox, `doctor` may not see the lane's processes and ports. It then ends by saying so, and that the failures say nothing about the lane; see [An agent's sandbox](troubleshooting.md#an-agents-sandbox).
 
 Do the fix it names, not a workaround. Most fixes are `up` again, which keeps what is healthy and redoes what isn't.
 

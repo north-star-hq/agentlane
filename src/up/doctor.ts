@@ -591,7 +591,11 @@ export function renderDoctor(report: DoctorReport): string {
     const head = `${c.ok ? (c.warning ? 'warn' : 'ok  ') : 'FAIL'}  ${c.name}: ${c.detail}`;
     return c.ok && !c.warning ? head : `${head}\n        fix: ${c.fix}`;
   });
-  const failed = report.checks.filter(c => !c.ok).length;
-  lines.push(failed === 0 ? 'ready' : `not ready: ${String(failed)} check${failed === 1 ? '' : 's'} failed`);
+  const failed = report.checks.filter(c => !c.ok);
+  if (failed.length === 0) lines.push('ready');
+  else {
+    lines.push(`not ready: ${String(failed.length)} check${failed.length === 1 ? '' : 's'} failed. To fix:`);
+    lines.push(...failed.map(c => `  ${c.name}: ${c.fix}`));
+  }
   return `${lines.join('\n')}\n`;
 }

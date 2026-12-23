@@ -6,7 +6,7 @@ import { systemClock } from '../clock.ts';
 import type { BackendDevice, DeviceBackend, DeviceSpec, Platform } from '../devices/backend.ts';
 import { CLI, TOOL } from '../name.ts';
 import type { ProcessIdentity, ProcessTable } from '../processes.ts';
-import { identityOf } from '../processes.ts';
+import { ownIdentity } from '../processes.ts';
 import type { RegistryConfig } from './config.ts';
 import {
   consolePortOf,
@@ -454,8 +454,7 @@ export class Registry {
 
   private self(): ProcessIdentity {
     this.identities();
-    this.selfIdentity ??= identityOf(this.processes, process.pid);
-    if (!this.selfIdentity) throw new Error(`ps could not read this process's start time (pid ${String(process.pid)})`);
+    this.selfIdentity ??= ownIdentity(this.processes);
     return this.selfIdentity;
   }
 
