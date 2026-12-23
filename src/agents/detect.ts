@@ -6,7 +6,7 @@ import { agentMarker, AGENTS } from '../registry/owner.ts';
 export const AGENT_NAMES: Record<Agent, string> = {
   claude: 'Claude Code',
   codex: 'Codex',
-  cursor: 'Cursor',
+  cursor: 'Grok Build (Cursor)',
   copilot: 'GitHub Copilot',
   gemini: 'Gemini CLI',
   antigravity: 'Antigravity',
@@ -15,7 +15,7 @@ export const AGENT_NAMES: Record<Agent, string> = {
 export const AGENT_FILES: Record<Agent, readonly string[]> = {
   claude: ['CLAUDE.md', 'CLAUDE.local.md', '.claude'],
   codex: ['.codex'],
-  cursor: ['.cursor', '.cursorrules'],
+  cursor: ['.cursor', '.cursorrules', '.grok'],
   copilot: ['.github/copilot-instructions.md', '.github/instructions', '.github/copilot', '.github/hooks'],
   gemini: ['GEMINI.md', '.gemini'],
   antigravity: ['.agents/rules', '.agents/workflows', '.agents/mcp_config.json', '.agents/hooks.json', '.agent'],

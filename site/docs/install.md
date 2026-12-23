@@ -20,10 +20,12 @@ With no flags, `init` checks each agent in turn. It looks first for the variable
 | -------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | Claude Code    | `CLAUDE_PID`                                                  | `CLAUDE.md`, `CLAUDE.local.md`, `.claude/`                                                       |
 | Codex          | `CODEX_THREAD_ID`                                             | `.codex/`                                                                                        |
-| Cursor         | `CURSOR_AGENT`, `CURSOR_CONVERSATION_ID`                      | `.cursor/`, `.cursorrules`                                                                       |
+| Grok Build (Cursor) | `CURSOR_AGENT`, `CURSOR_CONVERSATION_ID`, `GROK_SESSION_ID`, `GROK_AGENT` set to `1` | `.cursor/`, `.cursorrules`, `.grok/` |
 | GitHub Copilot | `COPILOT_CLI`, `COPILOT_AGENT_SESSION_ID`, `COPILOT_RUN_APP`  | `.github/copilot-instructions.md`, `.github/instructions/`, `.github/copilot/`, `.github/hooks/` |
 | Gemini CLI     | `GEMINI_CLI`                                                  | `GEMINI.md`, `.gemini/`                                                                          |
 | Antigravity    | `ANTIGRAVITY_AGENT`, `ANTIGRAVITY_TRAJECTORY_ID`              | `.agents/rules/`, `.agents/workflows/`, `.agents/mcp_config.json`, `.agents/hooks.json`, `.agent/` |
+
+Cursor became Grok Build in November 2026. agentlane treats them as one agent and calls it `cursor`, so a project that already uses either needs no change. `--agents grok` does the same as `--agents cursor`.
 
 `AGENTS.md`, `.mcp.json`, `.agents/skills/` and `.agents/plugins/` are read by several agents, so none of them names one.
 
@@ -71,7 +73,7 @@ The hooks and the MCP server that `init` writes run `node_modules/.bin/agentlane
 | -------------- | ------------------------------------------------------- | ------------------------- | ----------------------------------------------- |
 | Claude Code    | `.agents/skills/`, linked into `.claude/skills/`        | `.mcp.json`               | `.claude/settings.json`                         |
 | Codex          | `.agents/skills/`                                       | `.codex/config.toml`      | `.codex/hooks.json`                             |
-| Cursor         | `.agents/skills/`                                       | `.cursor/mcp.json`        | `.cursor/hooks.json`                            |
+| Grok Build (Cursor) | `.agents/skills/`                                  | `.cursor/mcp.json`        | `.cursor/hooks.json`                            |
 | GitHub Copilot | `.agents/skills/`                                       | `.mcp.json`               | `.github/hooks/agentlane.json`                  |
 | Gemini CLI     | `.agents/skills/`                                       | `.gemini/settings.json`   | `.gemini/settings.json`                         |
 | Antigravity    | `.agents/skills/`                                       | `.agents/mcp_config.json` | `.agents/hooks.json` (the guard only)           |
@@ -94,9 +96,15 @@ Claude Code asks once to approve the MCP server in `.mcp.json`. The hooks are in
 
 Codex reads `.codex/` only in a trusted project. It runs each hook only after you review and trust it with `/hooks`, and again whenever the hook changes, as it does when an upgrade's `init` rewrites it.
 
-### Cursor
+### Grok Build (Cursor)
 
-Cursor runs `.cursor/hooks.json` in the app. Its CLI runs hooks unreliably. The release at session end waits for the Cursor process to exit. Cursor's CLI also stops an MCP call after 60 seconds, a limit a project can't change, so a first call on a fresh iOS simulator can fail there.
+Grok Build is Cursor's name since November 2026. Its app and its terminal program, `grok`, both read the `.cursor/` files `init` writes, whether you installed Grok Build or updated from Cursor. In the app, the project's hooks run without another step. `grok` runs a project's hooks and MCP servers only after you trust the folder: type `/hooks-trust`, or start it with `grok --trust`.
+
+Grok Build also runs Claude Code's hooks from `.claude/settings.json`. Where a project is wired for both, the guards give the same answer.
+
+The release at session end waits for the app or the terminal program to exit. Conversations in one app, and `grok` windows started with `--leader`, share an owner, so give each its own worktree. Closing a `--leader` window doesn't release its lane, because the leader process keeps running and owns it: have the agent run `npx agentlane release` when it finishes.
+
+The older command-line program, `cursor-agent`, runs hooks unreliably. It also stops an MCP call after 60 seconds, a limit a project can't change, so a first call on a fresh iOS simulator can fail there. `cursor-agent update --channel grok` moves it to `grok`.
 
 ### GitHub Copilot
 
@@ -129,7 +137,7 @@ Start setup with `/agentlane:setup`. Wherever Claude Code loads the plugin (the 
 
 `init` still writes the hooks into `.claude/settings.json`. Claude Code runs them there whether or not the plugin is installed on the machine, and gives the session-end hook its declared 10 seconds, where a plugin's session-end hook gets 1.5. Where the plugin's hooks run too, both guards give the same answer, and the session's lanes are released once. `agentlane doctor` warns when a project wires Claude Code's skills or MCP server twice, and when the project enables the plugin but Claude Code hasn't installed it on this machine.
 
-The same plugin folder holds manifests for Codex (`.codex-plugin/plugin.json`), Cursor (`.cursor-plugin/plugin.json`) and Gemini CLI (`gemini-extension.json`). They bring the skills and the MCP server, with the same time limit on one call that `init` writes for Codex and Gemini CLI. The hooks still come from `init`, because hooks don't carry over between agents.
+The same plugin folder holds manifests for Codex (`.codex-plugin/plugin.json`), Grok Build and Cursor (`.cursor-plugin/plugin.json`) and Gemini CLI (`gemini-extension.json`). They bring the skills and the MCP server, with the same time limit on one call that `init` writes for Codex and Gemini CLI. The hooks still come from `init`, because hooks don't carry over between agents.
 
 ## Checking the wiring
 

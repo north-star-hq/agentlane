@@ -19,39 +19,53 @@ export const AGENTS = ['claude', 'codex', 'cursor', 'copilot', 'gemini', 'antigr
 export type Agent = (typeof AGENTS)[number];
 export type ProcessAgent = Exclude<Agent, 'claude' | 'codex'>;
 
+/**
+ * How a host's processes and shells look. A marker is a variable's name, or `NAME=value` where only that value marks
+ * the host. `hookMarkers` are variables documented for the hooks it runs. `aliases` are program names too common to
+ * trust without a marker, and `services` are scripts of a helper process that runs the host's commands and hooks
+ * beneath the process a person started.
+ */
 interface Signature {
   markers: readonly string[];
-  session: string | null;
+  hookMarkers?: readonly string[];
+  sessions: readonly string[];
   programs: readonly string[];
+  aliases?: readonly string[];
   paths: readonly string[];
+  services?: readonly string[];
   apps: readonly string[];
 }
 
 const SIGNATURES: Record<ProcessAgent, Signature> = {
+  // Cursor became Grok Build on 2026-11-30 and kept its variables: https://grok.com/news/cursor-is-now-grok-build
+  // Grok Build reads GROK_AGENT as the name of an agent to run, and sets it to 1 in the shells it starts.
   cursor: {
-    markers: ['CURSOR_AGENT', 'CURSOR_CONVERSATION_ID'],
-    session: 'CURSOR_CONVERSATION_ID',
-    programs: ['cursor-agent'],
-    paths: ['/cursor-agent/'],
-    apps: ['/Cursor.app/'],
+    markers: ['CURSOR_AGENT', 'CURSOR_CONVERSATION_ID', 'GROK_SESSION_ID', 'GROK_AGENT=1'],
+    hookMarkers: ['CURSOR_VERSION'],
+    sessions: ['CURSOR_CONVERSATION_ID', 'GROK_SESSION_ID'],
+    programs: ['cursor-agent', 'grok', 'gork', 'agent-host'],
+    aliases: ['agent'],
+    paths: ['/cursor-agent/', '/downloads/agent-host-'],
+    services: ['/xai-grok-agent-host.cjs'],
+    apps: ['/Cursor.app/', '/Grok Build.app/', '/Cursor Nightly.app/', '/Grok Build Nightly.app/'],
   },
   copilot: {
     markers: ['COPILOT_CLI', 'COPILOT_AGENT_SESSION_ID', 'COPILOT_RUN_APP'],
-    session: 'COPILOT_AGENT_SESSION_ID',
+    sessions: ['COPILOT_AGENT_SESSION_ID'],
     programs: ['copilot', 'github-copilot-cli'],
     paths: ['/@github/copilot/'],
     apps: [],
   },
   gemini: {
     markers: ['GEMINI_CLI'],
-    session: 'GEMINI_SESSION_ID',
+    sessions: ['GEMINI_SESSION_ID'],
     programs: ['gemini'],
     paths: ['/@google/gemini-cli/'],
     apps: [],
   },
   antigravity: {
     markers: ['ANTIGRAVITY_AGENT', 'ANTIGRAVITY_TRAJECTORY_ID'],
-    session: 'ANTIGRAVITY_TRAJECTORY_ID',
+    sessions: ['ANTIGRAVITY_TRAJECTORY_ID'],
     programs: ['agy'],
     paths: [],
     apps: ['/Antigravity.app/'],
@@ -60,6 +74,13 @@ const SIGNATURES: Record<ProcessAgent, Signature> = {
 
 const PROCESS_AGENTS = Object.keys(SIGNATURES) as ProcessAgent[];
 
+/** Names people know an agent by that differ from the id it is stored under. */
+const OTHER_NAMES: ReadonlyMap<string, Agent> = new Map([['grok', 'cursor']]);
+
+export function agentNamed(name: string): Agent | null {
+  return AGENTS.find(agent => agent === name) ?? OTHER_NAMES.get(name) ?? null;
+}
+
 function isProcessAgent(value: string): value is ProcessAgent {
   return (PROCESS_AGENTS as readonly string[]).includes(value);
 }
@@ -67,7 +88,7 @@ function isProcessAgent(value: string): value is ProcessAgent {
 /**
  * The agent behind an owner. Toolkit 0.1.3 throws when it releases a lane whose stored kind it doesn't know, so an
  * owner from Cursor, Copilot, Gemini or Antigravity is stored as kind `process`, with `<agent>[:<session id>]` in
- * its session column.
+ * its session column. Grok Build is stored as `cursor`, the only name for it that versions up to 0.7.2 read.
  */
 export function agentOf(owner: Owner): Agent | null {
   if (owner.kind !== 'process') return owner.kind;
@@ -147,8 +168,9 @@ export function describeOwner(owner: Owner): string {
   const pid = owner.process ? `pid ${String(owner.process.pid)}` : null;
   const agent = agentOf(owner);
   if (owner.kind === 'process' && agent !== null) {
+    const name = agent === 'cursor' ? 'cursor (Grok Build)' : agent;
     const session = agentSession(owner);
-    return session ? `${agent} session ${session.slice(0, 8)} (${pid ?? 'no pid'})` : `${agent} ${pid ?? 'session'}`;
+    return session ? `${name} session ${session.slice(0, 8)} (${pid ?? 'no pid'})` : `${name} ${pid ?? 'session'}`;
   }
   switch (owner.kind) {
     case 'claude':
@@ -260,18 +282,35 @@ function programPaths(info: ProcessInfo): string[] {
   return script === undefined ? [executable] : [executable, script];
 }
 
-function runsProgram(info: ProcessInfo, agent: Agent): boolean {
-  if (agent === 'claude' || agent === 'codex') return commandNames(info).includes(agent);
-  const signature = SIGNATURES[agent];
-  return programPaths(info).some(
-    program =>
-      signature.programs.includes(path.basename(program).replace(/^-/, '')) ||
-      signature.paths.some(fragment => program.includes(fragment)),
+function programNames(info: ProcessInfo): string[] {
+  return programPaths(info).map(program => path.basename(program).replace(/^-/, ''));
+}
+
+function signatureOf(agent: Agent): Signature | null {
+  return agent === 'claude' || agent === 'codex' ? null : SIGNATURES[agent];
+}
+
+function runsProgram(info: ProcessInfo, agent: Agent, claudeOrCodexNames = programNames): boolean {
+  const signature = signatureOf(agent);
+  if (signature === null) return claudeOrCodexNames(info).includes(agent);
+  return (
+    programNames(info).some(name => signature.programs.includes(name)) ||
+    programPaths(info).some(program => signature.paths.some(fragment => program.includes(fragment)))
   );
 }
 
+function runsAlias(info: ProcessInfo, agent: Agent): boolean {
+  const aliases = signatureOf(agent)?.aliases ?? [];
+  return programNames(info).some(name => aliases.includes(name));
+}
+
+function runsService(info: ProcessInfo, agent: Agent): boolean {
+  if (!INTERPRETERS.has(path.basename(argv(info)[0] ?? ''))) return false;
+  return signatureOf(agent)?.services?.some(script => info.command.includes(script)) ?? false;
+}
+
 function insideApp(info: ProcessInfo, agent: Agent): boolean {
-  return agent !== 'claude' && agent !== 'codex' && SIGNATURES[agent].apps.some(app => info.command.includes(app));
+  return signatureOf(agent)?.apps.some(app => info.command.includes(app)) ?? false;
 }
 
 function present(env: NodeJS.ProcessEnv, name: string): string | null {
@@ -280,8 +319,17 @@ function present(env: NodeJS.ProcessEnv, name: string): string | null {
 }
 
 export function agentMarker(env: NodeJS.ProcessEnv, agent: Agent): string | null {
-  const names = agent === 'claude' ? ['CLAUDE_PID'] : agent === 'codex' ? ['CODEX_THREAD_ID'] : SIGNATURES[agent].markers;
-  return names.find(name => present(env, name) !== null) ?? null;
+  const markers = agent === 'claude' ? ['CLAUDE_PID'] : agent === 'codex' ? ['CODEX_THREAD_ID'] : SIGNATURES[agent].markers;
+  for (const marker of markers) {
+    const [name = marker, value] = marker.split('=', 2);
+    const found = present(env, name);
+    if (found !== null && (value === undefined || found === value)) return name;
+  }
+  return null;
+}
+
+function ranHook(env: NodeJS.ProcessEnv, agent: Agent): boolean {
+  return signatureOf(agent)?.hookMarkers?.some(name => present(env, name) !== null) ?? false;
 }
 
 function markedAgents(env: NodeJS.ProcessEnv): Agent[] {
@@ -293,30 +341,43 @@ interface Found {
   info: ProcessInfo;
 }
 
+/** The last of the processes above `chain[at]`, itself included, that pass `belongs` with no other process between them. */
+function topOf(chain: readonly ProcessInfo[], at: number, belongs: (info: ProcessInfo) => boolean): ProcessInfo | undefined {
+  const end = chain.findIndex((info, i) => i > at && !belongs(info));
+  return chain[(end === -1 ? chain.length : end) - 1];
+}
+
 function nearestAgent(chain: readonly ProcessInfo[], env: NodeJS.ProcessEnv): Found | null {
   // Claude Code sets CLAUDE_PID for its Bash commands only. Its MCP servers inherit the value from whatever started
   // Claude Code, which names another session when one Claude Code runs inside another. Codex sets CODEX_THREAD_ID the
   // same way, and Cursor, Copilot, Gemini and Antigravity mark the shell commands they run with their own variables,
   // so with more than one agent's variable set, all but one were inherited from an outer session.
+  // Grok Build also sets GROK_SESSION_ID for its hooks and MCP servers. An agent started from a Cursor or Grok Build
+  // shell passes that shell's variables on to its own hooks and MCP servers, which may carry no variable of its own, so
+  // Cursor's variables alone don't rule out a nearer agent.
   const marked = markedAgents(env);
-  const candidates = marked.length === 1 ? marked : AGENTS;
+  const only = marked.length === 1 ? marked[0] : undefined;
+  const candidates = only === undefined || only === 'cursor' ? AGENTS : [only];
+  const claudeOrCodexNames = only === 'cursor' ? programNames : commandNames;
+  const trusted = AGENTS.filter(a => marked.includes(a) || ranHook(env, a));
   for (const [i, info] of chain.entries()) {
-    const agent = candidates.find(a => runsProgram(info, a) || (marked.includes(a) && insideApp(info, a)));
+    const runs = (a: Agent) => runsProgram(info, a, claudeOrCodexNames) || runsService(info, a);
+    const agent =
+      only !== undefined && runs(only)
+        ? only
+        : candidates.find(a => runs(a) || (trusted.includes(a) && (insideApp(info, a) || runsAlias(info, a))));
     if (agent === undefined) continue;
-    if (!insideApp(info, agent)) return { agent, info };
-    let app = info;
-    for (const above of chain.slice(i + 1)) {
-      if (!insideApp(above, agent)) break;
-      app = above;
-    }
-    return { agent, info: app };
+    if (insideApp(info, agent)) return { agent, info: topOf(chain, i, above => insideApp(above, agent)) ?? info };
+    const service = [info, chain[i + 1]].some(near => near !== undefined && runsService(near, agent));
+    if (!service) return { agent, info };
+    const ours = (above: ProcessInfo) => runsProgram(above, agent) || runsService(above, agent) || runsAlias(above, agent);
+    return { agent, info: topOf(chain, i, ours) ?? info };
   }
   return null;
 }
 
 function agentOwner(agent: ProcessAgent, process: ProcessIdentity, env: NodeJS.ProcessEnv): Owner {
-  const variable = SIGNATURES[agent].session;
-  const session = variable === null ? null : present(env, variable);
+  const session = SIGNATURES[agent].sessions.map(name => present(env, name)).find(id => id !== null) ?? null;
   return { kind: 'process', process, sessionId: session === null ? agent : `${agent}:${session}`, threadId: null };
 }
 

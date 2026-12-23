@@ -55,11 +55,23 @@ export const CONVENTIONS: Record<Agent, Convention> = {
   },
 };
 
+/** Grok Build's terminal program can run a hook from Cursor's file with its own input, and then reads its own reply. */
+const GROK_TERMINAL: Pick<Convention, 'deny' | 'allow'> = {
+  deny: reason => json({ decision: 'deny', reason }),
+  allow: quiet,
+};
+
+export function conventionFor(agent: Agent, input: HookInput): Convention {
+  const convention = CONVENTIONS[agent];
+  return agent === 'cursor' && input.fromGrokTerminal ? { ...convention, ...GROK_TERMINAL } : convention;
+}
+
 export interface HookInput {
   command: string | null;
   cwd: string | null;
   sessionId: string | null;
   reason: string | null;
+  fromGrokTerminal: boolean;
 }
 
 type Fields = Record<string, unknown>;
@@ -86,18 +98,19 @@ function toolArgs(value: unknown): Fields {
   }
 }
 
-/** Reads the hook input of every supported agent: Claude Code, Codex, Gemini CLI, Copilot CLI, Cursor and Antigravity. */
+/** Reads the hook input of every supported agent: Claude Code, Codex, Gemini CLI, Copilot CLI, Cursor, Grok Build and Antigravity. */
 export function readHookInput(raw: string): HookInput {
   const input = raw.trim() === '' ? {} : record(JSON.parse(raw));
-  const tool = record(input.tool_input);
+  const tool = record(input.tool_input ?? input.toolInput);
   const copilot = toolArgs(input.toolArgs);
   const antigravity = record(record(input.toolCall).args);
-  const base = text(input.cwd, first(input.workspace_roots), first(input.workspacePaths));
+  const base = text(input.cwd, first(input.workspace_roots), first(input.workspacePaths), input.workspaceRoot);
   const dir = text(tool.dir_path, tool.directory, antigravity.Cwd, copilot.cwd);
   return {
     command: text(tool.command, input.command, copilot.command, antigravity.CommandLine),
     cwd: dir === null ? base : base === null ? dir : path.resolve(base, dir),
     sessionId: text(input.session_id, input.sessionId, input.conversation_id, input.conversationId),
     reason: text(input.reason),
+    fromGrokTerminal: typeof input.hookEventName === 'string',
   };
 }
