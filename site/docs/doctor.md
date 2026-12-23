@@ -15,7 +15,7 @@ npx agentlane doctor
 | Check                            | It passes when                                                                                        |
 | -------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | `config`                         | `agentlane.json` exists and matches the schema. A failure names each field that breaks it.           |
-| `database`, `sign-in`, `verification skill` | Always pass. Each says whether that part of setup is done, open or not needed, and warns while it's open. [What is left to set up](#what-is-left-to-set-up) has more. |
+| `database`, `sign-in`, `verification skill` | Always pass. Each says where that part of setup stands, and warns while it's open or in doubt. [What is left to set up](#what-is-left-to-set-up) has more. |
 | `wiring <agent>`                 | Each wired agent's skills, MCP server and hooks are as `init` writes them.                            |
 | `hooks <agent>`                  | Each wired agent's hooks reach this project's toolkit: from the mark the hook left when it last ran, or by running the guard hook on a harmless command. |
 | `lane`                           | This session holds a lane in this folder, with the platform's device or browser.                      |
@@ -68,19 +68,30 @@ An app that `up` started from its `package.json` runs, but its lanes may share a
 ```text
 ok    database: done; each lane gets its own resource db (DATABASE_URL)
 warn  sign-in: open; the app seems to have a sign-in, and no signin hook signs a lane in
-        fix: add a signin hook that signs each lane in, then take setup.signin out of agentlane.json, or set it to "none" if nobody signs in to the app; the setup skill says how: node_modules/.bin/agentlane skills get setup
+        fix: add a signin hook that signs each lane in, then take setup.signin out of agentlane.json; or set setup.signin to "none" if nobody signs in to the app. The setup skill says how: node_modules/.bin/agentlane skills get setup
 warn  verification skill: open; no run skill says how to check the app
+        fix: write the run skill and its feature pages in .agents/skills/run/, then take setup.guide out of agentlane.json; or set setup.guide to "none" to go without one. The create-verification-skill skill says how: node_modules/.bin/agentlane skills get create-verification-skill
 ```
 
 The marks under [`setup`](config.md#setup) in `agentlane.json` say what the project means to do. `doctor` checks them against the project itself, so a mark taken out before its work is done shows as open again:
 
 | Part | Done when |
 | --- | --- |
-| `database` | A [resource](resources.md) exports a value, such as `DATABASE_URL`. |
+| `database` | A [resource](resources.md) exports every variable the app finds its data by, such as `DATABASE_URL`. |
 | `sign-in` | `agentlane.json` has a `signin` hook. |
 | `verification skill` | `.agents/skills/run/SKILL.md`, or the one in `.claude/skills/run/`, runs the app through agentlane and has at least one page in `features/`. |
 
-Some things `doctor` can't see from the files: whether a resource holds every database the app uses, whether a mobile app's `signin` hook really signs it in, and whether the guide is right. On the web, `up` stops when the hook saves no login that fits the app. A part set to `"none"` counts as your decision, and `doctor` then names a database or sign-in package it finds in the project.
+`doctor` finds those variables by their names, in the app's code and in its env files, and leaves out the ones only tests read. One piece of an address is enough: a resource that exports `DB_NAME` covers `DB_HOST` too. When the app names no such variable, `doctor` says it can't tell and the part stays open. Name the variable for its data, as `DATABASE_URL` is, and export it from the resource.
+
+The marks can also say that a part won't be done:
+
+| Mark | What `doctor` says |
+| --- | --- |
+| `"shared"`, for the database only | The lanes use one database together, on purpose. `up` and `doctor` say so every time, since what one lane writes can change what another sees. |
+| `"later"` | The part is put off, with no warning. For the database, `up` and `doctor` still say that lanes may share one. |
+| `"none"` | The project needs none. When its files show a database or a sign-in, the line warns that this is in doubt and names what it found. |
+
+Some things `doctor` can't see from the files: a database whose address is written in the code, one the app reaches through an API, whether a mobile app's `signin` hook really signs it in, and whether the guide is right. On the web, `up` stops when the hook saves no login that fits the app.
 
 A config with no `setup` that `up` didn't write on this machine gets none of these lines.
 
@@ -101,7 +112,7 @@ A lane brought up with `up --no-app` gets the `config`, wiring, `lane`, hook loc
 
 A `warn` line doesn't fail `doctor`. It flags something to fix soon:
 
-- a part of [setup](#what-is-left-to-set-up) that is still open;
+- a part of [setup](#what-is-left-to-set-up) that is still open, or in doubt;
 - a project with no agent wired at all, with the `init` command that wires them;
 - wiring that has gone stale, such as stubs or hooks an older version wrote;
 - an MCP server entry whose time limit on one call is missing or too short, with the key and value to set;

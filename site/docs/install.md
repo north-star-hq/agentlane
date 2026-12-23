@@ -42,7 +42,9 @@ Which agents do you use in this project?
 Press Enter to wire gemini, or type the numbers or names to wire instead (such as 1,3 or claude,codex):
 ```
 
-When an agent or a CI job runs it, `init` never asks, even in a terminal. It wires what it found, prints the signal for each, and ends with what is left to set up and the command that tells the agent how. When it finds nothing, it exits 2 and asks for `--agents` or `--all`. Both flags work the same everywhere:
+When an agent or a CI job runs it, `init` never asks, even in a terminal. It wires what it found, prints the signal for each, and ends with what is left to set up and the command that tells the agent how. When it finds nothing, it exits 2 and asks for `--agents` or `--all`.
+
+An agent `init` doesn't recognize sees the list. When nobody presses a key for 30 seconds, `init` writes nothing, prints the command that needs no answers and exits 2. Once you press a key, it waits for as long as you take. Both flags work the same everywhere:
 
 ```sh
 npx agentlane init --agents claude,codex
@@ -84,19 +86,24 @@ Each skill file is a short stub that runs `node_modules/.bin/agentlane skills ge
 
 `init` edits a file it shares with you, such as `.claude/settings.json`, in place: it adds or replaces only its own entries. Running it again changes nothing. A file it changes is backed up first, and a file it can't parse is refused, with nothing written.
 
+Before it writes, `init` tries every file it is about to change. When it can't write one, it names the file, changes nothing and exits 1. Codex's own sandbox stops it this way, because it keeps `.agents/` and `.codex/` read-only: the agent then asks you to let it run `init` outside the sandbox.
+
 ### The note in your instructions file
 
 An agent in a new session reads the project's instructions file before anything else. `init` adds a short note there that says to run the app through agentlane, with the three commands for it.
 
 | Agent | File |
 | --- | --- |
-| Codex, Grok Build (Cursor), GitHub Copilot, Antigravity | `AGENTS.md` |
+| Codex | `AGENTS.md`, or the file your Codex settings name in `project_doc_fallback_filenames` when the project has that one instead |
+| Grok Build (Cursor) | `AGENTS.md`, else `AGENT.md` or `CLAUDE.md` when the project has one. Only its terminal program reads those two |
+| GitHub Copilot | `AGENTS.md`, else `CLAUDE.md` or `GEMINI.md` when the project has one |
+| Antigravity | `AGENTS.md`, else `GEMINI.md` when the project has one |
 | Claude Code | `CLAUDE.md` or `.claude/CLAUDE.md` when the project has one, else `AGENTS.md`, which Claude Code reads when there is no `CLAUDE.md` |
 | Gemini CLI | `GEMINI.md`, or the file `context.fileName` names in the project's `.gemini/settings.json` |
 
-When `CLAUDE.md` or `GEMINI.md` imports `AGENTS.md` or links to it, `AGENTS.md` gets the only note. `init` creates the file when there is none, unless a new `AGENTS.md` would hide the file your Codex settings name in `project_doc_fallback_filenames`. That file gets the note then.
+When `CLAUDE.md` or `GEMINI.md` imports `AGENTS.md` or links to it, `AGENTS.md` gets the only note. `init` creates the file when there is none, unless the new file would hide one the project has. Some agents read only the first instructions file they find, so in a project with only a `CLAUDE.md`, a new `AGENTS.md` would take its place for them. `init` then says which agent gets the skills and no note.
 
-The note stands between two `agentlane` comments. Running `init` again updates it where it is and touches nothing outside them, so write your own text outside. When one of the two comments is missing, `init` refuses the file.
+The note stands between two `agentlane` comments. Running `init` again updates it where it is, and touches nothing outside them even when it takes a note out, so write your own text outside. When one of the two comments is missing, `init` refuses the file.
 
 ## Per agent
 

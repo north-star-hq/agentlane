@@ -109,7 +109,7 @@ Lets `up` skip the native build when its inputs haven't changed. [The build cach
 
 ## setup
 
-What is left to set up. `up` writes it when it [works out a config](up.md#in-a-project-with-no-config-yet) for a web project that has none. Take a part out once it's done, or set it to `"none"` when the project needs none, and keep `setup` itself, even empty. [`doctor`](doctor.md#what-is-left-to-set-up) looks for the work behind each part. While `database` is `"open"`, `up` and `doctor` warn that the lanes may share one.
+What is left to set up. `up` writes it when it [works out a config](up.md#in-a-project-with-no-config-yet) for a web project that has none. Take a part out once it's done and keep `setup` itself, even empty: [`doctor`](doctor.md#what-is-left-to-set-up) looks for the work behind each part. Set a part to `"none"` when the project needs none, or to `"later"` when you don't want it now, so agents stop asking. Set `database` to `"shared"` when your lanes use one database on purpose. As long as they share one or may, `up` and `doctor` say so.
 
 <!-- generated: config setup -->
 
