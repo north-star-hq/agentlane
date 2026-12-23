@@ -134,11 +134,13 @@ test(
       services: { web: { type: 'web', start: 'PORT="$AGENTLANE_WEB_PORT" exec node web.mjs', ready: { kind: 'tcp' } } },
       setup: { guide: 'open' },
     });
-    const failing = await run(w, 'up', ['--json'], { env: { ...w.deps().env, STATUS: '500' } });
-    const unknown = await run(w, 'up', ['--json', '--nope']);
-    assert.deepEqual([failing.code, unknown.code], [1, 2], failing.text);
     const ready = await run(w, 'up', ['--json']);
     assert.equal(ready.code, 0, ready.text);
+    const broken = await run(w, 'restart', ['web'], { env: { ...w.deps().env, STATUS: '500' } });
+    assert.equal(broken.code, 0, broken.text);
+    const failing = await run(w, 'up', ['--json']);
+    const unknown = await run(w, 'up', ['--json', '--nope']);
+    assert.deepEqual([failing.code, unknown.code], [1, 2], failing.text);
     const [ended, refused, whole] = [failing, unknown, ready].map(({ out }) => JSON.parse(out) as Record<string, unknown>);
     assert.deepEqual(Object.keys(ended ?? {}), [...Object.keys(whole ?? {}), 'error']);
     assert.equal((ended?.doctor as { ok: boolean }).ok, false);
