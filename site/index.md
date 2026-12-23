@@ -2,7 +2,7 @@
 title: agentlane
 problem: Run and test your app in parallel with AI coding agents
 description: >-
-  Give each AI coding agent its own running app and a shared map of how to test it. Run web, iOS and Android side by side with Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI and Antigravity.
+  Give each AI coding agent its own running app and a shared map of how to test it. Run web, iOS and Android side by side with Claude Code, Codex, Grok Build (Cursor), GitHub Copilot, Gemini CLI and Antigravity.
 badge:
   text: Free, open source, runs on your machine
   href: https://github.com/north-star-hq/agentlane
@@ -24,7 +24,7 @@ install:
 agents:
   - Claude Code
   - Codex
-  - Cursor
+  - Grok Build (Cursor)
   - GitHub Copilot
   - Gemini CLI
   - Antigravity

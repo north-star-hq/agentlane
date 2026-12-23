@@ -34,7 +34,7 @@ The browser saved _Neon Vale_. On Android, the same film still says _Add to watc
 
 A worktree gives an agent a copy of your code. **A lane gives it a running copy of your app.** agentlane picks free ports, starts the services the task needs and connects a browser, iOS simulator or Android emulator. You can give each lane its own test data. Use separate worktrees when agents also need to edit separate copies of the code.
 
-Works with **Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI and Antigravity**. Runs locally without an account.
+Works with **Claude Code, Codex, Grok Build (Cursor), GitHub Copilot, Gemini CLI and Antigravity**. Runs locally without an account.
 
 ## Get started
 
