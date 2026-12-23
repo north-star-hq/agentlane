@@ -287,7 +287,6 @@ const UNNEEDED = [
   'com.apple.countryd',
   'com.apple.dataaccess.dataaccessd',
   'com.apple.deviceaccessd',
-  'com.apple.devicecheckd',
   'com.apple.diagnosticextensionsd',
   'com.apple.email.maild',
   'com.apple.exchangesyncd',
@@ -328,7 +327,6 @@ const UNNEEDED = [
   'com.apple.securityuploadd',
   'com.apple.siri.acousticsignature',
   'com.apple.sirittsd',
-  'com.apple.sociallayerd',
   'com.apple.speechmodeltrainingd',
   'com.apple.StatusKitAgent',
   'com.apple.storagedatad',
@@ -338,7 +336,6 @@ const UNNEEDED = [
   'com.apple.tvremoted',
   'com.apple.voicebankingd',
   'com.apple.voiced',
-  'com.apple.WebBookmarks.webbookmarksd',
 ] as const;
 
 /** Every service a slim simulator can go without. The rest are never touched: some of them stop a simulator from booting. */

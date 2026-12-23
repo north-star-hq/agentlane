@@ -531,10 +531,10 @@ test(
     assert.equal(lent.length, 2);
     assert.deepEqual(
       borrowed(w)
-        .map(d => [d.id, d.borrow?.lane, d.borrow?.pid, d.borrow?.holder, d.state])
+        .map(d => [d.id, d.borrow?.lane, d.borrow?.pid, d.borrow?.holder, d.state, d.memoryMb])
         .sort(),
-      lent.map(id => [id, lane.id, process.pid, 'running', 'booted']).sort(),
-      'status shows both lent to this exec for the lane, booted',
+      lent.map(id => [id, lane.id, process.pid, 'running', 'booted', 2000]).sort(),
+      'status shows both lent to this exec for the lane, booted, and counted as the slim simulators they are',
     );
     const said = w.lines.length;
     gone = true;
