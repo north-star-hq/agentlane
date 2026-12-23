@@ -8,9 +8,18 @@ import { DeviceRunningError } from '../devices/backend.ts';
 import { dataDir } from '../driver/install.ts';
 import { CLI, FORMER, TOOL } from '../name.ts';
 import { allLeases } from './leases.ts';
-import { databasePath, isFormerRegistryDir, isPoolName, registryDirs } from './paths.ts';
+import {
+  databasePath,
+  isFormerRegistryDir,
+  isPoolName,
+  isRegistryName,
+  registryDirs,
+  templatePlaceName,
+  templateSetupName,
+} from './paths.ts';
 import { UsageError } from './refusal.ts';
 import { optInt, optText, Store, text } from './store.ts';
+import { allTemplates, discardTemplate } from './templates.ts';
 
 export interface FreePoolDevice {
   name: string;
@@ -19,6 +28,12 @@ export interface FreePoolDevice {
   deviceTypeName: string;
   runtimeName: string;
   state: 'booted' | 'changing' | 'shutdown' | 'missing';
+}
+
+/** A template new devices are copied from, or what the making of one left. */
+export interface PrunableTemplate extends FreePoolDevice {
+  /** The process that ended before it had made it; null for one that is made. */
+  leftBy: number | null;
 }
 
 export interface KeptPoolDevice {
@@ -41,6 +56,8 @@ export interface UnrecordedDevice {
 export interface PruneListing {
   stateDir: string;
   free: FreePoolDevice[];
+  /** The devices new ones are copied from, which no lane holds. */
+  templates: PrunableTemplate[];
   kept: KeptPoolDevice[];
   unrecorded: UnrecordedDevice[];
 }
@@ -72,6 +89,7 @@ export interface PruneReport {
   stateDir: string;
   registries: string[];
   free: FreePoolDevice[];
+  templates: PrunableTemplate[];
   kept: KeptPoolDevice[];
   orphans: OrphanDevice[];
   leftovers: Leftover[];
@@ -144,8 +162,20 @@ function readTogether<T>(db: DatabaseSync, read: () => T): T {
   }
 }
 
-export function listPrunable(store: Store | null, dir: string, backends: Backends): PruneListing {
-  const listing: PruneListing = { stateDir: dir, free: [], kept: [], unrecorded: [] };
+function stateOf(device: BackendDevice | undefined): FreePoolDevice['state'] {
+  if (device === undefined) return 'missing';
+  if (device.booted) return 'booted';
+  return device.stopped === true ? 'shutdown' : 'changing';
+}
+
+/** Lists what prune can delete; `interrupted` names the templates whose maker ended before it had made them. */
+export function listPrunable(
+  store: Store | null,
+  dir: string,
+  backends: Backends,
+  interrupted: ReadonlySet<string | null> = new Set(),
+): PruneListing {
+  const listing: PruneListing = { stateDir: dir, free: [], templates: [], kept: [], unrecorded: [] };
   const listed = new Map<Platform, Map<string, BackendDevice> | Error>();
   for (const backend of Object.values(backends)) {
     try {
@@ -155,13 +185,17 @@ export function listPrunable(store: Store | null, dir: string, backends: Backend
     }
   }
   const recorded = new Set<string>();
-  const { rows, leases } = store
+  const { rows, leases, templates } = store
     ? readTogether(store.db, () => ({
         rows: store.db.prepare('SELECT * FROM devices ORDER BY created_at, name').all(),
         leases: allLeases(store.db),
+        templates: allTemplates(store.db),
       }))
-    : { rows: [], leases: [] };
-  const standIns = new Set(leases.map(lease => lease.reservation));
+    : { rows: [], leases: [], templates: [] };
+  const standIns = new Set([
+    ...leases.map(lease => lease.reservation),
+    ...templates.flatMap(t => (t.state === 'making' && t.name !== null ? [templatePlaceName(t.name)] : [])),
+  ]);
   for (const row of rows) {
     const name = text(row, 'name');
     const platform = text(row, 'platform') as Platform;
@@ -187,7 +221,7 @@ export function listPrunable(store: Store | null, dir: string, backends: Backend
           id,
           deviceTypeName: text(row, 'device_type_name'),
           runtimeName: text(row, 'runtime_name'),
-          state: device === undefined ? 'missing' : device.booted ? 'booted' : device.stopped === true ? 'shutdown' : 'changing',
+          state: stateOf(device),
         });
       }
     }
@@ -204,11 +238,31 @@ export function listPrunable(store: Store | null, dir: string, backends: Backend
       reason: `held by ${leaseHolder(work, holder.pid, lane)}`,
     });
   }
+  for (const { name, platform, id, spec, state, maker } of templates) {
+    if (name === null) continue;
+    recorded.add(`${platform} ${name}`);
+    recorded.add(`${platform} ${templateSetupName(name)}`);
+    const keep = (reason: string) => listing.kept.push({ name, platform, id, laneId: null, registry: dir, reason });
+    const devices = listed.get(platform);
+    const leftBy = state === 'making' && interrupted.has(name) ? (maker?.pid ?? null) : null;
+    if (state === 'making' && leftBy === null) {
+      keep(`a process is making it, to copy new ${NOUN[platform]}s from (pid ${String(maker?.pid ?? 'unknown')})`);
+    } else if (devices === undefined) keep(noTool(platform));
+    else if (devices instanceof Error) keep(`could not list the ${NOUN[platform]}s: ${devices.message}`);
+    else {
+      const named = (wanted: string) => [...devices.values()].find(d => d.name === wanted);
+      const device = (leftBy === null ? undefined : named(templateSetupName(name))) ?? named(name);
+      if (id === null && device === undefined && leftBy === null) continue;
+      const { deviceTypeName, runtimeName } = spec;
+      const state = stateOf(device);
+      listing.templates.push({ name, platform, id: id ?? device?.id ?? '', deviceTypeName, runtimeName, state, leftBy });
+    }
+  }
   for (const [platform, devices] of listed) {
     if (devices instanceof Error) continue;
     for (const d of devices.values()) {
       if (recorded.has(`${platform} ${d.id}`) || recorded.has(`${platform} ${d.name}`)) continue;
-      if (isPoolName(platform, d.name)) {
+      if (isRegistryName(platform, d.name)) {
         listing.unrecorded.push({ name: d.name, platform, id: d.id, stopped: d.stopped === true, disk: d.disk ?? null });
       }
     }
@@ -244,6 +298,43 @@ export function deletePoolDevice(db: DatabaseSync, backend: DeviceBackend | unde
   }
   db.prepare('DELETE FROM devices WHERE name = ?').run(device.name);
   return present ? result('deleted') : result('forgotten', 'it no longer exists');
+}
+
+function isRunning(device: FreePoolDevice): boolean {
+  return device.state === 'booted' || device.state === 'changing';
+}
+
+/** Deletes a template, which `forget` first takes out of the registry, so that no process copies it as it goes. */
+export function deleteTemplate(backend: DeviceBackend | undefined, device: FreePoolDevice, forget: () => boolean): PruneResult {
+  const result = (outcome: PruneOutcome, detail: string | null = null): PruneResult => ({ device, outcome, detail });
+  if (!backend) return result('kept', noTool(device.platform));
+  if (isRunning(device)) return result('kept', 'it is running');
+  if (!forget()) return result('kept', 'its registry record changed after the listing');
+  if (device.state === 'missing') return result('forgotten', 'it no longer exists');
+  try {
+    backend.delete(device.id, 'refuse');
+  } catch (error) {
+    return error instanceof DeviceRunningError ? result('kept', NOT_SHUT_DOWN) : result('failed', messageOf(error));
+  }
+  return result('deleted');
+}
+
+/** Deletes the devices that the making of a template left when its process ended, then has `end` record it; null when it goes on. */
+export function deleteHalfMade(
+  backend: DeviceBackend | undefined,
+  device: PrunableTemplate,
+  end: (() => void) | null,
+): PruneResult {
+  const result = (outcome: PruneOutcome, detail: string | null = null): PruneResult => ({ device, outcome, detail });
+  if (!backend) return result('kept', noTool(device.platform));
+  if (end === null) return result('kept', 'its registry record changed after the listing');
+  try {
+    discardTemplate(backend, device.name);
+    end();
+  } catch (error) {
+    return result('failed', messageOf(error));
+  }
+  return result('deleted');
 }
 
 export function diskBytes(paths: readonly string[]): number {
@@ -333,10 +424,12 @@ const RECORDS_OF = `
     FROM devices WHERE name IN (?, ?) OR device_id IN (?, ?)
   UNION ALL
   SELECT NULL, work, holder_pid, lane, 1 FROM device_leases WHERE name IN (?, ?) OR device_id IN (?, ?)
+  UNION ALL
+  SELECT NULL, NULL, NULL, NULL, 2 FROM device_templates WHERE ? IN (name, name || '${templateSetupName('')}') OR device_id = ?
   ORDER BY rank LIMIT 1`;
 
 function recordOf(store: Store, name: string, id: string): Recorded | null {
-  const row = store.db.prepare(RECORDS_OF).get(name, id, name, id, name, id, name, id);
+  const row = store.db.prepare(RECORDS_OF).get(name, id, name, id, name, id, name, id, name, id);
   if (!row) return null;
   const work = optText(row, 'work');
   const pid = optInt(row, 'pid');
@@ -433,6 +526,7 @@ export function reportPrunable(listing: PruneListing, ctx: PruneContext): PruneR
     stateDir: listing.stateDir,
     registries: distinctRegistries(ctx.env, dirs).map(folder => folder.dir),
     free: listing.free,
+    templates: listing.templates,
     kept: [...listing.kept],
     orphans: [],
     leftovers: [],
@@ -854,18 +948,27 @@ function plural(count: number, noun: string): string {
   return `${String(count)} ${noun}${count === 1 ? '' : 's'}`;
 }
 
+function templateState(d: PrunableTemplate): string {
+  if (d.leftBy !== null) return `half made by a process that has ended (pid ${String(d.leftBy)})`;
+  return isRunning(d) ? `running, though ${TOOL} never boots it, so it is kept` : STATE[d.state];
+}
+
 export function renderPruneReport(report: PruneReport, deleting: boolean): string {
   const lines = [`${TOOL} registry: ${report.stateDir}`];
   const others = report.registries.filter(dir => dir !== report.stateDir);
   if (others.length > 0) lines.push(`also checked: ${others.join(', ')}`);
   lines.push('');
-  const { free, kept, orphans, leftovers } = report;
+  const { free, templates, kept, orphans, leftovers } = report;
+  const listed = (d: FreePoolDevice, state = STATE[d.state]) =>
+    `  ${d.name}  ${NOUN[d.platform]}  ${d.deviceTypeName}, ${d.runtimeName}${shownId(d)}  ${state}`;
   if (free.length === 0) lines.push('no pool device is free to delete');
   else {
     lines.push(`pool devices no lane holds (${String(free.length)}):`);
-    for (const d of free) {
-      lines.push(`  ${d.name}  ${NOUN[d.platform]}  ${d.deviceTypeName}, ${d.runtimeName}${shownId(d)}  ${STATE[d.state]}`);
-    }
+    for (const d of free) lines.push(listed(d));
+  }
+  if (templates.length > 0) {
+    lines.push('', `templates, which new pool devices are copied from (${String(templates.length)}):`);
+    for (const d of templates) lines.push(listed(d, templateState(d)));
   }
   if (kept.length > 0) {
     lines.push('', `kept (${String(kept.length)}):`);
@@ -882,6 +985,7 @@ export function renderPruneReport(report: PruneReport, deleting: boolean): strin
   }
   const offered = [
     free.length > 0 ? `the ${plural(free.length, 'pool device')} no lane holds` : null,
+    templates.length > 0 ? `the ${plural(templates.length, 'template')}` : null,
     orphans.length > 0 ? `the ${plural(orphans.length, 'device')} no registry records` : null,
     leftovers.length > 0 && report.leftoversKept === null ? 'what 0.2.x left' : null,
   ].filter((part): part is string => part !== null);

@@ -859,6 +859,25 @@ interface Attempt {
   me: ProcessIdentity | undefined;
   platform: ProjectPlatform | null;
   dir: string | null;
+  /** Ends the record that this process is bringing a lane up; null before there is one. */
+  endStart: (() => void) | null;
+}
+
+/** Records that this process is bringing a lane up, so that no template is made beside it, until the call it returns. */
+function startLane(deps: EnvDeps, me: ProcessIdentity | undefined): () => void {
+  const registry = Registry.open({
+    dir: stateDir(deps.env),
+    processes: deps.processes,
+    ports: deps.ports,
+    devices: {},
+    clock: deps.clock,
+    ...(me ? { self: me } : {}),
+  });
+  const start = registry.beginLaneStart();
+  return () => {
+    registry.endLaneStart(start);
+    registry.close();
+  };
 }
 
 /** The folder of the caller's lane in the folder `up` runs for, read without the registry's write lock; null with none. */
@@ -874,6 +893,7 @@ export async function up(deps: EnvDeps, options: UpOptions): Promise<UpResult> {
     me: identityOf(deps.processes, process.pid),
     platform: options.app === false ? null : (options.platform ?? null),
     dir: null,
+    endStart: null,
   };
   let result: UpResult;
   try {
@@ -881,10 +901,13 @@ export async function up(deps: EnvDeps, options: UpOptions): Promise<UpResult> {
   } catch (error) {
     noteFailed(deps, options, attempt);
     throw error;
+  } finally {
+    attempt.endStart?.();
   }
   if (attempt.dir !== null && attempt.platform !== null) {
     upEnded(attempt.dir, attempt.platform, attempt.me, result.doctor.ok, deps.clock.now());
   }
+  deps.passBy?.();
   return result;
 }
 
@@ -928,6 +951,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     ? { [BRINGING_UP_ENV]: bringUpMark({ state, owner, worktree: folder.worktree }, me) }
     : {};
   const checkVars: CheckVariables = { ...ownerPin(owner), ...marked };
+  attempt.endStart = startLane(deps, me);
 
   await run.step(
     'preflight',

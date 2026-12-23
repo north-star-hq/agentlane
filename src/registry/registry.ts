@@ -3,7 +3,8 @@ import type { BrowserDriverName } from '../browser/kinds.ts';
 import { BROWSER_DEBUG_SERVICE, BROWSER_PORT_TYPE, BROWSER_SERVICES, BROWSER_STREAM_SERVICE } from '../browser/kinds.ts';
 import type { Clock } from '../clock.ts';
 import { systemClock } from '../clock.ts';
-import type { BackendDevice, DeviceBackend, DeviceSpec, Platform } from '../devices/backend.ts';
+import type { BackendDevice, DeviceBackend, DeviceSpec, DeviceTemplate, Platform } from '../devices/backend.ts';
+import { TemplateUnfit } from '../devices/backend.ts';
 import { CLI, TOOL } from '../name.ts';
 import type { ProcessIdentity, ProcessTable } from '../processes.ts';
 import { identityOf } from '../processes.ts';
@@ -51,8 +52,8 @@ import type { LanePark, ParkRestarts } from './parks.ts';
 import { dropPark, NOTHING_TO_RESTART, readPark, writePark } from './parks.ts';
 import { configPath, diskNames } from './paths.ts';
 import type { PortProbe } from './ports.ts';
-import type { FreePoolDevice, PruneListing, PruneResult } from './prune.ts';
-import { deletePoolDevice, listPrunable } from './prune.ts';
+import type { FreePoolDevice, PrunableTemplate, PruneListing, PruneResult } from './prune.ts';
+import { deleteHalfMade, deletePoolDevice, deleteTemplate, listPrunable } from './prune.ts';
 import type { Holder } from './refusal.ts';
 import { describeHolder, NotClaimed, Refusal, UsageError } from './refusal.ts';
 import type { TeardownChoice } from './resources.ts';
@@ -68,7 +69,7 @@ import {
   takeTeardowns,
 } from './resources.ts';
 import type { DeviceMemory } from './memory.ts';
-import { memoryOf, memoryPids, recordMemory } from './memory.ts';
+import { memoryOf, memoryPids, platformMemory, recordMemory } from './memory.ts';
 import { loadLane, ownerFromRow, processesOf } from './rows.ts';
 import type {
   SharedCommands,
@@ -103,6 +104,34 @@ import {
 import { readsAsIs, readStatus } from './status.ts';
 import type { Row } from './store.ts';
 import { int, optInt, optText, Store, text, UNIDENTIFIED } from './store.ts';
+import type { TemplateRow } from './templates.ts';
+import {
+  allTemplates,
+  beginLaneStart,
+  deviceWorkUnderWay,
+  discardTemplate,
+  endMaking,
+  endLaneStart,
+  finishTemplate,
+  forgetLeftovers,
+  forgetStale,
+  forgetTemplate,
+  forgetWanted,
+  isMaking,
+  laneStarts,
+  leavePlace,
+  putOffLeftovers,
+  readyTemplate,
+  replaceTemplate,
+  setDue,
+  staleTemplates,
+  takeTemplate,
+  TEMPLATE_PAUSE_MS,
+  TEMPLATE_PLACES,
+  TEMPLATE_RETRY_MS,
+  wantedTemplates,
+  wantTemplate,
+} from './templates.ts';
 import type {
   Lane,
   BorrowLimit,
@@ -165,8 +194,8 @@ export interface RegistryOptions {
   self?: ProcessIdentity;
   onStep?: (step: Step) => void;
   /**
-   * Called when a claim finds work for the sweep: a lane whose owner it found gone, which the sweep parks, or a wait in
-   * the queue for a device, which such a park may free.
+   * Called when a claim finds work for the sweep: a lane whose owner it found gone, which the sweep parks, a wait in the
+   * queue for a device, which such a park may free, or a template to make, once the lane's own device has booted.
    */
   sweepSoon?: () => void;
   /**
@@ -243,6 +272,8 @@ interface Progress {
   /** The claim found a lane's owner gone. */
   found: boolean;
   replacedDriver: BrowserDriverName | null;
+  /** The templates whose making the claim ended for their place, with devices still to delete. */
+  givenUp: TemplateRow[];
 }
 
 interface Wait extends PoolWait {
@@ -345,6 +376,11 @@ export interface JudgedOwner {
 export type ReapStart = { kind: 'taken'; lane: Lane; gone: OwnerGone } | { kind: 'left'; reason: string };
 
 const NOUN: Readonly<Record<Platform, string>> = { ios: 'simulator', android: 'emulator' };
+
+/** Whether a claim boots the lane's device itself; it always does an emulator, whose console port it holds. */
+function bootsDevice(request: LaneRequest): boolean {
+  return request.device !== null && (request.boot === true || request.device.platform === 'android');
+}
 
 function emulatorConsolePorts(): number[] {
   const ports: number[] = [];
@@ -579,7 +615,7 @@ export class Registry {
       ...db
         .prepare(
           `SELECT platform, creator_pid AS pid, creator_start AS start FROM devices
-             WHERE device_id IS NULL AND name NOT IN (SELECT reservation FROM device_leases)`,
+             WHERE device_id IS NULL AND name NOT IN (SELECT reservation FROM device_leases) AND name NOT IN (${TEMPLATE_PLACES})`,
         )
         .all(),
       ...db.prepare('SELECT platform, holder_pid AS pid, holder_start AS start FROM device_leases').all(),
@@ -657,11 +693,17 @@ export class Registry {
   async claim(request: LaneRequest): Promise<LaneOutcome> {
     if (this.claiming) throw new Error('a Registry claims one lane at a time');
     this.claiming = true;
+    let start: number | null = null;
+    let outcome: LaneOutcome;
     try {
-      return await this.claimOnce(request);
+      if (bootsDevice(request)) start = this.beginLaneStart();
+      outcome = await this.claimOnce(request);
     } finally {
       this.claiming = false;
+      if (start !== null) this.endLaneStart(start);
     }
+    if (start !== null && this.templatesDue().length > 0) this.sweepSoon();
+    return outcome;
   }
 
   private async claimOnce(request: LaneRequest): Promise<LaneOutcome> {
@@ -673,7 +715,7 @@ export class Registry {
     const keeper = this.keeper();
     const started = this.clock.now();
     const deadline = started + request.waitMs;
-    const progress: Progress = { notes: [], found: false, replacedDriver: null };
+    const progress: Progress = { notes: [], found: false, replacedDriver: null, givenUp: [] };
     const settling: Settlement[] = this.unstash(me);
     const stopped = new Set<string>();
     let relisted = false;
@@ -704,6 +746,7 @@ export class Registry {
           return keeper === null ? this.finishedInWrite(attempted, me, progress.notes) : attempted;
         });
         settling.length = 0;
+        this.clearGivenUp(progress.givenUp.splice(0), progress.notes);
         if (progress.found) {
           progress.found = false;
           this.sweepSoon();
@@ -730,10 +773,21 @@ export class Registry {
           const device = result.lane.device;
           const held = device ? this.backends[device.platform] : undefined;
           if (request.device && held) {
-            const boots = request.boot === true || device?.platform === 'android';
-            await this.ready(held, request.device, boots, result.lane, result.created, caller, me, keeper, progress);
+            await this.ready(
+              held,
+              request.device,
+              bootsDevice(request),
+              result.lane,
+              result.created,
+              caller,
+              me,
+              keeper,
+              progress,
+            );
           }
-          return { lane: result.lane, created: result.created, ...progress };
+          const { notes, found, replacedDriver } = progress;
+          const outcome = { lane: result.lane, created: result.created, notes, found, replacedDriver };
+          return outcome;
         }
         this.step('claim:waiting');
         const left = deadline - this.clock.now();
@@ -769,6 +823,75 @@ export class Registry {
     settling.push({ kind: 'created', name: plan.name, id });
     this.step('claim:created-device');
     notes.push(`created pool ${noun} ${plan.name} (${spec.deviceTypeName}, ${spec.runtimeName}, ${id})`);
+    this.fill(backend, id, plan.name, spec, notes);
+  }
+
+  /** Gives a device just created what the template of its kind holds, when there is one; without it the device boots as new. */
+  private fill(backend: DeviceBackend, id: string, name: string, spec: DeviceSpec, notes: string[]): void {
+    const template = backend.templates ? readyTemplate(this.store.db, spec) : null;
+    if (!backend.templates || !template) return;
+    try {
+      backend.templates.copy(template, id, () => readyTemplate(this.store.db, spec)?.id === template.id);
+      notes.push(`copied ${template.name} into ${name}, so its first boot is a short one`);
+      this.store.write(() => {
+        wantTemplate(this.store.db, backend.platform, spec, false, this.clock.now());
+      });
+    } catch (error) {
+      notes.push(`could not copy ${template.name} into ${name}, so its first boot is a long one: ${oneLine(error)}`);
+      if (error instanceof TemplateUnfit) this.replaceTemplate(template);
+    }
+  }
+
+  /** `spec`, read from a pool record, with the builds a template is matched by, which the record doesn't hold. */
+  private withBuild(backend: DeviceBackend, spec: DeviceSpec): DeviceSpec {
+    if (!this.templates().some(t => t.state === 'ready' && t.platform === backend.platform)) return spec;
+    try {
+      return backend.resolveSpec({ deviceType: spec.deviceType, runtime: spec.runtime });
+    } catch {
+      return spec;
+    }
+  }
+
+  private replaceTemplate(template: DeviceTemplate): void {
+    this.store.write(() => {
+      replaceTemplate(this.store.db, template.name, this.clock.now());
+    });
+  }
+
+  /** The pool's rows that stand for the templates being made. */
+  private templatePlaces(): Row[] {
+    return this.store.db.prepare(`SELECT * FROM devices WHERE name IN (${TEMPLATE_PLACES})`).all();
+  }
+
+  /**
+   * Ends the making of every template when `platform`'s pool, with `room` more places, or the memory budget, with
+   * `spareMb` left, can't hold them beside the device a lane is getting, whose own row takes over their place.
+   */
+  private makeWay(places: readonly Row[], platform: Platform, room: number, spareMb: number, now: number): TemplateRow[] {
+    const beside = places.filter(p => text(p, 'platform') === platform).length;
+    const memoryMb = places.reduce((sum, p) => sum + platformMemory(p), 0);
+    if (beside <= room && memoryMb <= spareMb) return [];
+    return this.templates().filter(
+      t => t.name !== null && endMaking(this.store.db, t.name, 'a lane needed its place', TEMPLATE_PAUSE_MS, now),
+    );
+  }
+
+  /** Deletes the devices of templates whose making this claim or borrow ended, before it creates or boots its own. */
+  private clearGivenUp(givenUp: readonly TemplateRow[], notes: string[]): void {
+    for (const { name, platform } of givenUp) {
+      const backend = this.backends[platform];
+      if (name === null) continue;
+      try {
+        if (!backend) throw new Error(`this process has no ${NOUN[platform]} tool`);
+        discardTemplate(backend, name);
+        this.forgetLeftovers(name);
+        notes.push(`gave up making template ${name}, since this lane needed its place`);
+      } catch (error) {
+        notes.push(
+          `gave up making template ${name}, since this lane needed its place, but could not delete its ${NOUN[platform]}: ${oneLine(error)}; the sweep tries again`,
+        );
+      }
+    }
   }
 
   private replaced(plan: Creation, retire: DeviceLease, notes: string[]): void {
@@ -932,11 +1055,12 @@ export class Registry {
   private ownRows(me: ProcessIdentity, covered: ReadonlySet<string>): { reservations: Row[]; leases: DeviceLease[] } {
     const db = this.store.db;
     const leased = leaseReservations(db);
+    const places = new Set(this.templatePlaces().map(p => text(p, 'name')));
     return {
       reservations: db
         .prepare('SELECT * FROM devices WHERE device_id IS NULL AND creator_pid = ? AND creator_start = ?')
         .all(me.pid, me.start)
-        .filter(row => !leased.has(text(row, 'name')) && !covered.has(text(row, 'name'))),
+        .filter(row => !leased.has(text(row, 'name')) && !covered.has(text(row, 'name')) && !places.has(text(row, 'name'))),
       leases: allLeases(db).filter(l => l.work !== 'borrow' && sameProcess(l.holder, me) && !covered.has(l.reservation)),
     };
   }
@@ -1197,6 +1321,7 @@ export class Registry {
       }
     }
     if (deviceName !== null) db.prepare('UPDATE devices SET claim_id = ? WHERE name = ?').run(laneId, deviceName);
+    if (spec && backend?.templates) wantTemplate(db, backend.platform, spec, this.poolRoom(backend.platform) > 0, now);
     if (emulator.drop !== null) db.prepare('DELETE FROM ports WHERE port = ?').run(emulator.drop);
     if (emulator.add !== null && (deviceName !== null || !needDevice)) {
       db.prepare('INSERT INTO ports (port, type, service, claim_id) VALUES (?, ?, ?, ?)').run(
@@ -1402,7 +1527,10 @@ export class Registry {
   ): DeviceLease[] {
     const db = this.store.db;
     const leased = leaseReservations(db);
-    for (const row of db.prepare('SELECT * FROM devices WHERE platform = ? AND device_id IS NULL').all(platform)) {
+    const reserved = db.prepare(
+      `SELECT * FROM devices WHERE platform = ? AND device_id IS NULL AND name NOT IN (${TEMPLATE_PLACES})`,
+    );
+    for (const row of reserved.all(platform)) {
       const name = text(row, 'name');
       const creator = { pid: int(row, 'creator_pid'), start: text(row, 'creator_start') };
       const seen = verdicts.reservations.get(name);
@@ -1637,6 +1765,19 @@ export class Registry {
     return used;
   }
 
+  /** The pool's rows, and those of them that stand for templates being made, which yield to any lane. */
+  private poolRows(): { pool: Row[]; places: Row[] } {
+    const places = this.templatePlaces();
+    const yielding = new Set(places.map(p => text(p, 'name')));
+    const pool = this.store.db.prepare('SELECT * FROM devices ORDER BY created_at, name').all();
+    return { pool: pool.filter(r => !yielding.has(text(r, 'name'))), places };
+  }
+
+  private poolRoom(platform: Platform): number {
+    const row = this.store.db.prepare('SELECT COUNT(*) AS n FROM devices WHERE platform = ?').get(platform);
+    return poolCap(this.config, platform) - (row ? int(row, 'n') : 0);
+  }
+
   private poolSummary(pool: readonly Row[], running: Verdicts['table']): string {
     const leased = leaseReservations(this.store.db);
     const counts = (platform: Platform) => {
@@ -1683,7 +1824,7 @@ export class Registry {
       )
       .get(ticket);
     const ahead = aheadRow ? int(aheadRow, 'ahead') : 0;
-    const pool = db.prepare('SELECT * FROM devices ORDER BY created_at, name').all();
+    const { pool, places } = this.poolRows();
     const leased = leaseReservations(db);
     const isMine = (r: Row) =>
       optText(r, 'device_id') === null &&
@@ -1704,6 +1845,9 @@ export class Registry {
       this.dropReservation(me);
       return { kind: 'wait', platform, queuedAhead, ...this.poolHolders(now, ticket), pool: this.poolSummary(pool, running) };
     };
+    const makeWay = (left: number) => {
+      progress.givenUp.push(...this.makeWay(places, platform, left, spareMemory - DEVICE_MEMORY_MB[platform], now));
+    };
     const obtainable = Math.min(free.length + room, fits);
     if (ahead > 0 && obtainable <= ahead) return wait(obtainable > 0 ? ahead : 0);
     if (fits > 0) {
@@ -1711,6 +1855,7 @@ export class Registry {
       const match = free.find(r => matches(r) && text(r, 'name') === prefer) ?? free.find(matches);
       if (match) {
         this.dropReservation(me);
+        makeWay(room);
         return { kind: 'assign', name: text(match, 'name') };
       }
       const score = (r: Row) =>
@@ -1721,9 +1866,13 @@ export class Registry {
         progress.notes.push(
           `took free pool ${noun} ${text(spare, 'name')} (${text(spare, 'device_type_name')}, ${text(spare, 'runtime_name')}) though ${spec.deviceTypeName}, ${spec.runtimeName} was asked for: the pool is full, and a device type is a preference unless the lane is strict`,
         );
+        makeWay(room);
         return { kind: 'assign', name: text(spare, 'name') };
       }
-      if (room > 0) return this.reserve(spec, backend, listed, me, now, mine, null);
+      if (room > 0) {
+        makeWay(room - 1);
+        return this.reserve(spec, backend, listed, me, now, mine, null);
+      }
       if (spare) {
         const retire = leaseDevice(db, text(spare, 'name'), {
           reservation: this.leaseName(text(spare, 'name'), 'delete', [...listed.values()]),
@@ -1733,7 +1882,10 @@ export class Registry {
           consolePort: null,
           now,
         });
-        if (retire) return this.reserve(spec, backend, listed, me, now, mine, retire);
+        if (retire) {
+          makeWay(room);
+          return this.reserve(spec, backend, listed, me, now, mine, retire);
+        }
       }
     }
     return wait(0);
@@ -1895,7 +2047,7 @@ export class Registry {
     const leases = new Map(allLeases(db).map(l => [l.reservation, l]));
     const runs = new Map<string, DeviceLease[]>();
     const others: Holder[] = [];
-    for (const row of db.prepare('SELECT * FROM devices WHERE device_id IS NULL').all()) {
+    for (const row of this.poolRows().pool.filter(r => optText(r, 'device_id') === null)) {
       const article = text(row, 'platform') === 'android' ? 'an emulator' : 'a simulator';
       const lease = leases.get(text(row, 'name'));
       if (lease?.work === 'borrow') {
@@ -2280,9 +2432,14 @@ export class Registry {
     );
   }
 
-  /** When each device a process holds outside the lanes was taken: lent to a run, or taken to shut down or delete. */
+  /**
+   * When each device a process holds outside the lanes was taken: lent to a run, taken to shut down or delete, or being
+   * made a template of. And, while a template waits to be made, when each lane start that puts it off began.
+   */
   leasedSince(): number[] {
-    return allLeases(this.store.db).map(l => l.since);
+    const db = this.store.db;
+    const starts = wantedTemplates(db, this.clock.now()).length > 0 ? laneStarts(db) : [];
+    return [...allLeases(db), ...this.templates().filter(t => t.state === 'making'), ...starts].map(held => held.since);
   }
 
   private releasing<V extends Verdicts | undefined>(
@@ -2411,15 +2568,17 @@ export class Registry {
     const notes: string[] = [];
     const settling: Settlement[] = this.unstash(me);
     const stopped = new Set<string>();
+    const givenUp: TemplateRow[] = [];
     let plan: BorrowPlan;
     try {
       for (;;) {
         const verdicts = this.snapshotBeforeLock();
         const listings = this.listBeforeLock(null);
         const next = this.store.write(() =>
-          this.planBorrow(ref, count, verdicts, listings, listening, settling, stopped, me, keeper, notes),
+          this.planBorrow(ref, count, verdicts, listings, listening, settling, stopped, me, keeper, notes, givenUp),
         );
         settling.length = 0;
+        this.clearGivenUp(givenUp.splice(0), notes);
         if (next.kind === 'plan') {
           plan = next;
           break;
@@ -2443,14 +2602,17 @@ export class Registry {
       }));
     const making = plan.making;
     if (!making) return { devices: lent(plan.lent), short: plan.short, notes };
-    const { backend: maker, spec } = making;
+    const { backend: maker } = making;
+    const spec = this.withBuild(maker, making.spec);
     const noun = NOUN[maker.platform];
     const created: Settlement[] = [];
     let short = plan.short;
     for (const name of making.names) {
       try {
-        created.push({ kind: 'created', name, id: maker.create(name, spec) });
+        const id = maker.create(name, spec);
+        created.push({ kind: 'created', name, id });
         notes.push(`created pool ${noun} ${name} (${spec.deviceTypeName}, ${spec.runtimeName}) to lend`);
+        this.fill(maker, id, name, spec, notes);
       } catch (error) {
         short = { limit: 'create-failed', reason: `could not create a ${noun}: ${oneLine(error)}` };
         break;
@@ -2493,6 +2655,7 @@ export class Registry {
     me: ProcessIdentity,
     keeper: ProcessIdentity | null,
     notes: string[],
+    givenUp: TemplateRow[],
   ): BorrowStep {
     const db = this.store.db;
     this.requireLane(ref);
@@ -2547,7 +2710,7 @@ export class Registry {
         `a lane is queued for a device: ${text(first, 'owner_label')} in ${text(first, 'worktree')} (pid ${String(int(first, 'waiter_pid'))})${more}`,
       );
     }
-    const pool = db.prepare('SELECT * FROM devices ORDER BY created_at, name').all();
+    const { pool, places } = this.poolRows();
     const rows = pool.filter(r => text(r, 'platform') === platform);
     const free = rows.filter(r => {
       const id = optText(r, 'device_id');
@@ -2568,6 +2731,10 @@ export class Registry {
     const pairs = consolePorts?.length ?? Infinity;
     const lend = Math.min(count, free.length, fits, pairs);
     const make = Math.min(count - lend, room, fits - lend, pairs - lend);
+    if (lend + make > 0) {
+      const spareMb = this.config.memoryBudgetMb - used - (lend + make) * DEVICE_MEMORY_MB[platform];
+      givenUp.push(...this.makeWay(places, platform, room - make, spareMb, now));
+    }
     const lent = free.slice(0, lend).flatMap((r, i) => {
       const name = text(r, 'name');
       const lease = leaseDevice(db, name, {
@@ -3273,12 +3440,155 @@ export class Registry {
     ]);
   }
 
+  /**
+   * The templates the sweep may make now, one at a time: none while a lane starts or anything else boots devices, or
+   * while the pool or the memory budget has no room for one more device, since making one boots one.
+   */
+  templatesDue(): TemplateRow[] {
+    const db = this.store.db;
+    const wanted = wantedTemplates(db, this.clock.now());
+    if (wanted.length === 0 || deviceWorkUnderWay(db)) return [];
+    const spare = this.config.memoryBudgetMb - this.memoryInUse(this.poolRows().pool, undefined, () => false);
+    return wanted.filter(t => this.poolRoom(t.platform) > 0 && spare >= DEVICE_MEMORY_MB[t.platform]);
+  }
+
+  /** Every template, whatever its state. */
+  templates(): TemplateRow[] {
+    return allTemplates(this.store.db);
+  }
+
+  /** The templates to clean up after or to look at again: see `staleTemplates`. */
+  staleTemplates(): TemplateRow[] {
+    return staleTemplates(this.store.db, this.clock.now());
+  }
+
+  /** The templates being made whose maker is proven to have ended. */
+  interruptedTemplates(): TemplateRow[] {
+    const making = this.templates().filter(t => t.state === 'making');
+    if (making.length === 0) return [];
+    const table = this.processes.startTimes(making.flatMap(t => (t.maker ? [t.maker.pid] : [])));
+    return making.filter(t => isProven(judgeProcess(t.maker, table)));
+  }
+
+  /** Records that what the ended process making the template `name` left is deleted, so another may be made. */
+  endInterrupted(name: string): void {
+    this.failTemplate(name, 'the process making it ended first', TEMPLATE_PAUSE_MS);
+    this.forgetLeftovers(name);
+  }
+
+  /** Forgets the lane starts whose process has ended, which would put off every template for good. */
+  forgetEndedStarts(): void {
+    const starts = laneStarts(this.store.db);
+    if (starts.length === 0) return;
+    const table = this.processes.startTimes(starts.map(s => s.by.pid));
+    const ended = starts.filter(s => isProven(judgeProcess(s.by, table)));
+    if (ended.length === 0) return;
+    this.store.write(() => {
+      for (const s of ended) endLaneStart(this.store.db, s.seq);
+    });
+  }
+
+  /** Records that this process is bringing a lane up, or booting its device. No template is made until `endLaneStart`. */
+  beginLaneStart(): number {
+    this.nameActor('starting a lane');
+    const me = this.self();
+    return this.store.write(() => beginLaneStart(this.store.db, me, this.clock.now()));
+  }
+
+  /** Never fails the caller, whose lane is up: a record it leaves only puts off templates until this process ends. */
+  endLaneStart(start: number): void {
+    try {
+      this.store.write(() => {
+        endLaneStart(this.store.db, start);
+      });
+    } catch {
+      return;
+    }
+  }
+
+  /**
+   * Takes a template for this process to make as `spec`, with a place in the pool, and returns its name. Null when it is
+   * no longer due, as when a lane has begun to start or another process makes one.
+   */
+  takeTemplate(due: TemplateRow, spec: DeviceSpec = due.spec): string | null {
+    const me = this.self();
+    return this.store.write(() => {
+      if (!this.templatesDue().some(t => t.seq === due.seq)) return null;
+      return takeTemplate(this.store.db, due, spec, me, this.clock.now());
+    });
+  }
+
+  /** Whether the template `name` is still being made, as it is until a lane needs its place. */
+  isMaking(name: string): boolean {
+    return isMaking(this.store.db, name);
+  }
+
+  leavePlace(name: string): void {
+    this.store.write(() => {
+      leavePlace(this.store.db, name);
+    });
+  }
+
+  finishTemplate(made: DeviceTemplate): boolean {
+    return this.store.write(() => finishTemplate(this.store.db, made, this.clock.now()));
+  }
+
+  /** Records that the template `name` could not be made, unless a lane took its place first. */
+  failTemplate(name: string, problem: string, retryMs = TEMPLATE_RETRY_MS): void {
+    this.store.write(() => endMaking(this.store.db, name, problem, retryMs, this.clock.now()));
+  }
+
+  /** Puts off making or looking at a template that is as it was when read. */
+  putOffTemplate(template: TemplateRow, ms: number, problem: string | null = null): void {
+    this.store.write(() => {
+      setDue(this.store.db, template, this.clock.now() + ms, problem);
+    });
+  }
+
+  /** Puts off deleting the devices a template left, which could not be deleted now. */
+  putOffLeftovers(template: TemplateRow, ms: number): void {
+    this.store.write(() => {
+      putOffLeftovers(this.store.db, template, this.clock.now() + ms);
+    });
+  }
+
+  /** Forgets that a template is wanted of a device type or runtime this Mac no longer has. */
+  forgetWanted(template: TemplateRow): void {
+    this.store.write(() => {
+      forgetWanted(this.store.db, template);
+    });
+  }
+
+  forgetLeftovers(name: string): void {
+    this.store.write(() => {
+      forgetLeftovers(this.store.db, name);
+    });
+  }
+
+  forgetTemplate(name: string): boolean {
+    return this.store.write(() => forgetTemplate(this.store.db, name));
+  }
+
+  /** Forgets a template that went unused, or unmade, for a week, unless it was used, made or taken since it was read. */
+  forgetStale(stale: TemplateRow): boolean {
+    return this.store.write(() => forgetStale(this.store.db, stale, this.clock.now()));
+  }
+
   prunable(): PruneListing {
-    return listPrunable(this.store, this.dir, this.backends);
+    return listPrunable(this.store, this.dir, this.backends, new Set(this.interruptedTemplates().map(t => t.name)));
   }
 
   pruneDevice(device: FreePoolDevice): PruneResult {
     return this.store.write(() => deletePoolDevice(this.store.db, this.backends[device.platform], device));
+  }
+
+  pruneTemplate(template: PrunableTemplate): PruneResult {
+    const backend = this.backends[template.platform];
+    if (template.leftBy === null) return deleteTemplate(backend, template, () => this.forgetTemplate(template.name));
+    if (!this.interruptedTemplates().some(t => t.name === template.name)) return deleteHalfMade(backend, template, null);
+    return deleteHalfMade(backend, template, () => {
+      this.endInterrupted(template.name);
+    });
   }
 
   status(): StatusReport {

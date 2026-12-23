@@ -4,7 +4,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { DeviceBackendError, DeviceRunningError } from '../src/devices/backend.ts';
-import { newestIphone, parseDeviceList, resolveSimSpec, simctl, simctlBackend, SimctlTimeout } from '../src/devices/simctl.ts';
+import {
+  makesTemplates,
+  newestIphone,
+  parseDeviceList,
+  resolveSimSpec,
+  simctl,
+  simctlBackend,
+  simctlBackendFor,
+  SimctlTimeout,
+} from '../src/devices/simctl.ts';
 import { writeServicesOff } from '../src/devices/services-off.ts';
 import { createXcrunTools } from '../src/devices/xcrun.ts';
 import { UsageError } from '../src/registry/refusal.ts';
@@ -169,6 +178,38 @@ test('a simulator starts without the services it was told to leave off, and what
     simctlBackend.shutdown(udid);
     assert.equal(isOff(list), false, 'a list no boot used is still there once the simulator is given back');
   });
+});
+
+test("no template is made or copied in CI, or while the version of Xcode's simulator software can't be read", async () => {
+  for (const [CI, makes] of [
+    [undefined, true],
+    ['false', true],
+    ['1', false],
+    ['true', false],
+  ] as const) {
+    assert.deepEqual(
+      [makesTemplates({ CI }), simctlBackendFor({ CI }).templates !== undefined],
+      [makes, makes],
+      `CI=${String(CI)}`,
+    );
+  }
+  const root = tempDir('simctl-builds');
+  try {
+    const plutil = path.join(root, 'plutil');
+    fs.writeFileSync(
+      path.join(root, 'runtimes'),
+      JSON.stringify({ runtimes: CATALOG.map(r => ({ ...r, buildversion: '23F77' })) }),
+    );
+    fs.writeFileSync(path.join(root, 'xcrun'), `#!/bin/sh\nexec cat '${path.join(root, 'runtimes')}'\n`, { mode: 0o755 });
+    fs.writeFileSync(plutil, '#!/bin/sh\necho 1051.1\n', { mode: 0o755 });
+    await withProcessEnv({ ...isolatedEnv(root), PATH: [root, '/bin'].join(path.delimiter) }, () => {
+      assert.equal(simctlBackend.resolveSpec({}).build, '23F77 1051.1');
+      fs.writeFileSync(plutil, '#!/bin/sh\nexit 1\n');
+      assert.equal(simctlBackend.resolveSpec({}).build, undefined);
+    });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("a fake xcrun that can't run fails the call instead of reaching any other xcrun", async () => {

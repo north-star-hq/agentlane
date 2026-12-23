@@ -3,6 +3,7 @@ export const CLI = `node_modules/.bin/${TOOL}`;
 export const ENV_PREFIX = 'AGENTLANE';
 export const POOL_NAME_PREFIX = `${TOOL}-pool-`;
 export const EMULATOR_NAME_PREFIX = `${TOOL}-emu-`;
+export const TEMPLATE_NAME_PREFIX = `${TOOL}-template-`;
 export const CONFIG_FILE = `${TOOL}.json`;
 export const SCHEMA_FILE = `${TOOL}.schema.json`;
 

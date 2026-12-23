@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Platform } from '../devices/backend.ts';
-import { EMULATOR_NAME_PREFIX, envName, FORMER, POOL_NAME_PREFIX, TOOL } from '../name.ts';
+import { EMULATOR_NAME_PREFIX, envName, FORMER, POOL_NAME_PREFIX, TEMPLATE_NAME_PREFIX, TOOL } from '../name.ts';
 
 export const STATE_DIR_ENV = envName('STATE_DIR');
 
@@ -81,6 +81,23 @@ const POOL_NAMES: Readonly<Record<Platform, RegExp>> = {
 /** Whether a device of this platform has a name the registry gives pool devices, in this version or 0.2.x. */
 export function isPoolName(platform: Platform, name: string): boolean {
   return POOL_NAMES[platform].test(name);
+}
+
+const TEMPLATE_NAME = new RegExp(`^${TEMPLATE_NAME_PREFIX}[0-9a-f]{6}(?:-setup)?$`);
+
+/** The device a template's data is made on, which is deleted once the template has it. */
+export function templateSetupName(template: string): string {
+  return `${template}-setup`;
+}
+
+/** The pool's record of the place a template being made holds, which is no device's name. */
+export function templatePlaceName(template: string): string {
+  return `${template}.place`;
+}
+
+/** Whether a device has a name the registry gives, to a pool device or to a template and the device it is made on. */
+export function isRegistryName(platform: Platform, name: string): boolean {
+  return isPoolName(platform, name) || (platform === 'ios' && TEMPLATE_NAME.test(name));
 }
 
 export function lanesRoot(dir: string): string {
