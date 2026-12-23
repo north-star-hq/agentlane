@@ -164,7 +164,7 @@ function look(value: string, from: string, root: string, whole: boolean): Look {
 
 interface Setting {
   value: string;
-  /** The env file's name, its folder, and the worktree that is in. */
+  /** The env file from the top of its worktree, its folder, and that worktree. */
   file: string;
   dir: string;
   root: string;
@@ -177,8 +177,9 @@ function settingsIn(envFiles: readonly string[]): Map<string, Setting[]> {
   const real = new Map<string, Setting[]>();
   const examples = new Map<string, Setting[]>();
   for (const at of envFiles) {
-    const [dir, file] = [path.dirname(at), path.basename(at)];
+    const dir = path.dirname(at);
     const root = foldersInRepository(dir).at(-1) ?? dir;
+    const file = path.relative(root, at);
     const into = ENV_EXAMPLE.test(file) ? examples : real;
     for (const [, name = '', double, single, bare = ''] of readText(at).matchAll(ENTRY)) {
       const value = double ?? single ?? bare.replace(/(?:^|\s)#.*$/, '').trim();

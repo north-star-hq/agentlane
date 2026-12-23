@@ -473,6 +473,11 @@ for (const [what, files] of USES_DATA) {
   });
 }
 
+test("a name in the code that is only a word, such as a type's, is no sign of a database", t => {
+  const p = project(t, { 'package.json': VITE, 'worker.d.ts': 'type SQL = string;\ninterface Env { DB: D1Database }' });
+  assert.equal(configOf(p.workOut()).open.database, undefined);
+});
+
 test('up reads the code of an app in a folder of examples, and not the examples beside an app', t => {
   const p = project(t, { 'examples/web/package.json': VITE, 'examples/web/db.ts': 'connect(process.env.DATABASE_URL)' });
   assert.equal(configOf(p.workOut(path.join(p.dir, 'examples/web'))).open.database, 'open');

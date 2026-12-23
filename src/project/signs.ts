@@ -207,7 +207,8 @@ export function projectSigns(source: SignSource): Signs {
       for (const name of envNames(path.join(dir, file))) if (!named.has(name)) named.set(name, file);
   }
   const code = source.code ? namesInCode(source) : { names: new Map<string, string>(), whole: true };
-  for (const [name, file] of code.names) if (!named.has(name)) named.set(name, file);
+  for (const [name, file] of code.names)
+    if (!named.has(name) && (name.includes('_') || IS_ADDRESS.test(name))) named.set(name, file);
   for (const [name, file] of named) {
     if (READS_DATA.test(name) || IS_ADDRESS.test(name)) signs.database.push(`${asAddress(name)} in ${file}`);
     if (READS_SIGNIN.test(name) && !name.endsWith('_AUTH_TOKEN')) signs.signin.push(`${name} in ${file}`);

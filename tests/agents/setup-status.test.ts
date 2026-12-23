@@ -97,7 +97,7 @@ const CASES: Case[] = [
     part: 'database',
     expected: [
       'open',
-      /still share DIRECT_URL \(in packages\/db\/prisma\/schema\.prisma\), (?=.*JOBS \(in \.env\))(?=.*EVENTS \(in \.env\))/,
+      /still share DIRECT_URL \(in packages\/db\/prisma\/schema\.prisma\), (?=.*JOBS \(in packages\/db\/prisma\/\.env\))(?=.*EVENTS \(in packages\/db\/\.env\))/,
     ],
   },
   {
