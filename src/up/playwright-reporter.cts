@@ -160,6 +160,7 @@ class LaneReporter {
     const [command = '', ...args] = facts.judge;
     const judged = childProcess.spawnSync(command, [...args, file], {
       encoding: 'utf8',
+      env: { ...process.env, NODE_OPTIONS: '' },
       timeout: JUDGE_TIMEOUT_MS,
       stdio: ['ignore', 'pipe', 'ignore'],
     });
