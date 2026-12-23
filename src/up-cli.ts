@@ -1,5 +1,6 @@
 import { parseArgs } from 'node:util';
 import { setupFix } from './agents/skills.ts';
+import { SignInFailed } from './browser/signin.ts';
 import type { CacheMode } from './cache/build.ts';
 import { DeviceBackendError } from './devices/backend.ts';
 import { DeviceStateError } from './devices/common.ts';
@@ -179,6 +180,7 @@ function report(error: unknown, command: string, deps: EnvDeps): number {
   }
   if (
     error instanceof HookFailed ||
+    error instanceof SignInFailed ||
     error instanceof ResourceFailed ||
     error instanceof SharedServiceFailed ||
     error instanceof ServiceFailed ||
