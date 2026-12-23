@@ -5,6 +5,8 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { DeviceBackendError, DeviceRunningError } from '../src/devices/backend.ts';
 import { newestIphone, parseDeviceList, resolveSimSpec, simctl, simctlBackend, SimctlTimeout } from '../src/devices/simctl.ts';
+import { writeServicesOff } from '../src/devices/services-off.ts';
+import { createXcrunTools } from '../src/devices/xcrun.ts';
 import { UsageError } from '../src/registry/refusal.ts';
 import { fakeXcrun, xcrunsOn } from './support/fake-xcrun.ts';
 import { CATALOG, tempDir } from './support/fakes.ts';
@@ -120,6 +122,53 @@ test('a delete that must not stop the simulator deletes it only when simctl list
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('a simulator starts without the services it was told to leave off, and whatever boots it next starts every one', async t => {
+  const root = tempDir('simctl-services');
+  const udid = randomUUID().toUpperCase();
+  const folder = path.join('/var/tmp', `com.apple.CoreSimulator.SimDevice.${udid}`);
+  t.after(() => {
+    for (const dir of [root, folder]) fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const list = path.join(folder, 'disabled.plist');
+  const started = path.join(root, 'started-with');
+  const fails = path.join(root, 'fails');
+  fs.writeFileSync(
+    path.join(root, 'xcrun'),
+    `#!/bin/sh\nif [ "$2" = boot ]; then /bin/cp '${list}' '${started}'; if [ -e '${fails}' ]; then exit 1; fi; fi\n`,
+    { mode: 0o755 },
+  );
+  const off = new Set(['com.apple.healthd']);
+  const isOff = (file: string) => {
+    try {
+      return fs.readFileSync(file, 'utf8').includes('<true/>');
+    } catch {
+      return false;
+    }
+  };
+  const tools = createXcrunTools();
+  await withProcessEnv({ ...isolatedEnv(root), PATH: root }, async () => {
+    for (const boot of [(id: string) => tools.boot(id), (id: string) => simctlBackend.boot(id)]) {
+      writeServicesOff(udid, off, off);
+      await boot(udid);
+      assert.equal(isOff(started), true, 'it started with every service');
+      assert.equal(isOff(list), false, 'the next boot goes without them too');
+      fs.writeFileSync(`${list}.launchd`, '<true/>');
+      assert.throws(() => {
+        fs.renameSync(`${list}.launchd`, list);
+      }, 'the launchd of the running simulator can write its copy back');
+
+      writeServicesOff(udid, off, off);
+      fs.writeFileSync(fails, '');
+      await assert.rejects(boot(udid));
+      fs.rmSync(fails);
+      assert.equal(isOff(list), false, 'a boot that failed left the list for the next');
+    }
+    writeServicesOff(udid, off, off);
+    simctlBackend.shutdown(udid);
+    assert.equal(isOff(list), false, 'a list no boot used is still there once the simulator is given back');
+  });
 });
 
 test("a fake xcrun that can't run fails the call instead of reaching any other xcrun", async () => {

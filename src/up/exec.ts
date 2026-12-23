@@ -80,11 +80,12 @@ function deviceConfig(config: ProjectConfig | null, lane: Lane): MobileConfig | 
  * What `up` gives the lane's device beyond booting it, for the ones `exec --devices` borrows: the hygiene, and on a
  * simulator the scheme approval, on an emulator the adb reverse rules that reach the lane's servers.
  */
-function deviceSetup(config: ProjectConfig | null, mobile: MobileConfig | null, lane: Lane): DeviceSetup {
+function deviceSetup(config: ProjectConfig | null, mobile: MobileConfig | null, lane: Lane, state: string): DeviceSetup {
   const app = mobile?.app;
   return {
     hygiene: config?.hygiene ?? {},
     approval: app?.platform === 'ios' && app.scheme ? { scheme: app.scheme, bundleId: app.bundleId } : null,
+    slim: { state, lane: lane.id, config },
     reverse: mobile && lane.device?.platform === 'android' ? reversePorts(mobile, lane) : new Map(),
   };
 }
@@ -436,7 +437,7 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   try {
     let outer: Inherited | null = null;
     if (devices !== undefined) {
-      lending = await lendDevices(deps, state, lane, devices, deviceSetup(config, mobile, lane));
+      lending = await lendDevices(deps, state, lane, devices, deviceSetup(config, mobile, lane, state));
       if (lending.kind === 'stopped') return lending.code;
       if (lending.loan !== null) refuseLostDevice(lane, readLane(state, ref, deps.lockWaitMs ?? BORROW_WAIT_MS));
       const app = upAppFile(readUpRecord(dir), lane, mobile);

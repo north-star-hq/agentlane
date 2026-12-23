@@ -9,13 +9,13 @@ import { parseArgs } from 'node:util';
 import type { Clock } from './clock.ts';
 import type { DeviceBackend, Platform } from './devices/backend.ts';
 import { DeviceBackendError } from './devices/backend.ts';
+import { FEATURES, isFeature, type Keep } from './devices/slim.ts';
 import type { SimTools } from './devices/tools.ts';
 import { laneVariables } from './hooks/env.ts';
 import { CLI, TOOL } from './name.ts';
 import { describeStart, type ProcessTable } from './processes.ts';
 import { formatAge, formatTime, shellQuote } from './registry/format.ts';
 import type { Owner } from './registry/owner.ts';
-import { DEVICE_MEMORY_MB } from './registry/config.ts';
 import { describeHostSession, describeOwner, describeState, isProven, ownerKey, resolveOwner } from './registry/owner.ts';
 import { RETURN_WINDOW_MS } from './registry/owner-checks.ts';
 import { databasePath, FORMER_STATE_DIR_ENV, STATE_DIR_ENV, stateDir } from './registry/paths.ts';
@@ -59,6 +59,7 @@ import type { Teardown } from './up/release.ts';
 import { LANE_FILES_KEEP_MS, pruneEndedLaneFiles } from './up/lane-files.ts';
 import { tearDownLane } from './up/release.ts';
 import { tearDownEndedResources } from './up/resources.ts';
+import { slimDevice } from './up/simulator.ts';
 import { sharedLog } from './up/shared.ts';
 import { runSweep, SWEEP_INTERVAL_MS } from './up/sweep.ts';
 import { systemClock } from './clock.ts';
@@ -101,6 +102,9 @@ export const REGISTRY_HELP: UsageGroup<(typeof REGISTRY_COMMANDS)[number]> = {
                                      installed Google APIs system image for this Mac's CPU
                --strict              take only the exact device type and runtime; without it, a full pool
                                      hands over a free device of another type
+               --keep <list>         on iOS, the background features to leave on in the simulator, such as
+                                     push,icloud, or 'all'; with --boot, the claim names those it
+                                     starts without
                --boot                boot the simulator and wait until it is ready
                --timeout <seconds>   how long to queue when the pool is full (default 600; 0 = don't wait)
                --worktree <dir>      the folder the lane is for (default: this git worktree)
@@ -426,10 +430,9 @@ function sharedLines(s: SharedServiceStatus, report: StatusReport): string[] {
 function poolLine(report: StatusReport): string {
   const { config } = report;
   const count = (platform: Platform) => report.pool.filter(d => d.platform === platform).length;
-  const claimed = report.lanes.flatMap(c => (c.device ? [c.device.platform] : []));
-  const borrowed = report.pool.flatMap(d => (d.borrow ? [d.platform] : []));
-  const used = [...claimed, ...borrowed].reduce((sum, platform) => sum + DEVICE_MEMORY_MB[platform], 0);
-  const users = borrowed.length > 0 ? 'claimed and borrowed devices' : 'claimed devices';
+  const borrowed = report.pool.some(d => d.borrow !== null);
+  const used = report.pool.filter(d => d.laneId !== null || d.borrow !== null).reduce((sum, d) => sum + d.memoryMb, 0);
+  const users = borrowed ? 'claimed and borrowed devices' : 'claimed devices';
   return `${String(count('ios'))} of ${String(config.poolSize)} simulators, ${String(count('android'))} of ${String(config.emulatorPoolSize)} emulators; ${users} use ${String(used / 1000)} of ${String(config.memoryBudgetMb / 1000)} GB`;
 }
 
@@ -742,6 +745,20 @@ function now(deps: CliDeps): number {
   return deps.clock ? deps.clock.now() : Date.now();
 }
 
+function parseKeep(raw: string | undefined, platform: Platform | null): Keep | undefined {
+  if (raw === undefined) return undefined;
+  if (platform !== 'ios') {
+    throw new UsageError('--keep names background features of an iOS simulator', 'pass it with --platform ios, or leave it out');
+  }
+  if (raw === 'all') return raw;
+  const names = raw.split(',').map(name => name.trim());
+  const unknown = names.filter(name => !isFeature(name));
+  if (unknown.length > 0) {
+    throw new UsageError(`--keep names no feature '${unknown.join("', '")}'`, `use 'all', or any of: ${FEATURES.join(', ')}`);
+  }
+  return names.filter(isFeature);
+}
+
 async function dispatch(command: string, args: string[], deps: CliDeps): Promise<number> {
   const owner = (): Owner => resolveOwner(deps.env, deps.processes, deps.selfPid);
   switch (command) {
@@ -756,6 +773,7 @@ async function dispatch(command: string, args: string[], deps: CliDeps): Promise
           'device-type': { type: 'string' },
           runtime: { type: 'string' },
           strict: { type: 'boolean', default: false },
+          keep: { type: 'string' },
           boot: { type: 'boolean', default: false },
           timeout: { type: 'string', default: '600' },
           worktree: { type: 'string' },
@@ -766,6 +784,7 @@ async function dispatch(command: string, args: string[], deps: CliDeps): Promise
         throw new UsageError(`--platform ${values.platform} is not a platform`, 'pass --platform ios or --platform android');
       }
       const folder = resolveFolder(values.worktree ?? deps.cwd);
+      const keep = parseKeep(values.keep, values['no-device'] ? null : values.platform);
       const who = owner();
       const registry = open(deps);
       const stop = deps.onCancel?.(() => registry.cancelPending());
@@ -782,6 +801,9 @@ async function dispatch(command: string, args: string[], deps: CliDeps): Promise
                 deviceType: values['device-type'],
                 runtime: values.runtime,
                 strict: values.strict,
+                ...(values.platform === 'ios' && deps.sim
+                  ? slimDevice(deps.sim, { state: stateDir(deps.env), folder: folder.worktree, keep, boots: values.boot })
+                  : {}),
               },
           waitMs: parseSeconds(values.timeout, '--timeout'),
           boot: values.boot,

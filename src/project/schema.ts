@@ -1,5 +1,6 @@
 import { BROWSER_DRIVERS, DEFAULT_BROWSER_DRIVER } from '../browser/kinds.ts';
 import { buildCacheSchema } from '../cache/config.ts';
+import { FEATURES } from '../devices/slim.ts';
 import { CONFIG_FILE, ENV_PREFIX, envName, TOOL } from '../name.ts';
 
 export const SERVICE_NAME_PATTERN = '^[a-z][a-z0-9-]*$';
@@ -114,6 +115,7 @@ export const projectSchema = {
       items: { $ref: '#/$defs/precondition' },
     },
     hygiene: { $ref: '#/$defs/hygiene' },
+    simulator: { $ref: '#/$defs/simulator' },
     buildCache: buildCacheSchema,
     driver: { $ref: '#/$defs/driver' },
   },
@@ -382,6 +384,19 @@ export const projectSchema = {
           },
         },
         appearance: { enum: ['light', 'dark'] },
+      },
+    },
+    features: { type: 'array', items: { enum: FEATURES }, uniqueItems: true },
+    simulator: {
+      type: 'object',
+      additionalProperties: false,
+      description: `How the lanes' iOS simulators run. ${TOOL} turns off the background services an app being tested doesn't need, which cuts a simulator's memory to about a quarter. It keeps on what the built app shows it uses; \`up\` and \`doctor\` list what is off.`,
+      properties: {
+        keep: {
+          oneOf: [{ const: 'all' }, { $ref: '#/$defs/features' }],
+          default: [],
+          description: `The features to keep on as well, such as ["push"], or "all" to run every service, as Apple ships the simulator. A change takes effect at the next \`up\`, which restarts the simulator when it needs to.`,
+        },
       },
     },
     driver: {

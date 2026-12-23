@@ -31,11 +31,12 @@ import {
 } from '../devices/android.ts';
 import { DEVICE_NOUN } from '../devices/backend.ts';
 import { pinBundler } from '../devices/bundler.ts';
-import { requireBooted, requireInstalled } from '../devices/common.ts';
+import { requireInstalled } from '../devices/common.ts';
 import { dialDefaults, writeDialDefaults } from '../devices/dial.ts';
 import { applyHygiene } from '../devices/hygiene.ts';
 import { readIosBundle } from '../devices/variant.ts';
-import { ensureSchemeApproval, launchApp, launchDevClient, rebootDevice } from '../devices/launch.ts';
+import { ensureSchemeApproval, launchApp, launchDevClient } from '../devices/launch.ts';
+import type { FeatureUse, SlimPlan } from '../devices/slim.ts';
 import type { SimTools } from '../devices/tools.ts';
 import {
   BRINGING_UP_ENV,
@@ -60,7 +61,7 @@ import { stateDir } from '../registry/paths.ts';
 import { UsageError } from '../registry/refusal.ts';
 import { describeWait, readLaneId, Registry } from '../registry/registry.ts';
 import { keepTouching, recordCall, TOUCH_WAIT_MS } from '../registry/touch.ts';
-import type { Lane, LaneRef, LaneOutcome } from '../registry/types.ts';
+import type { ClaimedDevice, Lane, LaneRef, LaneOutcome } from '../registry/types.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { explainInspection, inspectService } from '../services/services.ts';
 import {
@@ -95,6 +96,16 @@ import { driverVariables } from './maestro-env.ts';
 import { androidBuildEnvironment, projectFindings, toolchainFindings, Unmet } from './preflight.ts';
 import { createResources, tearDownEndedResources } from './resources.ts';
 import { startSharedForLane, type SharedStarted } from './shared.ts';
+import {
+  bootSimulator,
+  describeServices,
+  measureSimulator,
+  readServices,
+  readUses,
+  rememberUses,
+  restartForServices,
+  slimPlan,
+} from './simulator.ts';
 import { settleWake, takeLane, type LaneEntry, type WakeHandle } from './wake.ts';
 
 /** How long `up` queues for a pool device when not told otherwise. */
@@ -221,18 +232,6 @@ async function hook(ctx: Ctx, name: HookName, extraEnv: Record<string, string> =
   }
 }
 
-export async function bootDevice(sim: SimTools, udid: string, reboot: boolean): Promise<string> {
-  const device = await sim.device(udid);
-  if (device?.state === 'Booted') {
-    if (!reboot) return 'already booted';
-    await rebootDevice(sim, udid);
-    return 'rebooted so the scheme approval takes effect';
-  }
-  await sim.boot(udid);
-  await requireBooted(sim, udid);
-  return 'booted';
-}
-
 function installer(target: Target): (app: string) => Promise<void> {
   return target.platform === 'ios' ? app => target.sim.installApp(target.udid, app) : apk => target.adb.install(apk);
 }
@@ -294,6 +293,13 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
   const { config, target } = ctx;
   const { bundleId, output } = config.app;
   const install = async (file: string): Promise<void> => {
+    if (target.platform === 'ios') {
+      const restarted = await restartForServices(target.sim, target.udid, planFor(ctx, readUses(file)));
+      if (restarted !== null) {
+        ctx.registry.countDevice(target.udid, await measureSimulator(target.sim, target.udid));
+        ctx.deps.log(`${TOOL} ${ctx.command}: background services: ${restarted}`);
+      }
+    }
     const stamp = fileStamp(file);
     await installer(target)(file);
     if (stamp === null) recordApp(ctx, null);
@@ -550,6 +556,38 @@ async function signIn(ctx: DeviceCtx): Promise<HookRun | null> {
   return hook(ctx, 'signin', await driverVariables(ctx.deps, ctx.config, ctx.lane, ctx.dir));
 }
 
+function deviceOf(lane: Lane): ClaimedDevice {
+  if (!lane.device) throw new Error(`lane ${lane.id} holds no device`);
+  return lane.device;
+}
+
+function planFor(ctx: DeviceCtx, uses?: readonly FeatureUse[]): SlimPlan {
+  const { deps, config, lane } = ctx;
+  return slimPlan({ state: stateDir(deps.env), lane: lane.id, config }, deviceOf(lane).runtime, uses);
+}
+
+/**
+ * Says which background services the simulator goes without, having it keep on those the installed app uses. A build `up`
+ * installs has them on by then; for an app installed another way, this restarts the simulator when one is off.
+ */
+async function backgroundServices(ctx: DeviceCtx, { sim, udid }: Extract<Target, { platform: 'ios' }>): Promise<string> {
+  const { deps, config, lane, registry } = ctx;
+  registry.touch(ctx.ref, 'up: background services');
+  const { bundleId } = config.app;
+  const bundle = await sim.appContainer(udid, bundleId);
+  const uses = readUses(bundle);
+  if (uses) rememberUses(stateDir(deps.env), lane.id, bundleId, uses);
+  const plan = planFor(ctx, uses);
+  const restarted = await restartForServices(sim, udid, plan, bundle === undefined ? null : { bundle, scratch: ctx.dir });
+  const { off, memory } = await readServices(sim, udid);
+  registry.countDevice(udid, memory);
+  return [
+    ...(restarted === null ? [] : [restarted]),
+    ...(bundle !== undefined && uses === undefined ? [`what ${bundleId} uses could not be read from ${bundle}`] : []),
+    describeServices(plan, off, deviceOf(lane).runtimeName),
+  ].join('; ');
+}
+
 interface Booted {
   ok: true;
   detail: string;
@@ -583,6 +621,14 @@ async function deviceSteps(
     if (record && sha256 !== undefined) {
       writeUpRecord(dir, { ...record, installed: { variant: config.app.variant, sha256 }, updatedAt: deps.clock.now() });
     }
+  }
+
+  if (target.platform === 'ios') {
+    await run.step(
+      'background services',
+      () => backgroundServices(ctx, target),
+      detail => detail,
+    );
   }
 
   await serviceSteps(ctx, run);
@@ -1017,7 +1063,15 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       const bootStarted = deps.clock.now();
       const booting =
         t.platform === 'ios'
-          ? bootDevice(t.sim, t.udid, approval?.needsReboot ?? false)
+          ? bootSimulator(
+              t.sim,
+              t.udid,
+              slimPlan({ state, lane: lane.id, config }, deviceOf(lane).runtime),
+              approval?.needsReboot ?? false,
+            ).then(async detail => {
+              registry.countDevice(t.udid, await measureSimulator(t.sim, t.udid));
+              return detail;
+            })
           : requireEmulatorBooted(t.adb).then(() => `booted by the lane as ${t.serial}`);
       return booting.then(
         detail => ({ ok: true as const, detail, ms: deps.clock.now() - bootStarted }),

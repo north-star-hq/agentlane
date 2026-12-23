@@ -176,10 +176,11 @@ test(
       assert.equal(device.appearance, 'light');
       assert.equal(sim.hostKeyboard.get(id), false, 'the hardware keyboard is disconnected');
       assert.deepEqual(device.location?.coordinate, DEFAULT_FIXTURE_LOCATION);
+      assert.ok(device.services.off.has('com.apple.healthd'), 'it runs the services the app has no use for');
     }
     assert.equal(w.driverStarts.length, startsBefore, 'no driver was started');
     const hygieneTurns = sim.calls
-      .filter(c => !/^(device|boot) /.test(c))
+      .filter(c => !/^(device|writeServicesOff|boot|launchd|readServicesOff) /.test(c))
       .map(c => c.split(' ')[1] ?? '')
       .filter(id => lent.includes(id))
       .filter((id, i, all) => i === 0 || all[i - 1] !== id);
@@ -530,10 +531,10 @@ test(
     assert.equal(lent.length, 2);
     assert.deepEqual(
       borrowed(w)
-        .map(d => [d.id, d.borrow?.lane, d.borrow?.pid, d.borrow?.holder, d.state])
+        .map(d => [d.id, d.borrow?.lane, d.borrow?.pid, d.borrow?.holder, d.state, d.memoryMb])
         .sort(),
-      lent.map(id => [id, lane.id, process.pid, 'running', 'booted']).sort(),
-      'status shows both lent to this exec for the lane, booted',
+      lent.map(id => [id, lane.id, process.pid, 'running', 'booted', 2000]).sort(),
+      'status shows both lent to this exec for the lane, booted, and counted as the slim simulators they are',
     );
     const said = w.lines.length;
     gone = true;

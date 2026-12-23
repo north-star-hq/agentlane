@@ -22,6 +22,7 @@ npx agentlane doctor
 | `resource <name>`                | Each resource was created for this lane and exported its values.                                      |
 | `shared <name>`                  | Each [shared service](shared.md) the lane needs answers its `ready`. When it fails, the fix is `up`, which starts it. |
 | `device`                         | The lane's simulator or emulator is booted.                                                           |
+| `background services`            | On iOS, every [background service](devices.md#background-services) the app uses, or `simulator.keep` names, is on. The line lists what is off. |
 | `device network`                 | On Android, `adb reverse` forwards the ports the app dials.                                           |
 | `app installed`, `app running`   | The app is on the device and running.                                                                 |
 | `app variant`                    | The installed build is the one `up` installed, not a build someone made by hand.                      |

@@ -12,7 +12,7 @@ Pool devices belong to agentlane, not to a project: simulators named `agentlane-
 | ------------------ | ------- | ------------------------------------------- |
 | Simulators         | 5       | `poolSize` in the registry's `config.json`  |
 | Emulators          | 5       | `emulatorPoolSize`                          |
-| Memory budget      | 20 GB   | `memoryBudgetGB`, counted at 4 GB per simulator and 3.4 GB per emulator |
+| Memory budget      | 20 GB   | `memoryBudgetGB`, counted at [2 to 4 GB per simulator](#background-services) and 3.4 GB per emulator |
 
 The pool never touches a simulator or emulator you made yourself. Emulators run headless, without a window, audio or boot animation, and keep Android's Quick Boot snapshot, so a pool emulator that has booted once comes back in seconds. A lane releases its device by shutting it down, and so does a lane that parks after 30 minutes without a call; the next call gets it, or another pool device, back.
 
@@ -37,6 +37,56 @@ By default, an iOS lane gets the newest installed iOS runtime and the newest iPh
 ```sh
 npx agentlane claim --platform android --device-type pixel_8 --strict --boot
 ```
+
+## Background services
+
+A simulator starts more than 200 iOS processes, most of them for things an app under test never asks for, such as Siri, News or the App Store. agentlane turns those services off before the simulator boots. A lane's simulator then needs about a quarter of the memory when idle and a third while an agent drives an app, so a Mac holds more lanes at once:
+
+|                                       | Every service on | Off unless the app uses them |
+| ------------------------------------- | ---------------- | ---------------------------- |
+| iOS processes, idle                   | 213              | 71                           |
+| Memory, idle                          | 3.4 GB           | 0.9 GB                       |
+| Memory, the example app under Maestro | 4.2 to 4.5 GB    | 1.3 to 1.5 GB                |
+| First boot                            | 133 s            | 35 s                         |
+
+These are two iPhone 17 simulators on iOS 26.5, measured side by side on a Mac that other builds kept busy. A later boot took from the same time to about half as long.
+
+What an app needs stays on. `up` reads the built app: its entitlements, the frameworks it and its extensions link, its `Info.plist` and the files in its bundle. A feature the app shows a sign of using keeps its services on. `up` remembers the features for the lane whose build it read, so that lane's simulator, and any it borrows, start with them. A lane that has built nothing yet starts with what the last build of the same app on the Mac used. When a build starts using a feature that is off, `up` restarts the simulator before it installs the app, which takes a few seconds.
+
+`up`'s `background services` step and `doctor`'s line of that name list what is on for the app and what is off, and `doctor` fails when the app needs something that is off:
+
+```text
+FAIL  background services: push is off in this simulator (a push token for the app, and pushes sent through Apple), and the app uses it (aps-environment)
+        fix: node_modules/.bin/agentlane up (it restarts the simulator with what it lacks on)
+```
+
+These are the features, by the name that turns each one on:
+
+<!-- generated: simulator features -->
+
+agentlane can't see everything in the build. It misses a feature the app reaches without linking its framework, such as one it loads by name at run time. It reads the project's own app, not another app your flows open. When something in the app doesn't answer in a lane but works in a simulator you made, look for its name in the list of what is off, and keep it on:
+
+```json title="agentlane.json"
+{
+  "simulator": { "keep": ["push", "search"] }
+}
+```
+
+`"keep": "all"` runs every service, as Apple ships the simulator. Either change takes effect at the next `up`. For a lane without `agentlane.json`, `claim` takes the same names:
+
+```sh
+npx agentlane claim --platform ios --keep push,search --boot
+```
+
+Some things work without their feature: `simctl push` and `agentlane device push` reach the app with `push` off, and so does a local notification, the photo picker, the contact picker, the share sheet, Safari's sign-in sheet and speech output. The app's own push token never arrives while `push` is off.
+
+Two kinds of simulator run every service, and `doctor` says so: one on a runtime before iOS 18.5, which can't be told what to leave off, and one that agentlane didn't start, such as one that was already running when agentlane was updated, or one you booted yourself after a `claim` without `--boot`.
+
+The memory budget counts a simulator at 4 GB until agentlane has started it with services off. Then it counts 2 GB, and a little more for each feature that is on: 0.7 GB for `widgets`, 0.06 GB for any other. It counts 4 GB again as soon as something else restarts it.
+
+Services are off for one start only. When anything else starts the simulator next, such as you or a project on an older agentlane, every service runs. So projects on different versions can share the pool. The one exception is a lane whose own project goes back to a version before this one while its simulator runs: run `release` first, and `up` then starts it with every service.
+
+The list of services comes from [simslim](https://github.com/MobAI-App/simslim).
 
 ## Capture hygiene
 
@@ -174,7 +224,7 @@ With borrowed devices, the command runs in a process session of its own, and `ex
 
 In its session the command has no controlling terminal. `/dev/tty` doesn't open, Ctrl-Z stops `exec` while the command runs on, and the command doesn't see the terminal resize. Give a command that would prompt its answers in flags or a file. A command that needs the terminal keeps it under `exec` without `--devices`, and under `exec --devices` when nothing was borrowed.
 
-The memory budget counts 4000 MB per simulator and 3400 MB per emulator, and a simulator running a UI-test suite was measured using 5.2 to 6.0 GiB. Three busy simulators can need more memory than the budget allows for, so lower `memoryBudgetGB`, `poolSize` or `emulatorPoolSize` on a Mac that swaps during a run.
+The memory budget counts a borrowed simulator at 4 GB until it has booted, then [as it counts the lane's own](#background-services), and an emulator at 3.4 GB. A simulator that runs every background service was measured using 5.2 to 6.0 GiB during a UI-test suite, more than the 4 GB it counts for. Lower `memoryBudgetGB`, `poolSize` or `emulatorPoolSize` on a Mac that swaps during a run.
 
 `--devices` is refused, with exit 2, on a lane with no simulator or emulator, such as a web lane or one with the project's data alone.
 

@@ -87,6 +87,7 @@ test("up takes a bare worktree to a ready app: hooks in order with the lane's en
       'build preconditions',
       'boot',
       'build',
+      'background services',
       'service metro',
       'service api',
       'hygiene',
