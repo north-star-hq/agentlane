@@ -177,6 +177,9 @@
     },
     "driver": {
       "$ref": "#/$defs/driver"
+    },
+    "setup": {
+      "$ref": "#/$defs/setup"
     }
   },
   "$defs": {
@@ -721,6 +724,34 @@
             "light",
             "dark"
           ]
+        }
+      }
+    },
+    "setup": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "What is left to set up. `up` writes it when it works out a web project's config by itself. A project without it has nothing left to do.",
+      "properties": {
+        "database": {
+          "enum": [
+            "open",
+            "none"
+          ],
+          "description": "open: the lanes may share one development database, and `up` and `doctor` warn about it until each lane has its own under `resources`. \"none\" when this project has none. Remove it once this part is done."
+        },
+        "signin": {
+          "enum": [
+            "open",
+            "none"
+          ],
+          "description": "open: the app has a sign-in, and no `signin` hook signs a lane in yet. \"none\" when this project has none. Remove it once this part is done."
+        },
+        "guide": {
+          "enum": [
+            "open",
+            "none"
+          ],
+          "description": "open: no agent has written the project's run skill, which says how to check the app. \"none\" when this project has none. Remove it once this part is done."
         }
       }
     },

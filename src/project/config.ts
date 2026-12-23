@@ -10,7 +10,7 @@ import type { Appearance, Coordinate } from '../devices/tools.ts';
 import type { Platform } from '../devices/backend.ts';
 import { CLI, CONFIG_FILE, ENV_PREFIX, FORMER, SCHEMA_FILE, TOOL } from '../name.ts';
 import { UsageError } from '../registry/refusal.ts';
-import type { HOOK_NAMES, LAUNCH_MODES, PRECONDITION_STAGES, PROJECT_PLATFORMS } from './schema.ts';
+import type { HOOK_NAMES, LAUNCH_MODES, PRECONDITION_STAGES, PROJECT_PLATFORMS, SETUP_PARTS, SETUP_STATES } from './schema.ts';
 import {
   BUILT_IN_SERVICE_TYPES,
   DEFAULT_DIAL_VALUE,
@@ -30,6 +30,8 @@ export type LaunchMode = (typeof LAUNCH_MODES)[number];
 export type HookName = (typeof HOOK_NAMES)[number];
 export type PreconditionStage = (typeof PRECONDITION_STAGES)[number];
 export type ProjectPlatform = (typeof PROJECT_PLATFORMS)[number];
+export type SetupPart = (typeof SETUP_PARTS)[number];
+export type SetupState = (typeof SETUP_STATES)[number];
 
 export interface DeviceConfig {
   type?: string;
@@ -138,6 +140,8 @@ export interface ProjectConfig {
   hygiene: { location?: Coordinate; appearance?: Appearance };
   buildCache: BuildCacheConfig | null;
   driver: { flows: string | null } | null;
+  /** What is left to set up; null for a config that keeps no such list. */
+  setup: Partial<Record<SetupPart, SetupState>> | null;
 }
 
 /** The config as `up` sees it for a platform: the one it was loaded with, or the one `forPlatform` chose. */
@@ -218,6 +222,7 @@ interface RawConfig {
   hygiene?: { location?: Coordinate; appearance?: Appearance };
   buildCache?: unknown;
   driver?: { flows?: string };
+  setup?: Partial<Record<SetupPart, SetupState>>;
 }
 
 function problem(pathText: string, message: string): SchemaProblem {
@@ -459,6 +464,7 @@ function normalize(raw: RawConfig, file: string): PlatformConfig {
     hygiene: { ...raw.hygiene },
     buildCache: raw.buildCache === undefined ? null : parseBuildCacheConfig(raw.buildCache),
     driver: raw.driver ? { flows: raw.driver.flows ?? null } : null,
+    setup: raw.setup ? { ...raw.setup } : null,
   };
 }
 

@@ -53,6 +53,8 @@ export interface DoctorReport {
 export interface DoctorInput {
   config: ProjectConfig | null;
   configProblem: string | null;
+  /** Whether the problem is that there is no config at all. */
+  configMissing?: boolean | undefined;
   lane: LaneInfo | null;
   ownerState: OwnerState | null;
   folder: string;
@@ -71,6 +73,9 @@ function variantCheck(verdict: VariantVerdict, expected: string): DoctorCheck {
 }
 
 const UP = `${CLI} up`;
+
+export const SHARED_DATABASE =
+  "this project's lanes may use one development database together, so what one lane writes can change what another sees";
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -286,9 +291,24 @@ export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<Docto
           name: 'config',
           ok: false,
           detail: input.configProblem ?? 'no config',
-          fix: setupFix(`fix it by hand ('${CLI} schema' prints its JSON Schema)`),
+          fix: setupFix(
+            input.configMissing
+              ? `${UP} (in a web project, it works one out), or write it by hand ('${CLI} schema' prints its JSON Schema)`
+              : `fix it by hand ('${CLI} schema' prints its JSON Schema)`,
+          ),
         },
   );
+  if (config?.setup?.database === 'open') {
+    checks.push({
+      name: 'database',
+      ok: true,
+      warning: true,
+      detail: SHARED_DATABASE,
+      fix: setupFix(
+        `give each lane its own under resources in ${config.file} and remove setup.database there, or set it to "none" if the project has no database`,
+      ),
+    });
+  }
   checks.push(...wiringChecks(config, input.folder, deps.env));
   const asked = input.platform;
   const held = lane?.device;
