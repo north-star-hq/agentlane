@@ -1,20 +1,27 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { CONFIG_FILE, ENV_PREFIX, TOOL } from '../name.ts';
-import type { ProjectConfig, ResourceConfig, SetupMarks, SetupPart } from '../project/config.ts';
+import type { ProjectConfig, SetupMarks, SetupPart } from '../project/config.ts';
+import { appData, type AppData, type DataVariable, pieceOf } from '../project/data-variables.ts';
 import { type AppFiles, appFiles, signsOf, some } from '../project/detect.ts';
 import { workedOutHere } from '../project/other-configs.ts';
 import { SETUP_PARTS } from '../project/schema.ts';
-import { dataVariables, saysWhichDatabase } from '../project/signs.ts';
 import { foldersInRepository, readText } from '../project/worktree.ts';
+import { jsonObjectAt } from './claude-plugin.ts';
 import { fetchCommand, parseSkill, SETUP_SKILL, VERIFICATION_SKILL } from './skills.ts';
 
 const CHANGES_SEEN = 'so what one lane writes can change what another sees';
 const MAY_SHARE = `this project's lanes may use one development database together, ${CHANGES_SEEN}`;
 const SHARED = `this project's lanes use one database together, as ${CONFIG_FILE} says, ${CHANGES_SEEN}`;
 
+function listed(items: readonly string[]): string {
+  return new Intl.ListFormat('en', { type: 'conjunction' }).format(items);
+}
+
 /** What to say of a database the config marks, for as long as lanes share one or may; null when nothing says they do. */
 export function sharingNotice({ database }: SetupMarks): string | null {
+  if (Array.isArray(database))
+    return `this project's lanes use ${listed(database)} together, as ${CONFIG_FILE} says, ${CHANGES_SEEN}`;
   if (database === 'shared') return SHARED;
   return database === 'open' || database === 'later' ? MAY_SHARE : null;
 }
@@ -29,8 +36,8 @@ export interface PartStatus {
   fix: string;
 }
 
-/** What the project's files show for a part: the work itself, or what is missing from it. */
-type Evidence = { done: string } | { missing: string };
+/** What the project's files show for a part: the work itself, or what is missing from it and, where it is known, the fix. */
+type Evidence = { done: string } | { missing: string; finish?: string; otherwise?: string };
 
 interface Part {
   name: string;
@@ -47,17 +54,15 @@ interface Part {
   skill: string;
 }
 
-/** A project's config, and the files of its app, listed when a part first asks for them. */
+/** A project's config, and the files of its app and the data they name, read when a part first asks for them. */
 interface Project {
   config: ProjectConfig;
   app: () => AppFiles;
+  data: () => AppData;
 }
 
 const RUN_SKILLS = ['.agents/skills/run', '.claude/skills/run'];
 const SIGNS_SHOWN = 3;
-
-/** A variable that names one piece of a database's address, and what the pieces of one address have in common. */
-const PIECE = /^(PG|(?:\w*_)?)(?:HOST|HOSTNAME|PORT|NAME|DB|DATABASE|SCHEMA)$/;
 
 /** The files the config's own commands run to make and reset a lane's data, which are no part of the app. */
 function laneScripts({ dir, hooks, resources, shared }: ProjectConfig, top: string): Set<string> {
@@ -71,42 +76,114 @@ function laneScripts({ dir, hooks, resources, shared }: ProjectConfig, top: stri
   );
 }
 
-function dataVariablesOf({ config, app }: Project): Map<string, string> {
-  const files = app();
-  const found = new Map<string, string>();
-  for (const { start } of config.allServices)
-    for (const [, name = ''] of start.matchAll(/\$\{?([A-Z][A-Z0-9_]*)/g))
-      if (saysWhichDatabase(name)) found.set(name, CONFIG_FILE);
-  for (const [name, file] of dataVariables({ ...files, scripts: laneScripts(config, files.top) }))
-    if (!found.has(name)) found.set(name, file);
-  return new Map([...found].filter(([name]) => !name.startsWith(`${ENV_PREFIX}_`)));
+/** The folders of apps no lane runs, less those whose package goes into an app the lanes do run. */
+function notRun({ top, packages, without }: AppFiles): string[] {
+  const names = new Map(without.map(folder => [folder, jsonObjectAt(path.join(top, folder, 'package.json'))]));
+  const uses = (manifest: Record<string, unknown> | null, name: unknown) =>
+    typeof name === 'string' && Object.keys((manifest?.dependencies as object | undefined) ?? {}).includes(name);
+  const run = packages.map(({ manifest }) => manifest as Record<string, unknown>);
+  for (const manifest of run) {
+    for (const [folder, other] of names) {
+      if (other === null || !uses(manifest, other.name)) continue;
+      run.push(other);
+      names.delete(folder);
+    }
+  }
+  return [...names.keys()];
 }
 
-function listed(resources: readonly ResourceConfig[]): string {
-  return resources.map(({ name, exports }) => `${name} (${exports.join(', ')})`).join(' and ');
+function dataOf(config: ProjectConfig, files: AppFiles): AppData {
+  const { variables, sqlite } = appData({
+    ...files,
+    without: notRun(files),
+    scripts: laneScripts(config, files.top),
+    starts: config.allServices.map(({ start }) => start),
+  });
+  return { variables: new Map([...variables].filter(([name]) => !name.startsWith(`${ENV_PREFIX}_`))), sqlite };
 }
+
+/** Each variable each lane has its own of, by where it gets it, and those all lanes read the same data by. */
+interface Split {
+  /** Clauses such as `each lane gets its own DATABASE_URL (resource db)`. */
+  own: string[];
+  ownNames: ReadonlySet<string>;
+  left: [string, DataVariable][];
+}
+
+function split({ config, data }: Project): Split {
+  const { variables } = data();
+  const given = config.resources.flatMap(({ name, exports }) =>
+    exports.flatMap(e => (variables.has(e) ? [[e, name] as const] : [])),
+  );
+  const names = new Set<string>(given.map(([name]) => name));
+  const pieces = new Set([...names].map(pieceOf));
+  const files = [...variables].filter(([name, { own }]) => own && !names.has(name));
+  const byResource = given.map(([name, resource]) => `${name} (resource ${resource})`);
+  return {
+    own: [
+      ...(byResource.length === 0 ? [] : [`each lane gets its own ${listed(byResource)}`]),
+      ...(files.length === 0
+        ? []
+        : [`each worktree has its own SQLite file for ${listed(files.map(([name, { file }]) => `${name} (in ${file})`))}`]),
+    ],
+    ownNames: new Set([...names, ...files.map(([name]) => name)]),
+    left: [...variables].filter(([name, { own }]) => {
+      const piece = pieceOf(name);
+      return !own && !names.has(name) && (piece === null || !pieces.has(piece));
+    }),
+  };
+}
+
+/** Whether a sign of a database can be one of SQLite, by its first word. */
+const MAY_BE_SQLITE =
+  /^(?!\S*(?:pg|postgres|mysql|maria|mongo|redis|neon|planetscale|mssql))\S*(?:sqlite|libsql|prisma|drizzle|knex|typeorm|sequelize|kysely|mikro-orm|objection|migrat|\.sql|\.db)/i;
 
 function ownDatabase(project: Project): Evidence {
-  const read = dataVariablesOf(project);
-  const exporting = project.config.resources.filter(resource => resource.exports.length > 0);
-  if (read.size === 0) {
-    const unsure = exporting.length === 0 ? '' : `, so not whether ${listed(exporting)} is it`;
+  const { variables, sqlite } = project.data();
+  const mark = project.config.setup?.database;
+  const agreed = Array.isArray(mark) ? mark : [];
+  if (variables.size === 0) {
+    const exporting = project.config.resources.filter(resource => resource.exports.length > 0);
+    if (sqlite !== null && signsOf(project.app()).database.every(sign => MAY_BE_SQLITE.test(sign)))
+      return { done: `each worktree has its own SQLite file, which ${sqlite} opens by its path` };
+    const resources = listed(exporting.map(({ name, exports }) => `${name} (${exports.join(', ')})`));
+    const unsure = exporting.length === 0 ? '' : `, so not whether ${resources} is it`;
     return {
       missing: `${TOOL} can't tell which variable the app reads for its data${unsure}: no env file or code of the app names one`,
+      finish: `name that variable in an env file, such as .env.example, and give each lane its own with a resource that exports it`,
     };
   }
-  const own = exporting.filter(resource => resource.exports.some(name => read.has(name)));
-  const given = new Set(own.flatMap(resource => resource.exports).filter(name => read.has(name)));
-  const pieces = new Set([...given].flatMap(name => PIECE.exec(name)?.[1] ?? []));
-  const left = [...read].filter(([name]) => !given.has(name) && !pieces.has(PIECE.exec(name)?.[1] ?? '-'));
-  if (left.length === 0) return { done: `each lane gets its own resource ${listed(own)}` };
-  const names = left.map(([name, file]) => `${name} (in ${file})`);
-  return { missing: `no resource gives a lane its own ${some(names, SIGNS_SHOWN)}` };
+  const { own, left } = split(project);
+  if (left.length === 0) return { done: own.join(', and ') };
+  const open = left.filter(([name]) => !agreed.includes(name));
+  const shown = open.map(([name, { file }]) => `${name} (in ${file})`);
+  const names = open.map(([name]) => name);
+  return {
+    missing: `the lanes still share ${listed(shown)}${own.length === 0 ? '' : `, though ${own.join(', and ')}`}`,
+    finish: `give each lane its own with a resource that exports ${listed(names)}`,
+    otherwise: `list what the lanes share on purpose, and what isn't the app's data, as setup.database: ${JSON.stringify([...agreed, ...names])}, which up and doctor then say every time; or set it to "none" if the app has no database`,
+  };
+}
+
+/** What the config's list of data the lanes share on purpose comes to: a status of its own, or null when more is left. */
+function sharedByName(project: Project, names: readonly string[]): Judged | null {
+  const { own, ownNames, left } = split(project);
+  const stale = names.filter(name => ownNames.has(name));
+  if (stale.length > 0) {
+    return {
+      status: 'open',
+      detail: `setup.database still lists ${listed(stale)} in ${CONFIG_FILE}, though ${own.join(', and ')}`,
+      fix: `take ${listed(stale)} out of setup.database`,
+    };
+  }
+  const unnamed = project.data().variables.size === 0 && project.config.resources.some(({ exports }) => exports.length > 0);
+  if (unnamed || left.some(([name]) => !names.includes(name))) return null;
+  return { status: 'shared', detail: [...own, sharingNotice({ database: [...names] })].join('; '), fix: '' };
 }
 
 function databaseSigns(project: Project): string[] {
   const signs = signsOf(project.app()).database;
-  const read = [...dataVariablesOf(project)].map(([name, file]) => `${name} in ${file}`);
+  const read = [...project.data().variables].map(([name, { file }]) => `${name} in ${file}`);
   return [...signs, ...read.filter(sign => !signs.some(other => other.split(' ')[0] === sign.split(' ')[0]))];
 }
 
@@ -154,7 +231,7 @@ const PARTS: Record<SetupPart, Part> = {
     finish: 'give each lane its own with a resource that exports the variable the app reads, such as DATABASE_URL',
     otherwise: key => `set ${key} to "shared" if the lanes use one together on purpose, or to "none" if the app has no database`,
     doubt: key =>
-      `or set ${key} to "shared" if the lanes use one together on purpose; leave "none" only if the app uses none of that`,
+      `or set ${key} to the variables whose data the lanes share on purpose, as in ["DATABASE_URL"], or to "shared" for all of it; leave "none" only if the app uses none of that`,
     skill: SETUP_SKILL,
   },
   signin: {
@@ -178,6 +255,8 @@ const PARTS: Record<SetupPart, Part> = {
   },
 };
 
+type Judged = Pick<PartStatus, 'status' | 'detail' | 'fix'>;
+
 /** The marks of a config: its own, or those an `up` on this machine wrote there, less the open ones, since taken out. */
 function marksOf(config: ProjectConfig, stateDir: string): SetupMarks | null {
   if (config.setup !== null) return config.setup;
@@ -186,7 +265,7 @@ function marksOf(config: ProjectConfig, stateDir: string): SetupMarks | null {
   return Object.fromEntries(Object.entries(written.setup).filter(([, mark]) => mark !== 'open'));
 }
 
-function judge(part: SetupPart, marks: SetupMarks, project: Project): Pick<PartStatus, 'status' | 'detail' | 'fix'> {
+function judge(part: SetupPart, marks: SetupMarks, project: Project): Judged {
   const { open = '', evidence, signs, finish, otherwise, doubt, skill } = PARTS[part];
   const key = `setup.${part}`;
   const mark = marks[part];
@@ -200,9 +279,11 @@ function judge(part: SetupPart, marks: SetupMarks, project: Project): Pick<PartS
       fix: `${finish}, then ${takeOut}; ${doubt(key)}`,
     };
   }
+  const named = Array.isArray(mark) ? sharedByName(project, mark) : null;
+  if (named !== null) return named;
   const found = evidence(project);
   if ('done' in found) {
-    if (mark === undefined) return { status: 'done', detail: found.done, fix: '' };
+    if (typeof mark !== 'string') return { status: 'done', detail: found.done, fix: '' };
     const detail = `${key} is still "${mark}" in ${CONFIG_FILE}, though ${found.done}`;
     return { status: 'open', detail, fix: `if that finishes it, ${takeOut}` };
   }
@@ -212,8 +293,8 @@ function judge(part: SetupPart, marks: SetupMarks, project: Project): Pick<PartS
   if (mark === 'later') return { status: 'put off', detail, fix: '' };
   return {
     status: 'open',
-    detail: mark === 'open' ? detail : `${CONFIG_FILE} no longer has ${key}, which says it's done, but ${found.missing}`,
-    fix: `${finish}, then ${takeOut}; or ${otherwise(key)}. The ${skill} skill says how: ${fetchCommand(skill)}`,
+    detail: mark === undefined ? `${CONFIG_FILE} no longer has ${key}, which says it's done, but ${found.missing}` : detail,
+    fix: `${found.finish ?? finish}${Array.isArray(mark) ? '' : `, then ${takeOut}`}; or ${found.otherwise ?? otherwise(key)}. The ${skill} skill says how: ${fetchCommand(skill)}`,
   };
 }
 
@@ -225,6 +306,8 @@ export function setupStatus(config: ProjectConfig, stateDir: string): PartStatus
   const marks = marksOf(config, stateDir);
   if (marks === null) return [];
   let files: AppFiles | undefined;
-  const project: Project = { config, app: () => (files ??= appFiles(config.dir, config.allServices)) };
+  let data: AppData | undefined;
+  const app = () => (files ??= appFiles(config.dir, config.allServices));
+  const project: Project = { config, app, data: () => (data ??= dataOf(config, app())) };
   return SETUP_PARTS.map(part => ({ part, name: PARTS[part].name, ...judge(part, marks, project) }));
 }

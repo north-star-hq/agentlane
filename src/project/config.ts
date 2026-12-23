@@ -41,7 +41,8 @@ export type ProjectPlatform = (typeof PROJECT_PLATFORMS)[number];
 export type SetupPart = (typeof SETUP_PARTS)[number];
 /** What a config says of each part of its setup that isn't done. */
 export type SetupMarks = Partial<Record<Exclude<SetupPart, 'database'>, (typeof SETUP_STATES)[number]>> & {
-  database?: (typeof DATABASE_STATES)[number];
+  /** The names are those of the variables whose data the lanes share on purpose. */
+  database?: (typeof DATABASE_STATES)[number] | string[];
 };
 
 export interface DeviceConfig {

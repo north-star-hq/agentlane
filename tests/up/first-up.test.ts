@@ -108,7 +108,7 @@ test(
     assert.equal(claimed.code, 0, claimed.text);
     assert.match(
       claimed.text,
-      /warn {2}database: open; agentlane\.json no longer has setup\.database, .* no resource gives a lane its own DATABASE_URL \(in web\.mjs\)/,
+      /warn {2}database: open; agentlane\.json no longer has setup\.database, .* the lanes still share DATABASE_URL \(in web\.mjs\)/,
     );
     assert.match(claimed.text, /ok {4}sign-in: not needed; setup\.signin is "none"/);
     assert.match(claimed.text, /warn {2}verification skill: open; agentlane\.json no longer has setup\.guide, .* no run skill/);
@@ -120,6 +120,7 @@ test(
     );
 
     for (const [mark, status, says] of [
+      [['DATABASE_URL'], 'shared', "this project's lanes use DATABASE_URL together"],
       ['shared', 'shared', "this project's lanes use one database together"],
       ['later', 'put off', "this project's lanes may use one development database together"],
     ] as const) {

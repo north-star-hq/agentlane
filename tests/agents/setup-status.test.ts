@@ -14,10 +14,11 @@ const resource = (name: string, ...exports: string[]) => ({ [name]: { create: 'n
 const DB = resource('db', 'DATABASE_URL');
 const READS = { 'src/data.ts': 'connect(process.env.DATABASE_URL);\n' };
 const SHARED = 'so what one lane writes can change what another sees';
+const SECRET = 'app:hunter2@db.internal';
 
 interface Case {
   what: string;
-  config: { setup: object; resources?: object; hooks?: object };
+  config: { setup: object; resources?: object; hooks?: object; cwd?: string };
   files?: Record<string, string>;
   part: 'database' | 'signin' | 'guide';
   expected: [string, RegExp];
@@ -31,38 +32,75 @@ const CASES: Case[] = [
     part: 'database',
     expected: [
       'open',
-      new RegExp(
-        `^this project's lanes may use one .*, ${SHARED}: no resource gives a lane its own DATABASE_URL \\(in src/data\\.ts\\)$`,
-      ),
+      new RegExp(`^this project's lanes may use one .*, ${SHARED}: the lanes still share DATABASE_URL \\(in src/data\\.ts\\)$`),
     ],
   },
   {
     what: 'a database whose mark was deleted without a resource',
     config: { setup: {} },
-    files: { '.env': 'DATABASE_URL=postgres://localhost/dev\n' },
+    files: { '.env': `DATABASE_URL=postgres://${SECRET}/dev\n` },
     part: 'database',
-    expected: ['open', /^agentlane\.json no longer has setup\.database, .* its own DATABASE_URL \(in \.env\)$/],
+    expected: ['open', /^agentlane\.json no longer has setup\.database, .* still share DATABASE_URL \(in \.env\)$/],
   },
   {
     what: 'an uploads folder, and a database all lanes share',
     config: { setup: {}, resources: resource('uploads', 'UPLOADS_DIR') },
     files: READS,
     part: 'database',
-    expected: ['open', /no resource gives a lane its own DATABASE_URL/],
+    expected: ['open', /the lanes still share DATABASE_URL \(in src\/data\.ts\)$/],
   },
   {
     what: 'a database of its own for the tests, beside one the app shares',
     config: { setup: { database: 'open' }, resources: resource('testdb', 'TEST_DATABASE_URL') },
     files: { ...READS, '.env': 'TEST_DATABASE_URL=postgres://localhost/test\n' },
     part: 'database',
-    expected: ['open', new RegExp(`${SHARED}: no resource gives a lane its own DATABASE_URL`)],
+    expected: ['open', new RegExp(`${SHARED}: the lanes still share DATABASE_URL \\(in src/data\\.ts\\)$`)],
   },
   {
     what: 'a second store all lanes share',
     config: { setup: {}, resources: DB },
     files: { ...READS, 'src/cache.py': "redis = connect(os.environ['REDIS_URL'])\n" },
     part: 'database',
-    expected: ['open', /no resource gives a lane its own REDIS_URL \(in src\/cache\.py\)$/],
+    expected: [
+      'open',
+      /the lanes still share REDIS_URL \(in src\/cache\.py\), though each lane gets its own DATABASE_URL \(resource db\)$/,
+    ],
+  },
+  {
+    what: 'a direct address the migrations use, which leads all lanes to one database',
+    config: { setup: {}, resources: DB },
+    files: {
+      'prisma/schema.prisma': 'datasource db {\n  url = env("DATABASE_URL")\n  directUrl = env("DIRECT_URL")\n}\n',
+    },
+    part: 'database',
+    expected: ['open', /still share DIRECT_URL \(in prisma\/schema\.prisma\), though each lane gets its own DATABASE_URL/],
+  },
+  {
+    what: 'a queue and a cache all lanes share, under names that don’t say so',
+    config: { setup: {}, resources: DB },
+    files: { ...READS, '.env': `JOBS="amqp://${SECRET}"\nFAST_API=https://eu1-${SECRET.slice(4, 11)}.upstash.io\n` },
+    part: 'database',
+    expected: ['open', /the lanes still share JOBS \(in \.env\) and FAST_API \(in \.env\), though/],
+  },
+  {
+    what: 'a cache whose host the app looks up by name, through a config library',
+    config: { setup: {}, resources: DB },
+    files: { ...READS, 'src/cache.ts': "connect(config.get('REDIS_HOST'));\n", '.env': 'REDIS_HOST=localhost\n' },
+    part: 'database',
+    expected: ['open', /the lanes still share REDIS_HOST \(in \.env\), though/],
+  },
+  {
+    what: 'a database read by a package of the repository with a server of its own, which goes into the app',
+    config: { setup: {}, resources: DB, cwd: 'apps/web' },
+    files: {
+      'apps/web/package.json': '{"name": "web", "scripts": {"dev": "next dev"}, "dependencies": {"@acme/api": "workspace:*"}}',
+      'apps/web/data.ts': 'connect(process.env.DATABASE_URL);\n',
+      'packages/api/package.json':
+        '{"name": "@acme/api", "scripts": {"dev": "tsx watch index.ts"}, "dependencies": {"express": "5"}}',
+      'packages/api/data.ts': 'connect(process.env.REPORTS_DATABASE_URL);\n',
+    },
+    part: 'database',
+    expected: ['open', /the lanes still share REPORTS_DATABASE_URL \(in packages\/api\/data\.ts\), though/],
   },
   {
     what: 'a resource in a project that never names the variable its app reads',
@@ -82,14 +120,66 @@ const CASES: Case[] = [
       '.env': 'DATABASE_POOL_SIZE=5\nPOSTGRES_DB=app\nPOSTGRES_PASSWORD=x\n',
     },
     part: 'database',
-    expected: ['done', /^each lane gets its own resource db \(DATABASE_URL\)$/],
+    expected: ['done', /^each lane gets its own DATABASE_URL \(resource db\)$/],
   },
   {
     what: 'a database of its own by name, on a server all lanes use',
     config: { setup: {}, resources: resource('db', 'DB_NAME') },
     files: { 'src/data.ts': 'const { DB_HOST, DB_NAME, DB_USER } = process.env;\n' },
     part: 'database',
-    expected: ['done', /^each lane gets its own resource db \(DB_NAME\)$/],
+    expected: ['done', /^each lane gets its own DB_NAME \(resource db\)$/],
+  },
+  {
+    what: 'a database of its own, beside error codes and settings named after databases',
+    config: { setup: {}, resources: DB },
+    files: {
+      'src/data.ts': "connect(process.env.DATABASE_URL) ?? fail(new AppError('DATABASE_ERROR', codes['DB_NAME']));\n",
+      '.env': 'DB_SYNCHRONIZE=true\nDB_SSL_REJECT_UNAUTHORIZED=0\nDB_CONNECTION=mysql\n',
+    },
+    part: 'database',
+    expected: ['done', /^each lane gets its own DATABASE_URL \(resource db\)$/],
+  },
+  {
+    what: 'a database of its own, read from a copy of the environment',
+    config: { setup: {}, resources: DB },
+    files: { 'src/data.ts': 'const config = schema.parse(process.env);\nconnect(config.DATABASE_URL);\n' },
+    part: 'database',
+    expected: ['done', /^each lane gets its own DATABASE_URL \(resource db\)$/],
+  },
+  {
+    what: 'a database of its own, beside the pieces of the address a hosting provider writes out again',
+    config: { setup: {}, resources: DB },
+    files: { ...READS, '.env': `DATABASE_URL=postgres://${SECRET}/dev\nPGHOST=db.internal\nPGDATABASE=dev\nPGPORT=5432\n` },
+    part: 'database',
+    expected: ['done', /^each lane gets its own DATABASE_URL \(resource db\)$/],
+  },
+  {
+    what: 'a SQLite file inside each worktree',
+    config: { setup: {} },
+    files: { ...READS, '.env': 'DATABASE_URL="file:./hunter2.db"\n' },
+    part: 'database',
+    expected: ['done', /^each worktree has its own SQLite file for DATABASE_URL \(in src\/data\.ts\)$/],
+  },
+  {
+    what: 'a SQLite file outside the worktree',
+    config: { setup: {} },
+    files: { ...READS, '.env': 'DATABASE_URL="file:../hunter2.db"\n' },
+    part: 'database',
+    expected: ['open', /the lanes still share DATABASE_URL \(in src\/data\.ts\)$/],
+  },
+  {
+    what: 'a SQLite file the code opens by its path',
+    config: { setup: {} },
+    files: { 'src/data.ts': "new Database('./data/app.db');\n", 'package.json': '{"dependencies": {"better-sqlite3": "12"}}' },
+    part: 'database',
+    expected: ['done', /^each worktree has its own SQLite file, which src\/data\.ts opens by its path$/],
+  },
+  {
+    what: 'a SQLite file in the home folder',
+    config: { setup: {} },
+    files: { 'src/data.ts': "new Database(path.join(os.homedir(), 'app.db'));\n" },
+    part: 'database',
+    expected: ['open', /can't tell which variable the app reads for its data/],
   },
   {
     what: 'a database done and still marked open',
@@ -104,6 +194,35 @@ const CASES: Case[] = [
     files: READS,
     part: 'database',
     expected: ['shared', new RegExp(`^this project's lanes use one database together, .*${SHARED}`)],
+  },
+  {
+    what: 'a cache the lanes share on purpose, beside a database of each lane’s own',
+    config: { setup: { database: ['REDIS_URL'] }, resources: DB },
+    files: { ...READS, '.env': `REDIS_URL=redis://${SECRET}\n` },
+    part: 'database',
+    expected: [
+      'shared',
+      new RegExp(
+        `^each lane gets its own DATABASE_URL \\(resource db\\); this project's lanes use REDIS_URL together, .*${SHARED}$`,
+      ),
+    ],
+  },
+  {
+    what: 'a database nobody agreed to share, beside a cache the lanes share on purpose',
+    config: { setup: { database: ['REDIS_URL'] } },
+    files: { ...READS, '.env': `REDIS_URL=redis://${SECRET}\n` },
+    part: 'database',
+    expected: [
+      'open',
+      new RegExp(`lanes use REDIS_URL together, .*${SHARED}: the lanes still share DATABASE_URL \\(in \\S+\\)$`),
+    ],
+  },
+  {
+    what: 'a database listed as shared that each lane has since got its own of',
+    config: { setup: { database: ['DATABASE_URL'] }, resources: DB },
+    files: READS,
+    part: 'database',
+    expected: ['open', /^setup\.database still lists DATABASE_URL in agentlane\.json, though each lane gets its own/],
   },
   {
     what: 'a database the person put off',
@@ -193,14 +312,15 @@ const CASES: Case[] = [
   },
 ];
 
-test('setup is judged by the project’s files and hooks, not by its marks alone', t => {
+test('setup is judged by the project’s files and hooks, not by its marks alone, and says nothing of a variable’s value', t => {
   const root = fs.realpathSync(tempDir('setup-status'));
   t.after(() => {
     fs.rmSync(root, { recursive: true, force: true });
   });
-  for (const [i, { what, config, files, part, expected }] of CASES.entries()) {
+  for (const [i, { what, config: written, files, part, expected }] of CASES.entries()) {
     const dir = path.join(root, String(i));
-    const web = { type: 'web', start: 'node web.mjs', ready: { kind: 'tcp' } };
+    const { cwd, ...config } = written;
+    const web = { type: 'web', start: 'node web.mjs', ready: { kind: 'tcp' }, ...(cwd === undefined ? {} : { cwd }) };
     const all = {
       'agentlane.json': JSON.stringify({ web: { service: 'web' }, services: { web }, ...config }),
       'package.json': '{}',
@@ -212,6 +332,7 @@ test('setup is judged by the project’s files and hooks, not by its marks alone
     }
     spawnSync('git', ['init', '-q', dir]);
     const status = setupStatus(loadProjectConfig(path.join(dir, 'agentlane.json')), path.join(root, 'state'));
+    assert.doesNotMatch(JSON.stringify(status), /hunter2|db\.internal/, what);
     const judged = status.find(s => s.part === part);
     assert.equal(judged?.status, expected[0], `${what}: ${judged?.detail ?? 'missing'}`);
     assert.match(judged.detail, expected[1], what);

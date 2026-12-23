@@ -79,11 +79,9 @@ const needs = {
   uniqueItems: true,
   description: 'The shared services this uses, by their names under `shared`.',
 } as const;
-const setupPart = <States extends readonly string[]>(states: States, what: string) =>
-  ({
-    enum: states,
-    description: `${what} later: the person was asked and said not now. none: this project needs none. Remove it once this part is done; \`doctor\` then checks the work.`,
-  }) as const;
+const aboutPart = (what: string) =>
+  `${what} later: the person was asked and said not now. none: this project needs none. Remove it once this part is done; \`doctor\` then checks the work.`;
+const setupPart = (what: string) => ({ enum: SETUP_STATES, description: aboutPart(what) }) as const;
 const hook = (when: string) =>
   ({ type: 'string', minLength: 1, description: `A shell command run with \`sh -c\` ${when}.` }) as const;
 
@@ -399,12 +397,17 @@ export const projectSchema = {
       description:
         "What is left to set up. `up` writes it when it works out a web project's config by itself, and `doctor` lists where each part stands. Keep it once every part is done, empty. Without it, `doctor` lists no parts.",
       properties: {
-        database: setupPart(
-          DATABASE_STATES,
-          'open: the lanes may share one development database, and `up` and `doctor` warn about it until a resource exports the variable the app reads for its own. shared: the lanes share one on purpose, and `up` and `doctor` say so every time.',
-        ),
-        signin: setupPart(SETUP_STATES, 'open: the app has a sign-in, and no `signin` hook signs a lane in yet.'),
-        guide: setupPart(SETUP_STATES, "open: no agent has written the project's run skill, which says how to check the app."),
+        database: {
+          oneOf: [
+            { type: 'string', enum: DATABASE_STATES },
+            { type: 'array', items: { type: 'string', pattern: EXPORT_NAME_PATTERN }, minItems: 1, uniqueItems: true },
+          ],
+          description: aboutPart(
+            'open: the lanes may share one development database, and `up` and `doctor` warn about it until each variable the app finds its data by is a lane\'s own. A list of variables, such as `["KV_REST_API_URL"]`: the lanes share that data on purpose, and the rest is each lane\'s own. shared: the lanes share all of it on purpose. `up` and `doctor` say what is shared every time.',
+          ),
+        },
+        signin: setupPart('open: the app has a sign-in, and no `signin` hook signs a lane in yet.'),
+        guide: setupPart("open: no agent has written the project's run skill, which says how to check the app."),
       },
     },
     driver: {
