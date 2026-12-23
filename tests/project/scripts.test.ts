@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { portInCode } from '../../src/project/detect.ts';
+import { portInCode, portVariableIn } from '../../src/project/detect.ts';
 import { otherServerScript, startScript } from '../../src/project/scripts.ts';
 
 const PORT = '"$AGENTLANE_WEB_PORT"';
@@ -101,3 +101,8 @@ for (const [code, port] of PORTS) {
     assert.equal(portInCode(code), port);
   });
 }
+
+test("a server's port variable is the one it listens on, not another service's", () => {
+  assert.equal(portVariableIn('const port = Number(process.env.API_PORT ?? 3000);\nserver.listen(port)'), 'API_PORT');
+  assert.equal(portVariableIn('new Pool({ port: process.env.DB_PORT });\nserver.listen(config.port)'), null);
+});

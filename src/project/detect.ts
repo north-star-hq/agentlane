@@ -155,7 +155,8 @@ function chooseServer(
       mobile: `write ${CONFIG_FILE} with an app block for it`,
       unknown: `write ${CONFIG_FILE} with the command that starts the app on the lane's port, or add a dev script that runs its server`,
     }[own.kind];
-    return refuse(`${says}, ${own.found}`, `${oneApp}${byHand(next)}`);
+    const alone = up.length > 0 ? `; or start one app alone: ${up.join(', or ')}` : '';
+    return refuse(`${says}, ${own.found}`, `${byHand(next)}${alone}`);
   }
 
   const languages = OTHER_LANGUAGES.flatMap(([file, language]) => {
@@ -214,9 +215,10 @@ export function portInCode(text: string): string | null {
   return null;
 }
 
-/** The environment variable a server's file reads its port from. */
-function portVariableIn(text: string): string | null {
-  const read = [...text.matchAll(/\benv(?:\.|\[\s*['"])(\w*PORT)\b/g)].flatMap(m => (m[1] === undefined ? [] : [m[1]]));
+/** The one variable a server's file reads the port it listens on from, when that isn't PORT. */
+export function portVariableIn(text: string): string | null {
+  const listens = /(?:\blisten\(|\bserve\(|\b[Pp][Oo][Rr][Tt]\b[^=\n]*=)[^;\n]*?\benv(?:\.|\[\s*['"])(\w*PORT)\b/g;
+  const read = [...text.matchAll(listens)].flatMap(m => (m[1] === undefined ? [] : [m[1]]));
   const names = [...new Set(read)];
   return names.includes('PORT') || names.length !== 1 ? null : (names[0] ?? null);
 }
@@ -255,7 +257,7 @@ function ownServerEnv(top: string, server: Server, start: string): string {
   return variable === null ? env : env.replace(/^PORT=/, `${variable}=`);
 }
 
-export function fixedPort(start: string, found: string, port: string): CantWorkOut {
+function fixedPort(start: string, found: string, port: string): CantWorkOut {
   return new CantWorkOut(
     start,
     `${found}, and each lane needs its own port`,
