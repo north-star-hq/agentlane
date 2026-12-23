@@ -96,8 +96,9 @@ export function isUnreadable(file: string): boolean {
   try {
     fs.accessSync(file, fs.constants.R_OK);
     return false;
-  } catch {
-    return fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined;
+  } catch (error) {
+    const isMissing = (error as NodeJS.ErrnoException).code === 'ENOENT';
+    return !isMissing || fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined;
   }
 }
 
