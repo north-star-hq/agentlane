@@ -43,6 +43,8 @@ export const EXIT_WRONG_CODE = 3;
 const OPEN_RUN = 'open-';
 /** How long a command waits for `git status` to finish before it starts beside it. */
 const TREE_WAIT_MS = 300;
+/** How long `git status` may take before the run's record goes without it, for a test run and for any other command. */
+const TREE_LIMIT_MS = { tests: 2000, other: 500 };
 /** How long what was read about the lane's ports stands for them, when exec first had a browser to install. */
 const SEEN_FRESH_MS = 3000;
 const KNOWN_KEPT = 20;
@@ -163,7 +165,7 @@ function readReports(open: string): Reported[] {
 }
 
 /** The refusal of a lane whose service's port another folder's process answers on; null when none does. */
-export function wrongService(processes: ProcessTable, seen: ServicesSeen, worktree: string): Refusal | null {
+export function wrongService(processes: Pick<ProcessTable, 'info'>, seen: ServicesSeen, worktree: string): Refusal | null {
   const [first] = seen.elsewhere;
   if (!first) return null;
   const pids = [...new Set(seen.elsewhere.map(s => s.pid))];
@@ -227,7 +229,7 @@ export class RunCheck {
     this.open = path.join(runsDir(laneDir), `${OPEN_RUN}${this.id}`);
     this.services = servicePorts(config, lane);
     this.tests = readCommand(argv, deps.cwd);
-    this.tree = treeState(lane.worktree, deps.env);
+    this.tree = this.treeNow();
     this.known = readKnown(laneDir);
     this.seen = this.see();
     this.seen.catch(() => undefined);
@@ -265,7 +267,7 @@ export class RunCheck {
   /** Says what the result of a command that ended by itself is worth, records it, and gives the code `exec` exits with. */
   async end(code: number, started: boolean, quiet: boolean): Promise<{ exit: number; wrong: boolean }> {
     const { deps, lane } = this;
-    const [after, seen] = await Promise.all([treeState(lane.worktree, deps.env), this.see()]);
+    const [after, seen] = await Promise.all([this.treeNow(), this.see()]);
     const reported = readReports(this.open);
     const tests = this.expected(reported.length > 0);
     const finding: Finding = started
@@ -277,6 +279,11 @@ export class RunCheck {
     const exit = wrong ? EXIT_WRONG_CODE : code;
     await this.record(started ? code : null, exit, finding, tests, after);
     return { exit, wrong };
+  }
+
+  private treeNow(): Promise<TreeState> {
+    const limit = this.expected() === null ? TREE_LIMIT_MS.other : TREE_LIMIT_MS.tests;
+    return treeState(this.lane.worktree, this.deps.env, limit);
   }
 
   private see(): Promise<ServicesSeen> {

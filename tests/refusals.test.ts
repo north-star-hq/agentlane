@@ -6,6 +6,7 @@ import type { Owner } from '../src/registry/owner.ts';
 import type { RefusalCode } from '../src/registry/refusal.ts';
 import { NotClaimed, Refusal, REFUSAL_CODES } from '../src/registry/refusal.ts';
 import { Store } from '../src/registry/store.ts';
+import { wrongService } from '../src/up/run-check.ts';
 import { takeLane } from '../src/up/wake.ts';
 import type { World } from './support/world.ts';
 import { world } from './support/world.ts';
@@ -26,6 +27,18 @@ async function refusalOf(action: () => unknown): Promise<Refusal> {
 type Scenario = (w: World) => Promise<{ refusal: Refusal; holderFolder: string }>;
 
 const scenarios: Record<RefusalCode, Scenario> = {
+  'wrong-code': w => {
+    const holderFolder = w.folder('holder');
+    const seen = {
+      elsewhere: [{ name: 'web', port: 41300, pid: 4188, folder: holderFolder }],
+      unread: [],
+      answering: [],
+    };
+    const server = { pid: 4188, ppid: 1, start: 'Mon Oct 12 08:00:00 2026', command: 'node site.mjs' };
+    const refusal = wrongService({ info: () => server }, seen, w.folder('mine'));
+    assert.ok(refusal);
+    return Promise.resolve({ refusal, holderFolder });
+  },
   'pool-busy': async w => {
     const held = await w.registry().claim(w.request(w.procs.owner(), w.folder('holder')));
     const refusal = await refusalOf(() => w.registry().claim(w.request(w.procs.owner(), w.folder('late'))));
