@@ -352,13 +352,19 @@ function nearestAgent(chain: readonly ProcessInfo[], env: NodeJS.ProcessEnv): Fo
   // Claude Code, which names another session when one Claude Code runs inside another. Codex sets CODEX_THREAD_ID the
   // same way, and Cursor, Copilot, Gemini and Antigravity mark the shell commands they run with their own variables,
   // so with more than one agent's variable set, all but one were inherited from an outer session.
+  // Grok Build also sets GROK_SESSION_ID for its hooks and MCP servers. An agent started from a Cursor or Grok Build
+  // shell passes that shell's variables on to its own hooks and MCP servers, which may carry no variable of its own, so
+  // Cursor's variables alone don't rule out a nearer agent.
   const marked = markedAgents(env);
-  const candidates = marked.length === 1 ? marked : AGENTS;
+  const only = marked.length === 1 ? marked[0] : undefined;
+  const candidates = only === undefined || only === 'cursor' ? AGENTS : [only];
   const trusted = AGENTS.filter(a => marked.includes(a) || ranHook(env, a));
   for (const [i, info] of chain.entries()) {
-    const agent = candidates.find(
-      a => runsProgram(info, a) || runsService(info, a) || (trusted.includes(a) && (insideApp(info, a) || runsAlias(info, a))),
-    );
+    const runs = (a: Agent) => runsProgram(info, a) || runsService(info, a);
+    const agent =
+      only !== undefined && runs(only)
+        ? only
+        : candidates.find(a => runs(a) || (trusted.includes(a) && (insideApp(info, a) || runsAlias(info, a))));
     if (agent === undefined) continue;
     if (insideApp(info, agent)) return { agent, info: topOf(chain, i, above => insideApp(above, agent)) ?? info };
     const service = [info, chain[i + 1]].some(near => near !== undefined && runsService(near, agent));

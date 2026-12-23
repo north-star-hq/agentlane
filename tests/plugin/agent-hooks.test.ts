@@ -323,6 +323,60 @@ test('session end in Gemini, Copilot and Cursor hands the worker the owner and a
   }
 });
 
+test('Claude Code started from a Grok Build or Cursor shell acts on its own lane in its hooks, and the outer session’s simulator stays blocked', async () => {
+  for (const outer of [
+    { GROK_AGENT: '1', GROK_SESSION_ID: 'outer' },
+    { CURSOR_AGENT: '1', CURSOR_CONVERSATION_ID: 'outer' },
+  ]) {
+    const route = Object.keys(outer).join('+');
+    const s = setup('agent-nested');
+    const w = world();
+    try {
+      const grok = w.procs.spawn('grok', w.procs.spawn('-zsh').pid);
+      const grokCommand = w.procs.spawn('node agentlane claim', w.procs.spawn('/bin/zsh -c claim', grok.pid).pid);
+      const claude = w.procs.spawn('claude -p task', w.procs.spawn('/bin/zsh -c claude', grok.pid).pid);
+      const claudeCommand = w.procs.spawn('node agentlane claim', w.procs.spawn('/bin/zsh -c claim', claude.pid).pid);
+      const hook = w.procs.spawn('node agentlane hook', w.procs.spawn('/bin/sh -c hook', claude.pid).pid);
+      const env = { AGENTLANE_STATE_DIR: w.dir, ...outer };
+      const theirs = await w.registry().claim(w.request(resolveOwner(env, w.procs, grokCommand.pid), w.folder('grok')));
+      const claudeOwner = resolveOwner({ ...env, CLAUDE_PID: String(claude.pid) }, w.procs, claudeCommand.pid);
+      const folder = fs.realpathSync(w.folder('claude'));
+      const mine = await w.registry().claim(w.request(claudeOwner, folder));
+
+      const run = async (args: string[], input: object) => {
+        const out: string[] = [];
+        const workers: NodeJS.ProcessEnv[] = [];
+        const extra = {
+          cwd: folder,
+          processes: w.procs,
+          ports: w.probe,
+          devices: { ios: w.devices },
+          clock: w.clock,
+          selfPid: hook.pid,
+          stdin: JSON.stringify(input),
+          startWorker: (worker: NodeJS.ProcessEnv) => workers.push(worker),
+        };
+        const code = await runHookCommand([...args, '--agent', 'claude'], deps(s, env, out, extra));
+        return { code, out, workers };
+      };
+      const install = (device: string | undefined) =>
+        run(['pre-tool-use'], DOCUMENTED_INPUT.claude(`xcrun simctl install ${device ?? ''} App.app`, folder));
+
+      const own = await install(mine.lane.device?.id);
+      assert.deepEqual([own.code, stdoutOf(own.out)], [0, ''], route);
+      const other = await install(theirs.lane.device?.id);
+      assert.match(blockReason('claude', other.code, other.out), /aims at simulator .*held by cursor/s, route);
+
+      const ended = await run(['session-end'], { session_id: 'inner', cwd: folder, reason: 'other' });
+      assert.equal(ended.workers.length, 1, route);
+      assert.match(stderrOf(ended.out), new RegExp(`releasing 1 lane\\(s\\) of claude .*: ${mine.lane.id} `), route);
+    } finally {
+      w.close();
+      fs.rmSync(s.root, { recursive: true, force: true });
+    }
+  }
+});
+
 test('Claude Code’s session-end hook, run by another agent, waits for that agent’s process, which can hold other conversations', async () => {
   const s = setup('agent-end-foreign');
   const w = world();

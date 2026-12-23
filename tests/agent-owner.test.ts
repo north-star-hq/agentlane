@@ -130,6 +130,10 @@ test('Grok Build’s variables name its session, and tell its `agent` command fr
 
   const chosenByUser = resolveOwner({ GROK_AGENT: 'my-reviewer', HOME }, procs, self?.pid);
   assert.deepEqual([agentOf(chosenByUser), chosenByUser.process], [null, shell]);
+
+  const [promptSelf, , prompted] = procs.tree([SELF, SHELL, 'grok codex fails to start, find out why', '-zsh']);
+  const withPrompt = resolveOwner({ CURSOR_AGENT: '1', HOME }, procs, promptSelf?.pid);
+  assert.deepEqual([agentOf(withPrompt), withPrompt.process], ['cursor', prompted]);
 });
 
 test('Grok Build’s background service runs commands and hooks for the grok above it, and both resolve to that grok', () => {

@@ -102,7 +102,7 @@ Grok Build is Cursor's name since November 2026. Its app and its terminal progra
 
 Grok Build also runs Claude Code's hooks from `.claude/settings.json`. Where a project is wired for both, the guards give the same answer.
 
-The release at session end waits for the app or the terminal program to exit. Conversations in one app, and `grok` windows started with `--leader`, share an owner, so give each its own worktree.
+The release at session end waits for the app or the terminal program to exit. Conversations in one app, and `grok` windows started with `--leader`, share an owner, so give each its own worktree. Closing a `--leader` window doesn't release its lane, because the leader process keeps running and owns it: have the agent run `npx agentlane release` when it finishes.
 
 The older command-line program, `cursor-agent`, runs hooks unreliably. It also stops an MCP call after 60 seconds, a limit a project can't change, so a first call on a fresh iOS simulator can fail there. `cursor-agent update --channel grok` moves it to `grok`.
 
