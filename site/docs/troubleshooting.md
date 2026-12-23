@@ -12,7 +12,7 @@ summary: "Start with the failed step in `up` or the failing check in `doctor`. B
 | --------- | ----------------------------------------------------------------------- |
 | 1         | A step or check failed. The output names the fix.                       |
 | 2         | The command line or `agentlane.json` is wrong, such as a field the schema doesn't allow. |
-| 3         | Refused: another session holds what you asked for, or this folder has no lane. Under `exec`, also a command that ran, or would have run, against another worktree's code. |
+| 3         | Refused: another session holds what you asked for, or this folder has no lane. Under `exec`, also tests that ran, or a command that would have run, against another worktree's code. |
 
 When `up` and `doctor` find no `agentlane.json`, or no agent wired, they say so and name the `setup` skill. Ask your agent to set the project up with agentlane.
 

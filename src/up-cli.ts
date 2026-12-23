@@ -101,10 +101,10 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
                                      more. When the command ends, however it ends, exec shuts
                                      them down and puts them back in the pool
              When another worktree's code answers on one of the lane's ports, exec runs nothing and
-             exits 3, and exits 3 too when that happens while the command runs. It stops Playwright
-             before its first test when the config points at another worktree's server, and names the
-             line to change. Tests it can't follow, such as Cypress or a shell script, keep their exit
-             code and get one stderr line that starts with 'unverified:'.
+             exits 3, and exits 3 too when that happens while tests run. It stops Playwright before
+             its first test when the config points at another worktree's server, and names the line to
+             change. Tests it can't follow, such as Cypress or a shell script, keep their exit code and
+             get one stderr line that says why they are unverified.
              With a driver block, 'maestro' there is the toolkit's build on this lane's device,
              with JDK 17 and the lane's runner token: ${TOOL} exec -- maestro test <flow.yaml>
              Without one, or with an invalid config or no running device, 'maestro' says why and

@@ -124,7 +124,7 @@ With no lane in the folder, `exec` brings one up first, as `up` does with its de
 
 `--platform` and `--no-app` go before `--` and mean what they mean for `up`: `exec --platform web -- npx playwright test` brings up the web app, and `exec --no-app -- pnpm test` the project's data alone, with no simulator, browser or build. On a lane that is already up, `exec` runs the command in it as it is, and `--no-app` changes nothing there. On a lane not yet up for the platform, or whose last `up` for it failed or ended not ready, `exec --platform` first does what `up --platform` does there, such as adding the web app to a lane brought up with `--no-app`, and refuses where `up` would. On a lane up and ready for that platform, the command runs at once with its variables. `--devices` gives the command more simulators or emulators from the pool while it runs, as [More devices for one command](devices.md#more-devices-for-one-command) describes.
 
-`exec` brings a [parked](lanes.md#parking) lane back before the command starts, and counts as a call on the lane once a minute while the command runs. The command reads what was piped to `exec`, and a Ctrl-C in the terminal reaches it. `exec` exits with the command's exit code, unless the command ran against another worktree's code.
+`exec` brings a [parked](lanes.md#parking) lane back before the command starts, and counts as a call on the lane once a minute while the command runs. The command reads what was piped to `exec`, and a Ctrl-C in the terminal reaches it. `exec` exits with the command's exit code, unless its tests ran against another worktree's code.
 
 ### Whose code a command ran against
 
@@ -174,6 +174,7 @@ Treat such a pass as unproven. A command that runs no tests gets no such line. A
 
 - The app sent its own requests to another server, or a link that a test clicked led to one.
 - A test sent a request without Playwright, to an address it got from a package or a file.
+- The Playwright config or its global setup opened another server.
 - A proxy that runs in this worktree passed requests on to another worktree's server.
 - A test read a whole set of options from a file and gave it to `newContext`, or to `test.use` before Playwright 1.55, with a `baseURL` among them.
 

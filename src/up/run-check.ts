@@ -55,6 +55,7 @@ const SEEN_FRESH_MS = 3000;
 const KNOWN_KEPT = 20;
 /** What a run's record calls any test of the command's that isn't a runner known by name, whose own words may hold a secret. */
 const UNNAMED = 'a script';
+const UNJUDGED: Finding = { verdict: 'unverified', reason: "Playwright's report could not be judged", fix: null };
 /** Runners that drive the lane's device, whose app `doctor` checks. */
 const ON_DEVICE = ['Maestro', 'Detox', 'xcodebuild', 'Gradle', 'Flutter'];
 
@@ -286,13 +287,14 @@ export class RunCheck {
     const reported = readReports(this.open);
     const tests = this.expected(reported.length > 0);
     const finding: Finding = started
-      ? await this.judge(seen, reported, tests, code)
+      ? await this.judge(seen, reported, tests, code).catch(() => UNJUDGED)
       : { verdict: 'unverified', reason: 'the command did not start', fix: null };
     remove(this.open);
     const wrong = finding.verdict === 'wrong-code';
     if (!quiet && started) this.tell(finding, tests, code);
     const exit = wrong ? EXIT_WRONG_CODE : code;
-    await this.record(started ? code : null, exit, finding, tests, after, addResults(reported.map(r => r.report)));
+    const results = spared(() => addResults(reported.map(r => r.report)), null);
+    await this.record(started ? code : null, exit, finding, tests, after, results);
     return { exit, wrong };
   }
 
@@ -340,7 +342,7 @@ export class RunCheck {
     const { playwright, unreadable, opaque } = this.tests;
     if (unreadable.length > 0 || opaque !== null) {
       const onDevice = lane.device !== null && opaque === null && unreadable.every(name => ON_DEVICE.includes(name));
-      const alone = playwright || reported.length > 0 ? `run Playwright in an exec of its own` : null;
+      const alone = playwright || reported.length > 0 ? 'run Playwright in an exec of its own' : null;
       const fix = onDevice ? `run ${CLI} doctor, which checks the app on this lane's device and the servers it uses` : alone;
       const cantSee = (unnamed: string | null) =>
         `${TOOL} can't see which server ${[...unreadable, ...(unnamed === null ? [] : [unnamed])].join(' and ')} used`;
@@ -365,11 +367,8 @@ export class RunCheck {
   }
 
   private async judgeReported(report: PlaywrightReport, judgement: Judgement | null): Promise<Finding> {
-    if (judgement === null) {
-      const reason =
-        report.phase === 'config' ? 'Playwright ended before its first test' : "Playwright's report could not be judged";
-      return { verdict: 'unverified', reason, fix: null };
-    }
+    if (judgement === null)
+      return report.phase === 'config' ? { ...UNJUDGED, reason: 'Playwright ended before its first test' } : UNJUDGED;
     const { worktree } = this.lane;
     const finding = settle(report, judgement, worktree);
     if (finding.verdict !== 'verified') return finding;
