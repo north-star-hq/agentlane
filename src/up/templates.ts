@@ -1,89 +1,152 @@
-import type { DeviceBackend, Platform } from '../devices/backend.ts';
-import { DeviceRunningError } from '../devices/backend.ts';
+import type { DeviceBackend, DeviceSpec, Platform } from '../devices/backend.ts';
+import { TEMPLATE_KIND } from '../devices/template.ts';
 import { messageOf } from '../driver/errors.ts';
+import { HOUR_MS } from '../registry/config.ts';
 import { formatAge } from '../registry/format.ts';
-import { templateSetupName } from '../registry/paths.ts';
 import { UsageError } from '../registry/refusal.ts';
 import type { Registry } from '../registry/registry.ts';
 import type { TemplateRow } from '../registry/templates.ts';
-import { TEMPLATE_RETRY_MS } from '../registry/templates.ts';
+import { discardTemplate, TEMPLATE_PAUSE_MS, TEMPLATE_RETRY_MS } from '../registry/templates.ts';
+
+/** How long the sweep leaves an unused template that this Mac's lanes could still use before it looks at it again. */
+const LOOK_AGAIN_MS = 24 * HOUR_MS;
 
 export interface TemplateOutcome {
-  name: string;
-  kind: 'made' | 'failed';
+  /** Null when it failed before it had a name. */
+  name: string | null;
+  kind: 'made' | 'failed' | 'given-up';
   detail: string;
 }
 
-/** Deletes the devices left under a template's name: the template itself unless it runs, and the one it was made on. */
-function discard(backend: DeviceBackend, name: string): void {
-  for (const device of backend.list()) {
-    if (device.name === templateSetupName(name)) backend.delete(device.id);
-    if (device.name !== name) continue;
+type Say = (line: string) => void;
+
+function described(spec: DeviceSpec): string {
+  return `${spec.deviceTypeName}, ${spec.runtimeName}`;
+}
+
+/** Deletes what the ended makers of templates left, whether or not the pool has room for another. */
+function clearInterrupted(devices: Partial<Record<Platform, DeviceBackend>>, registry: Registry, say: Say): void {
+  for (const { name, platform, maker } of registry.interruptedTemplates()) {
+    const backend = devices[platform];
+    if (!backend || name === null) continue;
     try {
-      backend.delete(device.id, 'refuse');
+      discardTemplate(backend, name);
+      registry.endInterrupted(name);
+      say(`deleted what was left of template ${name}, whose maker (pid ${String(maker?.pid ?? 'unknown')}) has ended`);
     } catch (error) {
-      if (!(error instanceof DeviceRunningError)) throw error;
+      say(`PROBLEM: could not delete what was left of template ${name}: ${messageOf(error)}`);
     }
   }
 }
 
-function outdated(backend: DeviceBackend, template: TemplateRow): boolean {
+/** Whether no claim here can copy a template: another version's, or one of builds this Mac no longer has. */
+function isForeign(backend: DeviceBackend, template: TemplateRow): boolean {
+  if (template.kind !== TEMPLATE_KIND) return true;
   const { deviceType, runtime, build } = template.spec;
   try {
-    return backend.resolveSpec({ deviceType, runtime }).build !== build;
+    const now = backend.resolveSpec({ deviceType, runtime }).build;
+    return now !== undefined && now !== build;
   } catch (error) {
     return error instanceof UsageError;
   }
 }
 
-async function make(backend: DeviceBackend, registry: Registry, due: TemplateRow): Promise<TemplateOutcome | null> {
-  const name = registry.takeTemplate(due);
-  if (name === null || !backend.templates) return null;
+/**
+ * Deletes the devices left by templates that were given up or replaced, and the templates no lane here can use and
+ * nothing has used for a week. A template of another version that is in use is that version's to keep.
+ */
+function clearStale(devices: Partial<Record<Platform, DeviceBackend>>, registry: Registry, say: Say): void {
+  for (const template of registry.staleTemplates()) {
+    const { name, platform, spec, clearAt } = template;
+    const backend = devices[platform];
+    if (!backend) continue;
+    try {
+      if (clearAt !== null && name !== null) {
+        discardTemplate(backend, name);
+        registry.forgetLeftovers(name);
+        say(`deleted what was left of template ${name}`);
+      } else if (template.state === 'ready' && !isForeign(backend, template)) {
+        registry.putOffTemplate(template, LOOK_AGAIN_MS);
+      } else if (registry.forgetStale(template) && name !== null) {
+        discardTemplate(backend, name);
+        say(`deleted template ${name} (${described(spec)}), which no lane here can use and nothing has used for a week`);
+      }
+    } catch (error) {
+      registry.putOffLeftovers(template, TEMPLATE_PAUSE_MS);
+      say(`PROBLEM: could not delete template ${name ?? ''}: ${messageOf(error)}`);
+    }
+  }
+}
+
+async function make(backend: DeviceBackend, registry: Registry, due: TemplateRow, say: Say): Promise<TemplateOutcome | null> {
+  if (!backend.templates) return null;
+  let name: string | null = null;
   try {
-    if (due.name !== null) discard(backend, due.name);
-    const made = await backend.templates.make(name, due.spec);
-    if (!registry.finishTemplate(made)) throw new Error('another process took it over');
+    const spec = backend.resolveSpec({ deviceType: due.spec.deviceType, runtime: due.spec.runtime });
+    if (spec.build === undefined) throw new Error("the version of Xcode's simulator software could not be read");
+    if (due.name !== null) discardTemplate(backend, due.name);
+    const taken = registry.takeTemplate(due, spec);
+    if (taken === null) return null;
+    name = taken;
+    const made = await backend.templates.make(taken, spec, {
+      goesOn: () => registry.isMaking(taken),
+      shutDown: () => {
+        registry.leavePlace(taken);
+      },
+    });
+    if (!registry.finishTemplate(made)) throw new Error('it is no longer wanted');
+    say(`made template ${taken} (${described(spec)}), which new simulators are copied from`);
+    return { name, kind: 'made', detail: described(spec) };
   } catch (error) {
     const problem = messageOf(error);
-    registry.failTemplate(name, problem);
-    try {
-      discard(backend, name);
-    } catch {
-      return { name, kind: 'failed', detail: `${problem}; its devices go when it is next made` };
+    if (name === null) {
+      if (error instanceof UsageError && due.name === null) {
+        registry.forgetWanted(due);
+        return null;
+      }
+      registry.putOffTemplate(due, TEMPLATE_PAUSE_MS, problem);
+      say(
+        `PROBLEM: could not make a template for ${described(due.spec)}: ${problem}; the next try is in ${formatAge(TEMPLATE_PAUSE_MS)}`,
+      );
+      return { name, kind: 'failed', detail: problem };
     }
-    return { name, kind: 'failed', detail: problem };
+    const wanted = registry.isMaking(name);
+    let left = '';
+    try {
+      discardTemplate(backend, name);
+    } catch (leftover) {
+      left = `; its devices could not be deleted yet: ${messageOf(leftover)}`;
+    }
+    if (wanted) registry.failTemplate(name, problem);
+    if (left === '') registry.forgetLeftovers(name);
+    if (!wanted) {
+      say(`gave up making template ${name}: a lane needed its place${left}`);
+      return { name, kind: 'given-up', detail: `a lane needed its place${left}` };
+    }
+    say(`PROBLEM: could not make template ${name}: ${problem}${left}; the next try is in ${formatAge(TEMPLATE_RETRY_MS)}`);
+    return { name, kind: 'failed', detail: `${problem}${left}` };
   }
-  return { name, kind: 'made', detail: `${due.spec.deviceTypeName}, ${due.spec.runtimeName}` };
 }
 
 /**
- * Makes the templates that are due, one after another, each by booting one device for as long as a first boot takes. Once
- * one is made, those of runtimes and simulator software this Mac no longer has are deleted.
+ * Cleans up after templates whose maker ended or that nothing uses, then, when it `makes` any, makes those that are due,
+ * one after another, each by booting one device for as long as a first boot takes. A lane that starts meanwhile puts the
+ * next one off.
  */
-export async function makeTemplates(
+export async function tendTemplates(
   devices: Partial<Record<Platform, DeviceBackend>>,
   registry: Registry,
-  say: (line: string) => void,
+  say: Say,
+  makes = true,
 ): Promise<TemplateOutcome[]> {
+  clearInterrupted(devices, registry, say);
+  clearStale(devices, registry, say);
+  registry.forgetEndedStarts();
   const outcomes: TemplateOutcome[] = [];
-  for (const due of registry.templatesDue()) {
+  for (const due of makes ? registry.templatesDue() : []) {
     const backend = devices[due.platform];
-    if (!backend) continue;
-    const outcome = await make(backend, registry, due);
-    if (!outcome) continue;
-    outcomes.push(outcome);
-    if (outcome.kind === 'failed') {
-      say(
-        `PROBLEM: could not make template ${outcome.name}: ${outcome.detail}; the next try is in ${formatAge(TEMPLATE_RETRY_MS)}`,
-      );
-      continue;
-    }
-    say(`made template ${outcome.name} (${outcome.detail}), which new simulators are copied from`);
-    for (const old of registry.templates().filter(t => t.state === 'ready' && t.platform === due.platform)) {
-      if (old.name === null || !outdated(backend, old) || !registry.forgetTemplate(old.name)) continue;
-      discard(backend, old.name);
-      say(`deleted template ${old.name}: this Mac no longer has the ${old.spec.runtimeName} it was made with`);
-    }
+    const outcome = backend ? await make(backend, registry, due, say) : null;
+    if (outcome) outcomes.push(outcome);
   }
   return outcomes;
 }

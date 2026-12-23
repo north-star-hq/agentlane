@@ -424,6 +424,7 @@ function poolSimulator(
     runtimeName: 'iOS 26.5',
     laneId: null,
     state,
+    template: null,
     borrow,
     memoryMb: 4000,
   };
@@ -593,6 +594,7 @@ function poolEmulator(
     runtimeName: 'Android API 36',
     laneId: null,
     state,
+    template: null,
     borrow,
     memoryMb: 3400,
   };

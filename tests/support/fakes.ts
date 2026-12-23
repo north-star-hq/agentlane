@@ -11,6 +11,7 @@ import type {
   Platform,
   SpecRequest,
   TemplateMaker,
+  TemplateTurn,
   WhenRunning,
 } from '../../src/devices/backend.ts';
 import { DeviceBackendError, DeviceRunningError } from '../../src/devices/backend.ts';
@@ -242,10 +243,12 @@ export class FakeDevices implements DeviceBackend {
   useTemplates(build: string): void {
     this.build = build;
     this.templates = {
-      make: async (name: string, spec: DeviceSpec): Promise<DeviceTemplate> => {
+      make: async (name: string, spec: DeviceSpec, turn: TemplateTurn): Promise<DeviceTemplate> => {
         const setup = this.create(templateSetupName(name), spec);
+        if (!turn.goesOn()) throw new DeviceBackendError('it is no longer wanted (fake)');
         await this.boot(setup);
         this.shutdown(setup);
+        turn.shutDown();
         const id = this.create(name, spec);
         this.delete(setup);
         return { name, id, record: 'made' };

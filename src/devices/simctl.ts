@@ -4,11 +4,11 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { UsageError } from '../registry/refusal.ts';
 import { templateSetupName } from '../registry/paths.ts';
-import type { BackendDevice, DeviceBackend, DeviceSpec, SpecRequest, TemplateMaker } from './backend.ts';
+import type { BackendDevice, DeviceBackend, DeviceSpec, SpecRequest, TemplateMaker, TemplateTurn } from './backend.ts';
 import { DeviceBackendError, DeviceRunningError } from './backend.ts';
 import { writeServicesOff } from './services-off.ts';
 import { planSlim, SLIMMABLE } from './slim.ts';
-import { copyTemplate, fillTemplate, hostSettings, isSetUp, TEMPLATE_KIND, type TemplateRecord } from './template.ts';
+import { copyTemplate, fillTemplate, hostSettings, isSetUp, type TemplateRecord } from './template.ts';
 
 export interface SimDeviceType {
   identifier: string;
@@ -170,17 +170,18 @@ function turnServicesOn(id: string): void {
   }
 }
 
-/** The version of the simulator software every Xcode on the Mac runs on, which an Xcode update brings; '' when it can't be read. */
-function simulatorSoftware(): string {
+/** The version of the simulator software every Xcode on the Mac runs on, which an Xcode update brings; null when it can't be read. */
+function simulatorSoftware(): string | null {
   const info = '/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Resources/Info.plist';
   try {
-    return execFileSync('plutil', ['-extract', 'CFBundleVersion', 'raw', info], {
+    const version = execFileSync('plutil', ['-extract', 'CFBundleVersion', 'raw', info], {
       encoding: 'utf8',
       timeout: 10_000,
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
+    return version === '' ? null : version;
   } catch {
-    return '';
+    return null;
   }
 }
 
@@ -200,7 +201,8 @@ const simulators: DeviceBackend = {
     const parsed = JSON.parse(simctl(['list', '-j', 'runtimes'], RUNTIMES_TIMEOUT_MS)) as { runtimes?: SimRuntime[] };
     const { build, ...spec } = resolveSimSpec(parsed.runtimes ?? [], request);
     if (build === undefined || planSlim(spec.runtime, [], []).full !== null) return spec;
-    return { ...spec, build: `${build} ${simulatorSoftware()} ${TEMPLATE_KIND}` };
+    const software = simulatorSoftware();
+    return software === null ? spec : { ...spec, build: `${build} ${software}` };
   },
 
   list() {
@@ -242,19 +244,41 @@ const simulators: DeviceBackend = {
 
 const SET_UP_WAIT_MS = 120_000;
 
+/** `booting`, or a throw as soon as `turn` no longer goes on, whichever comes first. */
+async function whileWanted(booting: Promise<void>, turn: TemplateTurn): Promise<void> {
+  let booted = false;
+  const done = booting.finally(() => {
+    booted = true;
+  });
+  const watched = async () => {
+    while (!booted) {
+      requireTurn(turn);
+      await sleep(500);
+    }
+  };
+  await Promise.race([done, watched().then(() => done)]);
+}
+
+function requireTurn(turn: TemplateTurn): void {
+  if (!turn.goesOn()) throw new DeviceBackendError('it is no longer wanted');
+}
+
 const simctlTemplates: TemplateMaker = {
-  async make(name, spec) {
+  async make(name, spec, turn) {
     const setup = simulators.create(templateSetupName(name), spec);
     const made = dataFolder(setup);
     const settings = hostSettings(made);
     writeServicesOff(setup, planSlim(spec.runtime, [], []).off, SLIMMABLE);
-    await simulators.boot(setup);
+    requireTurn(turn);
+    await whileWanted(simulators.boot(setup), turn);
     const until = Date.now() + SET_UP_WAIT_MS;
     while (!isSetUp(made)) {
+      requireTurn(turn);
       if (Date.now() > until) throw new DeviceBackendError('iOS had not finished setting it up 2 minutes after it booted');
       await sleep(500);
     }
     simulators.shutdown(setup);
+    turn.shutDown();
     const id = simulators.create(name, spec);
     const record = fillTemplate({ udid: setup, data: made, settings }, dataFolder(id));
     simulators.delete(setup);
@@ -268,7 +292,11 @@ const simctlTemplates: TemplateMaker = {
 
 export const simctlBackend: DeviceBackend = { ...simulators, templates: simctlTemplates };
 
-/** In CI the Mac is often new for each run, so a template would only take time from the run that makes it. */
+/** Whether templates are made and copied: not in CI, where the Mac is often new for each run, which would only wait on one. */
+export function makesTemplates(env: NodeJS.ProcessEnv): boolean {
+  return !env.CI || env.CI === 'false';
+}
+
 export function simctlBackendFor(env: NodeJS.ProcessEnv): DeviceBackend {
-  return env.CI && env.CI !== 'false' ? simulators : simctlBackend;
+  return makesTemplates(env) ? simctlBackend : simulators;
 }

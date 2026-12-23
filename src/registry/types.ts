@@ -256,6 +256,8 @@ export interface PoolDeviceStatus {
   runtimeName: string;
   laneId: string | null;
   state: DeviceState | 'creating';
+  /** The template the device is there to make; null for any other. */
+  template: string | null;
   /** Null unless the device is lent to a run. */
   borrow: PoolBorrow | null;
   /** What it counts for in the memory budget while a lane or a run holds it. */
@@ -301,7 +303,11 @@ export interface TemplateStatus {
   id: string | null;
   /** The process making it. */
   by: number | null;
+  /** Whether that process still runs; null when none is making it. */
+  maker: ProcessState | null;
+  /** Why it was not made last time, and when the sweep may next try. */
   problem: string | null;
+  retryAt: number | null;
 }
 
 export interface StatusReport {

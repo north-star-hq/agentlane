@@ -135,25 +135,35 @@ CREATE TABLE IF NOT EXISTS device_memory (
   CHECK (memory_mb > 0)
 ) STRICT;
 CREATE TABLE IF NOT EXISTS device_templates (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
   platform TEXT NOT NULL,
   device_type TEXT NOT NULL,
   device_type_name TEXT NOT NULL,
   runtime TEXT NOT NULL,
   runtime_name TEXT NOT NULL,
   build TEXT NOT NULL,
+  kind TEXT NOT NULL,
   state TEXT NOT NULL,
   since INTEGER NOT NULL,
+  due_at INTEGER NOT NULL,
+  clear_at INTEGER,
   name TEXT UNIQUE,
   device_id TEXT UNIQUE,
   record TEXT,
   maker_pid INTEGER,
   maker_start TEXT,
   problem TEXT,
-  PRIMARY KEY (device_type, runtime),
+  UNIQUE (device_type, runtime, build, kind),
   CHECK (state IN ('wanted', 'making', 'ready')),
   CHECK ((device_id IS NOT NULL) = (state = 'ready') AND (record IS NOT NULL) = (state = 'ready')),
   CHECK ((maker_pid IS NOT NULL) = (state = 'making') AND (maker_start IS NULL) = (maker_pid IS NULL)),
   CHECK (name IS NOT NULL OR state = 'wanted')
+) STRICT;
+CREATE TABLE IF NOT EXISTS lane_starts (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  pid INTEGER NOT NULL,
+  start TEXT NOT NULL,
+  since INTEGER NOT NULL
 ) STRICT;
 `;
 const ADDED_TABLES = [
@@ -168,6 +178,7 @@ const ADDED_TABLES = [
   'shared_needs',
   'device_memory',
   'device_templates',
+  'lane_starts',
 ];
 const ADDED_COLUMNS: readonly { table: string; column: string; sql: string }[] = [
   { table: 'resources', column: 'repository', sql: 'ALTER TABLE resources ADD COLUMN repository TEXT' },

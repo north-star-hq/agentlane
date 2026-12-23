@@ -15,6 +15,7 @@ const NOT_COPIED = [
   'Library/Caches/com.apple.Pasteboard',
   'Library/Keychains',
   'Containers/Shared/SystemGroup/*/Library/Caches/com.apple.lsdidentifiers.plist',
+  'Library/DuetExpertCenter/com.apple.proactive.abGroupDeviceId.*.uuid',
   'Library/MediaRemote/DeviceInfo.plist',
   'Library/TCC',
   'Library/Preferences/com.apple.assistant.plist',
@@ -215,7 +216,8 @@ function requireUnbooted(template: TemplateRecord): void {
   let device: Buffer;
   try {
     device = fs.readFileSync(path.join(path.dirname(template.data), 'device.plist'));
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     throw new TemplateUnfit('it has been deleted');
   }
   if (device.includes('lastBootedAt')) throw new TemplateUnfit('it has been booted');

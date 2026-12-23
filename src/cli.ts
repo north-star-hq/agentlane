@@ -6,7 +6,7 @@ import { realInstaller } from './agents/package.ts';
 import { BENCH_COMMANDS, BENCH_HELP, BENCH_USAGE, runBenchCommand } from './bench-cli.ts';
 import { systemClock } from './clock.ts';
 import { createEmulatorBackend } from './devices/emulator.ts';
-import { simctlBackendFor } from './devices/simctl.ts';
+import { makesTemplates, simctlBackendFor } from './devices/simctl.ts';
 import { createXcrunTools } from './devices/xcrun.ts';
 import { prewarmEngine } from './driver/client.ts';
 import { DRIVER_COMMANDS, DRIVER_HELP, DRIVER_USAGE, runDriverCommand } from './driver-cli.ts';
@@ -27,7 +27,7 @@ import { realServiceSystem } from './services/system.ts';
 import { UP_COMMANDS, UP_HELP, UP_USAGE, runUpCommand } from './up-cli.ts';
 import type { EnvDeps } from './up/deps.ts';
 import { systemToolchain } from './up/preflight.ts';
-import { passBy, runSweep, sweeper, SWEEP_COMMAND, sweepTick } from './up/sweep.ts';
+import { NO_TEMPLATES, passBy, runSweep, sweeper, SWEEP_COMMAND, type SweepSite, sweepTick } from './up/sweep.ts';
 import { relaunchApp, signInApp } from './up/up.ts';
 import { upWaker } from './up/waker.ts';
 import { asksForHelp, helpOf, type UsageGroup } from './usage.ts';
@@ -97,10 +97,13 @@ async function main(args: string[]): Promise<number> {
   }
   const state = stateDir(process.env);
   const startSweep = sweeper(process.argv[1] ?? '', process.env);
+  const site: SweepSite = { dir: state, makesTemplates: makesTemplates(process.env) };
   const passingBy = () => {
-    passBy({ dir: state }, startSweep);
+    passBy(site, startSweep);
   };
-  if (!WITHOUT_PASS_BY.has(command)) passingBy();
+  if (!WITHOUT_PASS_BY.has(command)) {
+    passBy({ ...site, makesTemplates: false }, sweeper(process.argv[1] ?? '', process.env, [NO_TEMPLATES]));
+  }
   const mac = process.platform === 'darwin';
   const android = createEmulatorBackend({ env: process.env, logDir: path.join(state, 'emulators') });
   const devices = mac ? { ios: simctlBackendFor(process.env), android } : { android };
@@ -129,8 +132,9 @@ async function main(args: string[]): Promise<number> {
     passBy: passingBy,
   });
   if (command === SWEEP_COMMAND) {
-    if (rest.length > 0) {
-      process.stderr.write(`${TOOL} ${SWEEP_COMMAND} takes no arguments\n`);
+    const [option, ...extra] = rest;
+    if (extra.length > 0 || (option !== undefined && option !== NO_TEMPLATES)) {
+      process.stderr.write(`${TOOL} ${SWEEP_COMMAND} takes no argument but ${NO_TEMPLATES}\n`);
       return 2;
     }
     await runSweep({
@@ -142,6 +146,7 @@ async function main(args: string[]): Promise<number> {
       devices,
       sim,
       ports: tcpProbe,
+      makesTemplates: option !== NO_TEMPLATES,
       log: line => process.stderr.write(`${new Date().toISOString()} ${line}\n`),
     });
     return 0;
@@ -196,7 +201,7 @@ async function main(args: string[]): Promise<number> {
       signIn: (lane, config) => signInApp(envDeps(), lane, config),
       sweep: {
         run: () => {
-          sweepTick({ dir: state }, devices, startSweep);
+          sweepTick(site, devices, startSweep);
         },
       },
     });

@@ -15,6 +15,7 @@ import { readShared } from './shared.ts';
 import type { Row, Store } from './store.ts';
 import { int, optText, text } from './store.ts';
 import { allTemplates } from './templates.ts';
+import { templatePlaceName, templateSetupName } from './paths.ts';
 import type {
   LaneGone,
   LaneInfo,
@@ -47,7 +48,7 @@ const BORROW_ADDITIONS = ['device_leases.lane'];
 const MEMORY_ADDITIONS = ['device_memory'];
 
 /** What a registry only 0.7.2 or earlier has opened lacks of the templates' records; status reads such a registry as having none. */
-const TEMPLATE_ADDITIONS = ['device_templates'];
+const TEMPLATE_ADDITIONS = ['device_templates', 'lane_starts'];
 
 const READ_WITHOUT = [...SHARED_ADDITIONS, ...BORROW_ADDITIONS, ...MEMORY_ADDITIONS, ...TEMPLATE_ADDITIONS];
 
@@ -89,9 +90,14 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
       .filter(l => l.work === 'borrow')
       .map(l => [l.reservation, l]),
   );
+  const templates = lacking.some(a => TEMPLATE_ADDITIONS.includes(a)) ? [] : allTemplates(db);
+  const places = new Map(
+    templates.flatMap(t => (t.state === 'making' && t.name !== null ? [[templatePlaceName(t.name), t.name] as const] : [])),
+  );
   const table = sources.processes.startTimes([
     ...lanes.flatMap(c => [...(c.owner.process ? [c.owner.process.pid] : []), ...c.processes.map(p => p.pid)]),
     ...[...borrows.values()].map(l => l.holder.pid),
+    ...templates.flatMap(t => (t.maker ? [t.maker.pid] : [])),
   ]);
   const listed = new Map<Platform, Map<string, BackendDevice> | null>();
   for (const backend of Object.values(sources.devices)) {
@@ -163,6 +169,7 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
           runtimeName: lent.runtimeName,
           laneId: null,
           state: stateOf(platform, lent.id),
+          template: null,
           borrow: {
             lane: lent.lane ?? '',
             pid: lent.holder.pid,
@@ -174,14 +181,16 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
         };
       }
       const id = optText(row, 'device_id');
+      const template = places.get(text(row, 'name')) ?? null;
       return {
-        name: text(row, 'name'),
+        name: template === null ? text(row, 'name') : templateSetupName(template),
         platform,
         id,
         deviceTypeName: text(row, 'device_type_name'),
         runtimeName: text(row, 'runtime_name'),
         laneId: optText(row, 'claim_id'),
         state: id === null ? 'creating' : stateOf(platform, id),
+        template,
         borrow: null,
         memoryMb: countOf(row),
       };
@@ -202,18 +211,18 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
     .map(endedFromHistory);
   report.teardowns = pendingTeardowns(db);
   if (!lacking.some(a => SHARED_ADDITIONS.includes(a))) report.shared = readShared(db, now);
-  if (!lacking.some(a => TEMPLATE_ADDITIONS.includes(a))) {
-    report.templates = allTemplates(db).map(({ platform, spec, state, since, name, id, maker, problem }) => ({
-      platform,
-      deviceTypeName: spec.deviceTypeName,
-      runtimeName: spec.runtimeName,
-      state,
-      since,
-      name,
-      id,
-      by: maker?.pid ?? null,
-      problem,
-    }));
-  }
+  report.templates = templates.map(({ platform, spec, state, since, dueAt, name, id, maker, problem }) => ({
+    platform,
+    deviceTypeName: spec.deviceTypeName,
+    runtimeName: spec.runtimeName,
+    state,
+    since,
+    name,
+    id,
+    by: maker?.pid ?? null,
+    maker: maker && processState(judgeProcess(maker, table)),
+    problem,
+    retryAt: state === 'wanted' ? dueAt : null,
+  }));
   return report;
 }

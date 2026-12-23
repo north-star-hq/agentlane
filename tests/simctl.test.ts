@@ -4,7 +4,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { DeviceBackendError, DeviceRunningError } from '../src/devices/backend.ts';
-import { newestIphone, parseDeviceList, resolveSimSpec, simctl, simctlBackend, SimctlTimeout } from '../src/devices/simctl.ts';
+import {
+  makesTemplates,
+  newestIphone,
+  parseDeviceList,
+  resolveSimSpec,
+  simctl,
+  simctlBackend,
+  simctlBackendFor,
+  SimctlTimeout,
+} from '../src/devices/simctl.ts';
 import { UsageError } from '../src/registry/refusal.ts';
 import { fakeXcrun, xcrunsOn } from './support/fake-xcrun.ts';
 import { CATALOG, tempDir } from './support/fakes.ts';
@@ -116,6 +125,38 @@ test('a delete that must not stop the simulator deletes it only when simctl list
       xcrun.set([{ udid, name: 'agentlane-pool-aaaaaa', state: 'Shutdown' }]);
       simctlBackend.delete(udid, 'refuse');
       assert.deepEqual(xcrun.deleted(), [udid]);
+    });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("no template is made or copied in CI, or while the version of Xcode's simulator software can't be read", async () => {
+  for (const [CI, makes] of [
+    [undefined, true],
+    ['false', true],
+    ['1', false],
+    ['true', false],
+  ] as const) {
+    assert.deepEqual(
+      [makesTemplates({ CI }), simctlBackendFor({ CI }).templates !== undefined],
+      [makes, makes],
+      `CI=${String(CI)}`,
+    );
+  }
+  const root = tempDir('simctl-builds');
+  try {
+    const plutil = path.join(root, 'plutil');
+    fs.writeFileSync(
+      path.join(root, 'runtimes'),
+      JSON.stringify({ runtimes: CATALOG.map(r => ({ ...r, buildversion: '23F77' })) }),
+    );
+    fs.writeFileSync(path.join(root, 'xcrun'), `#!/bin/sh\nexec cat '${path.join(root, 'runtimes')}'\n`, { mode: 0o755 });
+    fs.writeFileSync(plutil, '#!/bin/sh\necho 1051.1\n', { mode: 0o755 });
+    await withProcessEnv({ ...isolatedEnv(root), PATH: [root, '/bin'].join(path.delimiter) }, () => {
+      assert.equal(simctlBackend.resolveSpec({}).build, '23F77 1051.1');
+      fs.writeFileSync(plutil, '#!/bin/sh\nexit 1\n');
+      assert.equal(simctlBackend.resolveSpec({}).build, undefined);
     });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

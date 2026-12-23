@@ -90,6 +90,11 @@ export function templateSetupName(template: string): string {
   return `${template}-setup`;
 }
 
+/** The pool's record of the place a template being made holds, which is no device's name. */
+export function templatePlaceName(template: string): string {
+  return `${template}.place`;
+}
+
 /** Whether a device has a name the registry gives, to a pool device or to a template and the device it is made on. */
 export function isRegistryName(platform: Platform, name: string): boolean {
   return isPoolName(platform, name) || (platform === 'ios' && TEMPLATE_NAME.test(name));

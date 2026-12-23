@@ -54,7 +54,6 @@ import type {
   StatusReport,
   TemplateStatus,
 } from './registry/types.ts';
-import { TEMPLATE_RETRY_MS } from './registry/templates.ts';
 import type { ServiceSystem } from './services/system.ts';
 import { realServiceSystem } from './services/system.ts';
 import type { Teardown } from './up/release.ts';
@@ -148,8 +147,8 @@ export const REGISTRY_HELP: UsageGroup<(typeof REGISTRY_COMMANDS)[number]> = {
              back to the pool. ${formatAge(RETURN_WINDOW_MS)} later it ends with everything release does, unless
              the owner's Claude Code session or Codex thread calls on it from its folder first and takes
              it back with its ports and resources. It also parks the lanes unused for the park window.
-             Last, when new simulators have no template to be copied from, it makes one, which takes as
-             long as a simulator's first boot.
+             Last, when new simulators have no template to be copied from and nothing else boots
+             devices, it makes one, which takes as long as a simulator's first boot.
                --json                print what it did as JSON
 `,
     prune: `  prune      List what takes disk and nothing uses, each with its size; --yes deletes it:
@@ -435,13 +434,17 @@ function poolLine(report: StatusReport): string {
   const { config } = report;
   const count = (platform: Platform) => report.pool.filter(d => d.platform === platform).length;
   const borrowed = report.pool.some(d => d.borrow !== null);
-  const used = report.pool.filter(d => d.laneId !== null || d.borrow !== null).reduce((sum, d) => sum + d.memoryMb, 0);
-  const users = borrowed ? 'claimed and borrowed devices' : 'claimed devices';
+  const making = report.pool.some(d => d.template !== null);
+  const used = report.pool
+    .filter(d => d.laneId !== null || d.borrow !== null || d.template !== null)
+    .reduce((sum, d) => sum + d.memoryMb, 0);
+  const users = `${borrowed ? 'claimed and borrowed devices' : 'claimed devices'}${making ? ' and a template being made' : ''}`;
   return `${String(count('ios'))} of ${String(config.poolSize)} simulators, ${String(count('android'))} of ${String(config.emulatorPoolSize)} emulators; ${users} use ${String(used / 1000)} of ${String(config.memoryBudgetMb / 1000)} GB`;
 }
 
 function poolHolder(d: PoolDeviceStatus, report: StatusReport): string {
   if (d.laneId) return `lane ${d.laneId}`;
+  if (d.template !== null) return `used to make template ${d.template}, until a lane needs its place`;
   if (!d.borrow) return 'free';
   const lane = report.lanes.some(c => c.id === d.borrow?.lane) ? d.borrow.lane : `${d.borrow.lane} (ended)`;
   const gone =
@@ -455,11 +458,17 @@ function poolHolder(d: PoolDeviceStatus, report: StatusReport): string {
 function templateLine(t: TemplateStatus): string[] {
   const kind = `${t.deviceTypeName}, ${t.runtimeName}`;
   if (t.state === 'ready') return [`  ${t.name ?? ''}  ${kind}  ${t.id ?? ''}  made ${formatTime(t.since)}`];
-  if (t.state === 'making')
-    return [`  ${t.name ?? ''}  ${kind}  being made by pid ${String(t.by ?? 'unknown')} since ${formatTime(t.since)}`];
+  if (t.state === 'making') {
+    const by = `pid ${String(t.by ?? 'unknown')}`;
+    const how =
+      t.maker === 'gone'
+        ? `left half made when ${by} ended; the sweep deletes it`
+        : `being made by ${by} since ${formatTime(t.since)}`;
+    return [`  ${t.name ?? ''}  ${kind}  ${how}`];
+  }
   if (t.problem === null) return [];
   return [
-    `  none for ${kind}: making one failed at ${formatTime(t.since)}: ${t.problem}; the sweep tries again at ${formatTime(t.since + TEMPLATE_RETRY_MS)}`,
+    `  none for ${kind}: not made at ${formatTime(t.since)}: ${t.problem}; the sweep may try again from ${formatTime(t.retryAt ?? t.since)}`,
   ];
 }
 

@@ -16,7 +16,7 @@ export interface DeviceSpec {
   runtimeName: string;
   /**
    * The builds of the runtime and of the simulator software: a template is copied only under those it was made with. Absent
-   * for a device no template is made for.
+   * for a device no template is made for, and while they can't be read.
    */
   build?: string;
 }
@@ -47,13 +47,21 @@ export interface DeviceTemplate {
   record: string;
 }
 
+/** What a template's maker asks and tells as it goes: the place in the pool it makes one in is any lane's to take. */
+export interface TemplateTurn {
+  /** Whether the template is still wanted of this maker; once false, it stays false. */
+  goesOn(): boolean;
+  /** Says that the device it booted has shut down, so that it needs no place any more. */
+  shutDown(): void;
+}
+
 /** How a backend gives a new device what a first boot leaves, so its own first boot is a short one. */
 export interface TemplateMaker {
   /**
    * Boots a device made for this, named `templateSetupName(name)`, and keeps what that left in a new device `name`, which
-   * never boots. When it throws, devices of either name may be left.
+   * never boots. It throws once `turn` no longer goes on. When it throws, devices of either name may be left.
    */
-  make(name: string, spec: DeviceSpec): Promise<DeviceTemplate>;
+  make(name: string, spec: DeviceSpec, turn: TemplateTurn): Promise<DeviceTemplate>;
   /**
    * Gives device `id`, which `create` just made, the template's data. `isCurrent` says whether the template is still the
    * one to copy, asked once its data is read. When it throws, `id` is as `create` left it; a TemplateUnfit means that no

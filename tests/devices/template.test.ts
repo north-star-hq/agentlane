@@ -13,7 +13,15 @@ const COPY = 'FEDCBA98-7654-4321-8FED-CBA987654321';
 const SETTINGS = 'Library/Preferences/.GlobalPreferences.plist';
 const CLIPBOARD = 'Library/Caches/com.apple.Pasteboard/general/item';
 const KEYCHAIN = 'Library/Keychains/keychain-2-debug.db';
-const VENDORS = 'Containers/Shared/SystemGroup/0A1B/Library/Caches/com.apple.lsdidentifiers.plist';
+const OWN = [
+  CLIPBOARD,
+  KEYCHAIN,
+  'Containers/Shared/SystemGroup/0A1B/Library/Caches/com.apple.lsdidentifiers.plist',
+  'Library/TCC/TCC.db',
+  'Library/MediaRemote/DeviceInfo.plist',
+  'Library/Preferences/com.apple.assistant.plist',
+  'Library/DuetExpertCenter/com.apple.proactive.abGroupDeviceId.501.uuid',
+];
 
 const calls: FolderCalls = {
   clone: (from, to) => {
@@ -50,9 +58,7 @@ function mac(t: TestContext): Mac {
   }
   const settings = hostSettings(data(MADE_ON));
   write(MADE_ON, SETTINGS, 'en_US, booted');
-  write(MADE_ON, CLIPBOARD, 'a password');
-  write(MADE_ON, KEYCHAIN, 'keys');
-  write(MADE_ON, VENDORS, 'vendor');
+  for (const file of OWN) write(MADE_ON, file, 'its own');
   write(MADE_ON, 'plain', `/Devices/${MADE_ON}/data and ${MADE_ON.toLowerCase()}`);
   write(MADE_ON, 'wide', Buffer.from(`/Devices/${MADE_ON}/data`, 'utf16le'));
   fs.symlinkSync(`/Logs/${MADE_ON}`, path.join(data(MADE_ON), 'Logs'));
@@ -63,7 +69,7 @@ function mac(t: TestContext): Mac {
   return { data, write, template };
 }
 
-test("a copy names itself wherever the template's data named the simulator it was made on, and has none of the clipboard, keychain or identifiers", t => {
+test("a copy names itself wherever the template's data named the simulator it was made on, and has none of the clipboard, keychain, permissions or identifiers", t => {
   const { data, template } = mac(t);
   copyTemplate(template, COPY, () => true, calls);
 
@@ -75,7 +81,7 @@ test("a copy names itself wherever the template's data named the simulator it wa
   const db = new DatabaseSync(path.join(data(COPY), 'paths.db'));
   assert.equal(db.prepare('SELECT p FROM paths').get()?.p, `/Devices/${COPY}/data`);
   db.close();
-  for (const file of [CLIPBOARD, KEYCHAIN, VENDORS]) {
+  for (const file of OWN) {
     assert.equal(fs.existsSync(path.join(data(TEMPLATE), file)), false, `the template has ${file}`);
     assert.equal(fs.existsSync(path.join(data(COPY), file)), false, `the copy has ${file}`);
   }
@@ -108,6 +114,9 @@ test('a template that was booted, erased or deleted, or predates a change of the
   refused('booted before', TemplateUnfit);
   fs.rmSync(device);
   refused('deleted', TemplateUnfit);
+  fs.mkdirSync(device);
+  refused('its record could not be read', { code: 'EISDIR' });
+  fs.rmdirSync(device);
 
   fs.writeFileSync(device, '');
   fs.rmSync(path.join(data(TEMPLATE), 'plain'));
