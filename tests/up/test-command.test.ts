@@ -28,6 +28,10 @@ test("a command is read as a test run by its runner, through the project's packa
     'check:web': 'npm --prefix web run check',
     'test:api': 'node check.mjs',
     loop: 'npm run loop',
+    'build:e2e': 'node check.mjs',
+    'db:test:reset': 'node check.mjs',
+    'test:up': 'docker compose up -d',
+    'seed:e2e': 'playwright test seed.spec.ts',
   };
   fs.writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ scripts }));
   fs.mkdirSync(path.join(cwd, 'web'));
@@ -38,6 +42,10 @@ test("a command is read as a test run by its runner, through the project's packa
   fs.writeFileSync(path.join(cwd, 'ci.sh'), '#!/bin/sh\n# npx cypress run\nnpx playwright test\n', { mode: 0o755 });
   fs.writeFileSync(path.join(cwd, 'seed.mjs'), '');
   fs.writeFileSync(path.join(cwd, 'smoke.mjs'), '');
+  for (const file of ['tests/seed.mjs', 'tests/globalSetup.mjs', 'dev/tests/smoke.mjs']) {
+    fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+    fs.writeFileSync(path.join(cwd, file), '');
+  }
   fs.writeFileSync(path.join(cwd, 'setup.sh'), 'npm run build\n');
   fs.writeFileSync(path.join(cwd, 'pnpm-workspace.yaml'), 'packages: [web]\n');
   const cases: Record<string, string | null> = {
@@ -57,6 +65,18 @@ test("a command is read as a test run by its runner, through the project's packa
     'npm run check': null,
     'npm run check:web': PLAYWRIGHT,
     'npm run test:api': 'the test:api script',
+    'npm run build:e2e': null,
+    'npm run db:test:reset': null,
+    'npm run test:up': null,
+    'npm run seed:e2e': PLAYWRIGHT,
+    'node tests/seed.mjs': null,
+    'node tests/globalSetup.mjs': null,
+    'node dev/tests/smoke.mjs': 'dev/tests/smoke.mjs',
+    'make seed-test': null,
+    'make e2e': 'make e2e',
+    'npx nx e2e web': 'nx e2e',
+    'npx nx run dev-portal:e2e': 'nx dev-portal:e2e',
+    'pnpm --filter other test:setup': null,
     'pnpm --filter web e2e': 'the e2e script',
     'pnpm -r e2e': `${PLAYWRIGHT}+the e2e script`,
     'npm run e2e --workspaces': `${PLAYWRIGHT}+the e2e script`,
