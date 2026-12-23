@@ -53,6 +53,9 @@ export interface EnvDeps {
   lockWaitMs?: number;
   selfPid?: number;
   onCancel?: (cancel: () => void) => () => void;
-  /** Starts the sweep when it has work, as every command does at its start; a claim calls it when it finds work for it. */
+  /**
+   * Starts the sweep when it has work, as every command does at its start; a claim calls it when it finds work for it, and
+   * an up once its lane is up, which is when a template can be made.
+   */
   passBy?: () => void;
 }

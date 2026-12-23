@@ -136,6 +136,7 @@ test('a held lane is not parked at the park cutoff nor while the hold lasts, and
       recorders: [],
       shared: [],
       pruned: [],
+      templates: [],
       problems: [],
     });
     assert.equal(statusOf(w, a.lane).park, null);

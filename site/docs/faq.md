@@ -64,7 +64,7 @@ Its resources' teardowns run, so a per-lane database is dropped. The lane's evid
 
 ## What does it cost?
 
-agentlane is free and MIT licensed. What it costs your machine is disk for the pool's simulators and emulators, which `prune --yes` gives back, and the memory of the devices your lanes hold. For your agents' token budgets, `look` returns the screen as a few lines of text, which costs far fewer tokens than a screenshot, and the warm driver keeps each call short. [What makes it fast](speed.md) has more.
+agentlane is free and MIT licensed. What it costs your machine is disk for the pool's simulators and emulators and the templates new ones are copied from, which `prune --yes` gives back, and the memory of the devices your lanes hold. For your agents' token budgets, `look` returns the screen as a few lines of text, which costs far fewer tokens than a screenshot, and the warm driver keeps each call short. [What makes it fast](speed.md) has more.
 
 ## Can I run 0.3.0 beside 0.2.x?
 

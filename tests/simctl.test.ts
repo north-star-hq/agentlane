@@ -4,10 +4,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { DeviceBackendError, DeviceRunningError } from '../src/devices/backend.ts';
-import { newestIphone, parseDeviceList, resolveSimSpec, simctl, simctlBackend, SimctlTimeout } from '../src/devices/simctl.ts';
+import {
+  makesTemplates,
+  newestIphone,
+  parseDeviceList,
+  resolveSimSpec,
+  simctl,
+  simctlBackend,
+  simctlBackendFor,
+  SimctlTimeout,
+} from '../src/devices/simctl.ts';
 import { writeServicesOff } from '../src/devices/services-off.ts';
+import { planSlim, SLIMMABLE } from '../src/devices/slim.ts';
 import { createXcrunTools } from '../src/devices/xcrun.ts';
 import { UsageError } from '../src/registry/refusal.ts';
+import { bootSimulator } from '../src/up/simulator.ts';
 import { fakeXcrun, xcrunsOn } from './support/fake-xcrun.ts';
 import { CATALOG, tempDir } from './support/fakes.ts';
 import { useOwnerFolders } from './support/isolate.ts';
@@ -136,7 +147,12 @@ test('a simulator starts without the services it was told to leave off, and what
   const fails = path.join(root, 'fails');
   fs.writeFileSync(
     path.join(root, 'xcrun'),
-    `#!/bin/sh\nif [ "$2" = boot ]; then /bin/cp '${list}' '${started}'; if [ -e '${fails}' ]; then exit 1; fi; fi\n`,
+    `#!/bin/sh
+case "$2" in
+  boot) /bin/cp '${list}' '${started}'; if [ -e '${fails}' ]; then exit 1; fi ;;
+  list) echo '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-26-5":[{"udid":"${udid}","name":"a","state":"Booted"}]}}' ;;
+esac
+`,
     { mode: 0o755 },
   );
   const off = new Set(['com.apple.healthd']);
@@ -166,9 +182,134 @@ test('a simulator starts without the services it was told to leave off, and what
       assert.equal(isOff(list), false, 'a boot that failed left the list for the next');
     }
     writeServicesOff(udid, off, off);
+    assert.equal(
+      await bootSimulator(tools, udid, planSlim('com.apple.CoreSimulator.SimRuntime.iOS-26-5', [], []), false),
+      'already booted',
+    );
+    assert.equal(isOff(list), false, 'a list whose start was interrupted is still there once the simulator is found running');
+    writeServicesOff(udid, off, off);
     simctlBackend.shutdown(udid);
     assert.equal(isOff(list), false, 'a list no boot used is still there once the simulator is given back');
   });
+});
+
+/**
+ * An xcrun over the device set in `set`, where `boots` gets a line for every boot: the simulator's name and how many
+ * services it was told to leave off. A simulator that has booted has a file `booted` beside its data.
+ */
+function xcrunOver(set: string, boots: string): string {
+  return `#!${process.execPath}
+const fs = require('node:fs'), path = require('node:path');
+const [, command, id = ''] = process.argv.slice(2);
+const inSet = (udid, ...rest) => path.join(${JSON.stringify(set)}, udid, ...rest);
+const launchd = udid => '/var/tmp/com.apple.CoreSimulator.SimDevice.' + udid;
+const nameOf = udid => fs.readFileSync(inSet(udid, 'name'), 'utf8');
+if (command === 'create') {
+  const udid = require('node:crypto').randomUUID().toUpperCase();
+  for (const folder of ['Library/Preferences', 'Media/DCIM']) fs.mkdirSync(inSet(udid, 'data', folder), { recursive: true });
+  fs.writeFileSync(inSet(udid, 'data/Media/DCIM/IMG_0001.JPG'), 'a sample');
+  const record = '<plist version="1.0"><dict><key>UDID</key><string>' + udid + '</string></dict></plist>';
+  for (const [file, text] of [['name', id], ['device.plist', record]]) fs.writeFileSync(inSet(udid, file), text);
+  console.log(udid);
+} else if (command === 'list') {
+  const devices = fs.readdirSync(inSet('')).map(udid => ({ udid, name: nameOf(udid), dataPath: inSet(udid, 'data') }));
+  console.log(JSON.stringify({ devices: { devices } }));
+} else if (command === 'boot') {
+  const list = path.join(launchd(id), 'disabled.plist');
+  const off = fs.existsSync(list) && fs.statSync(list).isFile() ? fs.readFileSync(list, 'utf8').split('<true/>').length - 1 : 0;
+  fs.appendFileSync(${JSON.stringify(boots)}, nameOf(id) + ' ' + off + '\\n');
+} else if (command === 'bootstatus') {
+  fs.writeFileSync(inSet(id, 'booted'), '');
+} else if (command === 'delete') {
+  for (const folder of [inSet(id), launchd(id)]) fs.rmSync(folder, { recursive: true, force: true });
+}
+`;
+}
+
+test(
+  'a template is made by a simulator that starts without the services an app can do without, and a copy of it leaves off only what it is told to',
+  { skip: process.platform !== 'darwin' && 'a simulator is copied with calls only macOS has' },
+  async t => {
+    const root = tempDir('simctl-template');
+    const set = path.join(root, 'Devices');
+    const boots = path.join(root, 'boots');
+    fs.mkdirSync(set);
+    t.after(() => {
+      for (const udid of fs.readdirSync(set))
+        fs.rmSync(`/var/tmp/com.apple.CoreSimulator.SimDevice.${udid}`, { recursive: true, force: true });
+      fs.rmSync(root, { recursive: true, force: true });
+    });
+    fs.writeFileSync(path.join(root, 'xcrun'), xcrunOver(set, boots), { mode: 0o755 });
+    const spec = resolveSimSpec(CATALOG, {});
+    const { templates } = simctlBackend;
+    assert.ok(templates);
+    await withProcessEnv({ ...isolatedEnv(root), PATH: root }, async () => {
+      const setups = () => fs.readdirSync(set).filter(udid => fs.existsSync(path.join(set, udid, 'booted')));
+      const migrated = 'data/Library/Preferences/com.apple.migration.plist';
+      const givenBackBeside: string[][] = [];
+      const template = await templates.make('agentlane-template-aaaaaa', spec, {
+        goesOn: () => {
+          for (const udid of setups()) fs.writeFileSync(path.join(set, udid, migrated), 'LastSystemVersion');
+          return true;
+        },
+        shutDown: () => {
+          givenBackBeside.push(fs.readdirSync(set).map(udid => fs.readFileSync(path.join(set, udid, 'name'), 'utf8')));
+        },
+      });
+      assert.deepEqual(givenBackBeside, [['agentlane-template-aaaaaa-setup']], 'the place is held while the template is filled');
+      await assert.rejects(
+        templates.make('agentlane-template-bbbbbb', spec, { goesOn: () => false, shutDown: () => undefined }),
+        /no longer wanted/,
+      );
+      const copy = (name: string) => {
+        const id = simctlBackend.create(name, spec);
+        templates.copy(template, id, () => true);
+        return id;
+      };
+      await simctlBackend.boot(copy('by-hand'));
+      const slim = copy('slim');
+      assert.equal(fs.existsSync(path.join(set, slim, migrated)), true, 'the copy goes through a whole first boot');
+      writeServicesOff(slim, new Set(['com.apple.healthd']), SLIMMABLE);
+      await simctlBackend.boot(slim);
+    });
+    assert.deepEqual(fs.readFileSync(boots, 'utf8').trim().split('\n'), [
+      `agentlane-template-aaaaaa-setup ${String(planSlim(spec.runtime, [], []).off.size)}`,
+      'by-hand 0',
+      'slim 1',
+    ]);
+  },
+);
+
+test("no template is made or copied in CI, or while the version of Xcode's simulator software can't be read", async () => {
+  for (const [CI, makes] of [
+    [undefined, true],
+    ['false', true],
+    ['1', false],
+    ['true', false],
+  ] as const) {
+    assert.deepEqual(
+      [makesTemplates({ CI }), simctlBackendFor({ CI }).templates !== undefined],
+      [makes, makes],
+      `CI=${String(CI)}`,
+    );
+  }
+  const root = tempDir('simctl-builds');
+  try {
+    const plutil = path.join(root, 'plutil');
+    fs.writeFileSync(
+      path.join(root, 'runtimes'),
+      JSON.stringify({ runtimes: CATALOG.map(r => ({ ...r, buildversion: '23F77' })) }),
+    );
+    fs.writeFileSync(path.join(root, 'xcrun'), `#!/bin/sh\nexec cat '${path.join(root, 'runtimes')}'\n`, { mode: 0o755 });
+    fs.writeFileSync(plutil, '#!/bin/sh\necho 1051.1\n', { mode: 0o755 });
+    await withProcessEnv({ ...isolatedEnv(root), PATH: [root, '/bin'].join(path.delimiter) }, () => {
+      assert.equal(simctlBackend.resolveSpec({}).build, '23F77 1051.1');
+      fs.writeFileSync(plutil, '#!/bin/sh\nexit 1\n');
+      assert.equal(simctlBackend.resolveSpec({}).build, undefined);
+    });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("a fake xcrun that can't run fails the call instead of reaching any other xcrun", async () => {

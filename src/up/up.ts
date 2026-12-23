@@ -276,6 +276,17 @@ async function hook(
   }
 }
 
+/** Refuses to change a device the lane held as `up` began and has lost since: another lane may be using it by now. */
+function requireHeld(ctx: DeviceCtx): void {
+  const { command, lane } = ctx;
+  const held = deviceOf(lane);
+  if (ctx.registry.touch(ctx.ref, `${command}: device`).device?.id === held.id) return;
+  throw new UsageError(
+    `lane ${lane.id} lost ${held.name} while ${command} was at work, so nothing more is done on it`,
+    `${CLI} up   (gives the lane a device again)`,
+  );
+}
+
 /** The setup hook. One that `up` wrote to install packages runs again when an earlier `up` was cut off in it. */
 async function setupHook(ctx: Ctx, me: ProcessIdentity | undefined): Promise<HookRun | null> {
   const own = readInstallHook(ctx.config.hooks.setup);
@@ -360,7 +371,9 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
   const { output } = config.app;
   const install = async (file: string): Promise<void> => {
     if (target.platform === 'ios') {
-      const restarted = await restartForServices(target.sim, target.udid, planFor(ctx, readUses(file)));
+      const restarted = await restartForServices(target.sim, target.udid, planFor(ctx, readUses(file)), () => {
+        requireHeld(ctx);
+      });
       if (restarted !== null) {
         ctx.registry.countDevice(target.udid, await measureSimulator(target.sim, target.udid));
         ctx.deps.log(`${TOOL} ${ctx.command}: background services: ${restarted}`);
@@ -369,6 +382,7 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
     const stamp = fileStamp(file);
     if (ctx.first) settleBundleId(ctx, ctx.first, file);
     const { bundleId } = ctx.config.app;
+    requireHeld(ctx);
     await installer(target)(file);
     if (stamp === null) recordApp(ctx, null);
     else if (await appOnDevice(target, bundleId)) recordApp(ctx, { file, stamp });
@@ -383,6 +397,7 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
   const laneEnv = expo ? { ...ctx.env, ...expoVariables(config, await ctx.deps.toolchain.xcodeVersion()) } : ctx.env;
   const env = config.app.platform === 'android' ? await androidBuildEnvironment(laneEnv, ctx.deps.toolchain) : laneEnv;
   const build = async (): Promise<string> => {
+    requireHeld(ctx);
     if (output === null && !expo) recordApp(ctx, null);
     if (expo) ctx.deps.log(`${TOOL} up: ${expoBuildNote(ctx.dir)}`);
     await hook({ ...ctx, env }, 'build');
@@ -686,7 +701,15 @@ async function backgroundServices(ctx: DeviceCtx, { sim, udid }: Extract<Target,
   const uses = readUses(bundle);
   if (uses) rememberUses(stateDir(deps.env), lane.id, bundleId, uses);
   const plan = planFor(ctx, uses);
-  const restarted = await restartForServices(sim, udid, plan, bundle === undefined ? null : { bundle, scratch: ctx.dir });
+  const restarted = await restartForServices(
+    sim,
+    udid,
+    plan,
+    () => {
+      requireHeld(ctx);
+    },
+    bundle === undefined ? null : { bundle, scratch: ctx.dir },
+  );
   const { off, memory } = await readServices(sim, udid);
   registry.countDevice(udid, memory);
   return [
@@ -902,7 +925,8 @@ async function dropFirstUp(ctx: Ctx, first: FirstUp, owner: Owner, own: boolean)
   if (release) {
     const cleared: Teardown = { lane: ref.id, notes: [], problems: [] };
     await stopExpoBuild(ctx.dir, cleared);
-    await clearDeviceState(deps, ctx.lane, readUpRecord(ctx.dir), cleared);
+    const now = registry.find(owner, ctx.lane.worktree);
+    if (now) await clearDeviceState(deps, now, readUpRecord(ctx.dir), cleared);
     for (const line of cleared.problems) say(line);
     registry.release(ref, owner);
   }
@@ -1052,6 +1076,25 @@ interface Attempt {
   me: ProcessIdentity | undefined;
   platform: ProjectPlatform | null;
   dir: string | null;
+  /** Ends the record that this process is bringing a lane up; null before there is one. */
+  endStart: (() => void) | null;
+}
+
+/** Records that this process is bringing a lane up, so that no template is made beside it, until the call it returns. */
+function startLane(deps: EnvDeps, me: ProcessIdentity | undefined): () => void {
+  const registry = Registry.open({
+    dir: stateDir(deps.env),
+    processes: deps.processes,
+    ports: deps.ports,
+    devices: {},
+    clock: deps.clock,
+    ...(me ? { self: me } : {}),
+  });
+  const start = registry.beginLaneStart();
+  return () => {
+    registry.endLaneStart(start);
+    registry.close();
+  };
 }
 
 /** The folder of the caller's lane in the folder `up` runs for, read without the registry's write lock; null with none. */
@@ -1067,6 +1110,7 @@ export async function up(deps: EnvDeps, options: UpOptions): Promise<UpResult> {
     me: identityOf(deps.processes, process.pid),
     platform: options.app === false ? null : (options.platform ?? null),
     dir: null,
+    endStart: null,
   };
   let result: UpResult;
   try {
@@ -1074,10 +1118,13 @@ export async function up(deps: EnvDeps, options: UpOptions): Promise<UpResult> {
   } catch (error) {
     noteFailed(deps, options, attempt);
     throw error;
+  } finally {
+    attempt.endStart?.();
   }
   if (attempt.dir !== null && attempt.platform !== null) {
     upEnded(attempt.dir, attempt.platform, attempt.me, result.doctor.ok, deps.clock.now());
   }
+  deps.passBy?.();
   return result;
 }
 
@@ -1129,6 +1176,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
   const seat: LaneSeat = { state, owner, worktree: folder.worktree };
   const marked = bringUpMark(seat, me);
   const checkVars = checkVariables(seat, me);
+  attempt.endStart = startLane(deps, me);
 
   await run.step(
     'preflight',

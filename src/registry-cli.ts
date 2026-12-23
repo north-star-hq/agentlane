@@ -53,6 +53,7 @@ import type {
   PoolDeviceStatus,
   ServiceRequest,
   StatusReport,
+  TemplateStatus,
 } from './registry/types.ts';
 import type { ServiceSystem } from './services/system.ts';
 import { realServiceSystem } from './services/system.ts';
@@ -148,11 +149,14 @@ export const REGISTRY_HELP: UsageGroup<(typeof REGISTRY_COMMANDS)[number]> = {
              back to the pool. ${formatAge(RETURN_WINDOW_MS)} later it ends with everything release does, unless
              the owner's Claude Code session or Codex thread calls on it from its folder first and takes
              it back with its ports and resources. It also parks the lanes unused for the park window.
+             Last, when new simulators have no template to be copied from and nothing else boots
+             devices, it makes one, which takes as long as a simulator's first boot.
                --json                print what it did as JSON
 `,
     prune: `  prune      List what takes disk and nothing uses, each with its size; --yes deletes it:
-             the pool simulators and emulators no lane holds, 0.2.x's included; devices named
-             like pool devices that no registry prune reads records and that are shut down;
+             the pool simulators and emulators no lane holds, 0.2.x's included; the template
+             simulators new ones are copied from, which are made again when wanted; devices named
+             like either that no registry prune reads records and that are shut down;
              and, while no registry 0.2.x may use has a lane, the downloads 0.2.x left in
              ~/.local/share/agent-env and its build cache in .git/agent-env of this repository
              and of every folder a registry names. prune reads the registries in
@@ -432,13 +436,21 @@ function poolLine(report: StatusReport): string {
   const { config } = report;
   const count = (platform: Platform) => report.pool.filter(d => d.platform === platform).length;
   const borrowed = report.pool.some(d => d.borrow !== null);
-  const used = report.pool.filter(d => d.laneId !== null || d.borrow !== null).reduce((sum, d) => sum + d.memoryMb, 0);
-  const users = borrowed ? 'claimed and borrowed devices' : 'claimed devices';
+  const making = report.pool.some(d => d.template !== null);
+  const used = report.pool
+    .filter(d => d.laneId !== null || d.borrow !== null || d.template !== null)
+    .reduce((sum, d) => sum + d.memoryMb, 0);
+  const users = `${borrowed ? 'claimed and borrowed devices' : 'claimed devices'}${making ? ' and a template being made' : ''}`;
   return `${String(count('ios'))} of ${String(config.poolSize)} simulators, ${String(count('android'))} of ${String(config.emulatorPoolSize)} emulators; ${users} use ${String(used / 1000)} of ${String(config.memoryBudgetMb / 1000)} GB`;
 }
 
 function poolHolder(d: PoolDeviceStatus, report: StatusReport): string {
   if (d.laneId) return `lane ${d.laneId}`;
+  if (d.template !== null) {
+    return report.templates.some(t => t.name === d.template && t.state === 'making')
+      ? `used to make template ${d.template}, until a lane needs its place`
+      : `left from making template ${d.template}; the sweep deletes it`;
+  }
   if (!d.borrow) return 'free';
   const lane = report.lanes.some(c => c.id === d.borrow?.lane) ? d.borrow.lane : `${d.borrow.lane} (ended)`;
   const gone =
@@ -447,6 +459,23 @@ function poolHolder(d: PoolDeviceStatus, report: StatusReport): string {
       : '';
   const serial = d.borrow.serial === null ? '' : `, adb serial ${d.borrow.serial}`;
   return `borrowed for lane ${lane} by pid ${String(d.borrow.pid)}${serial}${gone}`;
+}
+
+function templateLine(t: TemplateStatus): string[] {
+  const kind = `${t.deviceTypeName}, ${t.runtimeName}`;
+  if (t.state === 'ready') return [`  ${t.name ?? ''}  ${kind}  ${t.id ?? ''}  made ${formatTime(t.since)}`];
+  if (t.state === 'making') {
+    const by = `pid ${String(t.by ?? 'unknown')}`;
+    const how =
+      t.maker === 'gone'
+        ? `left half made when ${by} ended; the sweep deletes it`
+        : `being made by ${by} since ${formatTime(t.since)}`;
+    return [`  ${t.name ?? ''}  ${kind}  ${how}`];
+  }
+  if (t.problem === null) return [];
+  return [
+    `  none for ${kind}: not made at ${formatTime(t.since)}: ${t.problem}; the sweep may try again from ${formatTime(t.retryAt ?? t.since)}`,
+  ];
 }
 
 export function renderStatus(report: StatusReport, sessionName: SessionNames = () => null): string {
@@ -479,6 +508,8 @@ export function renderStatus(report: StatusReport, sessionName: SessionNames = (
       lines.push(`  ${d.name}  ${d.deviceTypeName}, ${d.runtimeName}  ${d.id ?? ''}  ${poolHolder(d, report)}  ${d.state}`);
     }
   }
+  const templates = report.templates.flatMap(templateLine);
+  if (templates.length > 0) lines.push('', 'templates, which new simulators are copied from:', ...templates);
   if (report.teardowns.length > 0) {
     lines.push('', `teardowns pending (${CLI} release <id> runs them now):`);
     for (const t of report.teardowns) {
@@ -700,6 +731,11 @@ function prune(deps: CliDeps, yes: boolean, json: boolean): number {
           results.push(result);
           tell(result.outcome, describePruneResult(result));
         }
+        for (const template of report.templates) {
+          const result = registry.pruneTemplate(template);
+          results.push(result);
+          tell(result.outcome, describePruneResult(result));
+        }
       }
       for (const device of report.orphans) {
         const result = deleteOrphan(ctx, deps.devices[device.platform], device);
@@ -790,7 +826,8 @@ async function dispatch(command: string, args: string[], deps: CliDeps): Promise
       if (values.platform !== 'ios' && values.platform !== 'android') {
         throw new UsageError(`--platform ${values.platform} is not a platform`, 'pass --platform ios or --platform android');
       }
-      const folder = resolveFolder(values.worktree ?? deps.cwd);
+      const start = values.worktree ?? deps.cwd;
+      const folder = resolveFolder(start);
       const keep = parseKeep(values.keep, values['no-device'] ? null : values.platform);
       const who = owner();
       const registry = open(deps);
@@ -809,7 +846,7 @@ async function dispatch(command: string, args: string[], deps: CliDeps): Promise
                 runtime: values.runtime,
                 strict: values.strict,
                 ...(values.platform === 'ios' && deps.sim
-                  ? slimDevice(deps.sim, { state: stateDir(deps.env), folder: folder.worktree, keep, boots: values.boot })
+                  ? slimDevice(deps.sim, { state: stateDir(deps.env), folder: start, keep, boots: values.boot })
                   : {}),
               },
           waitMs: parseSeconds(values.timeout, '--timeout'),

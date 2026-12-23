@@ -11,11 +11,13 @@ import { realServiceSystem } from '../../src/services/system.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import type { EnvDeps } from '../../src/up/deps.ts';
 import { Unmet } from '../../src/up/preflight.ts';
+import { sweepDue } from '../../src/up/sweep.ts';
 import { up } from '../../src/up/up.ts';
 import { HOOK_LOCALE } from '../../src/hooks/env.ts';
 import { escapeRegex } from '../../src/driver/selector.ts';
 import { diagnose } from '../../src/up/doctor.ts';
 import { loadProjectConfig } from '../../src/project/config.ts';
+import { FakeDevices } from '../support/fakes.ts';
 import {
   alive,
   ANDROID_TOOLCHAIN,
@@ -96,6 +98,39 @@ test("up takes a bare worktree to a ready app: hooks in order with the lane's en
       'doctor',
     ],
   );
+});
+
+test('up asks for the template new simulators are copied from once its lane is up, and no passing command starts one before', async t => {
+  const w = world(t);
+  const ios = new FakeDevices(path.join(w.root, 'devices'));
+  ios.useTemplates('23F77 1');
+  const due = () => sweepDue({ dir: w.state });
+  const early: string[] = [];
+  const asked: boolean[] = [];
+  const bringUp = () =>
+    up(
+      {
+        ...w.deps({
+          log: line => {
+            if (due()) early.push(line);
+          },
+          passBy: () => {
+            asked.push(due() && w.sim.calls.some(c => c.startsWith('boot')));
+          },
+        }),
+        devices: { ios },
+      },
+      OPTIONS,
+    );
+  w.write({ ...CONFIG, hooks: { ...CONFIG.hooks, build: 'exit 1' } });
+  await assert.rejects(bringUp());
+  assert.deepEqual([early, asked], [[], []]);
+  assert.equal(due(), true, 'an up that failed still counts as starting its lane');
+
+  w.write(CONFIG);
+  const result = await bringUp();
+  assert.equal(result.doctor.ok, true, failures(result));
+  assert.deepEqual([early, asked], [[], [true]]);
 });
 
 test('a second up reuses the lane, the running services and the cached build', async t => {
