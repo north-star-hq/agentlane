@@ -66,30 +66,49 @@ Do the fix it names, not a workaround. Most fixes are `up` again, which keeps wh
 An app that `up` started from its `package.json` runs, but its lanes may share a database, start signed out and have no guide for checking a change. `doctor` lists those three parts, and an open one doesn't make the lane unready:
 
 ```text
-ok    database: done; each lane gets its own DATABASE_URL (resource db)
+ok    database: each lane gets its own DATABASE_URL (resource db); agentlane found no other data the lanes share
 warn  sign-in: open; the app seems to have a sign-in, and no signin hook signs a lane in
         fix: add a signin hook that signs each lane in, then take setup.signin out of agentlane.json; or set setup.signin to "none" if nobody signs in to the app. The setup skill says how: node_modules/.bin/agentlane skills get setup
 warn  verification skill: open; no run skill says how to check the app
         fix: write the run skill and its feature pages in .agents/skills/run/, then take setup.guide out of agentlane.json; or set setup.guide to "none" to go without one. The create-verification-skill skill says how: node_modules/.bin/agentlane skills get create-verification-skill
 ```
 
-The marks under [`setup`](config.md#setup) in `agentlane.json` say what the project means to do. `doctor` checks them against the project itself, so a mark taken out before its work is done shows as open again:
+The marks under [`setup`](config.md#setup) in `agentlane.json` say what the project means to do. `doctor` checks them against the project itself, so a mark taken out too early shows as open again. Setup is finished when nothing on the list is open or in doubt:
 
-| Part | Done when |
+| Part | Nothing is left when |
 | --- | --- |
-| `database` | No lane shares data with another: a [resource](resources.md) exports each variable the app finds its data by, such as `DATABASE_URL`, or the variable names a SQLite file inside the worktree. |
+| `database` | `doctor` finds no data that the lanes share, and none it can't tell about: a [resource](resources.md) exports each variable the app finds its data by, such as `DATABASE_URL`, or the data is in the worktree. |
 | `sign-in` | `agentlane.json` has a `signin` hook. |
 | `verification skill` | `.agents/skills/run/SKILL.md`, or the one in `.claude/skills/run/`, runs the app through agentlane and has at least one page in `features/`. |
 
 `doctor` names the variables each lane has its own of and the ones the lanes still share, so a lane with its own `DATABASE_URL` beside a shared `DIRECT_URL` is still open:
 
 ```text
-warn  database: open; agentlane.json no longer has setup.database, which says it's done, but the lanes still share DIRECT_URL (in prisma/schema.prisma), though each lane gets its own DATABASE_URL (resource db)
+warn  database: open; agentlane.json no longer has setup.database, but the lanes still share DIRECT_URL (in prisma/schema.prisma), though each lane gets its own DATABASE_URL (resource db)
 ```
 
-A variable counts when its value in an env file is the address of a database, a cache or a queue, such as `postgres://` or `redis://`, or a SQLite file. `doctor` looks at the value to tell that and never prints or keeps it. Where there is no value to go by, a variable counts when the app reads it from its environment and its name says it is about data. A variable a Prisma schema or a Drizzle config opens the database with counts under any name. The ones only tests read are left out. One piece of an address is enough: a resource that exports `DB_NAME` covers `DB_HOST` too. When the app names no such variable, `doctor` says it can't tell and the part stays open until an env file, such as `.env.example`, names it.
+A variable counts when its value in an env file is the address of a database, a cache or a queue, such as `postgres://` or `redis://`, or a SQLite file. `doctor` looks at the value to tell that and never prints or keeps it. Where there is no value to go by, a variable counts when the app reads it from its environment and its name says it is about data. A variable a Prisma schema or a Drizzle config opens the database with counts under any name. The ones only tests read are left out. One piece of an address is enough: a resource that exports `DB_NAME` covers `DB_HOST` too.
 
-When the lanes share some data on purpose, or `doctor` takes a variable for data that isn't, list it in `agentlane.json`:
+`doctor` always reads Prisma schemas and the configs of Drizzle, Prisma, Knex, TypeORM and MikroORM, and the env files in their folders and the folders above. It leaves out the other scripts your resources and hooks run.
+
+Some data is each worktree's own without a resource:
+
+- a SQLite file whose path is seen to start in the worktree, as in `new Database('./data/app.db')` or `DATABASE_URL=file:./dev.db`;
+- a Cloudflare Worker's D1 database or KV namespace, which `wrangler dev` keeps in the worktree unless its binding is set to `remote`.
+
+A path put together from another value, as in `path.join(dir, 'app.db')`, could lead anywhere, so `doctor` says it can't tell:
+
+```text
+warn  database: open; agentlane.json no longer has setup.database, but agentlane can't tell whether the lanes share app.db (in src/db.ts)
+```
+
+It says the same when the project names no variable it knows as data. Any one of these settles it:
+
+- Export the variable from a resource. For a SQLite file, have the app open it by a variable such as `DATABASE_PATH` first.
+- List the variable, or the file by its name, under `setup.database`, as below.
+- Set `setup.database` to `"none"` when the lanes share no data, for example because each already has its own.
+
+When the lanes share some data on purpose, or `doctor` names something that isn't the app's data, list it in `agentlane.json`:
 
 ```json title="agentlane.json"
 {
@@ -103,12 +122,22 @@ The marks can also say that a part won't be done:
 
 | Mark | What `doctor` says |
 | --- | --- |
-| A list of variables, for the database only | The lanes share the data behind these on purpose. `up` and `doctor` name them every time, since what one lane writes can change what another sees. |
+| A list of variables and SQLite files, for the database only | The lanes share the data behind these on purpose. `up` and `doctor` name them every time, since what one lane writes can change what another sees. |
 | `"shared"`, for the database only | The same, for all of the project's data. |
 | `"later"` | The part is put off, with no warning. For the database, `up` and `doctor` still say that lanes may share one. |
-| `"none"` | The project needs none. When its files show a database or a sign-in, the line warns that this is in doubt and names what it found. |
+| `"none"` | The project needs none, or its lanes share no data. `up` and `doctor` say that this is the project's word and what they found all the same. The line warns that it is in doubt only when `doctor` sees data the lanes share, or a sign-in. |
 
-Some things `doctor` can't see from the files: a database whose address is written in the code, one the app reads from a variable that no env file sets and whose name says nothing about data, one the app reaches through an API, whether a mobile app's `signin` hook really signs it in, and whether the guide is right. On the web, `up` stops when the hook saves no login that fits the app.
+`doctor` reads the project's files and runs none of its code, so what it says about data is what it found and no more. These it misses or gets wrong:
+
+- A database whose address is written in the code, or one the app reaches through an API, isn't named.
+- A variable that no env file gives an address isn't named when its name doesn't say database, as with `CACHE_URL` or `QUEUE_HOST`. Neither is one whose value is in backticks, runs over several lines or is set in `.envrc`.
+- A Worker's other bindings, such as Hyperdrive, aren't named.
+- A path that your own function or class called `Database` moves out of the worktree counts as in the worktree.
+- When each lane has its own database on one server, by a variable such as `MONGODB_DB`, the server's address still counts as shared. List it.
+- In a file that hands on the whole environment, a constant such as `Errors.DATABASE_CONNECTION` can count as a variable. List it.
+- A misspelled name under `setup.database` isn't pointed out when nothing else is shared.
+
+It also can't tell whether a mobile app's `signin` hook really signs it in, or whether the guide is right. On the web, `up` stops when the hook saves no login that fits the app.
 
 A config with no `setup` that `up` didn't write on this machine gets none of these lines.
 

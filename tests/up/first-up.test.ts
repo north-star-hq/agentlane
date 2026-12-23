@@ -116,7 +116,7 @@ test(
     w.write({ ...unmarked, setup: { database: 'none' } });
     assert.match(
       (await run(w, 'doctor')).text,
-      /warn {2}database: in doubt; setup\.database is "none", though .*DATABASE_URL in web\.mjs/,
+      /warn {2}database: in doubt; setup\.database is "none", though the lanes still share DATABASE_URL \(in web\.mjs\)/,
     );
 
     for (const [mark, status, says] of [

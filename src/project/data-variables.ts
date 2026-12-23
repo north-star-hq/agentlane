@@ -2,23 +2,23 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { CONFIG_FILE } from '../name.ts';
+import type { Manifest } from './scripts.ts';
 import { CODE, COMPOSE_FILE, ENV_EXAMPLE, envFilesIn, saysData, TEST_FILE } from './signs.ts';
-import { foldersInRepository, GIT_TIMEOUT_MS, lines, readText } from './worktree.ts';
+import { foldersInRepository, GIT_TIMEOUT_MS, lines, otherWorktrees, readText } from './worktree.ts';
 
-/** A variable that tells the app which data to use. */
-export interface DataVariable {
-  /** A file that reads or sets it. */
+/** Where data is, seen from two lanes: in each one's worktree, in one place, or in a place the files don't tell. */
+export type Reach = 'own' | 'shared' | 'unclear';
+
+/** Something that leads the app to data: a variable, a SQLite file its code names, or a Cloudflare Worker's binding. */
+export interface DataLead {
+  kind: 'variable' | 'file' | 'binding';
+  /** A file that reads, sets or names it. */
   file: string;
-  /** Whether it points every worktree at a SQLite file inside that worktree. */
-  own: boolean;
+  reach: Reach;
 }
 
-/** Where an app finds its data, by the names of its variables and files. No variable's value is in it. */
-export interface AppData {
-  variables: Map<string, DataVariable>;
-  /** A file of the app's code that opens a SQLite file inside the worktree by its path; null when none does. */
-  sqlite: string | null;
-}
+/** What leads an app to its data, by name. No variable's value is in it. */
+export type AppData = Map<string, DataLead>;
 
 export interface DataSource {
   top: string;
@@ -33,6 +33,7 @@ export interface DataSource {
   scripts: ReadonlySet<string>;
   /** The commands that start the app's services, from the project's config. */
   starts: readonly string[];
+  packages: readonly { manifest: Manifest }[];
 }
 
 const MORE_DATA = /(?:^|_)(?:PG|PGVECTOR|KV|RABBITMQ|AMQP|KAFKA|REPLICA)(?:_|$)/;
@@ -100,8 +101,7 @@ interface Look {
   place: boolean;
   /** It is a switch, a number or the name of a database engine. */
   setting: boolean;
-  /** It is a file inside the worktree, or a database in memory. */
-  own: boolean;
+  reach: Reach;
 }
 
 function isInside(root: string, from: string, file: string): boolean {
@@ -120,23 +120,31 @@ function isInside(root: string, from: string, file: string): boolean {
 
 /** The file a value names, `''` for a database in memory; null for a value of another kind. */
 function fileNamed(value: string): string | null {
-  const bare = value.replace(/[?#].*$/, '');
+  const bare = value.replace(/[?#](?!\{).*$/, '');
   const [, scheme = '', rest = ''] = /^((?:jdbc:)?sqlite3?(?:\+\w+)?:|file:)?(.*)$/i.exec(bare) ?? [];
   if (rest.includes(':memory:') || (scheme !== '' && /^\/*$/.test(rest))) return '';
   if (scheme === '') return !A_PLACE.test(rest) && (SQLITE_FILE.test(rest) || /^(?:\.{1,2}|~)?\//.test(rest)) ? rest : null;
   const file = rest.replace(/^\/\//, '');
   const [first = ''] = file.split('/').slice(1);
   // SQLAlchemy reads sqlite:///data.db as a relative path: https://docs.sqlalchemy.org/en/20/core/engines.html#sqlite
-  const relative = !/^file:/i.test(scheme) && /^\/[^/]/.test(file) && !fs.existsSync(`/${first}`);
+  const relative = !/^file:/i.test(scheme) && /^\/[^/]/.test(file) && (/^\.\.?$/.test(first) || !fs.existsSync(`/${first}`));
   return relative ? file.slice(1) : file;
 }
 
-function look(value: string, from: string, root: string): Look {
-  if (DATA_ADDRESS.test(value)) return { data: true, place: true, setting: false, own: false };
+/** Where a file is that `value` names, `whole` when nothing is put before that value. */
+function reachOf(file: string, from: string, root: string, whole: boolean): Reach {
+  if (file === '') return 'own';
+  if (!whole || /[$%`{}]/.test(file)) return 'unclear';
+  if (!isInside(root, from, file)) return 'shared';
+  return path.isAbsolute(file) ? 'unclear' : 'own';
+}
+
+function look(value: string, from: string, root: string, whole: boolean): Look {
+  if (DATA_ADDRESS.test(value)) return { data: true, place: true, setting: false, reach: 'shared' };
   const file = fileNamed(value);
-  if (file === null) return { data: false, place: A_PLACE.test(value), setting: SETTING.test(value), own: false };
+  if (file === null) return { data: false, place: A_PLACE.test(value), setting: SETTING.test(value), reach: 'shared' };
   const sqlite = file === '' || /^(?:jdbc:)?sqlite/i.test(value) || SQLITE_FILE.test(file);
-  return { data: sqlite, place: true, setting: false, own: file === '' || isInside(root, from, file) };
+  return { data: sqlite, place: true, setting: false, reach: reachOf(file, from, root, whole) };
 }
 
 interface Setting {
@@ -173,9 +181,9 @@ const NAME = '[A-Z][A-Z0-9_]*';
 const FALLBACK = '(?:[!)\\s]*(?:\\?\\?|\\|\\|)\\s*["\'`]([^"\'`\\n]*)["\'`])?';
 /** `process.env.NAME`, `import.meta.env.NAME` or `env.NAME`, with the text it falls back on. */
 const BY_DOT = new RegExp(`\\benv[!?]?\\.(${NAME})\\b${FALLBACK}`, 'g');
-/** `env("NAME")`, `process.env['NAME']`, `os.environ.get('NAME', 'text')`, `os.Getenv("NAME")`, `env::var("NAME")`. */
+/** `env("NAME")`, `env<Env>("NAME")`, `process.env['NAME']`, `os.environ.get('NAME', 'text')`, `os.Getenv("NAME")`, `env::var("NAME")`. */
 const BY_QUOTE = new RegExp(
-  `(?:[eE]nv|ENV|[eE]nviron|EnvironmentVariable)(?:(?:\\.|::)(?:get|fetch|str|string|url|db|require|required|var|var_os))?!?\\s*[([]\\s*["'\`](${NAME})["'\`](?:\\s*,\\s*["'\`]([^"'\`\\n]*)["'\`]|\\s*[)\\]]${FALLBACK})?`,
+  `(?:[eE]nv|ENV|[eE]nviron|EnvironmentVariable)(?:(?:\\.|::)(?:get|fetch|str|string|url|db|require|required|var|var_os))?!?(?:<[^<>()]*>)?\\s*[([]\\s*["'\`](${NAME})["'\`](?:\\s*,\\s*["'\`]([^"'\`\\n]*)["'\`]|\\s*[)\\]]${FALLBACK})?`,
   'g',
 );
 /** `const { NAME } = process.env`, and SvelteKit's and Astro's imports of variables. */
@@ -204,8 +212,30 @@ const GIVEN_AT_START = new RegExp(`(?:^|\\s)(${NAME})=(?:"([^"$]*)"|'([^'$]*)'|(
 const TAKEN_AT_START = new RegExp(`\\$\\{?(${NAME})`, 'g');
 const DATASOURCE = /^\s*datasource\s+\w+\s*\{[^}]*\}/gm;
 const ORM_CONFIG = /(?:^|\/)(?:(?:drizzle|prisma|mikro-orm)\.config|knexfile|ormconfig|data-source)\.[cm]?[jt]s$/;
-const SQLITE_BY_PATH = /["'`]([^"'`\s*$]+\.(?:db|db3|sqlite|sqlite3))["'`]/g;
-const LEADS_OUT = /homedir|\bHOME\b|tmpdir|userInfo|appData|["'`][~/]/i;
+const EXTENSION = '\\.(?:db|db3|sqlite|sqlite3)';
+const SQLITE_NAMED = `["'\`]((?:\\$\\{[^}\`]*\\}|[^"'\`\\s*$]|\\$(?!\\{))+${EXTENSION})["'\`]`;
+/** What a variable falls back on when that is a SQLite file whose path the code puts together. */
+const BUILT_FALLBACK = `[!)\\]\\s]*(?:\\?\\?|\\|\\|)(?:(?!\\benv\\b)[^;:\\n])*?${SQLITE_NAMED}`;
+const FALLS_BACK = new RegExp(`^${BUILT_FALLBACK}`);
+const READ_TO_END = [BY_DOT, BY_QUOTE].map(pattern => new RegExp(`${pattern.source}(?:${BUILT_FALLBACK})?`, 'g'));
+/** What stands before the first argument of a call that opens a SQLite file from the folder the app runs in. */
+const SQLITE_CALL =
+  /(?:(?:(?<![\w.])|\b[sS][qQ][lL]ite3?\.)(?:Database|DatabaseSync|openDatabaseSync|openDatabaseAsync)|\bSQLite\.openDatabase|\b(?:aio)?sqlite3?\.connect)\(\s*(?:(?:process|Bun|import\.meta|os)\.)?$/;
+const ADDRESS_FIELD = /\b(?:url|filename|storage|database)["']?\s*:\s*$/;
+const FILE_ADDRESS = /^(?:jdbc:)?(?:sqlite3?(?:\+\w+)?|file):/i;
+const IMPORTED = /\b(?:from|import|require)\s*\(?\s*$/;
+const BEFORE = 120;
+
+const WRANGLER = /(?:^|\/)wrangler\.(?:toml|jsonc?)$/;
+const BINDINGS =
+  /\[\[(?:env\.[\w-]+\.)?(?:d1_databases|kv_namespaces)\]\]([^[]*)|\b(?:d1_databases|kv_namespaces)["']?\s*[:=]\s*\[([^\]]*)\]/g;
+/** A Worker told to keep its data somewhere else than in the worktree. */
+const KEPT_ELSEWHERE = /\bwrangler\s+(?:pages\s+)?dev\b[^&|;]*\s--(?:remote|persist-to)\b/;
+/** `env.DB.prepare()` and its like, which no variable has, as its value is text. */
+const BOUND = new RegExp(
+  `\\benv[!?]?\\.(${NAME})[!?]?\\s*\\.(?:prepare|batch|exec|withSession|get|getWithMetadata|put|list|delete)\\(`,
+  'g',
+);
 const MAY_READ = [
   '[eE]nv|ENV',
   '[A-Z]["\']?:[[:space:]]*(z|zod|[jJ]oi|yup|v|t|s|S|Type|Schema)[[:space:]]*[.]',
@@ -218,11 +248,14 @@ interface Read {
   file: string;
   /** The text the code uses when the variable isn't set. */
   fallback?: string | undefined;
-  /** Whether it is read where only a database's address goes. */
+  /** Whether it is read where only a database's address or file goes. */
   opens?: boolean;
   /** The Prisma schema that reads it, whose folder a SQLite path starts from. */
   schema?: string | undefined;
 }
+
+/** Stands for a file whose path is put together in the code. */
+const BUILT = '${}.db';
 
 function readsIn(file: string, code: string): [string, Read][] {
   if (COMPOSE_FILE.test(file)) {
@@ -231,7 +264,13 @@ function readsIn(file: string, code: string): [string, Read][] {
     );
   }
   const reads: [string, Read][] = [BY_DOT, BY_QUOTE].flatMap(pattern =>
-    [...code.matchAll(pattern)].map(([, name = '', ...rest]): [string, Read] => [name, { file, fallback: rest.find(Boolean) }]),
+    [...code.matchAll(pattern)].map((match): [string, Read] => {
+      const [text, name = '', ...rest] = match;
+      const after = code.slice(match.index + text.length);
+      const built = FALLS_BACK.test(after);
+      const called = SQLITE_CALL.test(code.slice(Math.max(0, match.index - BEFORE), match.index)) && /^[!\]\s]*[,)]/.test(after);
+      return [name, { file, fallback: rest.find(Boolean) ?? (built ? BUILT : undefined), opens: built || called }];
+    }),
   );
   for (const [, taken = ''] of code.matchAll(TAKEN_APART))
     for (const [name] of taken.matchAll(new RegExp(`\\b${NAME}\\b`, 'g'))) reads.push([name, { file }]);
@@ -243,7 +282,57 @@ function readsIn(file: string, code: string): [string, Read][] {
     return reads.map(([name, read]) => [name, { ...read, opens: opened.has(name), schema: file }]);
   }
   if (!ORM_CONFIG.test(file)) return reads;
-  return reads.map(([name, read]) => [name, { ...read, opens: WHOLE.test(name) || PIECE.test(name) }]);
+  return reads.map(([name, read]) => [name, { ...read, opens: read.opens === true || WHOLE.test(name) || PIECE.test(name) }]);
+}
+
+/** The SQLite files the code names itself, as `[name, lead]`. */
+function filesNamedIn(file: string, code: string, { top, home }: DataSource): [string, DataLead][] {
+  const text = READ_TO_END.reduce((left, read) => left.replace(read, ''), code);
+  const schema = file.endsWith('.prisma');
+  const from = path.join(top, schema ? path.dirname(file) : home);
+  return [...text.matchAll(new RegExp(SQLITE_NAMED, 'g'))].flatMap(({ index, 0: quoted, 1: value = '' }) => {
+    const before = text.slice(Math.max(0, index - BEFORE), index);
+    if (IMPORTED.test(before)) return [];
+    const opened = SQLITE_CALL.test(before) || (ORM_CONFIG.test(file) && ADDRESS_FIELD.test(before));
+    const alone = (opened && /^\s*[,)}]/.test(text.slice(index + quoted.length))) || FILE_ADDRESS.test(value);
+    const { data, reach } = look(value, from, top, alone && (schema || !value.includes('..')));
+    return data ? [[path.basename(value.replace(FILE_ADDRESS, '')), { kind: 'file', file, reach }]] : [];
+  });
+}
+
+/** The D1 databases and KV namespaces of the project's Workers, which `wrangler dev` keeps in the worktree unless told not to. */
+function bindingsOf({ top, files, starts, packages }: DataSource): [string, DataLead][] {
+  const scripts = packages.flatMap(({ manifest }) => Object.values((manifest.scripts as object | undefined) ?? {}).map(String));
+  const elsewhere = [...starts, ...scripts].some(command => KEPT_ELSEWHERE.test(command));
+  return files
+    .filter(file => WRANGLER.test(file) && !TEST_FILE.test(file))
+    .flatMap(file =>
+      [
+        ...readText(path.join(top, file))
+          .replace(/(^|\s)(?:\/\/|#).*$/gm, '$1')
+          .matchAll(BINDINGS),
+      ]
+        .flatMap(([, table, list = '']) => (table === undefined ? list.split('}') : [table]))
+        .flatMap((binding): [string, DataLead][] => {
+          const name = /\bbinding["']?\s*[:=]\s*["'](\w+)["']/.exec(binding)?.[1];
+          const remote = /\b(?:experimental_)?remote["']?\s*[:=]\s*true\b/.test(binding);
+          return name === undefined
+            ? []
+            : [[name, { kind: 'binding', file, reach: remote ? 'shared' : elsewhere ? 'unclear' : 'own' }]];
+        }),
+    );
+}
+
+const REACHES: readonly Reach[] = ['own', 'unclear', 'shared'];
+
+/** Notes a lead, keeping the worse of two by one name. */
+function add(leads: AppData, [name, lead]: readonly [string, DataLead]): void {
+  const known = leads.get(name);
+  if (known === undefined || REACHES.indexOf(lead.reach) > REACHES.indexOf(known.reach)) leads.set(name, lead);
+}
+
+function isSchema(file: string): boolean {
+  return file.endsWith('.prisma') || ORM_CONFIG.test(file);
 }
 
 /** The code of an app's own: what its lanes run, less its tests and the scripts that make a lane's data. */
@@ -260,7 +349,7 @@ class AppCode {
     const { home, scripts, without } = this.source;
     const shown = home !== '' && file.startsWith(`${home}/`) ? file.slice(home.length + 1) : file;
     if (TEST_FILE.test(shown) || TEST_CODE.test(`/${shown}`) || /(?:^|\/)\.[^/]+\//.test(shown)) return false;
-    return !scripts.has(file) && !without.some(dir => file.startsWith(`${dir}/`));
+    return (isSchema(file) || !scripts.has(file)) && !without.some(dir => file.startsWith(`${dir}/`));
   }
 
   private grep(how: readonly string[], patterns: readonly string[]): string {
@@ -296,19 +385,23 @@ class AppCode {
     return names.filter(name => hits.some(([file = '', hit]) => hit === name && this.has(file)));
   }
 
-  /** The folder a path in the code starts from, as the text before it on its line says. */
-  startOf(file: string, before: string): string {
-    const beside = file.endsWith('.prisma') || /__dirname|import\.meta|__file__/.test(before);
-    const up = before.match(/["'`]\.\.["'`]/g) ?? [];
-    return path.resolve(this.source.top, beside ? path.dirname(file) : this.source.home, ...up.map(() => '..'));
+  /** The folders env files are read from: the app's, and each one from a database schema or its config up. */
+  envDirs(): string[] {
+    const { top, files, envDirs } = this.source;
+    const beside = new Set<string>();
+    for (const file of files.filter(file => isSchema(file) && this.has(file)))
+      for (let dir = path.dirname(file); dir !== '.'; dir = path.dirname(dir)) beside.add(dir);
+    if (beside.size === 0) return [...envDirs];
+    const roots = [top, ...otherWorktrees(top)];
+    return [...new Set([...envDirs, ...roots.flatMap(root => [...beside].map(dir => path.join(root, dir)))])];
   }
 }
 
-/** The variables that tell the app which data to use, and the SQLite file its code opens by path. */
+/** What leads the app to its data. */
 export function appData(source: DataSource): AppData {
   const { top, home } = source;
   const code = new AppCode(source);
-  const set = settingsIn(source.envDirs);
+  const set = settingsIn(code.envDirs());
   const read = new Map<string, Read>();
   for (const start of source.starts) {
     for (const [, name = ''] of start.matchAll(TAKEN_AT_START)) read.set(name, { file: CONFIG_FILE });
@@ -317,7 +410,9 @@ export function appData(source: DataSource): AppData {
       set.set(name, [...(set.get(name) ?? []), given]);
     }
   }
-  const byPath: { file: string; own: boolean }[] = [];
+  const leads: AppData = new Map();
+  const bindings: AppData = new Map();
+  for (const binding of bindingsOf(source)) add(bindings, binding);
   for (const file of code.files()) {
     const text = code.text(file);
     for (const [name, found] of readsIn(file, text)) {
@@ -331,26 +426,29 @@ export function appData(source: DataSource): AppData {
     }
     for (const [client, [name = '', ...others]] of READ_BY_CLIENT)
       if (client.test(text) && ![name, ...others].some(n => read.has(n) || set.has(n))) read.set(name, { file });
-    for (const { index, 1: value = '' } of text.matchAll(SQLITE_BY_PATH)) {
-      const before = text.slice(text.lastIndexOf('\n', index) + 1, index);
-      const at = look(value, code.startOf(file, before), top);
-      if (at.data) byPath.push({ file, own: at.own && !LEADS_OUT.test(before) });
-    }
+    for (const named of filesNamedIn(file, text, source)) add(leads, named);
+    for (const [, name = ''] of text.matchAll(BOUND))
+      if (saysWhich(name) && !bindings.has(name)) bindings.set(name, { kind: 'binding', file, reach: 'unclear' });
+  }
+  for (const [name, binding] of bindings) {
+    if (set.has(name)) continue;
+    add(leads, [name, binding]);
+    read.delete(name);
   }
 
   const looksAt = (name: string): Look[] => {
-    const { fallback, file = '', schema } = read.get(name) ?? {};
+    const { fallback, schema, opens = false } = read.get(name) ?? {};
     const seen = set.get(name);
-    if (!seen) return fallback === undefined ? [] : [look(fallback, code.startOf(file, ''), top)];
+    const whole = (value: string) => opens || /[:/]/.test(value);
+    if (!seen) return fallback === undefined ? [] : [look(fallback, path.join(top, home), top, whole(fallback))];
     return seen.map(({ value, dir, root }) =>
-      look(value, schema === undefined ? dir : path.join(root, path.dirname(schema)), root),
+      look(value, schema === undefined ? dir : path.join(root, path.dirname(schema)), root, whole(value)),
     );
   };
-  const variables = new Map<string, DataVariable>();
   const note = (name: string) => {
-    const looks = looksAt(name);
-    const file = read.get(name)?.file ?? set.get(name)?.[0]?.file ?? '';
-    variables.set(name, { file, own: looks.length > 0 && looks.every(at => at.own) });
+    const reaches = looksAt(name).map(({ reach }) => reach);
+    const reach = REACHES.findLast(kind => reaches.includes(kind)) ?? 'shared';
+    leads.set(name, { kind: 'variable', file: read.get(name)?.file ?? set.get(name)?.[0]?.file ?? '', reach });
   };
 
   const unsure: string[] = [];
@@ -366,13 +464,12 @@ export function appData(source: DataSource): AppData {
   code.mentions(unsure).forEach(note);
 
   const valuesOf = (name: string) => (set.get(name) ?? []).map(({ value }) => value);
-  const addresses = [...variables.keys()].filter(name => !PIECE.test(name)).flatMap(valuesOf);
-  const pieces = unsure.filter(name => !variables.has(name) && PIECE.test(name) && !FOR_THE_IMAGE.test(name));
+  const addresses = [...leads.keys()].filter(name => !PIECE.test(name)).flatMap(valuesOf);
+  const pieces = unsure.filter(name => !leads.has(name) && PIECE.test(name) && !FOR_THE_IMAGE.test(name));
   for (const names of Map.groupBy(pieces, pieceOf).values()) {
     const said = names.filter(name => !name.endsWith('PORT')).flatMap(valuesOf);
     const restated = addresses.some(address => said.every(value => address.includes(value)));
     if (!restated) names.forEach(note);
   }
-  const [first] = byPath;
-  return { variables, sqlite: first !== undefined && byPath.every(({ own }) => own) ? first.file : null };
+  return leads;
 }

@@ -45,7 +45,7 @@ The `shared` step shows only when `agentlane.json` declares shared services. A w
 agentlane up: preflight: hook locale (0.0 s)
 agentlane up: claim: claimed lane 4b5850b6: no device, a playwright browser, api 41200, web 41300, browser 41400 (0.0 s)
 agentlane up: setup: pnpm install --frozen-lockfile   (log: ~/.local/state/agentlane/lanes/4b5850b6/hooks/setup.log)
-agentlane up: setup: done (0.1 s)
+agentlane up: setup: the setup hook ran (0.1 s)
 agentlane up: build preconditions: node_modules is installed (0.0 s)
 agentlane up: resource db: node api/database.mjs create   (log: ~/.local/state/agentlane/lanes/4b5850b6/resources/db.log)
 agentlane up: resources: created db (0.1 s)

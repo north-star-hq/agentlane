@@ -730,7 +730,7 @@
     "setup": {
       "type": "object",
       "additionalProperties": false,
-      "description": "What is left to set up. `up` writes it when it works out a web project's config by itself, and `doctor` lists where each part stands. Keep it once every part is done, empty. Without it, `doctor` lists no parts.",
+      "description": "What is left to set up. `up` writes it when it works out a web project's config by itself, and `doctor` lists where each part stands. Keep it, empty, once nothing is left. Without it, `doctor` lists no parts.",
       "properties": {
         "database": {
           "oneOf": [
@@ -747,13 +747,13 @@
               "type": "array",
               "items": {
                 "type": "string",
-                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                "pattern": "^[^\\s/]+$"
               },
               "minItems": 1,
               "uniqueItems": true
             }
           ],
-          "description": "open: the lanes may share one development database, and `up` and `doctor` warn about it until each variable the app finds its data by is a lane's own. A list of variables, such as `[\"KV_REST_API_URL\"]`: the lanes share that data on purpose, and the rest is each lane's own. shared: the lanes share all of it on purpose. `up` and `doctor` say what is shared every time. later: the person was asked and said not now. none: this project needs none. Remove it once this part is done; `doctor` then checks the work."
+          "description": "open: the lanes may share one development database, and `up` and `doctor` warn about it until each variable the app finds its data by is a lane's own. A list of variables, such as `[\"KV_REST_API_URL\"]`: the lanes share that data on purpose, or it isn't the app's data, and the rest is each lane's own. A SQLite file goes by its name, such as `[\"app.db\"]`. shared: the lanes share all of it on purpose. `up` and `doctor` say what is shared every time. Set none too when each lane has its own already and `doctor` can't tell. later: the person was asked and said not now. none: this project needs none. Remove it once this part is finished; `doctor` then checks the work."
         },
         "signin": {
           "enum": [
@@ -761,7 +761,7 @@
             "none",
             "later"
           ],
-          "description": "open: the app has a sign-in, and no `signin` hook signs a lane in yet. later: the person was asked and said not now. none: this project needs none. Remove it once this part is done; `doctor` then checks the work."
+          "description": "open: the app has a sign-in, and no `signin` hook signs a lane in yet. later: the person was asked and said not now. none: this project needs none. Remove it once this part is finished; `doctor` then checks the work."
         },
         "guide": {
           "enum": [
@@ -769,7 +769,7 @@
             "none",
             "later"
           ],
-          "description": "open: no agent has written the project's run skill, which says how to check the app. later: the person was asked and said not now. none: this project needs none. Remove it once this part is done; `doctor` then checks the work."
+          "description": "open: no agent has written the project's run skill, which says how to check the app. later: the person was asked and said not now. none: this project needs none. Remove it once this part is finished; `doctor` then checks the work."
         }
       }
     },

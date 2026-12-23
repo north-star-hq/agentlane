@@ -269,7 +269,7 @@ function setupChecks(config: ProjectConfig, state: string): DoctorCheck[] {
     name,
     ok: true,
     ...(status === 'open' || status === 'in doubt' ? { warning: true } : {}),
-    detail: `${status}; ${detail}`,
+    detail: status === 'done' ? detail : `${status}; ${detail}`,
     fix,
   }));
 }

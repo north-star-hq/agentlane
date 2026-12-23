@@ -52,7 +52,7 @@ Set this project up with agentlane.
 
 The agent reads your repository, builds on the `agentlane.json` that `up` may have written, checks which tests already pass and asks about anything it can't infer, such as where to get a test account. It starts the app on each configured platform, checks the running services and tries the instructions it wrote. The first native build can take several minutes.
 
-[`doctor`](doctor.md#what-is-left-to-set-up) says which parts are done: a database for each lane, sign-in and the guide for checking the app.
+[`doctor`](doctor.md#what-is-left-to-set-up) says what is left of three parts: a database for each lane, sign-in and the guide for checking the app.
 
 Review the changes together. Two files are good places to start.
 

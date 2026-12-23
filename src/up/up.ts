@@ -1104,7 +1104,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
         await run.step(
           'setup',
           () => hook(beforeResources, 'setup'),
-          () => 'done',
+          () => 'the setup hook ran',
         );
       }
       await run.step(

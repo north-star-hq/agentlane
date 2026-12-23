@@ -12,7 +12,10 @@ const SKILL = '---\nname: run\ndescription: Run the app\n---\n\nRun `node_module
 const PAGE = '# Places\n\nHow to add one.\n';
 const resource = (name: string, ...exports: string[]) => ({ [name]: { create: 'node db.mjs', exports, teardown: 'true' } });
 const DB = resource('db', 'DATABASE_URL');
+const SCHEMA = 'datasource db {\n  url = env("DATABASE_URL")\n  directUrl = env("DIRECT_URL")\n}\n';
 const READS = { 'src/data.ts': 'connect(process.env.DATABASE_URL);\n' };
+const HOME_FILE = "const dir = path.join(os.homedir(), '.notes');\nnew Database(path.join(dir, 'app.db'));\n";
+const wrangler = (binding: string) => `{\n  "d1_databases": [\n    ${binding}\n  ]\n}\n`;
 const SHARED = 'so what one lane writes can change what another sees';
 const SECRET = 'app:hunter2@db.internal';
 
@@ -70,10 +73,32 @@ const CASES: Case[] = [
     what: 'a direct address the migrations use, which leads all lanes to one database',
     config: { setup: {}, resources: DB },
     files: {
-      'prisma/schema.prisma': 'datasource db {\n  url = env("DATABASE_URL")\n  directUrl = env("DIRECT_URL")\n}\n',
+      'prisma/schema.prisma': SCHEMA,
+      'prisma.config.ts': "export default defineConfig({ datasource: { url: env<Env>('MIGRATE_URL') } });\n",
     },
     part: 'database',
-    expected: ['open', /still share DIRECT_URL \(in prisma\/schema\.prisma\), though each lane gets its own DATABASE_URL/],
+    expected: [
+      'open',
+      /still share MIGRATE_URL \(in prisma\.config\.ts\) and DIRECT_URL \(in prisma\/schema\.prisma\), though each/,
+    ],
+  },
+  {
+    what: 'a schema that the resource’s own command names, with env files beside it',
+    config: {
+      setup: {},
+      resources: { db: { ...DB.db, create: 'npx prisma migrate deploy --schema packages/db/prisma/schema.prisma' } },
+    },
+    files: {
+      ...READS,
+      'packages/db/prisma/schema.prisma': SCHEMA,
+      'packages/db/prisma/.env': `JOBS=amqp://${SECRET}\n`,
+      'packages/db/.env': `EVENTS=redis://${SECRET}\n`,
+    },
+    part: 'database',
+    expected: [
+      'open',
+      /still share DIRECT_URL \(in packages\/db\/prisma\/schema\.prisma\), (?=.*JOBS \(in \.env\))(?=.*EVENTS \(in \.env\))/,
+    ],
   },
   {
     what: 'a queue and a cache all lanes share, under names that don’t say so',
@@ -120,14 +145,14 @@ const CASES: Case[] = [
       '.env': 'DATABASE_POOL_SIZE=5\nPOSTGRES_DB=app\nPOSTGRES_PASSWORD=x\n',
     },
     part: 'database',
-    expected: ['done', /^each lane gets its own DATABASE_URL \(resource db\)$/],
+    expected: ['done', /^each lane gets its own DATABASE_URL \(resource db\); agentlane found no other data the lanes share$/],
   },
   {
     what: 'a database of its own by name, on a server all lanes use',
     config: { setup: {}, resources: resource('db', 'DB_NAME') },
     files: { 'src/data.ts': 'const { DB_HOST, DB_NAME, DB_USER } = process.env;\n' },
     part: 'database',
-    expected: ['done', /^each lane gets its own DB_NAME \(resource db\)$/],
+    expected: ['done', /^each lane gets its own DB_NAME \(resource db\); agentlane found no other data/],
   },
   {
     what: 'a database of its own, beside error codes and settings named after databases',
@@ -137,28 +162,31 @@ const CASES: Case[] = [
       '.env': 'DB_SYNCHRONIZE=true\nDB_SSL_REJECT_UNAUTHORIZED=0\nDB_CONNECTION=mysql\n',
     },
     part: 'database',
-    expected: ['done', /^each lane gets its own DATABASE_URL \(resource db\)$/],
+    expected: ['done', /^each lane gets its own DATABASE_URL \(resource db\); agentlane found no other data the lanes share$/],
   },
   {
     what: 'a database of its own, read from a copy of the environment',
     config: { setup: {}, resources: DB },
     files: { 'src/data.ts': 'const config = schema.parse(process.env);\nconnect(config.DATABASE_URL);\n' },
     part: 'database',
-    expected: ['done', /^each lane gets its own DATABASE_URL \(resource db\)$/],
+    expected: ['done', /^each lane gets its own DATABASE_URL \(resource db\); agentlane found no other data the lanes share$/],
   },
   {
     what: 'a database of its own, beside the pieces of the address a hosting provider writes out again',
     config: { setup: {}, resources: DB },
     files: { ...READS, '.env': `DATABASE_URL=postgres://${SECRET}/dev\nPGHOST=db.internal\nPGDATABASE=dev\nPGPORT=5432\n` },
     part: 'database',
-    expected: ['done', /^each lane gets its own DATABASE_URL \(resource db\)$/],
+    expected: ['done', /^each lane gets its own DATABASE_URL \(resource db\); agentlane found no other data the lanes share$/],
   },
   {
     what: 'a SQLite file inside each worktree',
     config: { setup: {} },
     files: { ...READS, '.env': 'DATABASE_URL="file:./hunter2.db"\n' },
     part: 'database',
-    expected: ['done', /^each worktree has its own SQLite file for DATABASE_URL \(in src\/data\.ts\)$/],
+    expected: [
+      'done',
+      /^each worktree has its own SQLite file for DATABASE_URL \(in src\/data\.ts\); agentlane found no other data/,
+    ],
   },
   {
     what: 'a SQLite file outside the worktree',
@@ -172,14 +200,57 @@ const CASES: Case[] = [
     config: { setup: {} },
     files: { 'src/data.ts': "new Database('./data/app.db');\n", 'package.json': '{"dependencies": {"better-sqlite3": "12"}}' },
     part: 'database',
-    expected: ['done', /^each worktree has its own SQLite file, which src\/data\.ts opens by its path$/],
+    expected: ['done', /^each worktree has its own app\.db \(in src\/data\.ts\); agentlane found no other data/],
   },
   {
     what: 'a SQLite file in the home folder',
     config: { setup: {} },
-    files: { 'src/data.ts': "new Database(path.join(os.homedir(), 'app.db'));\n" },
+    files: { 'src/data.ts': HOME_FILE },
     part: 'database',
-    expected: ['open', /can't tell which variable the app reads for its data/],
+    expected: ['open', /but agentlane can't tell whether the lanes share app\.db \(in src\/data\.ts\)$/],
+  },
+  {
+    what: 'a SQLite file named in the env, in a folder another value names',
+    config: { setup: {} },
+    files: {
+      'src/data.ts': 'new Database(path.join(process.env.DATA_DIR, process.env.DB_FILE));\n',
+      '.env': 'DB_FILE=hunter2.db\nDATABASE_URL=file:${DATA_DIR}/hunter2.db\n',
+    },
+    part: 'database',
+    expected: ['open', /can't tell whether the lanes share DB_FILE \(in src\/data\.ts\) and DATABASE_URL \(in \.env\)$/],
+  },
+  {
+    what: 'a SQLite file that a resource’s variable replaces',
+    config: { setup: {}, resources: resource('db', 'DATABASE_PATH') },
+    files: { 'src/data.ts': "new Database(process.env.DATABASE_PATH ?? path.join(os.homedir(), 'app.db'));\n" },
+    part: 'database',
+    expected: ['done', /^each lane gets its own DATABASE_PATH \(resource db\); agentlane found no other data/],
+  },
+  {
+    what: 'a Worker’s D1 database, which wrangler keeps in the worktree',
+    config: { setup: {} },
+    files: {
+      'src/index.ts': 'await c.env.DB.prepare(sql).all();\n',
+      'wrangler.jsonc': wrangler('{"binding": "DB"} // , "remote": true'),
+    },
+    part: 'database',
+    expected: [
+      'done',
+      /^each worktree has its own DB \(a Cloudflare binding in wrangler\.jsonc\); agentlane found no other data/,
+    ],
+  },
+  {
+    what: 'a Worker’s D1 database set to remote, beside a resource that exports its name',
+    config: { setup: {}, resources: resource('db', 'DB') },
+    files: {
+      'src/index.ts': 'await c.env.DB.prepare(sql).all();\n',
+      'wrangler.toml': '[[d1_databases]]\nbinding = "DB"\nremote = true\n\n[[kv_namespaces]]\nbinding = "KV"\n',
+    },
+    part: 'database',
+    expected: [
+      'open',
+      /the lanes still share DB \(a Cloudflare binding in wrangler\.toml\), though each worktree has its own KV/,
+    ],
   },
   {
     what: 'a database done and still marked open',
@@ -208,6 +279,20 @@ const CASES: Case[] = [
     ],
   },
   {
+    what: 'a SQLite file the lanes share on purpose',
+    config: { setup: { database: ['app.db'] } },
+    files: { 'src/data.ts': HOME_FILE },
+    part: 'database',
+    expected: ['shared', new RegExp(`^this project's lanes use app\\.db together, .*${SHARED}$`)],
+  },
+  {
+    what: 'a database the lanes share on purpose, where agentlane sees only what each has its own of',
+    config: { setup: { database: 'shared' }, resources: DB },
+    files: READS,
+    part: 'database',
+    expected: ['shared', /^this project's lanes use one database together, .*, though each lane gets its own DATABASE_URL/],
+  },
+  {
     what: 'a database nobody agreed to share, beside a cache the lanes share on purpose',
     config: { setup: { database: ['REDIS_URL'] } },
     files: { ...READS, '.env': `REDIS_URL=redis://${SECRET}\n` },
@@ -232,18 +317,21 @@ const CASES: Case[] = [
     expected: ['put off', new RegExp(`^this project's lanes may use one .*${SHARED}`)],
   },
   {
-    what: 'a database marked none in a project that has one',
+    what: 'a database marked none where agentlane can’t tell',
     config: { setup: { database: 'none' } },
-    files: { 'package.json': '{"dependencies": {"pg": "8"}}' },
+    files: { 'src/data.ts': HOME_FILE, 'package.json': '{"dependencies": {"pg": "8"}}' },
     part: 'database',
-    expected: ['in doubt', /^setup\.database is "none", though the project has pg in package\.json$/],
+    expected: [
+      'not needed',
+      /^the lanes share no data, as agentlane\.json says .* though it found pg in package\.json, app\.db \(in src\/data\.ts\)$/,
+    ],
   },
   {
-    what: 'a database marked none that only the code names',
+    what: 'a database marked none that the lanes are seen to share',
     config: { setup: { database: 'none' } },
     files: READS,
     part: 'database',
-    expected: ['in doubt', /^setup\.database is "none", though the project has DATABASE_URL in src\/data\.ts$/],
+    expected: ['in doubt', /^setup\.database is "none", though the lanes still share DATABASE_URL \(in src\/data\.ts\)$/],
   },
   {
     what: 'no database, in an app beside another that has one',
