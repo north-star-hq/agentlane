@@ -1,28 +1,20 @@
 # Web: sign in and places
 
-The web app at `$AGENTLANE_WEB_URL`: a sign-in page, then a signed-in page listing the places with the API port that served them, a Shortest first toggle, a form to add a place, and Sign out.
+## Commands
 
-## How a user reaches it
+`node_modules/.bin/agentlane exec -- npx playwright test` proves all of it. `web/tests/signed-in.spec.ts` starts from the lane's saved login, and `web/tests/signed-out.spec.ts` starts signed out. For one test, add `-g "a place added"` or `-g "signing out"`.
 
-- Opening the URL signed out shows the sign-in page; signed in (the `session` cookie), it shows the places at once. The lane's browser starts signed in from the `signin` hook's saved login.
-- Reloading keeps the session.
+By hand, a place you add has to show after a reload, and with the same name and minutes in `GET /api/items`. After Sign out, `POST /api/items` has to answer 401. The sign-in page alone doesn't prove that.
 
-## Drive and prove
+## Controls
 
-| Action                                                       | Result to look for                                                                      |
-| ------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
-| Fill Email and Password with the test account, press Sign in | `signed-in-as` reads `Signed in as Test User (tester@example.com)`                      |
-| The same with a wrong password                               | the alert `wrong email or password`, still on the sign-in page                          |
-| Look at the list                                             | the three seeded places, and `served-by` reads `Served by port $AGENTLANE_API_PORT`     |
-| Fill Place with a unique name and Minutes, press Add place   | the place in the list after a reload and the same name and minutes in `GET /api/items`  |
-| Press Shortest first, then press it again                    | the places ordered by minutes and the button pressed, then the order they were added in |
-| Press Sign out                                               | the sign-in page; `POST /api/items` now answers 401                                     |
-
-The replayable proof is `node_modules/.bin/agentlane exec -- npx playwright test`, which runs all of these: `web/tests/signed-in.spec.ts` from the saved login, and `web/tests/signed-out.spec.ts` for the sign-in form and sign-out.
+- Signed out: the fields `Email` and `Password`, the button `Sign in`.
+- Signed in: the fields `Place` and `Minutes`, the buttons `Add place`, `Shortest first` and `Sign out`.
+- testIDs to read: `signed-in-as`, `signin-error`, `places`, and `served-by`, which names the API port.
 
 ## Traps
 
-- The lane's database keeps every row added on this lane, test runs included. Use a unique name for a row you add, and look for that name rather than counting rows.
-- A row added here is invisible to another lane; that is the database per lane working, not a bug.
-- The web app reaches the API only through `/api/*` on its own origin. To write directly to the API port, send the session cookie or use `Authorization: Bearer <token>` with the token from `POST /session`.
-- Sign out in the lane's browser ends the saved login's session on the API, so the browser stays signed out until the next `agentlane up` runs the `signin` hook again. The tests sign out only a session they signed in themselves.
+- The lane's database keeps every row added on this lane, test runs included. Give a row you add a unique name, and look for that name rather than counting rows.
+- A row added here never shows in another lane, since each has its own database.
+- Sign out in the lane's browser ends the saved login's session on the API, so the browser stays signed out until the next `node_modules/.bin/agentlane up --platform web` runs the `signin` hook again. To check sign-out, sign in separately, as the tests do.
+- The web app reaches the API only through `/api/*` on its own origin. A write straight to the API port needs the session cookie or a Bearer token.

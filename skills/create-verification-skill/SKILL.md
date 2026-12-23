@@ -1,6 +1,6 @@
 ---
 name: create-verification-skill
-description: Build or extend a project's run skill so any agent can bring the real app up on its own lane (a simulator or emulator, a browser, its own servers and data), drive it the way a user does and prove what it does - the project's agentlane.json with its services, per-lane resources and sign-in, launch, doctor, drive, evidence and cleanup, the project's Maestro flows and Playwright tests adapted to run in a lane, plus a feature map with one page per user-facing feature - and run it once end to end before calling it done. Any surface - iOS or Android app, web app, CLI, service.
+description: Build or extend a project's run skill so any agent can bring the real app up on its own lane (a simulator or emulator, a browser, its own servers and data), drive it the way a user does and prove what it does - the project's agentlane.json with its services, per-lane resources and sign-in, launch, doctor, drive, evidence and cleanup, the project's Maestro flows and Playwright tests adapted to run in a lane, plus a feature map of the exact commands, test accounts, control names and traps an agent can't find out quickly - and run it once end to end before calling it done. Any surface - iOS or Android app, web app, CLI, service.
 when_to_use: A project has no agentlane.json or no scripted way to drive its app and prove behavior; its run skill lacks drive or evidence sections or a feature map; `doctor` lists the verification skill as open; the setup skill hands over to it; or dev-loop's bootstrap offer was accepted. Not for keeping an existing map current, which maintain-verification-skill does.
 license: Parts adapted from cursor/plugins (pstack) under the MIT License, Copyright (c) 2026 Lauren Tan; the full notice is in LICENSE beside this skill in the toolkit package
 ---
@@ -73,17 +73,16 @@ When agents keep writing throwaway scripts to click through the app, add a comma
 
 ## 4. Seed the feature map
 
-Create `.agents/skills/run/features/README.md` and one page per user-facing feature. When the repo lists its features itself (a `docs/INDEX.md` per app, a features folder, the docs site's navigation), seed a page for every feature it lists, so `maintain-verification-skill` has every page to fill in; otherwise find them from routes, deep links, tabs, menus, pages, commands and docs. Write the three to five that matter most in full. Each other page may be thin: what the feature is, where the repo documents it, how a user reaches it, and a first line saying it hasn't been driven yet. The README holds the baseline every page starts from (launch state, seed data, signed in or not, on which platform) and the index of every page.
+The map holds what an agent can't find out quickly, and nothing else: what a feature is and how it is built stay in the app and the code.
 
-A full page answers, from the user's side:
+Create `.agents/skills/run/features/README.md` with the baseline every page starts from (the test account, the seed data, signed in or not, on which platform) and an index with a row per user-facing feature and its platforms. When the repo lists its features itself (a `docs/INDEX.md` per app, a features folder, the docs site's navigation), index every feature it lists; otherwise find them from routes, deep links, tabs, menus, commands and docs.
 
-- what the feature is, and its sub-features;
-- every way a user reaches it, on each platform it ships on;
-- how to drive each way with the harness, pairing each action with its exact command and the result to look for;
-- the end state that proves it works;
-- the traps that can waste or falsify a run.
+Drive the three to five that matter most and write a page for each. Mark every other row "not driven yet", for `maintain-verification-skill` to fill in. A page holds:
 
-Leave implementation details out. Name user paths, stable handles, required state, commands and visible proof.
+- **Commands:** the exact command that runs the test or flow that proves the feature, or, where none does, the commands and the result that proves it.
+- **Account and data:** what it needs beyond the baseline, and where a credential comes from, never its value.
+- **Controls:** the testIDs, labels, routes and deep links for every way a user reaches it, on each platform.
+- **Traps:** what can waste or falsify a run.
 
 ## 5. Prove it before handing it over
 
@@ -91,4 +90,4 @@ Run the skill's own instructions once, end to end, for each app: `up` (with `--p
 
 ## 6. Hand over
 
-Report what the skill covers, the feature you drove per app and its evidence, the flows and tests you adapted, the pages still thin, and anything the interview couldn't answer. Point at `maintain-verification-skill` for keeping the map true as the app changes.
+Report what the skill covers, the feature you drove per app and its evidence, the flows and tests you adapted, the features not driven yet, and anything the interview couldn't answer. Point at `maintain-verification-skill` for keeping the map true as the app changes.
