@@ -198,7 +198,7 @@ test("a container's published port: up fails and points at shared, nothing says 
   await assert.rejects(up(w.deps({ system: docker }), OPTIONS), (error: unknown) => {
     assert.ok(error instanceof ServiceFailed, String(error));
     namedOnly(error.message, pid, WEB, 'site');
-    assert.match(error.message, /declare the container under "shared" in agentlane\.json/);
+    assert.match(error.message, /for a database or another data server, .*declare it under "shared" in agentlane\.json/);
     return true;
   });
   assert.equal(await park(w, docker), '');

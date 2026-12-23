@@ -209,7 +209,7 @@ export function runsInWorktree(system: ServiceSystem, listener: Listener, worktr
 /** What to change in the project's config when a service's start command leaves `listeners` in the background. */
 export function insteadOfLeaving(service: string, listeners: readonly Listener[]): string {
   return listeners.some(byContainerEngine)
-    ? `declare the container under "shared" in ${CONFIG_FILE}, whose start command may leave it running, and give each lane its own database inside that server through "resources"`
+    ? `for a database or another data server, remove this container, declare it under "shared" in ${CONFIG_FILE}, whose start command may leave it running, and give each lane its own data inside it through "resources"; run the app's own code outside a container, since lanes would share one that is "shared"`
     : `make services.${service}.start run its server in the foreground, such as postgres -D in place of pg_ctl start`;
 }
 
