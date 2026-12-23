@@ -304,7 +304,7 @@ const RESTARTS: [string, (w: World, sim: LinkedSim) => Promise<unknown>][] = [
     async (w, sim) => {
       const { code, out } = await claim(w, sim, w.project, '--boot');
       assert.equal(code, 3, out);
-      assert.match(out, /lost agentlane-pool\S* while it was being claimed/);
+      assert.match(out, /lane \w+ has ended/);
     },
   ],
 ];
