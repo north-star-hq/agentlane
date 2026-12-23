@@ -1,7 +1,7 @@
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { CLI, TOOL } from '../name.ts';
+import { BIN, CLI, TOOL } from '../name.ts';
 import type { HookMark } from '../plugin/hook-mark.ts';
 import { createHookProbe, HOOK_PROBE_ENV, readHookMark, writeHookMark } from '../plugin/hook-mark.ts';
 import type { Agent } from '../registry/owner.ts';
@@ -145,12 +145,12 @@ function worktrees(root: string): string[] {
 /** The toolkit the hooks `init` writes would run: the first above the project, else in another of its worktrees. */
 function toolkitFor(root: string): string | null {
   for (let dir = root; ; dir = path.dirname(dir)) {
-    if (executable(path.join(dir, CLI))) return path.join(dir, CLI);
+    if (executable(path.join(dir, BIN))) return path.join(dir, BIN);
     if (path.dirname(dir) === dir) break;
   }
   return (
     worktrees(root)
-      .map(dir => path.join(dir, CLI))
+      .map(dir => path.join(dir, BIN))
       .find(executable) ?? null
   );
 }
@@ -159,7 +159,7 @@ function installFix(root: string, agent: Agent): string {
   const listed = nearestPackage(root, root);
   const range = listed ? listedRange(listed) : null;
   return range !== null
-    ? `install the project's dependencies, so ${CLI} exists (package.json lists ${TOOL}${range ? ` ${range}` : ''}), then ${CLI} doctor`
+    ? `install the project's dependencies, so ${BIN} exists (package.json lists ${TOOL}${range ? ` ${range}` : ''}), then ${CLI} doctor`
     : `run npx ${TOOL} init --agents ${agent}, which adds ${TOOL} as a dev dependency, then ${CLI} doctor`;
 }
 
@@ -316,7 +316,7 @@ function hookCheck(root: string, agent: Agent, env: NodeJS.ProcessEnv, now: numb
     return {
       name,
       ok: false,
-      detail: `the hooks in ${route.where} find no ${CLI} in ${root}, the folders above it or this repository's other worktrees, so they never run ${TOOL}`,
+      detail: `the hooks in ${route.where} find no ${BIN} in ${root}, the folders above it or this repository's other worktrees, so they never run ${TOOL}`,
       fix: installFix(root, agent),
     };
   const mark = readHookMark(stateDir(env), agent, root);

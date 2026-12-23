@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import './started.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { AGENT_COMMANDS, AGENT_HELP, AGENT_USAGE, runAgentCommand } from './agents/cli.ts';
@@ -6,9 +7,10 @@ import { realInstaller } from './agents/package.ts';
 import { BENCH_COMMANDS, BENCH_HELP, BENCH_USAGE, runBenchCommand } from './bench-cli.ts';
 import { systemClock } from './clock.ts';
 import { createEmulatorBackend } from './devices/emulator.ts';
-import { simctlBackend } from './devices/simctl.ts';
+import { makesTemplates, simctlBackendFor } from './devices/simctl.ts';
 import { createXcrunTools } from './devices/xcrun.ts';
 import { prewarmEngine } from './driver/client.ts';
+import { machineFailure } from './failure.ts';
 import { DRIVER_COMMANDS, DRIVER_HELP, DRIVER_USAGE, runDriverCommand } from './driver-cli.ts';
 import { TOOL } from './name.ts';
 import {
@@ -27,7 +29,7 @@ import { realServiceSystem } from './services/system.ts';
 import { UP_COMMANDS, UP_HELP, UP_USAGE, runUpCommand } from './up-cli.ts';
 import type { EnvDeps } from './up/deps.ts';
 import { systemToolchain } from './up/preflight.ts';
-import { passBy, runSweep, sweeper, SWEEP_COMMAND, sweepTick } from './up/sweep.ts';
+import { NO_TEMPLATES, passBy, runSweep, sweeper, SWEEP_COMMAND, type SweepSite, sweepTick } from './up/sweep.ts';
 import { relaunchApp, signInApp } from './up/up.ts';
 import { upWaker } from './up/waker.ts';
 import { asksForHelp, helpOf, type UsageGroup } from './usage.ts';
@@ -95,20 +97,25 @@ async function main(args: string[]): Promise<number> {
     process.stdout.write(help);
     return 0;
   }
+  const stdout = (text: string) => process.stdout.write(text);
+  const stderr = (text: string) => process.stderr.write(text);
   const state = stateDir(process.env);
   const startSweep = sweeper(process.argv[1] ?? '', process.env);
+  const site: SweepSite = { dir: state, makesTemplates: makesTemplates(process.env) };
   const passingBy = () => {
-    passBy({ dir: state }, startSweep);
+    passBy(site, startSweep);
   };
-  if (!WITHOUT_PASS_BY.has(command)) passingBy();
+  if (!WITHOUT_PASS_BY.has(command)) {
+    passBy({ ...site, makesTemplates: false }, sweeper(process.argv[1] ?? '', process.env, [NO_TEMPLATES]));
+  }
   const mac = process.platform === 'darwin';
   const android = createEmulatorBackend({ env: process.env, logDir: path.join(state, 'emulators') });
-  const devices = mac ? { ios: simctlBackend, android } : { android };
+  const devices = mac ? { ios: simctlBackendFor(process.env), android } : { android };
   const sim = mac ? createXcrunTools() : null;
   const envDeps = (): EnvDeps => ({
     env: process.env,
     cwd: process.cwd(),
-    log: line => process.stderr.write(`${line}\n`),
+    log: line => stderr(`${line}\n`),
     processes: systemProcesses,
     ports: tcpProbe,
     devices,
@@ -121,7 +128,7 @@ async function main(args: string[]): Promise<number> {
         lane,
         env: process.env,
         ...(javaHome === undefined ? {} : { javaHome }),
-        progress: line => process.stderr.write(`${TOOL} up: driver: ${line}\n`),
+        progress: line => stderr(`${TOOL} up: driver: ${line}\n`),
       });
     },
     clock: systemClock,
@@ -129,8 +136,9 @@ async function main(args: string[]): Promise<number> {
     passBy: passingBy,
   });
   if (command === SWEEP_COMMAND) {
-    if (rest.length > 0) {
-      process.stderr.write(`${TOOL} ${SWEEP_COMMAND} takes no arguments\n`);
+    const [option, ...extra] = rest;
+    if (extra.length > 0 || (option !== undefined && option !== NO_TEMPLATES)) {
+      process.stderr.write(`${TOOL} ${SWEEP_COMMAND} takes no argument but ${NO_TEMPLATES}\n`);
       return 2;
     }
     await runSweep({
@@ -142,6 +150,7 @@ async function main(args: string[]): Promise<number> {
       devices,
       sim,
       ports: tcpProbe,
+      makesTemplates: option !== NO_TEMPLATES,
       log: line => process.stderr.write(`${new Date().toISOString()} ${line}\n`),
     });
     return 0;
@@ -150,8 +159,8 @@ async function main(args: string[]): Promise<number> {
     return runRegistryCommand(command, rest, {
       env: process.env,
       cwd: process.cwd(),
-      stdout: text => process.stdout.write(text),
-      stderr: text => process.stderr.write(text),
+      stdout,
+      stderr,
       processes: systemProcesses,
       ports: tcpProbe,
       devices,
@@ -166,8 +175,8 @@ async function main(args: string[]): Promise<number> {
     const code = await runHookCommand(rest, {
       env: process.env,
       cwd: process.cwd(),
-      stdout: text => process.stdout.write(text),
-      stderr: text => process.stderr.write(text),
+      stdout,
+      stderr,
       processes: systemProcesses,
       ports: tcpProbe,
       devices,
@@ -180,14 +189,14 @@ async function main(args: string[]): Promise<number> {
     return code;
   }
   if ((UP_COMMANDS as readonly string[]).includes(command)) {
-    return runUpCommand(command, rest, envDeps(), text => process.stdout.write(text));
+    return runUpCommand(command, rest, envDeps(), stdout);
   }
   if ((DRIVER_COMMANDS as readonly string[]).includes(command)) {
     return runDriverCommand(command, rest, {
       env: process.env,
       cwd: process.cwd(),
-      stdout: text => process.stdout.write(text),
-      stderr: text => process.stderr.write(text),
+      stdout,
+      stderr,
       stdin: process.stdin,
       output: process.stdout,
       processes: systemProcesses,
@@ -196,7 +205,7 @@ async function main(args: string[]): Promise<number> {
       signIn: (lane, config) => signInApp(envDeps(), lane, config),
       sweep: {
         run: () => {
-          sweepTick({ dir: state }, devices, startSweep);
+          sweepTick(site, devices, startSweep);
         },
       },
     });
@@ -205,8 +214,8 @@ async function main(args: string[]): Promise<number> {
     return runAgentCommand(command, rest, {
       env: process.env,
       cwd: process.cwd(),
-      stdout: text => process.stdout.write(text),
-      stderr: text => process.stderr.write(text),
+      stdout,
+      stderr,
       install: realInstaller,
       terminal: process.stdin.isTTY && process.stdout.isTTY ? { input: process.stdin, output: process.stdout } : null,
     });
@@ -216,8 +225,8 @@ async function main(args: string[]): Promise<number> {
       env: process.env,
       cwd: process.cwd(),
       argv: args,
-      stdout: text => process.stdout.write(text),
-      stderr: text => process.stderr.write(text),
+      stdout,
+      stderr,
       processes: systemProcesses,
       onSignal: handler => {
         process.on('SIGINT', handler);
@@ -233,4 +242,16 @@ async function main(args: string[]): Promise<number> {
   return 2;
 }
 
-process.exitCode = await main(process.argv.slice(2));
+async function run(args: string[]): Promise<number> {
+  try {
+    return await main(args);
+  } catch (error) {
+    const [command = '', ...rest] = args;
+    const failed = await machineFailure(error, { command, args: rest, env: process.env });
+    if (failed === null) throw error;
+    process.stderr.write(`${failed.text}\n`);
+    return failed.code;
+  }
+}
+
+process.exitCode = await run(process.argv.slice(2));

@@ -168,6 +168,33 @@ test('the same session claiming again keeps its emulator and port without a rest
   }
 });
 
+test('a claim that names the other platform treats the device its lane already holds as 0.7.2 did: an emulator boots, a simulator only with --boot', async () => {
+  const w = world();
+  try {
+    const prepared: string[] = [];
+    const ios = {
+      device: { platform: 'ios', prepare: ({ id }) => Promise.resolve([String(prepared.push(id))]) },
+    } satisfies Partial<LaneRequest>;
+    const owner = w.procs.owner();
+    const { lane } = await w.registry().claim(android(w, owner, 'a'));
+    const emulator = lane.device?.id ?? '';
+    w.emulators.setBooted(emulator, false);
+    const again = await w.registry().claim(w.request(owner, lane.worktree, ios));
+    assert.equal(again.lane.device?.id, emulator);
+    assert.equal(w.emulators.list()[0]?.booted, true);
+    assert.deepEqual(prepared, [], 'an emulator was prepared as a simulator');
+
+    const other = w.procs.owner();
+    const { lane: second } = await w.registry().claim(w.request(other, w.folder('b')));
+    await w.registry().claim(android(w, other, 'b'));
+    assert.equal(w.devices.list()[0]?.booted, false, 'a claim without --boot booted a simulator');
+    await w.registry().claim(android(w, other, 'b', { boot: true }));
+    assert.deepEqual(w.devices.calls.slice(-1), [`boot ${second.device?.id ?? ''}`]);
+  } finally {
+    w.close();
+  }
+});
+
 test("an idle emulator lane is never taken over; once parked, its emulator boots for the next lane on that lane's console port, and the parked lane keeps its own", async () => {
   const w = world({ emulatorPoolSize: 1 });
   try {

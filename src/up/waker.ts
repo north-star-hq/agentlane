@@ -55,9 +55,7 @@ export function upWaker(deps: EnvDeps): LaneWaker {
           deviceType: device.deviceType,
           runtime: device.runtime,
           prefer: device.name,
-          ...(device.platform === 'ios' && deps.sim
-            ? slimDevice(deps.sim, { state, folder: lane.worktree, boots: device.booted })
-            : {}),
+          ...(device.platform === 'ios' && deps.sim ? slimDevice(deps.sim, { state, boots: device.booted }) : {}),
         },
         waitMs: WAKE_WAIT_MS,
         boot: device.booted,

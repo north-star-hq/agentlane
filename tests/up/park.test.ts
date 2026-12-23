@@ -556,7 +556,7 @@ test('a wake that finds no agentlane.json names the folder it searched, in the e
   fs.rmSync(path.join(app, 'agentlane.json'));
   await assert.rejects(execInLane(w.deps({ cwd: app }), ['true']), (error: Error) => {
     assert.match(error.message, new RegExp(`could not bring lane ${first.lane.id} back: no agentlane.json in ${app} `));
-    assert.match(error.message, new RegExp(`up in ${app} shows each step`));
+    assert.match(error.message, new RegExp(`cd ${app} && .* up shows each step`));
     return true;
   });
   assert.equal(laneOf(w, first.lane.id).park?.state, 'parked');

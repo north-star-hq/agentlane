@@ -451,7 +451,9 @@ export function createXcrunTools(options: XcrunToolsOptions = {}): SimTools {
     },
 
     async readServicesOff(udid) {
-      return parseServicesOff(await simctl(['spawn', udid, 'launchctl', 'print-disabled', 'system']));
+      const off = parseServicesOff(await simctl(['spawn', udid, 'launchctl', 'print-disabled', 'system']));
+      takeServicesOffBack(udid);
+      return off;
     },
 
     writeServicesOff(udid, off, among) {

@@ -376,6 +376,13 @@ test('a signin hook that writes no saved login, or a malformed one, fails up at 
   const deps = { ...w.deps({ owner: a?.pid ?? 0 }), cwd: one };
   w.write(siteConfig('playwright', 'true'));
   await assert.rejects(up(deps, OPTIONS), /exited 0 without writing it/);
+  w.write(siteConfig('playwright', `echo '{"cookies":[],"origins":[]}' > "$AGENTLANE_STORAGE_STATE"`));
+  w.lines.length = 0;
+  assert.equal(await runUpCommand('up', [], deps, () => undefined), 1);
+  assert.match(
+    w.lines.slice(-2).join('\n'),
+    /^agentlane: the signin hook's saved login .*\n {2}it holds no cookie and no origin, .*signed out\nto fix: write the login there .*\nagentlane: the lane stays: fix this and run/,
+  );
   const login = {
     cookies: [
       {

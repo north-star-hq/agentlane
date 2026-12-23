@@ -6,7 +6,7 @@ summary: "Find out what a new agent learns, what happens when a session ends, an
 
 ## Does setup test every screen?
 
-Setup maps features from the repository, including routes, deep links and menus. It writes three to five detailed pages, tries a feature in each app and runs the project's existing suites. A page can be in the map before anyone has tested the path. The [feature map](skills.md#create-verification-skill) marks those pages so the next agent knows what still needs a live check.
+Setup maps features from the repository, including routes, deep links and menus. It drives the three to five that matter most, writes a page for each and runs the project's existing suites. The [feature map](skills.md#create-verification-skill) lists the others as not driven yet, so the next agent knows what still needs a live check.
 
 ## Who updates the map?
 
@@ -32,7 +32,7 @@ Linux on x64 and arm64 runs the web half of a project: ports, services, resource
 
 ## Does it work in a monorepo?
 
-Yes. `up`, `doctor` and `restart` read `agentlane.json` from the current folder or the nearest folder above it, so the config can sit at the repository's root or beside one app. Each service's `cwd` points at its package, and `init` writes the agents' files beside the config. When it installs agentlane, `init` uses the nearest `package.json` and the workspace's package manager, with `--workspace-root` at a pnpm workspace root. The build cache lives in the repository's git folder, so every worktree shares it.
+Yes. `up`, `doctor` and `restart` read `agentlane.json` from the current folder or the nearest folder above it, so the config can sit at the repository's root or beside one app. In a repository with several apps and no config yet, `npx agentlane up --worktree apps/web` starts the one in that folder. Each service's `cwd` points at its package, and `init` writes the agents' files beside the config. When it installs agentlane, `init` uses the nearest `package.json` and the workspace's package manager, with `--workspace-root` at a pnpm workspace root. The build cache lives in the repository's git folder, so every worktree shares it.
 
 ## Can I use it in CI, or without an agent?
 
@@ -56,7 +56,7 @@ Subagents that share an owner and folder share a lane. Use one worktree per suba
 
 ## Does agentlane change my app's code?
 
-`init` connects the toolkit to the project. During [setup](setup.md), your agent may change code that prevents the app from running in a lane. For example, a server may need to read its port from the environment, or a mobile client may need to accept the API address at launch. Review the diff and the before-and-after test results before committing.
+`up` writes one file, `agentlane.json`, when a project has none. `init` connects your agents: it writes their files and adds agentlane to `package.json`. During [setup](setup.md), your agent may change code that prevents the app from running in a lane. For example, a server may need to read its port from the environment, or a mobile client may need to accept the API address at launch. Review the diff and the before-and-after test results before committing.
 
 ## What happens to a lane's data when it ends?
 
@@ -64,7 +64,7 @@ Its resources' teardowns run, so a per-lane database is dropped. The lane's evid
 
 ## What does it cost?
 
-agentlane is free and MIT licensed. What it costs your machine is disk for the pool's simulators and emulators, which `prune --yes` gives back, and the memory of the devices your lanes hold. For your agents' token budgets, `look` returns the screen as a few lines of text, which costs far fewer tokens than a screenshot, and the warm driver keeps each call short. [What makes it fast](speed.md) has more.
+agentlane is free and MIT licensed. What it costs your machine is disk for the pool's simulators and emulators and the templates new ones are copied from, which `prune --yes` gives back, and the memory of the devices your lanes hold. For your agents' token budgets, `look` returns the screen as a few lines of text, which costs far fewer tokens than a screenshot, and the warm driver keeps each call short. [What makes it fast](speed.md) has more.
 
 ## Can I run 0.3.0 beside 0.2.x?
 

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { LANE_TOKEN_ENV, laneVariables, hookEnvironment, resourceVariables } from '../hooks/env.ts';
+import { endingVariables, LANE_TOKEN_ENV, laneVariables, hookEnvironment, resourceVariables } from '../hooks/env.ts';
 import { describeExit, HookFailed, runHook, tail } from '../hooks/run.ts';
 import { CLI, TOOL } from '../name.ts';
 import { ownerPin } from '../registry/owner.ts';
@@ -175,6 +175,11 @@ export interface EndedResourceChoice extends TeardownChoice {
   force?: boolean;
 }
 
+/** What an `agentlane exec` in the teardown, or in a check run for it, runs with in place of a lane. */
+function endedLane(t: ResourceTeardown): Record<string, string> {
+  return endingVariables({ lane: t.lane, vars: { ...t.env, ...t.exports }, cleared: t.cleared });
+}
+
 async function tearDown(
   deps: Pick<EnvDeps, 'env'>,
   stateDir: string,
@@ -185,7 +190,7 @@ async function tearDown(
   if (moved) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const run = await runHook(`resource ${t.name} teardown`, t.teardown, {
     cwd: moved ? dir : t.cwd,
-    env: hookEnvironment(deps.env, { ...t.env, ...t.exports }, t.cleared),
+    env: hookEnvironment(deps.env, { ...t.env, ...t.exports, ...endedLane(t) }, t.cleared),
     log: resourceLog(dir, t.name),
     timeoutMs: t.timeoutMs,
   });
@@ -280,6 +285,7 @@ async function tearDownOne(
     await startSharedForTeardown(
       {
         env: hookEnvironment(deps.env, {}, t.cleared),
+        readyEnv: endedLane(t),
         clock: deps.clock,
         log: line => notes.push(`resource ${t.name}: ${line}`),
       },

@@ -42,7 +42,9 @@ Which agents do you use in this project?
 Press Enter to wire gemini, or type the numbers or names to wire instead (such as 1,3 or claude,codex):
 ```
 
-Outside a terminal, as when an agent runs it, `init` wires what it found and prints the signal for each. When it finds nothing, it exits 2 and asks for `--agents` or `--all`. Both flags work the same everywhere:
+When an agent or a CI job runs it, `init` never asks, even in a terminal. It wires what it found, prints the signal for each, and ends with what is left to set up and the command that tells the agent how. When it finds nothing, it exits 2 and asks for `--agents` or `--all`.
+
+An agent `init` doesn't recognize sees the list. When nobody presses a key for 30 seconds, `init` writes nothing, prints the command that needs no answers and exits 2. Once you press a key, it waits for as long as you take. Both flags work the same everywhere:
 
 ```sh
 npx agentlane init --agents claude,codex
@@ -58,7 +60,7 @@ The hooks and the MCP server that `init` writes run `node_modules/.bin/agentlane
 | pnpm            | `pnpm add --save-dev`, with `--workspace-root` at a workspace root      |
 | Yarn            | `yarn add --dev`, with `--ignore-workspace-root-check` at a Yarn 1 workspace root |
 | Bun             | `bun add --dev`                                                         |
-| npm             | `npm install --save-dev`                                                |
+| npm             | `npm install --save-dev`, with `--no-package-lock` in a project that has no lockfile |
 
 - A project with no `package.json` gets a private one to hold the dependency. `init` warns when `node_modules/` isn't in `.gitignore`.
 - A project that already lists agentlane keeps its version. `init` says so when that version differs from its own.
@@ -83,6 +85,29 @@ The MCP server entry also raises the agent's time limit on one call to 60 minute
 Each skill file is a short stub that runs `node_modules/.bin/agentlane skills get <name>`, so the agent reads the skill for the version the project has installed. [The skills](skills.md) explains why.
 
 `init` edits a file it shares with you, such as `.claude/settings.json`, in place: it adds or replaces only its own entries. Running it again changes nothing. A file it changes is backed up first, and a file it can't parse is refused, with nothing written.
+
+Before it writes, `init` tries every file it is about to change. When it can't write one, it names the file, changes nothing and exits 1. Each file is then replaced whole or not at all, so a disk that fills up halfway leaves your text as it was. Codex's own sandbox stops it this way, because it keeps `.agents/` and `.codex/` read-only: the agent then asks you to let it run `init` outside the sandbox.
+
+### The note in your instructions file
+
+An agent in a new session reads the project's instructions file before anything else. `init` adds a short note there that says to run the app through agentlane, with the three commands for it.
+
+| Agent | File |
+| --- | --- |
+| Codex | `AGENTS.md`, or the file your Codex settings name in `project_doc_fallback_filenames` when the project has that one instead |
+| Grok Build (Cursor) | `AGENTS.md`, else `AGENT.md` or `CLAUDE.md` when the project has one. Only its terminal program reads those two |
+| GitHub Copilot | `AGENTS.md`, else `CLAUDE.md` or `GEMINI.md` when the project has one |
+| Antigravity | `AGENTS.md`, else `GEMINI.md` when the project has one |
+| Claude Code | `CLAUDE.md` or `.claude/CLAUDE.md` when the project has one, else `AGENTS.md`, which Claude Code reads when there is no `CLAUDE.md` |
+| Gemini CLI | `GEMINI.md`, or the file `context.fileName` names in the project's `.gemini/settings.json` |
+
+When `CLAUDE.md` or `GEMINI.md` imports `AGENTS.md` or links to it, `AGENTS.md` gets the only note. `init` creates the file when there is none, unless the new file would hide one the project has. Some agents read only the first instructions file they find, so in a project with only a `CLAUDE.md`, a new `AGENTS.md` would take its place for them. `init` then says which agent gets the skills and no note: a new session of it won't know to run the app through agentlane until you tell it. To give every agent the note, make `AGENTS.md` the file and the other one a link to it, and run `init` again:
+
+```sh
+mv CLAUDE.md AGENTS.md && ln -s AGENTS.md CLAUDE.md
+```
+
+The note stands between two `agentlane` comments. Running `init` again updates it where it is, and touches nothing outside them even when it takes a note out, so write your own text outside. When one of the two comments is missing, `init` refuses the file.
 
 ## Per agent
 

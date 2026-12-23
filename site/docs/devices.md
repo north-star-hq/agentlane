@@ -6,7 +6,7 @@ summary: "Each mobile lane gets an iOS simulator or Android emulator from a shar
 
 ## The pool
 
-Pool devices belong to agentlane, not to a project: simulators named `agentlane-pool-<id>` and emulators named `agentlane-emu-<id>`. A lane takes a free one of the type it asks for. Only when none is free, and the pool is under its size, does agentlane create one. A device stays in the pool after its lane ends, so the next lane skips the minutes it takes to create one.
+Pool devices belong to agentlane, not to a project: simulators named `agentlane-pool-<id>` and emulators named `agentlane-emu-<id>`. A lane takes a free one of the type it asks for. Only when none is free, and the pool is under its size, does agentlane create one. A device stays in the pool after its lane ends, so the next lane doesn't wait for a new one.
 
 | Setting            | Default | Set in                                      |
 | ------------------ | ------- | ------------------------------------------- |
@@ -23,6 +23,28 @@ After an emulator has started without the GPU for one of those reasons, emulator
 A claim that has waited 30 seconds for its emulator to boot prints a line that says so.
 
 An emulator can't load a snapshot it saved with the other setting. The first start of each pool emulator after you update agentlane is therefore a cold one, and so is each start where projects on agentlane 0.7.2 or older and projects on a newer version take turns with one emulator. Update agentlane in every project on the Mac to avoid that.
+
+## How a new simulator starts fast
+
+A simulator's first boot takes far longer than its later ones, because iOS sets itself up. agentlane goes through that once per device type and runtime, and copies the result into each new simulator:
+
+|                                           | Without a template       | From a template        |
+| ----------------------------------------- | ------------------------ | ---------------------- |
+| `claim --boot` that creates its simulator | 21 to 83 s, median 49 s  | 6 to 11 s, median 7 s  |
+
+These are five pairs of runs on iOS 26.5, one after the other, on a Mac that other builds kept busy. With every [background service](#background-services) on, a copy took 6 to 15 s there, and one new simulator without a template took almost 9 minutes, longer than `claim` waits for a boot. On iOS 26.1 a copy gains less, about 20 s against 24 to 39 s, because that version builds its list of installed apps again in each copy.
+
+agentlane makes the template in the background, once the lane that asked for it is up and no other lane is starting. It boots a simulator named `agentlane-template-<id>-setup`, without the background services an app can do without, for as long as a first boot takes, keeps what that left in a simulator named `agentlane-template-<id>`, and deletes the first. `xcrun simctl list` and `status` show the template. No lane gets it, and agentlane never boots it.
+
+agentlane makes one template at a time. Until the `-setup` simulator has shut down, it takes a place in the pool and counts for 4 GB of the memory budget. A lane, or a run under `exec --devices`, that needs either gets it: agentlane deletes the half-made template first, says so, and tries again an hour later at the earliest. If the `-setup` simulator can't be deleted, it keeps its place and its memory until it is gone, and the lane waits or is refused as when the pool is full.
+
+- **What a copy starts with.** The background services its own lane needs, or every one with `keep: "all"`. Which ones the template went without doesn't come with the copy, and a copy starts quickly either way. On a busy Mac, an app may wait for StoreKit in a copy's first minute: in two of seven copies its first answer took 8 seconds and more than 15, against about 1 second in simulators made without a template. Two minutes later it came at once.
+- **What a copy shares.** Nothing a person or a lane did. The [guard](guard.md) keeps agents off the `-setup` simulator. A command of your own can still land on it, such as one aimed at `booted`, and so can one of an agent whose project has an older agentlane. So agentlane throws the template away when that simulator holds a photo, a web page visit or an app that iOS didn't put there. It can't see a setting somebody changed, or what they typed into one of Apple's own apps. agentlane leaves out the clipboard, which Simulator puts into every simulator that boots, and the keychain, the permissions, the log and the identifiers iOS makes up once per device. Each copy makes its own, so two copies have different push tokens and vendor identifiers. They do share ids that Apple's own parts keep to themselves, such as those of its app folders and home screen icons.
+- **When it is made again.** When the runtime or Xcode's simulator software changes, when the Mac's language, region or clock format changes, and when someone boots, erases or deletes the template, or Xcode's record of it can't be read in full. The simulator that finds the template out of date goes through a full first boot.
+- **When it is deleted.** When no lane on this Mac can use it any more and nothing has used it for a week. A version of agentlane that leaves out other things makes a template of its own beside it.
+- **When there is none.** On a runtime before iOS 18.5, until a moment comes when no lane is starting and the pool and the memory budget have room for one more simulator, and where `CI` is set, since that Mac is often used once. If a copy fails, `claim` and `up` say why, and the new simulator goes through a full first boot. If a template can't be made, `status` says why, and agentlane tries again a day later.
+- **Disk.** A template takes about 160 MB. A copy shares the template's disk blocks until it changes them: after a first boot, 24 to 30 MB were its own.
+- **Known limits.** While a template is made, a lane whose owner has exited can wait up to 2 minutes to be parked. When the process making one is killed, an older agentlane on the same Mac can take its place in the pool before this version has deleted the `-setup` simulator, so one simulator more than the pool allows can run until then. On a disk formatted as HFS+, which can't copy a folder this way, the template fails after its simulator has booted, and agentlane tries again a day later.
 
 ## Device types and runtimes
 
@@ -55,11 +77,11 @@ A simulator starts more than 200 iOS processes, most of them for things an app u
 | iOS processes, idle                   | 213              | 71                           |
 | Memory, idle                          | 3.4 GB           | 0.9 GB                       |
 | Memory, the example app under Maestro | 4.2 to 4.5 GB    | 1.3 to 1.5 GB                |
-| First boot                            | 133 s            | 35 s                         |
+| First boot, without a template        | 133 s            | 35 s                         |
 
 These are two iPhone 17 simulators on iOS 26.5, measured side by side on a Mac that other builds kept busy. A later boot took from the same time to about half as long.
 
-What an app needs stays on. `up` reads the built app: its entitlements, the frameworks it and its extensions link, its `Info.plist` and the files in its bundle. A feature the app shows a sign of using keeps its services on. `up` remembers the features for the lane whose build it read, so that lane's simulator, and any it borrows, start with them. A lane that has built nothing yet starts with what the last build of the same app on the Mac used. When a build starts using a feature that is off, `up` restarts the simulator before it installs the app, which takes a few seconds.
+What an app needs stays on. `up` reads the built app: its entitlements, the frameworks it and its extensions link, its `Info.plist` and the files in its bundle. A feature the app shows a sign of using keeps its services on. `up` remembers the features for the lane whose build it read, so that lane's simulator, and any it borrows, start with them. A borrowed simulator also has on whatever the lane's own has on. A lane that has built nothing yet starts with what the last build of the same app on the Mac used. When a build starts using a feature that is off, `up` restarts the simulator before it installs the app, which takes a few seconds.
 
 `up`'s `background services` step and `doctor`'s line of that name list what is on for the app and what is off, and `doctor` fails when the app needs something that is off:
 
@@ -80,7 +102,7 @@ agentlane can't see everything in the build. It misses a feature the app reaches
 }
 ```
 
-`"keep": "all"` runs every service, as Apple ships the simulator. Either change takes effect at the next `up`. For a lane without `agentlane.json`, `claim` takes the same names:
+`"keep": "all"` runs every service, as Apple ships the simulator. Either change takes effect at the next `up`. `claim --boot` reads the same config as `up`, that of the folder it runs in or the nearest one above. For a lane without `agentlane.json`, it takes the same names:
 
 ```sh
 npx agentlane claim --platform ios --keep push,search --boot
@@ -90,9 +112,9 @@ Some things work without their feature: `simctl push` and `agentlane device push
 
 Two kinds of simulator run every service, and `doctor` says so: one on a runtime before iOS 18.5, which can't be told what to leave off, and one that agentlane didn't start, such as one that was already running when agentlane was updated, or one you booted yourself after a `claim` without `--boot`.
 
-The memory budget counts a simulator at 4 GB until agentlane has started it with services off. Then it counts 2 GB, and a little more for each feature that is on: 0.7 GB for `widgets`, 0.06 GB for any other. It counts 4 GB again as soon as something else restarts it.
+The memory budget counts a simulator at 4 GB until agentlane has started it with services off. Then it counts 2 GB, and a little more for each feature that is on: 0.7 GB for `widgets`, 0.06 GB for any other. It counts 4 GB again as soon as something else restarts it, and also with only a few services off, which `up` and `doctor` still list. When `up` restarts a running simulator because the app needs more, the simulator counts for more from then on, which can take the lanes past the memory budget until one of them ends.
 
-Services are off for one start only. When anything else starts the simulator next, such as you or a project on an older agentlane, every service runs. So projects on different versions can share the pool. The one exception is a lane whose own project goes back to a version before this one while its simulator runs: run `release` first, and `up` then starts it with every service.
+Services are off for one start only. When anything else starts the simulator next, such as you or a project on an older agentlane, every service runs. So projects on different versions can share the pool. An older agentlane makes no template and copies none, so a simulator it creates goes through a full first boot. It never gives a template to a lane, and while one is made it counts its place in the pool and waits if it needs that place. The one exception is a lane whose own project goes back to a version before this one while its simulator runs: run `release` first, and `up` then starts it with every service.
 
 The list of services comes from [simslim](https://github.com/MobAI-App/simslim).
 
@@ -288,14 +310,15 @@ npx agentlane prune --yes
 ```
 
 - The pool simulators and emulators no lane holds. One that is booted, starting or stopping is shut down first.
-- Simulators and emulators named like pool devices (`agentlane-pool-*`, `agentlane-emu-*`, `agent-env-pool-*`, `agent-env-emu-*`) that no registry records. prune deletes one of these only while it is shut down, and never shuts one down to delete it.
+- The [templates](#how-a-new-simulator-starts-fast) new simulators are copied from. The next lane that takes a simulator has them made again. prune also deletes what is left of one when the process making it has ended.
+- Simulators and emulators named like pool devices or templates (`agentlane-pool-*`, `agentlane-template-*`, `agentlane-emu-*`, `agent-env-pool-*`, `agent-env-emu-*`) that no registry records. prune deletes one of these only while it is shut down, and never shuts one down to delete it. It goes by the name alone, so it lists a simulator you gave such a name as agentlane's.
 - What 0.2.x left: its Maestro and browser downloads in `~/.local/share/agent-env`, and its build cache in `.git/agent-env` of this repository and of every folder a registry names. prune deletes them only while no registry 0.2.x may use has a lane or a waiting claim.
 
 A device that a release or a claim is shutting down or deleting is kept, and the listing names the process doing it. Each deletion locks the registries and checks again that none of them records the device, so a device a lane of either version claimed in the meantime is kept.
 
 prune reads the registries in `$AGENTLANE_STATE_DIR` and `$AGENT_ENV_STATE_DIR` when they are set, and in the `agentlane` and `agent-env` folders of `$XDG_STATE_HOME` and `~/.local/state`. It can't see a lane whose registry is in any other folder, so run it with the same variables as the agentlane that lane runs.
 
-The next lane after a prune waits while a new device is created, so prune when you want the disk back; cleaning up after your own work is `release`.
+The next lane after a prune waits for a new device's full first boot, so prune when you want the disk back; cleaning up after your own work is `release`.
 
 ## Sharing a Mac with 0.2.x
 

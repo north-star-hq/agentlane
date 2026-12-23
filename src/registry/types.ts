@@ -6,6 +6,7 @@ import type { LaneHold } from './holds.ts';
 import type { DeviceMemory } from './memory.ts';
 import type { ParkRestarts, ParkState } from './parks.ts';
 import type { SharedServiceStatus } from './shared.ts';
+import type { TemplateState } from './templates.ts';
 
 export interface ServiceRequest {
   name: string;
@@ -253,6 +254,8 @@ export interface PoolDeviceStatus {
   runtimeName: string;
   laneId: string | null;
   state: DeviceState | 'creating';
+  /** The template the device was created to make, for as long as it holds a place; null for any other. */
+  template: string | null;
   /** Null unless the device is lent to a run. */
   borrow: PoolBorrow | null;
   /** What it counts for in the memory budget while a lane or a run holds it. */
@@ -288,6 +291,23 @@ export interface QueueEntry {
   waiterPid: number;
 }
 
+export interface TemplateStatus {
+  platform: Platform;
+  deviceTypeName: string;
+  runtimeName: string;
+  state: TemplateState;
+  since: number;
+  name: string | null;
+  id: string | null;
+  /** The process making it. */
+  by: number | null;
+  /** Whether that process still runs; null when none is making it. */
+  maker: ProcessState | null;
+  /** Why it was not made last time, and when the sweep may next try. */
+  problem: string | null;
+  retryAt: number | null;
+}
+
 export interface StatusReport {
   stateDir: string;
   now: number;
@@ -300,4 +320,6 @@ export interface StatusReport {
   teardowns: PendingTeardown[];
   /** The shared services agentlane has started, of every repository, and whether each runs, who needs it and when it stops. */
   shared: SharedServiceStatus[];
+  /** The templates new simulators are copied from, those still to be made among them. */
+  templates: TemplateStatus[];
 }

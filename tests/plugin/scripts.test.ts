@@ -77,7 +77,7 @@ test('the MCP launcher starts the project’s own toolkit server', async () => {
     assert.deepEqual(session.tools, ['look', 'run', 'screenshot']);
     assert.deepEqual((session.init.serverInfo as { name: string }).name, 'agentlane');
     assert.equal(session.call.isError, true);
-    assert.match(JSON.stringify(session.call), /agentlane claim --boot/);
+    assert.match(JSON.stringify(session.call), / claim --boot/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

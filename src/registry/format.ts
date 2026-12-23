@@ -20,3 +20,13 @@ export function formatAge(ms: number): string {
 export function shellQuote(value: string): string {
   return /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 }
+
+export function listed(items: readonly string[]): string {
+  return new Intl.ListFormat('en', { type: 'conjunction' }).format(items);
+}
+
+/** The first `shown` of `all`, and how many more there are. */
+export function some(all: readonly string[], shown: number): string {
+  const rest = all.length - shown;
+  return `${all.slice(0, shown).join(', ')}${rest > 0 ? ` and ${String(rest)} more` : ''}`;
+}

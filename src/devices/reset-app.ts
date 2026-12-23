@@ -50,9 +50,6 @@ export class ResetAppError extends DeviceStateError {
   override name = 'ResetAppError';
 }
 
-const RESET_AGAIN = `${CLI} device reset-app`;
-const UP = `${CLI} up`;
-
 function seconds(ms: number): string {
   return `${(ms / 1000).toFixed(1)} s`;
 }
@@ -66,7 +63,7 @@ async function stopApp(tools: SimTools, udid: string, bundleId: string, waitMs: 
       // state it saved before (iOS 26.5).
       throw new ResetAppError(
         `${bundleId} was still running on ${udid} ${seconds(waitMs)} after it was told to stop, so reset-app did not restart SpringBoard: a restart with the app running keeps the app's old scene`,
-        `A debugger attached to the app keeps it running: detach it, then run ${RESET_AGAIN} again`,
+        `A debugger attached to the app keeps it running: detach it, then run ${CLI} device reset-app again`,
       );
     }
     await tools.sleep(STOP_POLL_MS);
@@ -94,7 +91,7 @@ async function restartSpringBoard(
     if (tools.now().getTime() - killedAt.getTime() >= waitMs) {
       throw new ResetAppError(
         `SpringBoard on ${udid} did not log "${SPRINGBOARD_READY_LINE}" within ${seconds(waitMs)} of its restart, so reset-app left the location as it was and did not launch the app`,
-        `${UP} launches the app and sets the location once SpringBoard is back`,
+        `${CLI} up launches the app and sets the location once SpringBoard is back`,
       );
     }
   }
@@ -114,7 +111,7 @@ async function signIn(work: () => Promise<string>, bundleId: string): Promise<st
     return await work();
   } catch (error) {
     throw new ResetAppError(
-      `${error instanceof Error ? error.message : String(error)}\nreset-app had given ${bundleId} a clean start and launched it, but it is not signed in: fix this, then run ${RESET_AGAIN} again`,
+      `${error instanceof Error ? error.message : String(error)}\nreset-app had given ${bundleId} a clean start and launched it, but it is not signed in: fix this, then run ${CLI} device reset-app again`,
     );
   }
 }
@@ -129,7 +126,7 @@ function trustedBuild(upBuild: () => UpBuild, pkg: string, device: string): stri
 }
 
 function missingFix(pkg: string): string {
-  return `${pkg} was missing before reset-app ran; run ${RESET_AGAIN} again`;
+  return `${pkg} was missing before reset-app ran; run ${CLI} device reset-app again`;
 }
 
 interface CleanStart {
@@ -142,7 +139,7 @@ interface CleanStart {
 
 async function startInstalledClean(tools: SimTools, options: ResetAppOptions, stopWaitMs: number): Promise<CleanStart> {
   const { udid, bundleId } = options;
-  const relaunch = `${UP} launches the app and sets the location again`;
+  const relaunch = `${CLI} up launches the app and sets the location again`;
   await step("resetting the simulator's keychain", () => tools.resetKeychain(udid), relaunch);
   if (await tools.appRunning(udid, bundleId)) await stopApp(tools, udid, bundleId, stopWaitMs);
   const restart = await step(
@@ -151,7 +148,7 @@ async function startInstalledClean(tools: SimTools, options: ResetAppOptions, st
     relaunch,
   );
   const location = await step('setting the location again', () => setHygieneLocation(tools, udid, options.hygiene), relaunch);
-  const launched = await step('launching the app', options.launch, `${UP} launches it`);
+  const launched = await step('launching the app', options.launch, `${CLI} up launches it`);
   const signedIn = options.signIn && (await signIn(options.signIn, bundleId));
   return { ...restart, location, launched, signedIn };
 }
@@ -183,10 +180,10 @@ export async function resetApp(tools: SimTools, options: ResetAppOptions): Promi
     await step(
       'copying the installed build',
       () => fs.promises.cp(container, build, { recursive: true, mode: fs.constants.COPYFILE_FICLONE, verbatimSymlinks: true }),
-      `nothing on the simulator changed; make room in ${options.scratch}, then run ${RESET_AGAIN} again`,
+      `nothing on the simulator changed; make room in ${options.scratch}, then run ${CLI} device reset-app again`,
     );
     await stopApp(tools, udid, bundleId, stopWaitMs);
-    const putBack = `the build is kept in ${build}: 'xcrun simctl install ${udid} ${build}' puts it back, then ${UP} launches it`;
+    const putBack = `the build is kept in ${build}: 'xcrun simctl install ${udid} ${build}' puts it back, then ${CLI} up launches it`;
     removing = true;
     await step('removing the app', () => tools.uninstallApp(udid, bundleId), putBack);
     await step('installing its build again', () => tools.installApp(udid, build), putBack);
@@ -227,11 +224,11 @@ export async function resetAndroidApp(adb: AdbTools, options: ResetAndroidAppOpt
   await requireEmulatorBooted(adb);
   let installedMissing: string | undefined;
   if (await adb.appInstalled(pkg)) {
-    await step('stopping the app', () => adb.forceStop(pkg), `its data is as it was; run ${RESET_AGAIN} again`);
+    await step('stopping the app', () => adb.forceStop(pkg), `its data is as it was; run ${CLI} device reset-app again`);
     await step(
       "clearing the app's data",
       () => adb.clearData(pkg),
-      `${pkg} is stopped, with its data as far as pm clear got; run ${RESET_AGAIN} again`,
+      `${pkg} is stopped, with its data as far as pm clear got; run ${CLI} device reset-app again`,
     );
   } else {
     const file = trustedBuild(options.upBuild, pkg, adb.serial);
@@ -241,7 +238,7 @@ export async function resetAndroidApp(adb: AdbTools, options: ResetAndroidAppOpt
   const launched = await step(
     'launching the app',
     options.launch,
-    `${pkg}'s data is ${installedMissing === undefined ? 'cleared' : 'that of a fresh install'}, and it may not be running; ${UP} launches it`,
+    `${pkg}'s data is ${installedMissing === undefined ? 'cleared' : 'that of a fresh install'}, and it may not be running; ${CLI} up launches it`,
   );
   const signedIn = options.signIn && (await signIn(options.signIn, pkg));
   return { installedMissing, launched, signedIn, ms: adb.now().getTime() - started };

@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { Denied } from './registry/refusal.ts';
 
 export interface ProcessIdentity {
   pid: number;
@@ -191,4 +192,10 @@ export function* chainFrom(table: ProcessTable, pid: number): Generator<ProcessI
 export function identityOf(table: ProcessTable, pid: number): ProcessIdentity | undefined {
   const start = table.startTimes([pid])?.get(pid);
   return start === undefined ? undefined : { pid, start };
+}
+
+export function ownIdentity(table: ProcessTable): ProcessIdentity {
+  const me = identityOf(table, process.pid);
+  if (!me) throw new Denied('processes', `ps could not read this process's start time (pid ${String(process.pid)})`);
+  return me;
 }

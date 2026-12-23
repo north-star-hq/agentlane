@@ -4,7 +4,7 @@ short: "What setup learns from your code, what it asks you and how it verifies t
 summary: "Your agent works out how to run and test the project from a fresh checkout. It saves the commands in the repository and tries them in a new lane before handing the project back."
 ---
 
-Run [`init`](getting-started.md) and ask your agent to "Set this project up with agentlane." The agent follows the `setup` skill. It can adapt project code where needed, for example to let a server accept a different port. Review those changes along with the config and tests.
+Setup starts when you say yes to the question [`up`](up.md#in-a-project-with-no-config-yet) has your agent ask, or when you ask for it with "Set this project up with agentlane." The agent runs [`init`](install.md) and follows the `setup` skill. It keeps what a first `up` worked out and fills in the rest. It can adapt project code where needed, for example to let a server accept a different port. Review those changes along with the config and tests.
 
 ## Survey
 
@@ -28,7 +28,7 @@ Each of these gets an answer and a one-line reason:
 | Decision                | How setup decides                                                                                                                        |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | Platforms               | Each app the project ships: `app` for the mobile app, `web` for the web app, or both.                                                   |
-| Data per lane or shared | Per lane, as a [resource](resources.md), when the tests already create a local database, test-only databases included. The server they live in as a [shared service](shared.md). A hosted database, with cleanup named, when only a hosted one exists. |
+| Data per lane or shared | Per lane, as a [resource](resources.md), when the tests already create a local database, test-only databases included. The server they live in as a [shared service](shared.md). A hosted database, with its variables listed as shared and its cleanup named, when only a hosted one exists. |
 | Sign-in                 | The app's own sign-in endpoint with a test account, called from the `signin` hook.                                                       |
 | Browser driver          | Playwright, unless the project already drives browsers with agent-browser.                                                               |
 | Agents to wire          | The agent running setup, and every agent whose folder the repository commits.                                                            |
@@ -37,7 +37,7 @@ What only you can answer, such as a real trade-off, a credential it can't find o
 
 ## Wiring the agents
 
-When `node_modules/.bin/agentlane` is missing, setup adds agentlane as a dev dependency with the project's package manager. Then it runs `init` with the agents it decided on:
+When `node_modules/.bin/agentlane` is missing, setup runs `npx -y agentlane init`, which adds agentlane as a dev dependency with the project's package manager. Then it runs `init` with the agents it decided on:
 
 ```sh
 node_modules/.bin/agentlane init --agents claude,codex
@@ -53,11 +53,11 @@ The agent uses [`create-verification-skill`](skills.md#create-verification-skill
 - **A runnable config.** [`agentlane.json`](config.md) tells the CLI what to start, where services listen and how to create and clean up the data for one lane. The agent adjusts existing Playwright tests and Maestro flows to use the lane's addresses. `doctor` checks the config against the schema.
 - **A map of the user paths.** The agent reads the project's feature index or discovers features through routes, tabs, menus, commands, deep links and docs. It writes a [run skill and feature pages](skills.md#what-lives-in-your-project) in `.agents/skills/run/`.
 
-The map separates discovery from testing. Setup fills in three to five important features in detail and flags pages it hasn't driven. A full page records the starting state, ways to reach the screen, controls, expected results and what can fool the test. For example, the [Places page](https://github.com/north-star-hq/agentlane/blob/main/examples/expo-app/.agents/skills/run/features/web-places.md) explains why a test should look for a unique place instead of counting rows.
+The map lists every feature the agent found and marks the ones it hasn't driven. Setup drives three to five important ones and writes a page for each. A page holds what an agent can't find out quickly: the exact commands and the result that proves the feature, the test account and data it needs, the names of its controls and what can fool the test. For example, the [Places page](https://github.com/north-star-hq/agentlane/blob/main/examples/expo-app/.agents/skills/run/features/web-places.md) explains why a test should look for a unique place instead of counting rows.
 
 ## Bringing each platform up
 
-For each configured platform, the agent runs `up --platform <name>`, follows the fixes from [`doctor`](doctor.md) and tries again until the app is ready or it finds a blocker. The first native build can take several minutes.
+For each configured platform, the agent runs `up --platform <name>`, follows the fixes from [`doctor`](doctor.md) and tries again until the app is ready and `doctor` lists [no part of setup as open](doctor.md#what-is-left-to-set-up), or it finds a blocker. The first native build can take several minutes.
 
 The agent follows its new guide in a fresh lane, drives one mapped feature per app and checks that cleanup leaves the evidence intact. It runs the project's committed suites and flows through `exec`, compares the results with the baseline and releases the lane. If setup wrote instructions for data-only tests, the agent tries those too.
 

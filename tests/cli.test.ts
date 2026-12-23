@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import type { ChildProcess } from 'node:child_process';
 import { spawn, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -12,13 +13,16 @@ import { HOOK_COMMANDS } from '../src/plugin/hook-cli.ts';
 import { databasePath } from '../src/registry/paths.ts';
 import { REGISTRY_COMMANDS } from '../src/registry-cli.ts';
 import { UP_COMMANDS } from '../src/up-cli.ts';
-import { tempDir } from './support/fakes.ts';
+import { CATALOG, tempDir } from './support/fakes.ts';
 import { portBlock } from './support/ports.ts';
+import { until } from './support/up-world.ts';
 
 const PORTS = await portBlock();
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const CLI = path.join(ROOT, 'src', 'cli.ts');
+/** How a call prints the command that runs it, in a folder with no install of its own, as a pattern. */
+const RUN = `node ${CLI}`;
 const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as { version: string };
 
 function cli(args: string[], env: NodeJS.ProcessEnv = {}, cwd?: string) {
@@ -214,18 +218,26 @@ test('up with no config anywhere above exits 2 and says how to get the schema', 
   const dir = tempDir('cli-no-config');
   const result = cli(['up'], { AGENTLANE_OWNER_PID: String(process.pid) }, dir);
   assert.equal(result.code, 2);
-  assert.match(result.stderr, /no agentlane\.json in .* or the folders above it[\s\S]*node_modules\/\.bin\/agentlane schema/);
+  assert.match(result.stderr, new RegExp(`no agentlane\\.json in .* or the folders above it[^]*${RUN} schema`));
 });
 
-test('exec without a lane in a folder with no config refuses with exit 3, naming claim and the config to write', () => {
+test('exec without a lane in a folder with no config refuses with exit 3, naming up and the config to write', () => {
   const dir = tempDir('cli-exec');
-  const result = cli(['exec', '--', 'env'], { ...registryEnv(), AGENTLANE_OWNER_PID: String(process.pid) }, dir);
-  assert.equal(result.code, 3, result.stderr);
-  assert.equal(result.stdout, '');
-  assert.match(
-    result.stderr,
-    /holds no lane in .*, and there is no agentlane\.json in .* or the folders above it to bring one up from\nto recover: node_modules\/\.bin\/agentlane claim {3}\(a lane with no config\), or write agentlane\.json/,
-  );
+  const env = { ...registryEnv(), AGENTLANE_OWNER_PID: String(process.pid) };
+  const none = 'holds no lane in .*, and there is no agentlane\\.json in .* or the folders above it to bring one up from';
+  for (const [options, says] of [
+    [[], `there is no package\\.json .*\nto recover: run ${RUN} up in the folder of a web app; .* write agentlane\\.json`],
+    [
+      ['--no-app'],
+      `up works a config out only for a web app\nto recover: write agentlane\\.json .*; then run ${RUN} up --no-app\n$`,
+    ],
+  ] as const) {
+    const result = cli(['exec', ...options, '--', 'env'], env, dir);
+    assert.equal(result.code, 3, result.stderr);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, new RegExp(`${none}: ${says}`));
+    assert.doesNotMatch(result.stderr, /\bclaim\b/);
+  }
 });
 
 test('status works on a Mac with no registry yet and creates nothing', () => {
@@ -296,7 +308,7 @@ test("releasing another live session's lane is refused with exit 3, naming the h
       refused.stderr,
       new RegExp(`held by process ${String(holder.pid)} in ${fs.realpathSync(folder)}, since \\d{4}-`),
     );
-    assert.match(refused.stderr, new RegExp(`node_modules/.bin/agentlane release --lane ${id} --force`));
+    assert.match(refused.stderr, new RegExp(`${RUN} release --lane ${id} --force`));
   } finally {
     holder.kill('SIGKILL');
     other.kill('SIGKILL');
@@ -365,8 +377,54 @@ test('a lane whose owner process has exited is found gone by the next claim from
   }
 });
 
+test(
+  'the sweep a command starts as it begins leaves a template that is due to a later one, since the command may start a lane',
+  { skip: process.platform !== 'darwin' && 'templates are made of iOS simulators' },
+  async () => {
+    const root = tempDir('cli-template');
+    const calls = path.join(root, 'calls');
+    const runtimes = JSON.stringify({ runtimes: CATALOG.map(r => ({ ...r, buildversion: '23F77' })) });
+    const udid = randomUUID().toUpperCase();
+    fs.writeFileSync(path.join(root, 'runtimes'), runtimes);
+    fs.writeFileSync(path.join(root, 'devices'), '{"devices":{}}');
+    fs.writeFileSync(path.join(root, 'plutil'), '#!/bin/sh\necho 1051.1\n', { mode: 0o755 });
+    fs.writeFileSync(
+      path.join(root, 'xcrun'),
+      `#!/bin/sh
+echo "$2 $3" >> '${calls}'
+case "$2 $3 $4" in
+  'list -j runtimes') cat '${root}/runtimes' ;;
+  'list -j devices') cat '${root}/devices' ;;
+  'create agentlane-pool-'*)
+    echo '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-26-5":[{"udid":"${udid}","name":"'"$3"'","state":"Shutdown"}]}}' > '${root}/devices'
+    echo ${udid}
+    ;;
+  *) exit 1 ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    const env = { ...registryEnv(), PATH: `${root}:${process.env.PATH ?? ''}`, AGENTLANE_OWNER_PID: String(process.pid) };
+    const claimed = cli(['claim', '--services', 'none', '--worktree', root], env);
+    assert.equal(claimed.code, 0, claimed.stderr);
+    const db = new DatabaseSync(databasePath(env.AGENTLANE_STATE_DIR));
+    db.exec('UPDATE claims SET last_used_at = last_used_at - 86400000');
+    db.close();
+    fs.rmSync(path.join(env.AGENTLANE_STATE_DIR, 'lanes'), { recursive: true, force: true });
+    const made = () => fs.readFileSync(calls, 'utf8').includes('create agentlane-template-');
+
+    assert.equal(cli(['status'], env).code, 0);
+    const mark = path.join(env.AGENTLANE_STATE_DIR, 'sweep.json');
+    assert.equal(fs.existsSync(mark), true, 'the command started no sweep');
+    await until(() => (JSON.parse(fs.readFileSync(mark, 'utf8')) as { finishedAt: number | null }).finishedAt !== null, 60_000);
+    assert.equal(made(), false);
+    assert.equal(cli(['sweep'], env).code, 0);
+    assert.equal(made(), true, 'no template was due');
+  },
+);
+
 test('lanes without --json points people at status', () => {
   const result = cli(['lanes'], registryEnv());
   assert.equal(result.code, 2);
-  assert.match(result.stderr, /agentlane status/);
+  assert.match(result.stderr, new RegExp(`'${RUN} status' for people`));
 });

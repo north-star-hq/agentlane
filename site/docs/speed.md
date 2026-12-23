@@ -53,9 +53,9 @@ On launch, Maestro reads the app's declared permissions on the emulator instead 
 
 A JavaScript-only change can use an existing native build when the configured [cache inputs](build-cache.md) match. If another worktree is building the same key, agentlane waits for that build and installs the result. Different keys can build independently.
 
-## A device pool on Quick Boot
+## A device pool
 
-agentlane reuses [pool devices](devices.md#the-pool) of the requested type. On Android, a clean emulator shutdown saves a Quick Boot snapshot for the next start. A new emulator still needs a cold boot.
+agentlane reuses [pool devices](devices.md#the-pool) of the requested type. When it has to create a simulator, it [copies one that has been through its first boot](devices.md#how-a-new-simulator-starts-fast), so a `claim --boot` that took 21 to 83 seconds takes 6 to 11. On Android, a clean emulator shutdown saves a Quick Boot snapshot for the next start. A new emulator still needs a cold boot.
 
 ## Lanes in parallel
 

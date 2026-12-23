@@ -1,4 +1,6 @@
-import { setupFix } from '../agents/skills.ts';
+import { detectAgents, initCommand } from '../agents/detect.ts';
+import { setupStatus, type PartStatus } from '../agents/setup-status.ts';
+import { askFirst, setupFix } from '../agents/skills.ts';
 import { agentHookChecks } from '../agents/hook-check.ts';
 import { agentsSetUp, agentWiringChecks } from '../agents/wiring-check.ts';
 import { browserChecks, hasBrowser } from '../browser/lane-browser.ts';
@@ -34,6 +36,7 @@ import { describeRestarts } from '../registry/parks.ts';
 import type { ClaimedDevice, LaneInfo, ParkStatus } from '../registry/types.ts';
 import { explainInspection, inspectService, insteadOfLeaving, listenersElsewhere, runsInWorktree } from '../services/services.ts';
 import type { EnvDeps } from './deps.ts';
+import { laneDir, serviceLog } from './lane-files.ts';
 import { toolchainFindings } from './preflight.ts';
 import { describeLacking, describeServices, readUses, slimPlan } from './simulator.ts';
 
@@ -54,6 +57,8 @@ export interface DoctorReport {
 export interface DoctorInput {
   config: ProjectConfig | null;
   configProblem: string | null;
+  /** Whether the problem is that there is no config at all. */
+  configMissing?: boolean | undefined;
   lane: LaneInfo | null;
   ownerState: OwnerState | null;
   folder: string;
@@ -63,7 +68,9 @@ export interface DoctorInput {
   installed?: InstalledBuild | undefined;
   /** How the lane is parked; null or absent while it is awake. */
   park?: ParkStatus | null | undefined;
-  /** Variables the shared services' ready checks get, when `up` runs this doctor: its mark and its owner's pin. */
+  /** Where each part of the project's setup stands, for a caller that needs it too. */
+  setup?: readonly PartStatus[];
+  /** Variables the shared services' ready checks get: the mark of the process running this doctor and its owner's pin. */
   readyEnv?: Readonly<Record<string, string>> | undefined;
 }
 
@@ -284,18 +291,38 @@ export function describeMaestroBuild(build: MaestroBuild): string {
   }
 }
 
-function wiringChecks(config: ProjectConfig | null, folder: string, env: NodeJS.ProcessEnv): DoctorCheck[] {
+function setupChecks(setup: readonly PartStatus[]): DoctorCheck[] {
+  return setup.map(({ name, status, detail, fix }) => ({
+    name,
+    ok: true,
+    ...(status === 'open' || status === 'in doubt' ? { warning: true } : {}),
+    detail: status === 'finished' ? detail : `${status}; ${detail}`,
+    fix,
+  }));
+}
+
+function wiringChecks(
+  config: ProjectConfig | null,
+  folder: string,
+  env: NodeJS.ProcessEnv,
+  setup: readonly PartStatus[],
+): DoctorCheck[] {
   const root = config?.dir ?? folder;
   const wired = agentWiringChecks(root, env);
   if (wired.length > 0) return [...wired, ...agentHookChecks(root, agentsSetUp(root), env)];
   if (!config) return wired;
+  const detail = "no agent's skills, MCP server or hooks are set up in this project";
+  const has = (status: PartStatus['status']) => setup.some(part => part.status === status);
+  if (has('put off') && !has('open')) return [{ name: 'wiring', ok: true, detail: `put off; ${detail}`, fix: '' }];
+  const found = detectAgents(root, env);
+  const others = found.length > 0 ? '' : `, or name only those you use: --agents with any of ${AGENTS.join(',')}`;
   return [
     {
       name: 'wiring',
       ok: true,
       warning: true,
-      detail: "no agent's skills, MCP server or hooks are set up in this project",
-      fix: setupFix(`run ${CLI} init --agents with the ones you use (${AGENTS.join(',')})`),
+      detail,
+      fix: setupFix(askFirst(`run ${initCommand(found)}${others}`)),
     },
   ];
 }
@@ -310,10 +337,15 @@ export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<Docto
           name: 'config',
           ok: false,
           detail: input.configProblem ?? 'no config',
-          fix: setupFix(`fix it by hand ('${CLI} schema' prints its JSON Schema)`),
+          fix: setupFix(
+            input.configMissing
+              ? `${UP} (in a web project, it works one out), or write it by hand ('${CLI} schema' prints its JSON Schema)`
+              : `fix it by hand ('${CLI} schema' prints its JSON Schema)`,
+          ),
         },
   );
-  checks.push(...wiringChecks(config, input.folder, deps.env));
+  const setup = config ? (input.setup ?? setupStatus(config, stateDir(deps.env))) : [];
+  checks.push(...setupChecks(setup), ...wiringChecks(config, input.folder, deps.env, setup));
   const asked = input.platform;
   const held = lane?.device;
   const mismatch = asked !== undefined && asked !== 'web' && held && held.platform !== asked ? { asked, held } : undefined;
@@ -368,7 +400,7 @@ export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<Docto
 
   if (!mobile) {
     checks.push(...(await serviceChecks(deps, config, lane)));
-    checks.push(await webAppCheck(tools, config, lane, checks));
+    checks.push(await webAppCheck(tools, config, lane, checks, laneDir(stateDir(deps.env), lane.id)));
     return finish(lane, checks);
   }
 
@@ -448,7 +480,7 @@ async function serviceChecks(deps: EnvDeps, config: ProjectConfig, lane: LaneInf
     const code =
       elsewhere.length === 0
         ? ''
-        : `; ${elsewhere.map(l => `the listener pid ${String(l.pid)} runs in ${l.cwd ?? '(unknown)'}`).join(', ')}, outside this worktree ${lane.worktree}, so ${String(port)} serves that folder's code`;
+        : `; ${elsewhere.map(l => `the listener pid ${String(l.pid)} runs in ${l.cwd}`).join(', ')}, outside this worktree ${lane.worktree}, so ${String(port)} serves that folder's code`;
     checks.push({
       name: `service ${service.name}`,
       ok: seen.healthy && elsewhere.length === 0,
@@ -555,6 +587,7 @@ async function webAppCheck(
   config: ProjectConfig,
   lane: LaneInfo,
   checks: readonly DoctorCheck[],
+  dir: string,
 ): Promise<DoctorCheck> {
   const url = webUrl(config, lane);
   const service = config.web?.service ?? '';
@@ -571,7 +604,7 @@ async function webAppCheck(
         : answer.status === 200
           ? url
           : `${url} answers HTTP ${String(answer.status)}${answer.status < 500 ? '' : `, a server error`}`,
-    fix: answer === null ? UP : `read the log of ${service} in the lane's log folder`,
+    fix: answer === null ? UP : `read what ${service} says about it in ${serviceLog(dir, service)}`,
   };
 }
 
@@ -591,16 +624,38 @@ function parkCheck(lane: LaneInfo, park: ParkStatus): DoctorCheck {
   };
 }
 
+export function withChecks(report: DoctorReport, more: readonly DoctorCheck[]): DoctorReport {
+  return { ...report, ok: report.ok && more.every(c => c.ok), checks: [...report.checks, ...more] };
+}
+
 function finish(lane: LaneInfo | null, checks: DoctorCheck[]): DoctorReport {
   return { ok: checks.every(c => c.ok), lane: lane?.id ?? null, checks };
 }
 
+/** What the name of a warning about one of the project's package scripts starts with. */
+export const SCRIPT_CHECK = 'script ';
+const MOST_SCRIPTS = 5;
+
 export function renderDoctor(report: DoctorReport): string {
-  const lines = report.checks.map(c => {
-    const head = `${c.ok ? (c.warning ? 'warn' : 'ok  ') : 'FAIL'}  ${c.name}: ${c.detail}`;
-    return c.ok && !c.warning ? head : `${head}\n        fix: ${c.fix}`;
-  });
-  const failed = report.checks.filter(c => !c.ok).length;
-  lines.push(failed === 0 ? 'ready' : `not ready: ${String(failed)} check${failed === 1 ? '' : 's'} failed`);
+  const scripts = report.checks.filter(c => c.name.startsWith(SCRIPT_CHECK));
+  const left = scripts.slice(scripts.length > MOST_SCRIPTS + 1 ? MOST_SCRIPTS : scripts.length);
+  const lines = report.checks
+    .filter(c => !left.includes(c))
+    .map(c => {
+      const head = `${c.ok ? (c.warning ? 'warn' : 'ok  ') : 'FAIL'}  ${c.name}: ${c.detail}`;
+      return c.ok && !c.warning ? head : `${head}\n        fix: ${c.fix}`;
+    });
+  if (left.length > 0) {
+    const names = left.map(c => c.name.slice(SCRIPT_CHECK.length)).join(', ');
+    lines.push(
+      `warn  ${String(left.length)} more scripts go around the lane: ${names}\n        fix: ${CLI} doctor --json has each one's fix`,
+    );
+  }
+  const failed = report.checks.filter(c => !c.ok);
+  if (failed.length === 0) lines.push('ready');
+  else {
+    lines.push(`not ready: ${String(failed.length)} check${failed.length === 1 ? '' : 's'} failed. To fix:`);
+    lines.push(...failed.map(c => `  ${c.name}: ${c.fix}`));
+  }
   return `${lines.join('\n')}\n`;
 }
