@@ -400,7 +400,7 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
     throw new NotClaimed(`${describeOwner(owner)} holds no lane in ${folder.worktree}`, `${CLI} up`);
   }
   const inside = insideBringUp(deps, seat);
-  const unwritten = unwrittenConfig(readUpRecord(laneDir(state, held.lane.id)), deps.processes);
+  const unwritten = unwrittenConfig(readUpRecord(laneDir(state, held.lane.id)), deps.system);
   if (unwritten?.madeLane && !inside) throw new NotClaimed(`${unwritten.found}, and the command did not run`, unwritten.fix);
   const entry = { stateDir: state, processes: deps.processes, clock: deps.clock };
   const lane = await enterLane(entry, held.lane, held.park, upWaker(deps), line => {

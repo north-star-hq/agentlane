@@ -140,7 +140,7 @@ function covers(deps: EnvDeps, seat: LaneSeat, lane: Lane | null, platform: Proj
   if (lane === null) return false;
   if (platform === undefined) return true;
   const record = readUpRecord(laneDir(seat.state, lane.id));
-  return record !== null && upPlatforms(record).includes(platform) && !lastUpFailed(record, platform, deps.processes);
+  return record !== null && upPlatforms(record).includes(platform) && !lastUpFailed(record, platform, deps.system);
 }
 
 interface BringUpMark extends ProcessIdentity {

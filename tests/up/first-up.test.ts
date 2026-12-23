@@ -478,6 +478,20 @@ function startApart(t: TestContext, w: World, command: string, env = w.deps().en
   };
 }
 
+/** Starts a command under a parent that never collects it, as in a container without an init, and returns what kills it. */
+function startUncollected(t: TestContext, w: World, command: string): () => Promise<void> {
+  const cli = path.resolve(import.meta.dirname, '../../src/cli.ts');
+  const script = '"$0" "$@" & echo $! > ../started; exec sleep 600';
+  const argv = ['-c', script, process.execPath, cli, command];
+  const parent = spawn('/bin/sh', argv, { cwd: w.project, env: w.deps().env, detached: true, stdio: 'ignore' });
+  t.after(() => process.kill(-(parent.pid ?? 0), 'SIGKILL'));
+  return async () => {
+    const pid = Number(fs.readFileSync(path.join(w.root, 'started'), 'utf8'));
+    process.kill(pid, 'SIGKILL');
+    await until(() => !alive(pid), 30_000);
+  };
+}
+
 for (const command of ['up', 'setup'] as const) {
   test(`an install that ${command} was killed in is made good by the next ${command}`, LIMIT, async t => {
     const w = bare(t);
@@ -519,7 +533,7 @@ test(
   LIMIT,
   async t => {
     const w = bare(t, SILENT);
-    const kill = startApart(t, w, 'up');
+    const kill = startUncollected(t, w, 'up');
     await until(() => w.processes().length === 1, 30_000);
     const refused = async (says: RegExp) => {
       for (const [command, args] of [

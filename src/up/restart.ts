@@ -74,7 +74,7 @@ export async function restart(deps: EnvDeps, names: readonly string[], worktree?
         `${CLI} up   (it claims a lane, starts every service and launches the app)`,
       );
     }
-    const unwritten = unwrittenConfig(readUpRecord(laneDir(state, found.id)), deps.processes);
+    const unwritten = unwrittenConfig(readUpRecord(laneDir(state, found.id)), deps.system);
     if (unwritten) throw new NotClaimed(`${unwritten.found}, and restart has no service to go by`, unwritten.fix);
     recordCall(state, { id: found.id, token: found.token }, deps.clock.now());
     const lane = await enterLane(

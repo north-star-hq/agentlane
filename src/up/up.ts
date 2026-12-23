@@ -78,6 +78,7 @@ import {
   hookLog,
   pruneEndedLaneFiles,
   readUpRecord,
+  stillRuns,
   sameStamp,
   upEnded,
   upPlatforms,
@@ -898,7 +899,7 @@ async function dropFirstUp(ctx: Ctx, first: FirstUp, lane: Lane, owner: Owner, o
   };
   say(`wrote no ${CONFIG_FILE}, because the app didn't start with what up worked out`);
   const by = readUpRecord(ctx.dir)?.unready?.find(u => u.platform === first.plan.platform)?.by;
-  const another = by !== undefined && by.pid !== process.pid && identityOf(deps.processes, by.pid)?.start === by.start;
+  const another = by !== undefined && by.pid !== process.pid && stillRuns(deps.system, by);
   const release = own && !another;
   for (const recorded of lane.processes) {
     if (!release && recorded.pid !== first.leader) continue;
@@ -1319,7 +1320,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       dir,
       env: laneEnvironment(runEnv, lane, config, dir),
     };
-    const own = outcome.created || (leftover && lastUpFailed(previous, config.platform ?? WEB_PLATFORM, deps.processes));
+    const own = outcome.created || (leftover && lastUpFailed(previous, config.platform ?? WEB_PLATFORM, deps.system));
     if (first) firstLane = { ctx, own };
     const firstApp = first && isIosStart(first) ? { first } : {};
     const device: DeviceCtx | null = mobile && target ? { ...ctx, config: mobile, target, ...firstApp } : null;

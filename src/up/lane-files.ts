@@ -9,8 +9,9 @@ import type { Platform } from '../devices/backend.ts';
 import { CONFIG_FILE } from '../name.ts';
 import { commandIn } from '../printed.ts';
 import type { LaunchMode, ProjectPlatform } from '../project/config.ts';
-import { identityOf, type ProcessIdentity, type ProcessTable } from '../processes.ts';
+import type { ProcessIdentity } from '../processes.ts';
 import { lanesRoot } from '../registry/paths.ts';
+import type { ServiceSystem } from '../services/system.ts';
 import { HISTORY_KEEP_MS } from '../registry/registry.ts';
 
 export const LANE_FILES_KEEP_MS = HISTORY_KEEP_MS;
@@ -103,12 +104,15 @@ export function upEnded(
  * Whether the last `up` for `platform` failed, ended not ready, or had its process end before it did; false while it
  * runs, and for a record from an older version, which kept no such note.
  */
-export function lastUpFailed(record: UpRecord, platform: ProjectPlatform, processes: ProcessTable): boolean {
+export function lastUpFailed(record: UpRecord, platform: ProjectPlatform, system: Pick<ServiceSystem, 'running'>): boolean {
   const entry = (record.unready ?? []).find(u => u.platform === platform);
   if (!entry) return false;
-  if (!entry.by) return true;
-  const now = identityOf(processes, entry.by.pid);
-  return now === undefined || !sameProcess(now, entry.by);
+  return !entry.by || !stillRuns(system, entry.by);
+}
+
+/** Whether a process an `up` noted runs; one that was killed doesn't, also while its parent hasn't collected it. */
+export function stillRuns(system: Pick<ServiceSystem, 'running'>, { pid, start }: ProcessIdentity): boolean {
+  return system.running([pid])?.get(pid) === start;
 }
 
 /** What tells a build apart from another written to the same path: its size and latest change. */
@@ -161,12 +165,12 @@ export function fileStamp(file: string): FileStamp | null {
  */
 export function unwrittenConfig(
   record: UpRecord | null,
-  processes: ProcessTable,
+  system: Pick<ServiceSystem, 'running'>,
 ): { found: string; fix: string; madeLane: boolean } | null {
   if (!record?.unwritten || record.platform === null || fs.existsSync(record.config)) return null;
   const { lane, platform, config } = record;
   const { madeLane } = record.unwritten;
-  if (!lastUpFailed(record, platform, processes)) {
+  if (!lastUpFailed(record, platform, system)) {
     return {
       found: `up is still starting the app in lane ${lane}, and writes ${CONFIG_FILE} once the app runs`,
       fix: 'wait for that up to end, then run this again',
