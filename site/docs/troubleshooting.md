@@ -12,7 +12,7 @@ summary: "Start with the failed step in `up` or the failing check in `doctor`. B
 | --------- | ----------------------------------------------------------------------- |
 | 1         | A step or check failed. The output names the fix.                       |
 | 2         | The command line or `agentlane.json` is wrong, such as a field the schema doesn't allow. |
-| 3         | Refused: another session holds what you asked for, or this folder has no lane. Under `exec`, also a command that ran, or would have run, against another folder's code. |
+| 3         | Refused: another session holds what you asked for, or this folder has no lane. Under `exec`, also a command that ran, or would have run, against another worktree's code. |
 
 When `up` and `doctor` find no `agentlane.json`, or no agent wired, they say so and name the `setup` skill. Ask your agent to set the project up with agentlane.
 
@@ -47,7 +47,7 @@ FAIL  service web: ... the listener pid 4188 runs in ~/code/shop, outside this w
         fix: node_modules/.bin/agentlane release   (then node_modules/.bin/agentlane up, which gives this lane a fresh port and leaves pid 4188 running); or kill 4188   (only if pid 4188 is yours to stop; then node_modules/.bin/agentlane up)
 ```
 
-`exec` refuses to run a command on that lane until it is fixed. When the listener is the lane's own service, started from the wrong folder, the fix is to make its `start` run this worktree's code.
+`exec` refuses to run a command on that lane while the process belongs to another worktree of the repository. When the listener is the lane's own service, started from the wrong folder, `exec` still runs commands, and the fix is to make its `start` run this worktree's code.
 
 When the server hard-codes its port, make it read `AGENTLANE_<NAME>_PORT`. Every hard-coded port is a collision between agents.
 

@@ -30,7 +30,7 @@ npx agentlane doctor
 | `hygiene`                        | Location, appearance, keyboard and status bar read back as set.                                       |
 | `browser driver`, `browser libraries`, `browser` | The pinned driver is installed, Chrome finds its system libraries, and the browser on the lane's port is on this lane's profile. |
 | `web app`                        | The web app's URL answers without a server error.                                                     |
-| `tests <config>`                 | The Playwright config sends its tests to this lane. It fails when another folder's server answers where they point, which is when [`exec`](up.md#whose-code-a-command-ran-against) refuses to run them, and warns when they point anywhere else. `up` skips this check. |
+| `tests <config>`                 | The Playwright config sends its tests to this lane. It fails when another worktree's copy of the app answers where they point, which is when [`exec`](up.md#whose-code-a-command-ran-against) refuses to run them, and warns when they point anywhere else. `up` skips this check. |
 
 ## Reading the output
 
