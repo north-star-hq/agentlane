@@ -52,7 +52,6 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --import ./tests/support/isolate.ts --test 'tests/**/*.test.ts'",
     "schema": "node src/cli.ts schema > schema/agentlane.schema.json",
-    "hero": "node scripts/hero/generate.ts",
     "site": "node site/build/build.ts"
   },
   "devDependencies": {

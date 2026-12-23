@@ -24,7 +24,7 @@ pnpm run build       # tsc to dist/, then: node dist/cli.js --version
 - `skills/`: the skills' text, shipped in the package and printed by `agentlane skills get <name>`. `plugin/skills/` and the files `init` writes hold stubs generated from it (`stubOf` in `src/agents/skills.ts`); `tests/agents/skills.test.ts` fails when they drift.
 - `plugin/`: the Claude Code plugin and the Codex, Cursor and Gemini manifests over the same stubs and MCP launcher. Claude's hooks are in `plugin/hooks/claude.json`, because the other three each read `hooks/hooks.json` as their own.
 - `site/`: the docs site. `pnpm run site` builds it into `site/dist/`; its CLI, MCP and config pages are generated from the source, and `tests/site.test.ts` fails when a page names a command, flag or variable the source doesn't have.
-- `brand/`, `media/`, `scripts/hero/`: the logo and colours, and the README's animation with the script that generates it (`pnpm run hero`).
+- `brand/`, `media/`: the logo and colours, and the README's film.
 - `examples/expo-app/`: the app agentlane is tested on, for web, iOS and Android.
 - `private/`: the maintainers' plans and research, a gitignored clone of a private repository. CI fails if anything under it is tracked.
 
