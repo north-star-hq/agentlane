@@ -39,7 +39,7 @@ One sentence to your coding agent now starts a web or Expo app, test runs that r
 - **`claim`, `up` and `exec --devices` say so when an emulator hasn't booted after 30 seconds.** They used to wait up to 5 minutes without a word.
 - **`init` ends by naming what is left to set up and the command that says how.** It also says which agent gets no note in its instructions file, and how to give it one.
 - **`init` no longer leaves a `package-lock.json` in a project that had none.**
-- **`init` changes all of its files or none, and replaces each one whole.** When it can't write one, it puts back what it had changed. So a full disk can't cut your `AGENTS.md` short.
+- **`init` replaces each file whole, and puts back what it changed when it can't write one.** So a full disk can't cut your `AGENTS.md` short. When it can't put a file back either, it says so and names the copy it kept.
 - **Simulators borrowed with `exec --devices` run every background service the lane's own simulator runs.**
 - **The feature map holds only what an agent can't find out quickly.** The skills now have an agent write down exact commands, test accounts, control names and known traps, and list a feature nobody has driven in the index instead of giving it a page. A map you already have keeps working, and `maintain-verification-skill` trims it on its next pass.
 - **A config field that takes more than one shape says what is wrong with the value.**

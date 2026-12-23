@@ -86,7 +86,7 @@ Each skill file is a short stub that runs `node_modules/.bin/agentlane skills ge
 
 `init` edits a file it shares with you, such as `.claude/settings.json`, in place: it adds or replaces only its own entries. Running it again changes nothing. A file it changes is backed up first, and a file it can't parse is refused, with nothing written.
 
-Before it writes, `init` tries what it is about to change. When it can't write a file, then or later, it names the file, puts back any it had changed and exits 1. Each file is replaced whole or not at all, so a disk that fills up halfway leaves your text as it was. Codex's own sandbox stops it this way, because it keeps `.agents/` and `.codex/` read-only: the agent then asks you to let it run `init` outside the sandbox.
+Before it writes, `init` tries what it is about to change. When it can't write a file, then or later, it names the file, puts back any it had changed and exits 1. If it can't put one back either, it names that file and the folder with its backups. Each file is replaced whole or not at all, so a disk that fills up halfway leaves your text as it was. Codex's own sandbox stops it this way, because it keeps `.agents/` and `.codex/` read-only: the agent then asks you to let it run `init` outside the sandbox.
 
 ### The note in your instructions file
 

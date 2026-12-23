@@ -8,7 +8,7 @@ summary: "Run `agentlane up` to get a working app on free ports. Run it again to
 
 | What your change needs | Start with |
 | --- | --- |
-| A web project with no `agentlane.json` running for the first time | [`npx agentlane up`](#in-a-project-with-no-config-yet) |
+| A web or Expo project with no `agentlane.json`, running for the first time | [`npx agentlane up`](#in-a-project-with-no-config-yet) |
 | A browser and the services for the web app | `npx agentlane up --platform web` |
 | An iPhone simulator or an Android emulator | `npx agentlane up --platform ios` or `--platform android` |
 | Just the database for an integration test | `npx agentlane up --no-app` |
