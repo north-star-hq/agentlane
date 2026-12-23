@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { TOOL } from '../name.ts';
+import { splitExecArgs } from './exec-args.ts';
 
 type Args = readonly string[];
 
@@ -29,7 +31,7 @@ const WRAPPERS = new Map<string, readonly string[]>([
   ['gtimeout', ['-s', '-k']],
 ]);
 const FOLDER_OPTIONS = new Set(['--prefix', '-C', '--dir', '--cwd']);
-const WORKSPACE_OPTIONS = new Set(['--filter', '-F', '-w', '--workspace']);
+const WORKSPACE_OPTIONS = ['--filter', '-F', '--workspace', '-w'];
 const MAX_SCRIPT_BYTES = 64 * 1024;
 
 /** A program by name, from a path to it or a package npx runs, such as `expo@57`. */
@@ -37,8 +39,9 @@ export function programName(word: string): string {
   return path.basename(word).replace(/(?<=.)@[\w.^~-]+$/, '');
 }
 
-/** Where the command a wrapper such as `env` or `npx` runs starts in its arguments; null for a program that wraps none. */
+/** Where the command that `env`, `npx`, `agentlane exec` or the like runs starts in its arguments; null for any other program. */
 export function wrappedAt(program: string, args: Args): number | null {
+  if (program === TOOL && args[0] === 'exec') return args.length - splitExecArgs(args.slice(1)).command.length;
   const options = WRAPPERS.get(program);
   if (options === undefined) return null;
   let at = 0;
@@ -75,15 +78,15 @@ export function packageCall(args: Args): PackageCall {
   for (; call.at < args.length; call.at++) {
     const [option = '', given] = (args[call.at] ?? '').split(/=(.*)/s);
     if (option.startsWith('-')) {
-      if (!FOLDER_OPTIONS.has(option) && !WORKSPACE_OPTIONS.has(option)) continue;
-      const value = given ?? args[++call.at] ?? '';
-      if (FOLDER_OPTIONS.has(option)) call.folder = value;
-      else call.workspace = value;
+      if (WORKSPACE_OPTIONS.includes(option) && given === undefined) call.at++;
+      if (FOLDER_OPTIONS.has(option)) call.folder = given ?? args[++call.at] ?? '';
     } else if (option === 'workspace') call.workspace = args[++call.at] ?? '';
     else if (option === 'run' || option === 'run-script') call.verb = 'run';
     else if (option === 'exec' || option === 'x' || option === 'dlx') call.verb = 'exec';
     else break;
   }
+  const own = call.verb === 'exec' ? args.slice(0, call.at) : args.slice(0, args.includes('--') ? args.indexOf('--') : undefined);
+  call.workspace ??= optionValue(own, WORKSPACE_OPTIONS);
   return call;
 }
 

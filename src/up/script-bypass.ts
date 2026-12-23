@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { packageManagerOf } from '../agents/package.ts';
 import type { Platform } from '../devices/backend.ts';
@@ -10,8 +11,7 @@ import type { ProjectConfig } from '../project/config.ts';
 import { shellQuote } from '../registry/format.ts';
 import type { LaneInfo } from '../registry/types.ts';
 import { SCRIPT_CHECK, type DoctorCheck } from './doctor.ts';
-import { splitExecArgs } from './exec-args.ts';
-import { inside, lanePackages, type LanePackage, type PackageScript } from './lane-packages.ts';
+import { inside, lanePackages, mayStartServer, upTo, type LanePackage, type PackageScript } from './lane-packages.ts';
 import { MAESTRO_VALUE_OPTIONS } from './maestro-env.ts';
 import {
   ASSIGNMENT,
@@ -26,44 +26,32 @@ import {
 } from './script-words.ts';
 import { readCommand } from './test-command.ts';
 
-const DEVICE = `"$${envName('DEVICE')}"`;
+const DEVICE = envName('DEVICE');
 const MAX_DEPTH = 8;
 
-/** An address on this machine with its port written out, alone, after `--option=` or in a list. */
-const ADDRESS =
-  /^(?:[^\s$:]*[=,])?((?:(https?(?:-get)?|wss?):\/\/|tcp:(?:\/\/)?)?(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]):(\d{2,5}))(?![\d.])/i;
-/** Programs that open the addresses they are given. */
-const CLIENTS = new Set([
-  ...['curl', 'wget', 'http', 'https', 'xh', 'open', 'xdg-open', 'open-cli', 'wait-on', 'start-server-and-test', 'start-test'],
-  ...['server-test', 'lighthouse', 'lhci', 'unlighthouse', 'pa11y', 'pa11y-ci', 'autocannon', 'artillery', 'ab', 'wrk', 'hey'],
-  ...['oha', 'k6', 'newman', 'hurl', 'stripe', 'playwright', 'playwright-cli', 'agent-browser', 'cypress'],
-]);
-/** Programs that only print, compare or search for the addresses they are given. */
-const PRINTERS = new Set(['echo', 'printf', 'test', '[', '[[', ':', 'grep', 'rg', 'sed', 'awk', 'set', 'cat', 'git', 'true']);
-/** Programs whose arguments run in a container or on another machine, where localhost is not this one. */
-const AWAY = new Set(['docker', 'docker-compose', 'podman', 'podman-compose', 'kubectl', 'ssh']);
+/** An address on this machine with its port written out, and the option or variable name written before it. */
+const ADDRESS = /^([^\s$:]*[=,])?((?:https?:\/\/)?(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]):(\d{2,5}))(?![\d.])/i;
+/** The names under which a script hands Playwright, Cypress or WebdriverIO the app to open. */
+const URL_VARIABLE = /^((PLAYWRIGHT|CYPRESS|WDIO|E2E|TEST)_)*(BASE_?)?URL$/i;
+/** curl's options that take no value, so the word after one can be the address it opens. */
+const CURL_FLAG = /^(-[fgiIkLNsSvO46]+|--(fail|silent|show-error|location|head|include|insecure|verbose|compressed|url))$/;
 /** `expo start`'s options that open the app on a device. */
 const EXPO_OPENS: Record<string, Platform> = { '-i': 'ios', '--ios': 'ios', '-a': 'android', '--android': 'android' };
-const TEST_NAME = /(^|[^a-z])(e2e|tests?|specs?|smoke|integration|acceptance|verify)([^a-z]|$)/i;
-const INTERPRETERS = /^(node|tsx|ts-node|bun|deno|python3?|ruby)$/;
 const MAESTRO_ON_DEVICE = new Set(['test', 'hierarchy', 'record', 'studio']);
-
-/** A script's words that go around the lane: where, what they reach, and what to do about it. */
-interface Bypass {
-  file: string;
-  line: number;
-  reaches: string;
-  /** What to write instead; null when the script needs no change. */
-  change: string | null;
-  /** What to run then, or in the script's place. */
-  run: string;
-  /** Whether the script does right as it stands once `exec` runs it. */
-  needsExec: boolean;
-}
+/** A simulator or emulator by name, serial or UDID. Any other name may be a phone's. */
+const SIMULATED = /^(iPhone \d|emulator-\d|[\dA-F]{8}(-[\dA-F]{4}){3}-)/i;
 
 interface Place {
   file: string;
   line: number;
+}
+
+/** Words of a script that go around the lane even under `exec`. */
+interface Bypass extends Place {
+  reaches: string;
+  /** What to change in the script; null when something else runs in its place. */
+  change: string | null;
+  run: string;
 }
 
 interface Source extends Place {
@@ -91,48 +79,53 @@ interface Site {
   lane: LaneInfo;
   vars: Readonly<Record<string, string>>;
   usualPorts: ReadonlyMap<number, string>;
+  /** The folder doctor runs in, and the tool as that folder reaches it. */
+  cwd: string;
+  cli: string;
 }
 
 function childOf(scope: Scope): Scope {
   return { ...scope, env: new Map(scope.env), set: new Map(scope.set), exported: new Set(scope.exported) };
 }
 
-/** Whether what a script opens on `port` is a server it starts there itself. */
-function startsOwnServer(texts: readonly string[], port: string): boolean {
-  const given = new RegExp(`(--?[\\w-]*port[ =]|(^|\\s)-p[ =]?|\\b\\w*PORT=)["']?${port}\\b`);
-  return texts.some(text => given.test(text));
-}
-
-/** Whether a command runs its own shell script again under `agentlane exec`, as one does when it finds itself outside a lane. */
-function startsAgainInLane(words: readonly Word[]): boolean {
-  const texts = words.map(w => w.text);
-  const at = texts.findIndex(text => programName(text) === TOOL);
-  return at >= 0 && texts[at + 1] === 'exec' && texts.includes('$0');
+function keeping(use: string, old: string): string {
+  return `use ${use} there, keeping ${old} as the default when it isn't set`;
 }
 
 class ScriptReading {
   readonly found: Bypass[] = [];
-  /** The package's scripts this one runs under `agentlane exec`. */
-  readonly runsInLane = new Set<string>();
+  /** The platform of the device it drives, when it needs only `exec` to drive the lane's. */
+  needsExec: Platform | null = null;
   private readonly site: Site;
   private readonly pkg: LanePackage;
   private readonly script: PackageScript;
-  private readonly texts: string[] = [];
   private readonly files = new Set<string>();
 
   constructor(site: Site, pkg: LanePackage, script: PackageScript) {
     this.site = site;
     this.pkg = pkg;
     this.script = script;
-    const scope: Scope = {
-      cwd: pkg.dir,
-      env: new Map(Object.entries(site.vars)),
-      set: new Map(),
-      exported: new Set(),
-      inLane: false,
-    };
+    const env = new Map(Object.entries(site.vars));
+    const scope: Scope = { cwd: pkg.dir, env, set: new Map(), exported: new Set(), inLane: false };
     const { text, line } = script;
     this.text({ file: this.relative(pkg.file), line, text, conditional: false, oneLine: true }, scope, 0);
+  }
+
+  /** The command that runs this script in the lane, on a device of `platform` where it needs one. */
+  execCommand(platform: Platform | null): string {
+    const { manager } = packageManagerOf(this.pkg.dir, this.site.lane.worktree, {});
+    const run = `${manager} run ${shellQuote(this.script.name)}`;
+    const to = path.relative(this.site.cwd, this.pkg.dir);
+    return this.command(platform, 'exec', to === '' ? run : `sh -c ${shellQuote(`cd ${shellQuote(to)} && ${run}`)}`);
+  }
+
+  private command(platform: Platform | null, verb: 'up' | 'exec', run: string | null): string {
+    const { cli, config, lane } = this.site;
+    const held = lane.device?.platform;
+    const other = platform !== null && platform !== held;
+    const add = platform !== null && !config.baseApp ? `add the app to ${CONFIG_FILE}, then ` : '';
+    const swap = other && held !== undefined ? `${cli} release, then ` : '';
+    return `${add}run ${swap}${cli} ${verb}${other ? ` --platform ${platform}` : ''}${run === null ? '' : ` -- ${run}`}`;
   }
 
   private relative(file: string): string {
@@ -141,14 +134,10 @@ class ScriptReading {
 
   private text(source: Source, scope: Scope, depth: number): void {
     if (depth > MAX_DEPTH) return;
-    this.texts.push(source.text);
-    const commands = splitCommands(source.text);
-    if (commands.some(c => startsAgainInLane(c.words))) scope.inLane = true;
-    for (const { words, line, conditional } of commands) {
+    for (const { words, line, conditional } of splitCommands(source.text)) {
       const at = { file: source.file, line: source.oneLine ? source.line : source.line + line };
-      this.command(words, at, source.conditional || conditional, scope, depth);
+      this.words(words, at, source.conditional || conditional, scope, depth);
     }
-    this.texts.pop();
   }
 
   private file(word: string, shell: boolean, conditional: boolean, scope: Scope, depth: number): void {
@@ -184,7 +173,7 @@ class ScriptReading {
     return true;
   }
 
-  private command(raw: readonly Word[], at: Place, conditional: boolean, outer: Scope, depth: number): void {
+  private words(raw: readonly Word[], at: Place, conditional: boolean, outer: Scope, depth: number): void {
     if (depth > MAX_DEPTH) return;
     const all = raw.map(word => this.expand(word, outer));
     const from = all.findIndex(word => !ASSIGNMENT.test(word.text));
@@ -195,12 +184,8 @@ class ScriptReading {
     const scope = childOf(outer);
     for (const word of all.slice(0, from)) this.assign(word, at, conditional, true, scope);
     const words = all.slice(from);
-    const texts = words.map(w => w.text);
-    const [first = '', ...args] = texts;
+    const [first = '', ...args] = words.map(w => w.text);
     const program = programName(first);
-    const next = (start: number, into: Scope) => {
-      this.command(words.slice(start), at, conditional, into, depth + 1);
-    };
     const inline = (text: string) => {
       this.text({ ...at, text, conditional, oneLine: true }, scope, depth + 1);
     };
@@ -218,15 +203,10 @@ class ScriptReading {
       this.file(args[0] ?? '$', true, conditional, outer, depth);
       return;
     }
-    if (program === TOOL && args[0] === 'exec') {
-      const { command } = splitExecArgs(args.slice(1));
-      next(words.length - command.length, { ...scope, inLane: true });
-      return;
-    }
-    const wrapped = wrappedAt(program, args);
+    const wrapped = wrappedAt(program, args) ?? this.packageProgram(program, args);
     if (wrapped !== null) {
       for (const word of words.slice(1, wrapped + 1)) this.assign(word, at, conditional, true, scope);
-      next(wrapped + 1, scope);
+      this.words(words.slice(wrapped + 1), at, conditional, { ...scope, inLane: scope.inLane || program === TOOL }, depth + 1);
       return;
     }
     if (SHELLS.has(program)) {
@@ -234,195 +214,135 @@ class ScriptReading {
       const file = args.find(arg => !arg.startsWith('-'));
       if (c >= 0) inline(args[c + 1] ?? '');
       else if (file !== undefined) this.file(file, true, conditional, scope, depth);
-      if (!conditional) this.addresses(program, words, at, scope);
       return;
     }
     if (COMBINERS.has(program)) for (const arg of args) if (/\s/.test(arg)) inline(arg);
-    if (PACKAGE_MANAGERS.has(program)) {
-      const inner = this.packageCommand(program, args, scope);
-      if (inner !== null) {
-        next(inner + 1, scope);
-        return;
-      }
-    }
     if (/[./]/.test(first) && !first.includes('node_modules')) this.file(first, false, conditional, scope, depth);
     if (conditional || (scope.cwd !== null && !inside(scope.cwd, this.site.lane.worktree))) return;
     this.maestro(first, args, at, scope);
     this.ownDevice(program, args, at);
-    this.deviceTools(words, args, at, scope);
+    this.deviceTools(words, at, scope);
     this.addresses(program, words, at, scope);
   }
 
   /** Where the program a package manager runs starts in its arguments; null when it runs a script, which is read on its own. */
-  private packageCommand(program: string, args: readonly string[], scope: Scope): number | null {
+  private packageProgram(program: string, args: readonly string[]): number | null {
+    if (!PACKAGE_MANAGERS.has(program)) return null;
     const { at, verb } = packageCall(args);
-    const name = args[at] ?? '';
-    const known = verb !== 'exec' && this.pkg.scripts.some(s => s.name === name);
-    if (scope.inLane && known) this.runsInLane.add(name);
-    if (verb === 'exec') return at;
-    return verb === 'run' || known || program === 'npm' || name === '' ? null : at;
+    const script = verb === 'run' || program === 'npm' || this.pkg.scripts.some(s => s.name === args[at]);
+    return at < args.length && (verb === 'exec' || !script) ? at : null;
   }
 
-  private add(at: Place, reaches: string, change: string | null, run: string, needsExec = false): void {
-    if (this.found.some(f => f.file === at.file && f.line === at.line && f.reaches === reaches)) return;
-    this.found.push({ file: at.file, line: at.line, reaches, change, run, needsExec });
-  }
-
-  /** The command that runs this script in the lane, on a device of `platform` where it needs one. */
-  private inLane(platform: Platform | null): string {
-    const { lane, config } = this.site;
-    const held = lane.device?.platform ?? null;
-    const other = platform !== null && held !== platform;
-    if (other && !config.baseApp) return `${this.addApp(platform)}, then run ${this.execCommand(platform)}`;
-    return `run ${other && held !== null ? `${CLI} release, then ` : ''}${this.execCommand(other ? platform : null)}`;
-  }
-
-  private addApp(platform: Platform): string {
-    return `add the ${platform === 'ios' ? 'iOS' : 'Android'} app to ${CONFIG_FILE}`;
-  }
-
-  private execCommand(platform: Platform | null): string {
-    const { manager } = packageManagerOf(this.pkg.dir, this.site.lane.worktree, {});
-    const command = `${CLI} exec ${platform === null ? '' : `--platform ${platform} `}-- ${manager} run ${shellQuote(this.script.name)}`;
-    return this.pkg.dir === this.site.config.dir ? command : `${command} in ${this.relative(this.pkg.dir) || 'the top folder'}`;
+  private add({ file, line }: Place, reaches: string, change: string | null, run: string): void {
+    if (this.found.some(f => f.file === file && f.line === line && f.reaches === reaches)) return;
+    this.found.push({ file, line, reaches, change, run });
   }
 
   private maestro(first: string, args: readonly string[], at: Place, scope: Scope): void {
     const { config, lane } = this.site;
     const platform = lane.device?.platform ?? config.baseApp?.platform;
-    if (path.basename(first) !== 'maestro' || platform === undefined) return;
+    if (path.basename(first) !== 'maestro' || platform === undefined || !config.driver) return;
     let sub = 0;
     while (args[sub]?.startsWith('-')) sub += MAESTRO_VALUE_OPTIONS.includes(args[sub] ?? '') ? 2 : 1;
     if (!MAESTRO_ON_DEVICE.has(args[sub] ?? '') || optionValue(args, ['-p', '--platform']) === 'web') return;
     const named = optionValue(args, ['--device', '--udid']);
-    if (named === null && first.includes('/') && !first.includes('node_modules')) {
+    if (named !== null) {
+      if (this.isAnother(named))
+        this.add(at, `aims maestro at ${named}, not at this lane's device`, keeping(DEVICE, named), this.execCommand(platform));
+    } else if (first.includes('/') && !first.includes('node_modules')) {
       const reaches = `runs ${first}, which is not the lane's maestro and drives whichever device it finds`;
-      this.add(at, reaches, 'call it as plain maestro', this.inLane(platform));
-    } else if (named === null) {
-      if (!scope.inLane)
-        this.add(at, 'runs maestro on whichever device it finds, unless exec runs it', null, this.inLane(platform), true);
-    } else if (!named.includes('$') && named !== '' && named !== (lane.device?.serial ?? lane.device?.id)) {
-      this.add(at, `aims maestro at ${named}, not at this lane's device`, 'drop its --device', this.inLane(platform));
-    }
+      const change = `call plain maestro there when ${DEVICE} is set, keeping ${first} for when it isn't`;
+      this.add(at, reaches, change, this.execCommand(platform));
+    } else if (!scope.inLane) this.needsExec = platform;
+  }
+
+  private isAnother(device: string): boolean {
+    const own = this.site.lane.device;
+    return SIMULATED.test(device) && ![own?.id, own?.serial, own?.name].includes(device);
   }
 
   /** `expo run:ios` and the commands like it, which build the app and pick a simulator or emulator themselves. */
   private ownDevice(program: string, args: readonly string[], at: Place): void {
-    let picks: { platform: Platform; words: string; named: string | null } | null = null;
-    if (program === 'expo') {
-      const [, run] = /^run:(ios|android)$/.exec(args[0] ?? '') ?? [];
-      const starts = args[0] === 'start' || args[0]?.startsWith('-') === true;
-      const opened = args.find(arg => arg in EXPO_OPENS);
-      if (run !== undefined) {
-        const named = optionValue(args, ['-d', '--device']);
-        picks = { platform: run as Platform, words: `expo run:${run}`, named };
-      } else if (starts && opened !== undefined) {
-        picks = { platform: EXPO_OPENS[opened] ?? 'ios', words: `expo start ${opened}`, named: null };
-      }
-    } else if (program === 'react-native' || program === 'rnc-cli') {
-      const [, run] = /^run-(ios|android)$/.exec(args[0] ?? '') ?? [];
-      if (run === undefined || args.some(arg => ['--list-devices', '--interactive', '-i'].includes(arg))) return;
-      if (run === 'ios' && optionValue(args, ['--device', '--destination']) !== null) return;
-      const named = optionValue(args, run === 'ios' ? ['--udid', '--simulator'] : ['--device', '--deviceId']);
-      picks = { platform: run as Platform, words: `react-native run-${run}`, named };
-    } else if (program === 'xcodebuild') {
-      if (args.includes('test') || args.includes('test-without-building')) this.xcodebuild(args, at);
+    const [sub = ''] = args;
+    if (program === 'xcodebuild' && args.some(arg => /^test(-without-building)?$/.test(arg))) {
+      const [, named, name] = /Simulator.*,\s*((?:name|id)=([^,$]+))/.exec(optionValue(args, ['-destination']) ?? '') ?? [];
+      if (named === undefined || name === this.site.lane.device?.id) return;
+      const reaches = `runs xcodebuild's tests on the simulator ${named}, not on this lane's`;
+      this.add(at, reaches, keeping(`id=${DEVICE}`, named), this.execCommand('ios'));
       return;
     }
-    if (picks === null) return;
-    const { platform, words, named } = picks;
-    const { config, lane } = this.site;
-    const own = lane.device;
-    if (named !== null && (named.includes('$') || named === 'generic')) return;
-    if (own && named !== null && [own.id, own.serial, own.name].includes(named)) return;
-    const noun = DEVICE_NOUN[platform];
-    const which = named === null || named === '' ? `picks ${noun} of its own` : `picks ${named}, not this lane's device`;
-    const swap = own !== null && own.platform !== platform ? `${CLI} release, then ` : '';
-    const asked = config.baseApp?.platform === platform ? '' : ` --platform ${platform}`;
-    const up = `${swap}${CLI} up${asked}`;
-    const run = config.baseApp ? `run ${up}` : `${this.addApp(platform)}, then run ${up}`;
-    this.add(at, `runs ${words}, which ${which}`, null, `${run} instead, which opens the app on this lane's device`);
-  }
-
-  private xcodebuild(args: readonly string[], at: Place): void {
-    const to = optionValue(args, ['-destination']) ?? '';
-    const named = /(?:^|,)\s*(?:name|id)=([^,]+)/.exec(to)?.[1];
-    if (!/simulator/i.test(to) || named === undefined || to.includes('$') || named === this.site.lane.device?.id) return;
-    const reaches = `runs xcodebuild's tests on the simulator ${named}, not on this lane's`;
-    this.add(at, reaches, `pass -destination "platform=iOS Simulator,id=$${envName('DEVICE')}"`, this.inLane('ios'));
+    const runs = /^(?:expo run:|(?:react-native|rnc-cli) run-)(ios|android)$/.exec(`${program} ${sub}`)?.[1];
+    const opens = program === 'expo' && /^(start$|-)/.test(sub) ? args.find(arg => arg in EXPO_OPENS) : undefined;
+    const platform = opens === undefined ? (runs as Platform | undefined) : EXPO_OPENS[opens];
+    if (platform === undefined || args.some(arg => ['--list-devices', '--interactive'].includes(arg))) return;
+    const named = opens === undefined ? optionValue(args, ['-d', '--device', '--udid', '--simulator', '--deviceId']) : null;
+    if (named !== null && !this.isAnother(named)) return;
+    const which = named === null ? `picks ${DEVICE_NOUN[platform]} of its own` : `picks ${named}, not this lane's device`;
+    const run = `${this.command(platform, 'up', null)} instead, which opens the app on this lane's device`;
+    this.add(at, `runs ${program} ${sub}${opens === undefined || opens === sub ? '' : ` ${opens}`}, which ${which}`, null, run);
   }
 
   /** `simctl ... booted`, and `adb` with no device or an emulator's serial written out. */
-  private deviceTools(words: readonly Word[], args: readonly string[], at: Place, scope: Scope): void {
+  private deviceTools(words: readonly Word[], at: Place, scope: Scope): void {
     if (scope.env.get('ANDROID_SERIAL') === null) return;
-    const { lane } = this.site;
     const env = Object.fromEntries([...scope.env].filter((entry): entry is [string, string] => entry[1] !== null));
     for (const { aim } of aimsOfCommand(words, env, scope.cwd)) {
       if (aim.kind === 'booted') {
         const reaches = 'aims simctl at "booted", whichever simulator that is';
-        this.add(at, reaches, `write ${DEVICE} in place of booted`, this.inLane('ios'));
+        this.add(at, reaches, keeping(DEVICE, 'booted'), this.execCommand('ios'));
       } else if (aim.kind === 'unselected') {
-        const picks = ['-e', '-t'].find(option => args[0] === option);
-        const reaches = 'runs adb with no device named, so on whichever one it finds';
-        if (picks !== undefined)
-          this.add(at, `runs adb ${picks}, which passes over the lane's device`, `drop ${picks}`, this.inLane('android'));
-        else if (!scope.inLane && this.site.config.baseApp)
-          this.add(at, `${reaches}, unless exec runs it`, null, this.inLane('android'), true);
-      } else if (aim.kind === 'device' && /^emulator-\d+$/.test(aim.ref) && aim.ref !== lane.device?.serial) {
-        this.add(
-          at,
-          `aims adb at ${aim.ref}, not at this lane's emulator`,
-          `write ${DEVICE} in its place`,
-          this.inLane('android'),
-        );
+        const picks = words[1]?.text ?? '';
+        if (picks === '-e' || picks === '-t')
+          this.add(
+            at,
+            `runs adb ${picks}, which passes over the lane's device`,
+            keeping(DEVICE, picks),
+            this.execCommand('android'),
+          );
+        else if (!scope.inLane && this.site.config.baseApp) this.needsExec = 'android';
+      } else if (aim.kind === 'device' && aim.platform === 'android' && this.isAnother(aim.ref)) {
+        const reaches = `aims adb at ${aim.ref}, not at this lane's emulator`;
+        this.add(at, reaches, keeping(DEVICE, aim.ref), this.execCommand('android'));
       }
     }
   }
 
+  /** The fixed addresses a command opens itself, or a test run it starts is given to open. */
   private addresses(program: string, words: readonly (Word & { set?: Place })[], at: Place, scope: Scope): void {
-    if (PRINTERS.has(program) || AWAY.has(program)) return;
-    const args = words.slice(1);
-    const given = args.flatMap((word, i) => {
-      const address = this.fixedAddress(word.text);
-      const bare =
-        address !== null && word.text.startsWith(address.text) && address.web && args[i - 1]?.text.startsWith('-') !== true;
-      return address === null ? [] : [{ ...address, bare, name: null, at: word.set ?? at }];
-    });
-    const exported = [...scope.exported].flatMap(name => {
-      const address = this.fixedAddress(scope.env.get(name) ?? '');
-      return address === null ? [] : [{ ...address, bare: false, name, at: scope.set.get(name) ?? at }];
-    });
-    const all = [...given, ...exported];
-    if (all.length === 0) return;
-    const opens = CLIENTS.has(program) || this.runsTests(program, words, scope);
-    for (const address of all) {
-      if (!opens && !address.bare) continue;
-      const what = address.name === null ? `opens ${address.text}` : `sets ${address.name} to ${address.text}`;
-      const change = `write \${${portVariable(address.service)}:-${address.port}} in place of ${address.port}`;
-      this.add(address.at, `${what}, a fixed address that isn't this lane's`, change, this.inLane(null));
+    const [sub = ''] = words.slice(1).map(w => w.text);
+    const opensAny = program === 'curl' || (program === 'playwright' && /^(open|codegen|screenshot|pdf)$/.test(sub));
+    const opensBase = program === 'wdio' || (program === 'cypress' && /^(run|open)$/.test(sub));
+    for (const [i, word] of words.entries()) {
+      const before = words[i - 1]?.text ?? '';
+      const option = ADDRESS.exec(word.text)?.[1];
+      const opened =
+        option === undefined
+          ? (opensAny && (!before.startsWith('-') || (program === 'curl' && CURL_FLAG.test(before)))) ||
+            (opensBase && /^--?base-?url$/i.test(before))
+          : opensBase && /(^|[-,=])base-?url=$/i.test(option);
+      if (opened) this.address(word.text, 'opens', word.set ?? at);
     }
-  }
-
-  private runsTests(program: string, words: readonly Word[], scope: Scope): boolean {
-    if (INTERPRETERS.test(program) && TEST_NAME.test(this.script.name)) return true;
+    const given = [...scope.exported].filter(name => URL_VARIABLE.test(name) && ADDRESS.test(scope.env.get(name) ?? ''));
+    if (given.length === 0) return;
     const command = words.map(w => w.text);
-    const { playwright, unreadable, opaque } = readCommand(command, scope.cwd ?? this.pkg.dir);
-    return playwright || unreadable.length > 0 || (opaque !== null && TEST_NAME.test(opaque));
+    const { playwright, unreadable } = readCommand(command, scope.cwd ?? this.pkg.dir);
+    if (!playwright && !unreadable.some(runner => runner === 'Cypress' || runner === 'WebdriverIO')) return;
+    for (const name of given) this.address(scope.env.get(name) ?? '', `sets ${name} to`, scope.set.get(name) ?? at);
   }
 
   /**
-   * An address with its port written out, when that port is where one of the lane's services listens outside a lane. Any
-   * other may be a server the lanes share, a tool, or another project's, which a script is right to open.
+   * Reports an address whose port is where one of the lane's services listens outside a lane, unless the script may have
+   * started a server there itself. Any other port may be a server the lanes share, a tool's, or another project's.
    */
-  private fixedAddress(text: string): { text: string; port: string; web: boolean; service: string } | null {
-    const [, address, scheme, port] = ADDRESS.exec(text) ?? [];
-    if (address === undefined || port === undefined) return null;
-    const { config, lane, usualPorts } = this.site;
-    const service = usualPorts.get(Number(port));
-    if (service === undefined || lane.ports.some(p => p.port === Number(port))) return null;
-    const shared = config.shared.some(s => [s.start, s.stop, s.ready].some(run => new RegExp(`\\b${port}\\b`).test(run)));
-    if (shared || startsOwnServer(this.texts, port)) return null;
-    return { text: address, port, web: scheme !== undefined, service };
+  private address(text: string, does: string, at: Place): void {
+    const [, , address = '', port = ''] = ADDRESS.exec(text) ?? [];
+    const { config, lane, usualPorts, vars } = this.site;
+    const variable = portVariable(usualPorts.get(Number(port)) ?? '');
+    if (!(variable in vars) || lane.ports.some(p => p.port === Number(port))) return;
+    if (config.shared.some(s => [s.start, s.stop, s.ready].some(run => new RegExp(`\\b${port}\\b`).test(run)))) return;
+    if (mayStartServer(this.pkg.dir, this.script.name, lane.worktree)) return;
+    const reaches = `${does} ${address}, a fixed address that isn't this lane's`;
+    this.add(at, reaches, keeping(`${variable} for the port`, port), this.execCommand(null));
   }
 }
 
@@ -432,45 +352,63 @@ function placesOf(found: readonly Bypass[]): string {
   return files.map(file => `${file}:${found.flatMap(f => (f.file === file ? [String(f.line)] : [])).join(', ')}`).join(' and ');
 }
 
-function onlyNeedsExec(found: readonly Bypass[]): boolean {
-  return found.every(f => f.needsExec);
-}
-
-function checkOf(name: string, found: readonly Bypass[], also: readonly string[]): DoctorCheck {
+function warning(name: string, found: readonly Bypass[], also: readonly string[]): DoctorCheck {
   const reached = [...new Set(found.map(f => f.reaches))];
   const parts = reached.map(reaches => `${placesOf(found.filter(f => f.reaches === reaches))} ${reaches}`);
   const others = also.length === 0 ? '' : `; ${also.join(', ')} ${also.length === 1 ? 'runs' : 'run'} it too`;
-  const steps = [...new Set(found.flatMap(f => f.change ?? []))];
-  const runs = [...new Set(found.map(f => f.run))];
-  const fix = `${steps.length === 0 ? '' : `${steps.join(', and ')}, then `}${runs.join('; and ')}`;
-  const check = { name: `${SCRIPT_CHECK}${name}`, ok: true, detail: `${parts.join('; ')}${others}`, fix };
-  return onlyNeedsExec(found) ? { ...check, script: 'needs-exec' } : { ...check, warning: true, script: 'goes-around' };
+  const steps = [...new Set([...found.flatMap(f => f.change ?? []), ...found.map(f => f.run)])];
+  return {
+    name: `${SCRIPT_CHECK}${name}`,
+    ok: true,
+    warning: true,
+    detail: `${parts.join('; ')}${others}`,
+    fix: steps.join(', then '),
+  };
+}
+
+/** The tool as `cwd` reaches it, installed there or in a folder above it. */
+function cliFrom(cwd: string, worktree: string): string {
+  const installed = upTo(cwd, worktree).find(dir => fs.existsSync(path.join(dir, CLI)));
+  return path.join(path.relative(cwd, installed ?? cwd), CLI);
 }
 
 /**
- * A check for each package script that reaches a server or device outside the lane, for the project's package and the
- * workspace packages the lane's services run: first a warning for each that does so even under `exec`, then those that
- * are right once `exec` runs them.
+ * A warning for each package script that reaches a server or device outside the lane even under `exec`, for the project's
+ * package and the workspace packages the lane's services run, and one line for those that only need `exec`. The commands
+ * they print work from `from`, the folder doctor runs in.
  */
-export function scriptChecks(env: NodeJS.ProcessEnv, config: ProjectConfig, lane: LaneInfo): DoctorCheck[] {
+export function scriptChecks(env: NodeJS.ProcessEnv, from: string, config: ProjectConfig, lane: LaneInfo): DoctorCheck[] {
   if (config.platform === null) return [];
   const { HOME } = env;
+  const cwd = fs.realpathSync(from);
   const vars = { ...laneVariables(lane, config, null), ...(HOME === undefined ? {} : { HOME }) };
   const { packages, usualPorts } = lanePackages(config, lane.worktree);
-  const site: Site = { config, lane, vars, usualPorts };
-  const checks: { name: string; found: Bypass[]; also: string[]; key: string }[] = [];
+  const site: Site = { config, lane, vars, usualPorts, cwd, cli: cliFrom(cwd, lane.worktree) };
+  const around = new Map<string, { name: string; found: Bypass[]; also: string[] }>();
+  const needExec = new Map<string, { run: string; also: string[] }>();
   for (const pkg of packages) {
-    const read = pkg.scripts.map(script => ({ name: script.name, reading: new ScriptReading(site, pkg, script) }));
-    const inLane = new Set(read.flatMap(r => [...r.reading.runsInLane]));
-    for (const { name, reading } of read) {
-      const found = reading.found.filter(f => !f.needsExec || !inLane.has(name));
-      if (found.length === 0) continue;
-      const key = JSON.stringify(found.map(f => [f.file, f.line, f.reaches]));
-      const same = onlyNeedsExec(found) ? undefined : checks.find(c => c.key === key);
-      if (same) same.also.push(name);
-      else checks.push({ name, found, also: [], key });
+    for (const script of pkg.scripts) {
+      const { name } = script;
+      const reading = new ScriptReading(site, pkg, script);
+      const { found, needsExec } = reading;
+      if (found.length > 0) {
+        const key = JSON.stringify(found.map(f => [f.file, f.line, f.reaches]));
+        const same = around.get(key);
+        if (same) same.also.push(name);
+        else around.set(key, { name, found, also: [] });
+      } else if (needsExec !== null) {
+        const key = `${pkg.dir} ${needsExec}`;
+        const same = needExec.get(key);
+        if (same) same.also.push(name);
+        else needExec.set(key, { run: reading.execCommand(needsExec), also: [] });
+      }
     }
   }
-  const order = (c: { found: Bypass[] }) => (onlyNeedsExec(c.found) ? 1 : 0);
-  return checks.sort((a, b) => order(a) - order(b)).map(c => checkOf(c.name, c.found, c.also));
+  const checks = [...around.values()].map(({ name, found, also }) => warning(name, found, also));
+  if (needExec.size === 0) return checks;
+  const runs = [...needExec.values()].map(({ run, also }) =>
+    also.length === 0 ? run : `${run}, and ${also.join(', ')} the same way`,
+  );
+  const detail = `under exec they use this lane's: ${runs.join('; ')}`;
+  return [...checks, { name: 'scripts that drive a device', ok: true, detail, fix: '' }];
 }

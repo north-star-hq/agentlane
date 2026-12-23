@@ -333,7 +333,7 @@ async function runDoctor(args: string[], deps: EnvDeps, stdout: (text: string) =
     installed: record?.installed,
     park: lane?.park ?? null,
   });
-  const scripts = config && lane && !lane.park ? scriptChecks(deps.env, config, lane) : [];
+  const scripts = config && lane && !lane.park ? scriptChecks(deps.env, deps.cwd, config, lane) : [];
   const result = withChecks(lanes, [...(await tests), ...scripts]);
   stdout(values.json ? `${JSON.stringify(result, null, 2)}\n` : renderDoctor(result));
   return result.ok ? 0 : EXIT_FAILED;

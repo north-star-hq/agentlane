@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { parse } from 'yaml';
+import { isMap, LineCounter, parse, parseDocument, type Scalar } from 'yaml';
 import { jsonObjectAt } from '../agents/claude-plugin.ts';
 import { splitCommands } from '../plugin/shell.ts';
 import type { ProjectConfig } from '../project/config.ts';
+import { shellQuote } from '../registry/format.ts';
 import {
   ASSIGNMENT,
   optionValue,
@@ -65,7 +66,7 @@ export function inside(dir: string, top: string): boolean {
 }
 
 /** Each folder from `dir` up to `top`; none when it is outside `top`. */
-function upTo(dir: string, top: string): string[] {
+export function upTo(dir: string, top: string): string[] {
   const dirs: string[] = [];
   for (let at = dir; inside(at, top); at = path.dirname(at)) dirs.push(at);
   return dirs;
@@ -100,28 +101,37 @@ function workspacePackage(filter: string, from: string, top: string): string | n
   return null;
 }
 
-function readPackage(dir: string): LanePackage | null {
-  const file = path.join(dir, 'package.json');
-  const { scripts } = jsonObjectAt(file) ?? {};
-  if (typeof scripts !== 'object' || scripts === null) return null;
-  const text = fs.readFileSync(file, 'utf8');
-  const from = /"scripts"\s*:\s*\{/.exec(text)?.index ?? 0;
-  const keys = [...text.slice(from).matchAll(/("(?:[^"\\]|\\.)*")(\s*:)?/g)].filter(m => m[2] !== undefined);
-  const lineOf = (name: string) => {
-    const key = keys.find(m => JSON.parse(m[1] ?? '""') === name);
-    return text.slice(0, from + (key?.index ?? 0)).split('\n').length;
-  };
-  const found = Object.entries(scripts).flatMap(([name, body]) =>
-    typeof body === 'string' ? [{ name, text: body, line: lineOf(name) }] : [],
-  );
-  return { dir, file, scripts: found };
+/** The text and scripts of the package.json in a folder; null when it has none that can be read. */
+function readScripts(dir: string): { text: string; scripts: Record<string, unknown> } | null {
+  try {
+    const text = fs.readFileSync(path.join(dir, 'package.json'), 'utf8').replace(/^\uFEFF/, '');
+    const { scripts } = JSON.parse(text) as { scripts?: Record<string, unknown> | null };
+    return { text, scripts: scripts ?? {} };
+  } catch {
+    return null;
+  }
 }
 
-/** Reads what the lane's services run in `top`, and nothing outside it, where another project's code may be. */
+function readPackage(dir: string): LanePackage | null {
+  const read = readScripts(dir);
+  if (read === null) return null;
+  const lineCounter = new LineCounter();
+  const block = parseDocument(read.text, { lineCounter, uniqueKeys: false }).get('scripts');
+  const lines = new Map((isMap<Scalar>(block) ? block.items : []).map(({ key }) => [key.value, key.range?.[0] ?? 0]));
+  const scripts = Object.entries(read.scripts).flatMap(([name, text]) =>
+    typeof text === 'string' ? [{ name, text, line: lineCounter.linePos(lines.get(name) ?? 0).line }] : [],
+  );
+  return { dir, file: path.join(dir, 'package.json'), scripts };
+}
+
+/** Reads what commands run in `top`, and nothing outside it, where another project's code may be. */
 class StartReading {
+  /** The commands run, those of the package and shell scripts it could read in the place of the call to them. */
   readonly found: StartCommand[] = [];
+  /** Whether it left out a command that ran in another folder, or too deep in other scripts. */
+  partial = false;
   private readonly top: string;
-  private readonly open = new Set<string>();
+  private readonly read = new Set<string>();
 
   constructor(top: string) {
     this.top = top;
@@ -136,8 +146,19 @@ class StartReading {
     }
   }
 
+  /** Reads a script the first time it is run; false after that. */
+  private once(key: string, text: string, dir: string, depth: number): boolean {
+    if (this.read.has(key)) return false;
+    this.read.add(key);
+    this.text(text, dir, depth + 1);
+    return true;
+  }
+
   private command(all: readonly string[], dir: string, port: number | null, depth: number): void {
-    if (depth > MAX_DEPTH || !inside(dir, this.top)) return;
+    if (depth > MAX_DEPTH || !inside(dir, this.top)) {
+      this.partial = true;
+      return;
+    }
     const from = all.findIndex(word => !ASSIGNMENT.test(word));
     if (from < 0) return;
     const [first = '', ...args] = all.slice(from);
@@ -149,38 +170,70 @@ class StartReading {
       this.command(args.slice(wrapped), dir, given, depth + 1);
       return;
     }
-    this.found.push({ dir, words: [program, ...args], port: given });
+    if (PACKAGE_MANAGERS.has(program) && this.packageRun(program, args, dir, given, depth)) return;
+    if (program === 'turbo') this.packageRun(program, args, dir, given, depth);
     if (SHELLS.has(program) || /\.(sh|bash|zsh)$/.test(first)) {
-      const file = SHELLS.has(program) ? args.find(arg => !arg.startsWith('-')) : first;
+      const file = path.resolve(dir, SHELLS.has(program) ? (args.find(arg => !arg.startsWith('-')) ?? '.') : first);
       const inline = optionValue(args, ['-c', '-lc']);
-      const text = inline ?? (file === undefined ? null : shellScript(path.resolve(dir, file), true));
-      if (text !== null) this.text(text, dir, depth + 1);
-    } else if (PACKAGE_MANAGERS.has(program) || program === 'turbo') this.packageRun(program, args, dir, given, depth);
+      const text = inline ?? shellScript(file, true);
+      if (text !== null) {
+        this.once(`${dir} ${inline ?? file}`, text, dir, depth);
+        return;
+      }
+    }
+    this.found.push({ dir, words: [program, ...args], port: given });
   }
 
-  private packageRun(program: string, args: readonly string[], dir: string, port: number | null, depth: number): void {
+  /** Reads what a package manager runs; false when that is no script or program it can read. */
+  private packageRun(program: string, args: readonly string[], dir: string, port: number | null, depth: number): boolean {
     const { folder, workspace, at, verb } = packageCall(args);
     let runs = folder === null ? dir : path.resolve(dir, folder);
-    if (workspace !== null) runs = workspacePackage(workspace, runs, this.top) ?? runs;
-    if (!inside(runs, this.top)) return;
-    this.found.push({ dir: runs, words: [], port: null });
-    const name = args[at] ?? '';
+    if (workspace !== null && workspace !== '') runs = workspacePackage(workspace, runs, this.top) ?? runs;
     const home = upTo(runs, this.top).find(d => fs.existsSync(path.join(d, 'package.json')));
-    const text = verb === 'exec' || home === undefined ? undefined : readPackage(home)?.scripts.find(s => s.name === name)?.text;
-    if (text === undefined) {
-      if (verb === 'exec' || (verb === null && (program === 'pnpm' || program === 'yarn')))
-        this.command(args.slice(at), runs, port, depth + 1);
-      return;
+    const name = args[at] ?? '';
+    const scripts = verb === 'exec' || home === undefined ? {} : (readScripts(home)?.scripts ?? {});
+    const text = scripts[name];
+    if (home === undefined || typeof text !== 'string') {
+      if (at >= args.length || !(verb === 'exec' || (verb === null && (program === 'pnpm' || program === 'yarn')))) return false;
+      this.command(args.slice(at), runs, port, depth + 1);
+      return true;
     }
-    const key = `${home ?? runs} ${name}`;
-    if (this.open.has(key)) return;
-    this.open.add(key);
-    const passed = args.slice(at + 1).filter(arg => arg !== '--');
-    this.text(port === null ? text : `PORT=${String(port)} ${text}`, home ?? runs, depth + 1);
-    this.open.delete(key);
+    const before = scripts[`pre${name}`];
+    if (typeof before === 'string') this.once(`${home} pre${name}`, before, home, depth);
+    this.found.push({ dir: home, words: [], port: null });
+    const first = this.once(
+      `${home} ${name} ${String(port)}`,
+      port === null ? text : `PORT=${String(port)} ${text}`,
+      home,
+      depth,
+    );
     const last = this.found.at(-1);
-    if (last && passed.length > 0) last.words = [...last.words, ...passed];
+    if (first && last && last.words.length > 0) last.words = [...last.words, ...args.slice(at + 1).filter(arg => arg !== '--')];
+    return true;
   }
+}
+
+/** Programs that start no server, or only talk to one. */
+const STARTS_NOTHING = new Set([
+  ...['echo', 'printf', 'export', 'set', 'unset', 'local', 'sleep', 'exit', 'return', 'true', 'false', ':', 'test', '[', '[['],
+  ...['rm', 'rimraf', 'mkdir', 'cp', 'mv', 'cat', 'touch', 'ls', 'grep', 'sed', 'awk', 'jq', 'head', 'tail', 'tr', 'date', 'git'],
+  ...['curl', 'wait-on', 'tsc', 'eslint', 'prettier', 'vitest', 'jest', 'playwright', 'cypress', 'wdio', 'maestro', 'xcrun'],
+]);
+
+function startsNothing({ dir, words }: StartCommand): boolean {
+  const [program, ...args] = words;
+  if (program === undefined || args[0] === 'build') return true;
+  if (program !== 'playwright') return STARTS_NOTHING.has(program);
+  const given = path.resolve(dir, optionValue(args, ['-c', '--config']) ?? '.');
+  const configs = [given, ...fs.globSync('playwright*.config.*', { cwd: given }).map(name => path.join(given, name))];
+  return !configs.some(file => /^(?!\s*(?:\/\/|\/?\*)).*\bwebServer\b/m.test(readStart(file) ?? ''));
+}
+
+/** Whether a package script may start a server, itself or through another script. Only a script read in full may not. */
+export function mayStartServer(dir: string, script: string, worktree: string): boolean {
+  const reading = new StartReading(worktree);
+  reading.text(`npm run ${shellQuote(script)}`, dir);
+  return reading.partial || !reading.found.every(startsNothing);
 }
 
 function portGiven(command: StartCommand): number | null {
@@ -204,7 +257,9 @@ function portsOf(command: StartCommand, scripts: readonly StartCommand[]): numbe
   if (!RUNS_A_FILE.has(program)) return [];
   const entry = command.words.slice(1).find(word => /\.\w+$/.test(word) && !word.startsWith('-'));
   const text = entry === undefined ? null : readStart(path.resolve(command.dir, entry));
-  const written = [...(text ?? '').matchAll(/\bport\b[^\n]{0,60}?(?<![\w.])(\d{4,5})\b/gi)].map(m => Number(m[1]));
+  const written = [...(text ?? '').matchAll(/\bPORT\b['"\])]*(?:, *10\))?\s*(?:\?\?|\|\||,|or\b)\s*['"]?(\d{4,5})\b/g)].map(m =>
+    Number(m[1]),
+  );
   const given = portGiven(command);
   return given === null ? written : [given, ...written];
 }
@@ -223,7 +278,7 @@ export function lanePackages(config: ProjectConfig, worktree: string): LanePacka
   });
   const packages = [...new Set(nearest)].flatMap(dir => readPackage(dir) ?? []);
   const scripts = new StartReading(worktree);
-  for (const pkg of packages) for (const script of pkg.scripts) scripts.text(script.text, pkg.dir, MAX_DEPTH - 1);
+  for (const pkg of packages) for (const script of pkg.scripts) scripts.text(script.text, pkg.dir);
   const usualPorts = new Map<number, string>();
   for (const { service, commands } of started)
     for (const command of commands)

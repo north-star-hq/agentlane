@@ -6,7 +6,7 @@ import { forPlatform, parseProjectConfig } from '../../src/project/config.ts';
 import type { ProjectPlatform } from '../../src/project/config.ts';
 import type { LaneInfo } from '../../src/registry/types.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
-import type { DoctorCheck, DoctorReport } from '../../src/up/doctor.ts';
+import type { DoctorReport } from '../../src/up/doctor.ts';
 import { scriptChecks } from '../../src/up/script-bypass.ts';
 import { up } from '../../src/up/up.ts';
 import { tempDir } from '../support/fakes.ts';
@@ -46,8 +46,8 @@ const DEVICES = {
   web: null,
 };
 
-/** What doctor says of each script on a lane up for `platform`, as `where and what | fix`. */
-function warnings(dir: string, platform: ProjectPlatform): Record<string, string> {
+/** What doctor, run in the project's folder `from`, says of its scripts on a lane up for `platform`, as `detail | fix`. */
+function said(dir: string, platform: ProjectPlatform, from = '.'): Record<string, string> {
   const file = path.join(dir, 'agentlane.json');
   const config = forPlatform(parseProjectConfig(JSON.parse(fs.readFileSync(file, 'utf8')), file), platform);
   const lane = {
@@ -57,13 +57,12 @@ function warnings(dir: string, platform: ProjectPlatform): Record<string, string
     ports: config.services.map(({ name, type }, i) => ({ service: name, type, port: WEB_PORT + i })),
     resources: [],
   } as unknown as LaneInfo;
-  const checks = scriptChecks({ HOME: '/home/me' }, config, lane);
-  assert.ok(checks.every(c => c.ok && (c.warning ?? false) === (c.script === 'goes-around')));
-  const kind = (c: DoctorCheck) => (c.script === 'needs-exec' ? 'exec: ' : '');
-  return Object.fromEntries(checks.map(c => [c.name.replace('script ', ''), `${kind(c)}${c.detail} | ${c.fix}`]));
+  const checks = scriptChecks({ HOME: '/home/me' }, path.join(dir, from), config, lane);
+  assert.ok(checks.every(c => c.ok && (c.warning ?? false) === c.name.startsWith('script ')));
+  return Object.fromEntries(checks.map(c => [c.name.replace(/^script /, ''), `${c.detail} | ${c.fix}`]));
 }
 
-function assertWarns(found: Record<string, string>, expected: Record<string, RegExp>): void {
+function assertSaid(found: Record<string, string>, expected: Record<string, RegExp>): void {
   assert.deepEqual(Object.keys(found).sort(), Object.keys(expected).sort());
   for (const [name, pattern] of Object.entries(expected)) assert.match(found[name] ?? '', pattern, name);
 }
@@ -85,10 +84,9 @@ test('each script that goes around the lane is named with its line, what it reac
       cy: 'cypress run --config baseUrl=http://127.0.0.1:3000',
       through: 'cross-env BASE_URL=http://localhost:3000 npm run plain',
       plain: 'playwright test',
-      wait: 'sh scripts/wait.sh',
-      smoke: 'node scripts/smoke.mjs http://localhost:3000',
+      health: 'sh scripts/health.sh',
       open: 'scripts/booted.sh',
-      again: 'npm run dev && sh scripts/booted.sh',
+      again: 'sh scripts/booted.sh',
       flows: 'maestro test .maestro',
       own: '~/.maestro/bin/maestro test .maestro',
       install: 'adb install app.apk',
@@ -103,33 +101,31 @@ test('each script that goes around the lane is named with its line, what it reac
     {
       'api.mjs': 'createServer(serve).listen(Number(process.env.PORT ?? 4100));',
       'scripts/booted.sh': BOOTED_SH,
-      'scripts/wait.sh': 'URL="http://localhost:3000"\nuntil curl -sf "$URL/health"; do sleep 1; done\n',
+      'scripts/health.sh': 'URL="http://localhost:3000"\nsleep 1\ncurl -sf "$URL/health"\n',
     },
     { services: { web: WEB, api: { type: 'api', start: 'PORT=$AGENTLANE_API_PORT exec node api.mjs', ready: READY } } },
   );
+  const port = "use AGENTLANE_WEB_PORT for the port there, keeping 3000 as the default when it isn't set, then run ";
+  const device = (old: string) => `use AGENTLANE_DEVICE there, keeping ${old} as the default when it isn't set, then run `;
   const expected = {
-    e2e: /^package\.json:5 sets BASE_URL to http:\/\/localhost:3000, .* \| write \$\{AGENTLANE_WEB_PORT:-3000\} .* exec -- npm run e2e$/,
+    e2e: new RegExp(`^package\\.json:5 sets BASE_URL to http://localhost:3000, .* \\| ${port}\\S+ exec -- npm run e2e$`),
     cy: /^package\.json:6 opens http:\/\/127\.0\.0\.1:3000, /,
     through: /^package\.json:7 sets BASE_URL /,
-    wait: /^scripts\/wait\.sh:1 opens http:\/\/localhost:3000, /,
-    smoke: /^package\.json:10 opens /,
-    open: /^scripts\/booted\.sh:6, 7 aims simctl at "booted", .*; again runs it too \| write "\$AGENTLANE_DEVICE" in place of booted, then run /,
-    flows:
-      /^exec: package\.json:13 runs maestro on whichever device it finds, unless exec runs it \| run \S+ exec -- npm run flows$/,
-    own: /runs ~\/\.maestro\/bin\/maestro, .* \| call it as plain maestro, /,
-    install:
-      /^exec: package\.json:15 runs adb with no device named, .* \| run \S+ release, then \S+ exec --platform android -- npm run install$/,
-    serial: /aims adb at emulator-5554, .* \| write "\$AGENTLANE_DEVICE" in its place, /,
-    ios: /^package\.json:17 runs expo run:ios, which picks an iOS simulator of its own \| run \S+ up instead, /,
+    health: /^scripts\/health\.sh:1 opens http:\/\/localhost:3000, /,
+    open: new RegExp(`^scripts/booted\\.sh:6, 7 aims simctl at "booted", .*; again runs it too \\| ${device('booted')}`),
+    own: /runs ~\/\.maestro\/bin\/maestro, .* \| call plain maestro there when AGENTLANE_DEVICE is set, keeping ~\/\.maestro/,
+    serial: new RegExp(`aims adb at emulator-5554, .* \\| ${device('emulator-5554')}`),
+    ios: /^package\.json:16 runs expo run:ios, which picks an iOS simulator of its own \| run \S+ release, then \S+ up --platform ios instead, /,
     phone: /picks iPhone 16, /,
-    android: /runs react-native run-android, .* \| run \S+ release, then \S+ up --platform android instead, /,
-    api: /^package\.json:20 opens localhost:4100, .* \| write \$\{AGENTLANE_API_PORT:-4100\} in place of 4100, /,
-    unit: /on the simulator iPhone 16, .* \| pass -destination "platform=iOS Simulator,id=\$AGENTLANE_DEVICE", /,
+    android: /runs react-native run-android, .* \| run \S+ up instead, /,
+    api: /^package\.json:19 opens localhost:4100, .* \| use AGENTLANE_API_PORT for the port there, keeping 4100 /,
+    unit: /on the simulator name=iPhone 16, .* \| use id=AGENTLANE_DEVICE there, keeping name=iPhone 16 /,
+    'scripts that drive a device': /: run \S+ exec -- npm run flows, and install the same way \| $/,
   };
-  assertWarns(warnings(dir, 'ios'), expected);
-  const android = warnings(dir, 'android');
-  assert.match(android.install ?? '', /, unless exec runs it \| run \S+ exec -- npm run install$/);
-  assert.match(android.android ?? '', /\| run \S+ up --platform android instead, /);
+  assertSaid(said(dir, 'android'), expected);
+  const ios = said(dir, 'ios');
+  assert.match(ios.ios ?? '', /\| run \S+ up instead, /);
+  assert.match(ios.serial ?? '', /then run (\S+) release, then \1 exec --platform android -- npm run serial$/);
 });
 
 const SAFE_SH = `#!/bin/sh
@@ -164,7 +160,17 @@ test('a script that is right in the lane, or whose target its text alone leaves 
       backend: 'API_URL=http://localhost:4000 playwright test',
       mail: 'curl -f http://localhost:8025/api/messages',
       stub: 'curl -f http://localhost:3900/ping',
-      desktop: 'concurrently "vite --port 3000" "wait-on http://localhost:3000 && electron ."',
+      vitest: 'NEXTAUTH_URL=http://localhost:3000 vitest run',
+      jest: 'jest --testURL=http://localhost:3000',
+      wait: 'wait-on http://localhost:3000',
+      types: 'openapi-typescript http://localhost:3000/openapi.json -o api.ts',
+      form: 'curl -d http://localhost:3000 https://example.com/',
+      desktop: 'concurrently "npm run dev" "wait-on http://localhost:3000 && electron ."',
+      ci: 'start-server-and-test dev http://localhost:3000 "cypress run --config baseUrl=http://localhost:3000"',
+      background: 'npm run dev & sleep 5; curl http://localhost:3000',
+      prehealth: 'docker compose up -d',
+      health: 'curl http://localhost:3000',
+      served: 'cd e2e && BASE_URL=http://localhost:3000 playwright test',
       fallback: 'BASE_URL=${AGENTLANE_WEB_URL:-http://localhost:3000} playwright test',
       port: 'curl http://localhost:$AGENTLANE_WEB_PORT/ http://localhost:${PORT:-3000}/',
       remote: 'curl https://example.com/?next=http://localhost:3000',
@@ -177,16 +183,14 @@ test('a script that is right in the lane, or whose target its text alone leaves 
       contained: 'docker compose exec web curl http://localhost:3000/',
       flow: 'maestro --device "$AGENTLANE_DEVICE" test .maestro',
       cloud: 'maestro cloud app.apk .maestro',
-      wrapped: 'agentlane exec -- npm run flows',
-      flows: 'maestro test .maestro',
-      relaunch: 'sh scripts/relaunch.sh',
+      wrapped: 'agentlane exec -- maestro test .maestro',
       devices: 'adb devices',
       compile: "xcodebuild build -destination 'generic/platform=iOS Simulator'",
       safe: 'sh scripts/safe.sh',
     },
     {
       'scripts/safe.sh': SAFE_SH,
-      'scripts/relaunch.sh': '[ -n "$AGENTLANE_LANE" ] || exec agentlane exec -- "$0" "$@"\nmaestro test .maestro\n',
+      'e2e/playwright.config.ts': "export default {\n  webServer: { command: 'npm run dev', port: 3000 },\n};\n",
       '../backend/api.mjs': 'createServer(serve).listen(process.env.PORT ?? 4000);',
       'stub.mjs': 'createServer(serve).listen(process.env.PORT ?? 3900);',
     },
@@ -199,24 +203,33 @@ test('a script that is right in the lane, or whose target its text alone leaves 
       shared: { stub: { start: 'PORT=3900 node stub.mjs', stop: 'true', ready: 'true' } },
     },
   );
-  for (const platform of ['ios', 'android', 'web'] as const) assert.deepEqual(warnings(dir, platform), {}, platform);
+  for (const platform of ['ios', 'android', 'web'] as const) assert.deepEqual(said(dir, platform), {}, platform);
 });
 
 test("the scripts of the workspace package a service runs are read too, and another package's are not", () => {
   const e2e = JSON.stringify({ name: '@shop/web', scripts: { dev: 'next dev', e2e: 'curl http://localhost:3000' } }, null, 2);
   const files = {
+    'node_modules/.bin/agentlane': '',
     'pnpm-lock.yaml': '',
     'pnpm-workspace.yaml': 'packages:\n  - apps/*\n',
     'apps/web/package.json': e2e,
     'apps/docs/package.json': e2e.replace('@shop/web', 'docs').replace('e2e', 'docs'),
   };
-  for (const start of ['pnpm --filter @shop/web dev', 'cd apps/web && npm run dev', 'npm --prefix apps/web run dev']) {
-    const found = warnings(project({ dev: 'vite' }, files, { services: { web: { ...WEB, start } } }), 'web');
-    assertWarns(found, { e2e: /^apps\/web\/package\.json:5 opens .* pnpm run e2e in apps\/web$/ });
+  const starts = [
+    ...['pnpm --filter @shop/web dev', 'cd apps/web && npm run dev', 'npm --prefix apps/web run dev', 'npm run dev -w apps/web'],
+    ...['npm run dev --workspace=@shop/web', 'pnpm dev --filter @shop/web', 'turbo run dev --filter=@shop/web'],
+  ];
+  for (const start of starts) {
+    const dir = project({ dev: 'vite' }, files, { services: { web: { ...WEB, start } } });
+    const top = / then run node_modules\/\.bin\/agentlane exec -- sh -c 'cd apps\/web && pnpm run e2e'$/;
+    assertSaid(said(dir, 'web'), { e2e: top });
+    const nested =
+      /^apps\/web\/package\.json:5 opens .* then run \.\.\/\.\.\/node_modules\/\.bin\/agentlane exec -- pnpm run e2e$/;
+    assertSaid(said(dir, 'web', 'apps/web'), { e2e: nested });
   }
 });
 
-test('doctor stays ready when scripts go around the lane, prints a few of them, one line for those that only need exec, and all with --json', async t => {
+test('doctor stays ready when scripts go around the lane, prints a few of them, one line for those that only need exec, and every warning with --json', async t => {
   const w = world(t);
   const server = `require('node:http').createServer((q, r) => r.end('ok')).listen(process.env.AGENTLANE_SITE_PORT, '127.0.0.1');`;
   fs.writeFileSync(path.join(w.project, 'site.cjs'), server);
@@ -244,16 +257,13 @@ test('doctor stays ready when scripts go around the lane, prints a few of them, 
   const lines = (await doctor()).trimEnd().split('\n');
   assert.equal(lines.at(-1), 'ready');
   const line =
-    /^ok {4}scripts that drive a device: .* flows, smoke: run \S+ exec --platform ios -- npm run <name>; install: run \S+ exec --platform android -- npm run install$/;
-  assert.match(lines.at(-2) ?? '', line);
-  assert.match(lines.at(-4) ?? '', /^warn {2}4 more scripts go around the lane: check5, check6, check7, check8$/);
+    /^ok {4}scripts that drive a device: .* run (\S+) exec --platform ios -- npm run flows, and smoke the same way; run \1 exec --platform android -- npm run install$/;
+  assert.ok(lines.some(said => line.test(said)));
+  assert.match(lines.at(-3) ?? '', /^warn {2}4 more scripts go around the lane: check5, check6, check7, check8$/);
   assert.equal(lines.filter(line => line.startsWith('warn  script ')).length, 5);
   const report = JSON.parse(await doctor('--json')) as DoctorReport;
   assert.deepEqual(
-    report.checks.filter(c => c.script).map(c => [c.name, c.script, c.warning ?? false]),
-    [
-      ...names.map(name => [`script ${name}`, 'goes-around', true]),
-      ...Object.keys(onDevice).map(name => [`script ${name}`, 'needs-exec', false]),
-    ],
+    report.checks.filter(c => c.name.startsWith('script ')).map(c => c.name),
+    names.map(name => `script ${name}`),
   );
 });
