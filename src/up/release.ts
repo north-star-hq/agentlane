@@ -156,7 +156,7 @@ export async function tearDownLane(deps: TeardownDeps, stateDir: string, lane: L
 
   await clearDeviceState(deps, lane, record, result);
 
-  if (record) {
+  if (record && !record.unwritten) {
     let teardown: { command: string; cwd: string; env: NodeJS.ProcessEnv } | null = null;
     try {
       const config = loadLaneConfig(record.config, record.platform);

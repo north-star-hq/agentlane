@@ -7,6 +7,8 @@ export const BUILT_IN_SERVICE_TYPES = ['metro', 'api', 'web'] as const;
 export const LAUNCH_MODES = ['dev-client', 'bundler-pin', 'hook'] as const;
 export const HOOK_NAMES = ['setup', 'build', 'launch', 'signin', 'teardown'] as const;
 export const PRECONDITION_STAGES = ['claim', 'build'] as const;
+export const SETUP_PARTS = ['database', 'signin', 'guide'] as const;
+export const SETUP_STATES = ['open', 'none'] as const;
 export const PLATFORMS = ['ios', 'android'] as const;
 export const WEB_PLATFORM = 'web';
 export const PROJECT_PLATFORMS = [...PLATFORMS, WEB_PLATFORM] as const;
@@ -76,6 +78,8 @@ const needs = {
   uniqueItems: true,
   description: 'The shared services this uses, by their names under `shared`.',
 } as const;
+const setupPart = (what: string) =>
+  ({ enum: SETUP_STATES, description: `${what} "none" when this project has none. Remove it once this part is done.` }) as const;
 const hook = (when: string) =>
   ({ type: 'string', minLength: 1, description: `A shell command run with \`sh -c\` ${when}.` }) as const;
 
@@ -116,6 +120,7 @@ export const projectSchema = {
     hygiene: { $ref: '#/$defs/hygiene' },
     buildCache: buildCacheSchema,
     driver: { $ref: '#/$defs/driver' },
+    setup: { $ref: '#/$defs/setup' },
   },
   $defs: {
     app: {
@@ -382,6 +387,19 @@ export const projectSchema = {
           },
         },
         appearance: { enum: ['light', 'dark'] },
+      },
+    },
+    setup: {
+      type: 'object',
+      additionalProperties: false,
+      description:
+        "What is left to set up. `up` writes it when it works out a web project's config by itself. A project without it has nothing left to do.",
+      properties: {
+        database: setupPart(
+          'open: the lanes may share one development database, and `up` and `doctor` warn about it until each lane has its own under `resources`.',
+        ),
+        signin: setupPart('open: the app has a sign-in, and no `signin` hook signs a lane in yet.'),
+        guide: setupPart("open: no agent has written the project's run skill, which says how to check the app."),
       },
     },
     driver: {

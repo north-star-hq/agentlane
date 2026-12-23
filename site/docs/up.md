@@ -58,6 +58,42 @@ agentlane up: ready in 2.0 s; logs in ~/.local/state/agentlane/lanes/4b5850b6
 agentlane up: the web app is at http://localhost:41300/
 ```
 
+## In a project with no config yet
+
+In a web project that has no `agentlane.json`, `up` works one out. It reads the start script in `package.json`, the lockfile, the env files' variable names and the code, and prints each thing it settled on with the file that says so:
+
+```text
+agentlane up: no agentlane.json here, so up worked out how to start this project:
+agentlane up:   start: exec npm run dev -- --port "$AGENTLANE_WEB_PORT" --strictPort --host 127.0.0.1   (the dev script in package.json: vite)
+agentlane up:   install: npm ci --no-audit --no-fund, only when node_modules is missing   (package-lock.json is its lockfile)
+agentlane up:   database: lanes may share one   (DATABASE_URL in .env.example, pg in package.json)
+agentlane up:   sign-in: none   (no sign of one in the dependencies, env files or code)
+```
+
+Then it starts the server on the lane's port. Once the server answers there, `up` writes `agentlane.json`, the only file it writes in the project. Change a wrong guess in that file, and commit it so other worktrees start from it. If the server fails or never answers, `up` writes nothing, releases the lane it made and prints the end of the server's log.
+
+It starts Next.js, Vite, SvelteKit, Astro, React Router, Nuxt and other common dev servers, and a Node server of your own that takes its port from the environment.
+
+Nobody has approved these commands yet, so `up` runs one only when it knows that it's harmless. Before it starts anything, it reads each command that the start would run: the script with its `pre` and `post` scripts, what nodemon executes, the install scripts of every package in the repository, and what a monorepo's root script does around the app. Generating code, such as `prisma generate`, is fine. When it doesn't know a command, or can't tell what to start, it stops before it claims anything, names what it found and says what to do next:
+
+| What it finds | What to do |
+| --- | --- |
+| A script that starts several things | Declare each server under [`services`](services.md). |
+| A command it doesn't know to be harmless before, after or around the server, such as `prisma migrate deploy` | Write `agentlane.json` with the steps you want in the `setup` hook. |
+| Production: a script, mode, environment or env file with that name | Add a dev script. `up` never starts production. |
+| An install script it doesn't know, in any `package.json` of the repository | Write `agentlane.json` with an install in the `setup` hook that you know is safe to run in every lane. |
+| Several apps in one repository | Pick one of those it says it can start: `npx agentlane up --worktree apps/web`. It says what stops each of the others. |
+| A server with a number for its port in the code or the script | Make it read the port from the environment. |
+| A server that speaks HTTPS, such as `next dev --experimental-https` | Take the flag out, or write `agentlane.json` with a start command without it. A lane opens its web app over HTTP. |
+| No start script, or an app in another language, also when Vite serves its styles and scripts | Write `agentlane.json`, or [ask your agent to set the project up](getting-started.md). |
+| A config on the default branch, or one somebody wrote in another worktree | Bring that one here with the command `up` prints. |
+
+A clone made for one branch, as cloud agents often get, may not have the default branch. `up` then starts the app, says that it couldn't look for a config there, and prints the command that does.
+
+An env file that git ignores isn't in a fresh worktree. When another worktree has one, `up` names it and leaves the copying to you, since it may hold secrets. It leaves out what may be a credential when it prints a script.
+
+**Until each lane has a database of its own, your lanes may share one.** `up` says so each time it starts the app, and so does `doctor`. [Setup](setup.md) gives each lane its own. When `up` finds no sign of a database, it says that too: if the project has one, set [`setup.database`](config.md#setup) to `"open"`.
+
 ## Choosing a platform
 
 `--platform` picks `ios`, `android` or `web`. Without it, `up` uses `app.platform` from the config, or `web` when the config declares only a web app. A lane can hold a device and a browser at once: `up --platform web` after `up --platform ios` keeps the simulator and adds the browser.
@@ -73,7 +109,7 @@ A service limited by `platforms`, such as Metro for the mobile app, is left out 
 
 Run `up` again in the same folder and it reuses the lane. It keeps every healthy service. A service that fails its check is replaced, and the line names the old pid and the check that failed. `--no-setup` skips the setup hook when it already ran in this worktree.
 
-When a step fails, the lane stays, so the next `up` picks up where it stopped. `up` releases the lane only when it made the lane in this run and a precondition refused before anything started.
+When a step fails, the lane stays, so the next `up` picks up where it stopped. If an `up` was cut off while the install it worked out ran, as by an agent's time limit, the next one deletes the half-written `node_modules` and installs again. It deletes only a folder that such an install made and nothing has changed since. `up` releases the lane only when it made the lane in this run and a precondition refused before anything started, or when a project with no config didn't start.
 
 ## Only the data: `--no-app`
 
@@ -120,7 +156,7 @@ An agent's shell commands often start with a fresh environment, so `exec` is the
 npx agentlane exec -- npx playwright test
 ```
 
-With no lane in the folder, `exec` brings one up first, as `up` does with its defaults, and runs the command once doctor passes. `up`'s steps and doctor go to stderr, so stdout carries only the command's output. When `up` ends not ready, `exec` exits as `up` would and the command doesn't run. The lane stays up after the command, as after `up`. When one agent or session runs two `exec` calls at once in a folder with no lane, they bring up one lane and both commands run in it, or, when that `up` fails or ends not ready, neither does. An `exec` that the `up`'s own hooks or resources run goes straight into the lane, and so does one that a command under `exec` runs, with an agent above them or none. When an `exec` is killed during its `up`, as by Ctrl-C or an agent's timeout, the next `exec` finishes that `up` before its command runs. So a project's scripts can run their commands under `exec` whether or not anyone ran `up` first. With no `agentlane.json` in the folder or above it, `exec` refuses with exit 3.
+With no lane in the folder, `exec` brings one up first, as `up` does with its defaults, and runs the command once doctor passes. `up`'s steps and doctor go to stderr, so stdout carries only the command's output. When `up` ends not ready, `exec` exits as `up` would and the command doesn't run. The lane stays up after the command, as after `up`. When one agent or session runs two `exec` calls at once in a folder with no lane, they bring up one lane and both commands run in it, or, when that `up` fails or ends not ready, neither does. An `exec` that the `up`'s own hooks or resources run goes straight into the lane, and so does one that a command under `exec` runs, with an agent above them or none. When an `exec` is killed during its `up`, as by Ctrl-C or an agent's timeout, the next `exec` finishes that `up` before its command runs. So a project's scripts can run their commands under `exec` whether or not anyone ran `up` first. With no `agentlane.json` in the folder or above it, `exec` lets `up` work one out, and refuses with exit 3 where `up` can't.
 
 `--platform` and `--no-app` go before `--` and mean what they mean for `up`: `exec --platform web -- npx playwright test` brings up the web app, and `exec --no-app -- pnpm test` the project's data alone, with no simulator, browser or build. On a lane that is already up, `exec` runs the command in it as it is, and `--no-app` changes nothing there. On a lane not yet up for the platform, or whose last `up` for it failed or ended not ready, `exec --platform` first does what `up --platform` does there, such as adding the web app to a lane brought up with `--no-app`, and refuses where `up` would. On a lane up and ready for that platform, the command runs at once with its variables. `--devices` gives the command more simulators or emulators from the pool while it runs, as [More devices for one command](devices.md#more-devices-for-one-command) describes.
 

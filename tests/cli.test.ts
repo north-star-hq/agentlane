@@ -224,7 +224,7 @@ test('exec without a lane in a folder with no config refuses with exit 3, naming
   assert.equal(result.stdout, '');
   assert.match(
     result.stderr,
-    /holds no lane in .*, and there is no agentlane\.json in .* or the folders above it to bring one up from\nto recover: node_modules\/\.bin\/agentlane claim {3}\(a lane with no config\), or write agentlane\.json/,
+    /holds no lane in .*, and there is no agentlane\.json in .* or the folders above it to bring one up from: there is no package\.json .*\nto recover: node_modules\/\.bin\/agentlane claim {3}\(a lane with no config\), or .* write agentlane\.json/,
   );
 });
 

@@ -107,6 +107,17 @@ function ssListeners(port: number): number[] | undefined {
   return [...new Set([...result.stdout.matchAll(/pid=(\d+)/g)].map(m => Number(m[1])))];
 }
 
+/** The TCP ports any of `pids` listens on; undefined when neither lsof nor ss can say. */
+export function portsOf(pids: readonly number[]): Set<number> | undefined {
+  if (pids.length === 0) return new Set();
+  const listed = run('lsof', ['-nP', '-a', '-p', pids.join(','), '-iTCP', '-sTCP:LISTEN', '-Fn']);
+  if (!listed.missing) return new Set([...listed.stdout.matchAll(/^n.*:(\d+)$/gm)].map(m => Number(m[1])));
+  const sockets = run('ss', ['-Hltnp']);
+  if (sockets.status !== 0) return undefined;
+  const ours = sockets.stdout.split('\n').filter(line => [...line.matchAll(/pid=(\d+)/g)].some(m => pids.includes(Number(m[1]))));
+  return new Set(ours.map(line => Number(line.trim().split(/\s+/)[3]?.split(':').at(-1))));
+}
+
 function deliver(target: number, signal: NodeJS.Signals): boolean {
   try {
     process.kill(target, signal);

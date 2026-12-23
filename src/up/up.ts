@@ -51,11 +51,15 @@ import { runHook } from '../hooks/run.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { identityOf, type ProcessIdentity } from '../processes.ts';
 import type { HookName, MobileConfig, PlatformConfig, ProjectConfig, ProjectPlatform, ServiceConfig } from '../project/config.ts';
+import { envNotes, type Guess } from '../project/detect.ts';
 import { asMobile, findProjectConfig, forPlatform, loadProjectConfig, withoutApp } from '../project/config.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
+import { installHookFolder } from '../project/install.ts';
+import { missingEnvFiles } from '../project/signs.ts';
+import { otherWorktrees } from '../project/worktree.ts';
 import { loadConfig, withProjectBlocks } from '../registry/config.ts';
 import { formatAge, shellQuote } from '../registry/format.ts';
-import { ownerPin, resolveOwner } from '../registry/owner.ts';
+import { ownerPin, resolveOwner, type Owner } from '../registry/owner.ts';
 import { stateDir } from '../registry/paths.ts';
 import { UsageError } from '../registry/refusal.ts';
 import { describeWait, readLaneId, Registry } from '../registry/registry.ts';
@@ -67,6 +71,7 @@ import {
   fileStamp,
   LANE_FILES_KEEP_MS,
   laneDir,
+  lastUpFailed,
   hookLog,
   pruneEndedLaneFiles,
   readUpRecord,
@@ -87,10 +92,12 @@ import {
   stopClaimedService,
 } from './lane-services.ts';
 import { rememberAnswers } from './answers.ts';
+import { installPackages } from './cut-install.ts';
 import type { EnvDeps } from './deps.ts';
 import type { DoctorReport } from './doctor.ts';
 import { bringUpMark } from './exec-up.ts';
-import { bundlerPort, diagnose, dialArguments, reversePorts } from './doctor.ts';
+import { bundlerPort, diagnose, dialArguments, reversePorts, SHARED_DATABASE } from './doctor.ts';
+import { beginFirstUp, firstUpFailure, proveFirstUp, type FirstUp } from './first-up.ts';
 import { driverVariables } from './maestro-env.ts';
 import { androidBuildEnvironment, projectFindings, toolchainFindings, Unmet } from './preflight.ts';
 import { createResources, tearDownEndedResources } from './resources.ts';
@@ -138,6 +145,8 @@ export interface UpResult {
   env: Record<string, string>;
   /** Null for the web app, which `up` does not build. */
   build: BuildSummary | null;
+  /** What `up` worked out for a web project that had no config, and the notes on it; null when it had one. */
+  workedOut: { guesses: Guess[]; notes: string[] } | null;
   steps: StepTime[];
   totalMs: number;
   doctor: DoctorReport;
@@ -202,7 +211,12 @@ interface DeviceCtx extends Ctx {
   config: MobileConfig;
 }
 
-async function hook(ctx: Ctx, name: HookName, extraEnv: Record<string, string> = {}): Promise<HookRun | null> {
+async function hook(
+  ctx: Ctx,
+  name: HookName,
+  extraEnv: Record<string, string> = {},
+  onStart?: (pid: number) => void,
+): Promise<HookRun | null> {
   const command = ctx.config.hooks[name];
   if (!command) return null;
   const log = hookLog(ctx.dir, name);
@@ -215,10 +229,25 @@ async function hook(ctx: Ctx, name: HookName, extraEnv: Record<string, string> =
     ctx.deps.heartbeatMs,
   );
   try {
-    return await runHook(name, command, { cwd: ctx.config.dir, env: { ...ctx.env, ...extraEnv }, log });
+    return await runHook(name, command, {
+      cwd: ctx.config.dir,
+      env: { ...ctx.env, ...extraEnv },
+      log,
+      ...(onStart ? { onStart } : {}),
+    });
   } finally {
     stopTouching();
   }
+}
+
+/** The setup hook. One that `up` wrote to install packages runs again when an earlier `up` was cut off in it. */
+async function setupHook(ctx: Ctx, me: ProcessIdentity | undefined): Promise<HookRun | null> {
+  const folder = installHookFolder(ctx.config.hooks.setup);
+  if (folder === null || me === undefined) return hook(ctx, 'setup');
+  const { system, log, env } = ctx.deps;
+  return installPackages({ stateDir: stateDir(env), system, me, log }, path.resolve(ctx.config.dir, folder), onStart =>
+    hook(ctx, 'setup', {}, onStart),
+  );
 }
 
 export async function bootDevice(sim: SimTools, udid: string, reboot: boolean): Promise<string> {
@@ -669,7 +698,65 @@ async function deviceSteps(
   return build;
 }
 
+/** Says what a project that isn't set up yet may trip over, before its app starts. */
+function sayUnfinished(ctx: Ctx): void {
+  const { config, deps, lane } = ctx;
+  if (config.setup === null) return;
+  if (config.setup.database === 'open') deps.log(`${TOOL} up: database: ${SHARED_DATABASE}`);
+  const dirs = [config.dir, ...config.services.map(s => s.cwd), lane.worktree].map(dir => path.relative(lane.worktree, dir));
+  for (const note of envNotes(missingEnvFiles(lane.worktree, dirs, otherWorktrees(lane.worktree))))
+    deps.log(`${TOOL} up: ${note}`);
+}
+
+/** A first up's one service: started as `up` worked it out, and its config written once it answers. */
+async function firstServiceStep(ctx: Ctx, run: Run, first: FirstUp): Promise<void> {
+  const [service] = first.config.services;
+  const port = service && claimedPort(ctx.lane, service.name);
+  if (port === undefined) throw new Error(`lane ${ctx.lane.id} has no port for the web app`);
+  await run.step(
+    `service ${service?.name ?? ''}`,
+    () =>
+      proveFirstUp(first, {
+        deps: ctx.deps,
+        port,
+        dir: ctx.dir,
+        ensure: (declared, system) => ensureService({ ...ctx, deps: { ...ctx.deps, system } }, declared),
+      }),
+    detail => detail,
+  );
+  ctx.config = first.config;
+  const record = readUpRecord(ctx.dir);
+  if (!record) return;
+  delete record.unwritten;
+  writeUpRecord(ctx.dir, { ...record, updatedAt: ctx.deps.clock.now() });
+}
+
+/** Ends what a first up that failed left: its server, and its lane unless another up runs in it or `own` is false. */
+async function dropFirstUp(ctx: Ctx, first: FirstUp, owner: Owner, own: boolean): Promise<void> {
+  const { registry, deps, ref } = ctx;
+  const say = (line: string) => {
+    deps.log(`${TOOL} up: ${line}`);
+  };
+  say(`wrote no ${CONFIG_FILE}, because the app didn't start with what up worked out`);
+  const by = readUpRecord(ctx.dir)?.unready?.find(u => u.platform === WEB_PLATFORM)?.by;
+  const another = by !== undefined && by.pid !== process.pid && identityOf(deps.processes, by.pid)?.start === by.start;
+  const release = own && !another;
+  for (const recorded of registry.find(owner, ctx.lane.worktree)?.processes ?? []) {
+    if (!release && recorded.pid !== first.leader) continue;
+    try {
+      await stopClaimedService(ctx, recorded);
+    } catch (error) {
+      say(`kept lane ${ref.id}: ${error instanceof Error ? error.message : String(error)}`);
+      return;
+    }
+  }
+  if (release) registry.release(ref, owner);
+  const kept = another ? `another up (pid ${String(by.pid)}) runs in it` : 'this folder had it before this run';
+  say(release ? `released lane ${ref.id}, which this run made` : `kept lane ${ref.id}: ${kept}`);
+}
+
 async function serviceSteps(ctx: Ctx, run: Run): Promise<void> {
+  sayUnfinished(ctx);
   for (const service of ctx.config.services) {
     await run.step(
       `service ${service.name}`,
@@ -862,8 +949,10 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
   const started = deps.clock.now();
   const run = new Run(deps);
   const start = options.worktree ?? deps.cwd;
-  const located = locateConfig(start);
   const withApp = options.app !== false;
+  const wantsWeb = withApp && !options.waking && (options.platform ?? WEB_PLATFORM) === WEB_PLATFORM;
+  const first = wantsWeb && findProjectConfig(start) === null ? beginFirstUp(deps, start) : null;
+  const located = first?.config ?? locateConfig(start);
   if (!withApp && !options.waking && located.resources.length === 0) {
     throw new UsageError(
       `${located.file} declares no resources, so up --no-app has no data to bring up`,
@@ -922,6 +1011,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     },
   });
   let woken: WakeHandle | null = null;
+  let firstLane: { ctx: Ctx; own: boolean } | null = null;
   const entry: LaneEntry = { stateDir: state, processes: deps.processes, clock: deps.clock };
   try {
     const runEnv: NodeJS.ProcessEnv = { ...deps.env, ...marked };
@@ -979,6 +1069,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       version: 1,
       lane: lane.id,
       config: config.file,
+      ...(first ? { unwritten: true as const } : {}),
       platform: config.platform ?? previous?.platform ?? null,
       platforms,
       bundleId: mobile?.app.bundleId ?? previous?.bundleId ?? null,
@@ -1006,6 +1097,8 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       dir,
       env: laneEnvironment(runEnv, lane, config, dir),
     };
+    const leftover = previous?.unwritten === true && lastUpFailed(previous, WEB_PLATFORM, deps.processes);
+    if (first) firstLane = { ctx, own: outcome.created || leftover };
     const device: DeviceCtx | null = mobile && target ? { ...ctx, config: mobile, target } : null;
     const beforeResources: Ctx = { ...ctx, env: laneEnvironment(runEnv, { ...lane, resources: [] }, config, dir) };
 
@@ -1030,7 +1123,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       if (setup) {
         await run.step(
           'setup',
-          () => hook(beforeResources, 'setup'),
+          () => setupHook(beforeResources, me),
           () => 'done',
         );
       }
@@ -1077,7 +1170,8 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     let build: BuildSummary | null = null;
     if (device && booting) build = await deviceSteps(device, run, options, booting, approval, setup);
     else {
-      await serviceSteps(ctx, run);
+      if (first) await firstServiceStep(ctx, run, first);
+      else await serviceSteps(ctx, run);
       if (config.platform === WEB_PLATFORM) await browserSteps(ctx, run, browsers, outcome.replacedDriver !== null);
     }
 
@@ -1089,7 +1183,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       'doctor',
       () =>
         diagnose(deps, {
-          config,
+          config: ctx.config,
           configProblem: null,
           lane: fresh,
           ownerState: 'alive',
@@ -1103,15 +1197,20 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       lane: fresh,
       created: outcome.created,
       platform: config.platform,
-      url: webUrl(config, fresh),
+      url: webUrl(ctx.config, fresh),
       config: config.file,
       logs: dir,
-      env: laneVariables(fresh, config, dir),
+      env: laneVariables(fresh, ctx.config, dir),
       build,
+      workedOut: first && { guesses: first.plan.guesses, notes: first.plan.notes },
       steps: run.steps,
       totalMs: deps.clock.now() - started,
       doctor,
     };
+  } catch (error) {
+    if (!first || first.written || firstLane === null) throw error;
+    await dropFirstUp(firstLane.ctx, first, owner, firstLane.own);
+    throw firstUpFailure(first, error) ?? error;
   } finally {
     if (woken) settleWake(entry, woken, null);
     registry.close();

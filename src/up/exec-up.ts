@@ -36,6 +36,8 @@ export interface Door {
   /** The platform the lane must be up for; undefined when any lane will do. */
   platform: ProjectPlatform | undefined;
   bringUp: (deps: EnvDeps) => Promise<BringUpEnd>;
+  /** For a folder with no config: null when `bringUp` can do without one, else what stops it and what to do. */
+  cantWorkOut: (deps: EnvDeps) => { found: string; fix: string } | null;
 }
 
 /** Exit with `code`, the command unrun; or enter the lane, taking it again from the registry when it `changed`. */
@@ -305,10 +307,13 @@ export async function throughDoor(deps: EnvDeps, seat: LaneSeat, held: Lane | nu
   if (covers(deps, seat, held, door.platform)) {
     if (!unfinished(readOutcome(seat), door.platform)) return { kind: 'enter', changed: false };
   } else if (held === null && findProjectConfig(deps.cwd) === null) {
-    throw new NotClaimed(
-      `${describeOwner(seat.owner)} holds no lane in ${seat.worktree}, and there is no ${CONFIG_FILE} in ${deps.cwd} or the folders above it to bring one up from`,
-      `${CLI} claim   (a lane with no config), or write ${CONFIG_FILE} ('${CLI} schema' prints its JSON Schema) and run exec again`,
-    );
+    const stopped = door.cantWorkOut(deps);
+    if (stopped) {
+      throw new NotClaimed(
+        `${describeOwner(seat.owner)} holds no lane in ${seat.worktree}, and there is no ${CONFIG_FILE} in ${deps.cwd} or the folders above it to bring one up from: ${stopped.found}`,
+        `${CLI} claim   (a lane with no config), or ${stopped.fix}`,
+      );
+    }
   }
   return oneAtATime(key, () => inTurn(deps, seat, door, underway));
 }

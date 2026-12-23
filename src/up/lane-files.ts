@@ -17,6 +17,8 @@ export interface UpRecord {
   version: 1;
   lane: string;
   config: string;
+  /** Set while `config` is what `up` worked out for a project without one and hasn't written yet. */
+  unwritten?: true;
   /** The platform `up` ran for last; null while `up --no-app` alone has run for the lane, which has the project's data only. */
   platform: ProjectPlatform | null;
   /** Every platform `up` brought this lane up for: a lane can hold a device and a browser at once, or neither. */

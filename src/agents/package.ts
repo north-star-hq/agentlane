@@ -27,6 +27,11 @@ const LOCKFILES: [string, PackageManager][] = [
   ['npm-shrinkwrap.json', 'npm'],
 ];
 
+/** The lockfiles in a folder, each with the manager it belongs to. */
+export function lockfilesIn(dir: string): [string, PackageManager][] {
+  return LOCKFILES.filter(([file]) => fs.existsSync(path.join(dir, file)));
+}
+
 const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies'];
 
 export function toolVersion(): string {
