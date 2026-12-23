@@ -2,7 +2,8 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-import { writeServicesOff } from './services-off.ts';
+import { identityOf, systemProcesses } from '../processes.ts';
+import { takeServicesOffBack, writeServicesOff } from './services-off.ts';
 import type {
   Appearance,
   Coordinate,
@@ -435,8 +436,18 @@ export function createXcrunTools(options: XcrunToolsOptions = {}): SimTools {
     },
 
     async boot(udid) {
-      await simctl(['boot', udid]);
+      try {
+        await simctl(['boot', udid]);
+      } finally {
+        takeServicesOffBack(udid);
+      }
       await simctl(['bootstatus', udid, '-b']);
+    },
+
+    async launchd(udid) {
+      const { stdout } = await exec('pgrep', ['-f', `^launchd_sim .*/${udid}/`]);
+      const pid = /^\d+/.exec(stdout)?.[0];
+      return pid === undefined ? undefined : identityOf(systemProcesses, Number(pid));
     },
 
     async readServicesOff(udid) {

@@ -1,7 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Platform } from '../devices/backend.ts';
 import type { ProcessIdentity } from '../processes.ts';
-import { recordedMemory, recordMemory } from './memory.ts';
 import type { Row } from './store.ts';
 import { int, optInt, optText, text } from './store.ts';
 
@@ -47,13 +46,7 @@ export function sameProcess(a: ProcessIdentity, b: ProcessIdentity): boolean {
  * device's place until this version ends the lease, judging the lease by its holder. A holder those versions
  * can prove dead would let them drop the row and admit another device while this one still runs.
  */
-function insertLease(
-  db: DatabaseSync,
-  lease: DeviceLease,
-  keeper: ProcessIdentity | null,
-  now: number,
-  memoryMb: number | null,
-): DeviceLease {
+function insertLease(db: DatabaseSync, lease: DeviceLease, keeper: ProcessIdentity | null, now: number): DeviceLease {
   const creator = keeper ?? lease.holder;
   db.prepare(
     `INSERT INTO devices (name, platform, device_id, device_type, device_type_name, runtime, runtime_name,
@@ -70,7 +63,6 @@ function insertLease(
     creator.start,
     now,
   );
-  if (memoryMb !== null) recordMemory(db, lease.reservation, null, memoryMb);
   db.prepare(
     `INSERT INTO device_leases (reservation, name, platform, device_id, device_type, device_type_name, runtime, runtime_name,
        created_at, work, holder_pid, holder_start, since, console_port, lane)
@@ -103,15 +95,12 @@ export interface LeaseTerms {
   consolePort: number | null;
   /** The lane a borrow is for; leave it out for work on the device. */
   lane?: string;
-  /** What the device counts for in the memory budget under a borrow; work on a device leaves it as it counted before. */
-  memoryMb?: number;
   now: number;
 }
 
 export function leaseDevice(db: DatabaseSync, name: string, terms: LeaseTerms): DeviceLease | null {
   const row = db.prepare('SELECT * FROM devices WHERE name = ?').get(name);
   if (!row || row.device_id === null || row.claim_id !== null) return null;
-  const memoryMb = terms.memoryMb ?? recordedMemory(db, name, null);
   db.prepare('DELETE FROM devices WHERE name = ?').run(name);
   return insertLease(
     db,
@@ -133,7 +122,6 @@ export function leaseDevice(db: DatabaseSync, name: string, terms: LeaseTerms): 
     },
     terms.keeper,
     terms.now,
-    memoryMb,
   );
 }
 
@@ -143,7 +131,6 @@ function removeLease(db: DatabaseSync, lease: DeviceLease): void {
 }
 
 export function handOver(db: DatabaseSync, lease: DeviceLease, terms: LeaseTerms): DeviceLease {
-  const memoryMb = recordedMemory(db, lease.reservation, null);
   removeLease(db, lease);
   return insertLease(
     db,
@@ -157,7 +144,6 @@ export function handOver(db: DatabaseSync, lease: DeviceLease, terms: LeaseTerms
     },
     terms.keeper,
     terms.now,
-    memoryMb,
   );
 }
 

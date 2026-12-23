@@ -308,11 +308,12 @@ export const MCP_TOOLS = TOOLS.map(t => t.name);
 function simulatorMarkdown(name: string): string {
   if (name !== 'features') throw new Error(`no simulator table '${name}'; the table is features`);
   const rows = FEATURES.map(feature => {
-    const { what, entitlements = [], frameworks = [], infoKeys = [] } = ROWS[feature];
+    const { what, entitlements = [], frameworks = [], infoKeys = [], files = [] } = ROWS[feature];
     const signs = [
       ...(entitlements.length > 0 ? [`the ${orList(entitlements)} entitlement`] : []),
       ...(frameworks.length > 0 ? [`code that links ${orList(frameworks)}`] : []),
       ...(infoKeys.length > 0 ? [`${orList(infoKeys)} in its Info.plist`] : []),
+      ...(files.length > 0 ? [`${orList(files)} in its bundle`] : []),
     ];
     return `| ${code(feature)} | ${cell(what)} | ${signs.length > 0 ? cell(signs.join(', or ')) : 'Nothing: name it in `simulator.keep`'} |`;
   });

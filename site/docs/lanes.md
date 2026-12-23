@@ -79,7 +79,7 @@ Each process the lane started shows as `running`, `gone`, or `can't tell` when `
 | ------------------ | -------- | ------------------------------------------------------------------ |
 | `poolSize`         | 5        | Simulators in the pool                                             |
 | `emulatorPoolSize` | 5        | Emulators in the pool                                              |
-| `memoryBudgetGB`   | 20       | Memory that claimed devices may use together (2 GB per simulator, 4 GB for one that runs [every background service](devices.md#background-services), 3.4 GB per emulator) |
+| `memoryBudgetGB`   | 20       | Memory that claimed devices may use together ([2 to 4 GB per simulator](devices.md#background-services), 3.4 GB per emulator) |
 | `parkMinutes`      | 30       | How long after its last call a lane is parked                      |
 | `ports`            | see below | The port block of each service type                               |
 

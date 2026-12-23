@@ -103,7 +103,8 @@ export const REGISTRY_HELP: UsageGroup<(typeof REGISTRY_COMMANDS)[number]> = {
                --strict              take only the exact device type and runtime; without it, a full pool
                                      hands over a free device of another type
                --keep <list>         on iOS, the background features to leave on in the simulator, such as
-                                     push,icloud, or 'all'; the claim names those it starts without
+                                     push,icloud, or 'all'; with --boot, the claim names those it
+                                     starts without
                --boot                boot the simulator and wait until it is ready
                --timeout <seconds>   how long to queue when the pool is full (default 600; 0 = don't wait)
                --worktree <dir>      the folder the lane is for (default: this git worktree)

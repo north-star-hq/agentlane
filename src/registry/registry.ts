@@ -67,7 +67,8 @@ import {
   startResource,
   takeTeardowns,
 } from './resources.ts';
-import { memoryOf, recordMemory } from './memory.ts';
+import type { DeviceMemory } from './memory.ts';
+import { memoryOf, memoryPids, recordMemory } from './memory.ts';
 import { loadLane, ownerFromRow, processesOf } from './rows.ts';
 import type {
   SharedCommands,
@@ -249,8 +250,6 @@ interface Wait extends PoolWait {
   holders: Holder[];
   /** Whether every holder is a run with borrowed devices, which a release of any lane would not free. */
   onlyRuns: boolean;
-  /** What the device it waits for counts for in the memory budget. */
-  memoryMb: number;
 }
 
 /** What an emulator borrow picks its console ports from: the emulators listed, and the ports found listening. */
@@ -500,7 +499,7 @@ export class Registry {
 
   private snapshotBeforeLock(): Verdicts {
     const db = this.store.db;
-    const pids: number[] = [];
+    const pids: number[] = memoryPids(db);
     const lanes = new Map<string, ProcessIdentity | null>();
     for (const row of db.prepare('SELECT * FROM claims').all()) {
       const owner = ownerFromRow(row).process;
@@ -732,7 +731,7 @@ export class Registry {
           const held = device ? this.backends[device.platform] : undefined;
           if (request.device && held) {
             const boots = request.boot === true || device?.platform === 'android';
-            await this.ready(held, request.device.prepare, boots, result.lane, result.created, caller, me, keeper, progress);
+            await this.ready(held, request.device, boots, result.lane, result.created, caller, me, keeper, progress);
           }
           return { lane: result.lane, created: result.created, ...progress };
         }
@@ -984,7 +983,7 @@ export class Registry {
   /** Prepares the lane's device and boots it when `boots`; when either fails, a lane this claim created is released. */
   private async ready(
     backend: DeviceBackend,
-    prepare: DeviceRequest['prepare'],
+    { prepare, measure }: DeviceRequest,
     boots: boolean,
     lane: Lane,
     created: boolean,
@@ -999,6 +998,7 @@ export class Registry {
       if (!boots) return;
       await backend.boot(lane.device.id, lane.ports.find(p => p.service === EMULATOR_SERVICE)?.port);
       this.step('claim:booted');
+      if (measure) this.countDevice(lane.device.id, await measure(lane.device.id));
     } catch (error) {
       if (created) {
         const work = this.store.write(() => {
@@ -1111,8 +1111,21 @@ export class Registry {
     if (emulator instanceof Refusal) return refuse(emulator);
 
     let deviceName: string | null = null;
-    if (needDevice && spec && backend && listed && request.device) {
-      const plan = this.planDevice(spec, request.device, backend, listed, me, keeper, now, caller, progress);
+    if (needDevice && spec && backend && listed) {
+      const strict = request.device?.strict === true;
+      const plan = this.planDevice(
+        spec,
+        strict,
+        request.device?.prefer,
+        backend,
+        listed,
+        verdicts.table,
+        me,
+        keeper,
+        now,
+        caller,
+        progress,
+      );
       if (plan.kind !== 'assign') return plan;
       deviceName = plan.name;
     }
@@ -1184,7 +1197,6 @@ export class Registry {
       }
     }
     if (deviceName !== null) db.prepare('UPDATE devices SET claim_id = ? WHERE name = ?').run(laneId, deviceName);
-    this.countMemory(laneId, request.device?.memoryMb);
     if (emulator.drop !== null) db.prepare('DELETE FROM ports WHERE port = ?').run(emulator.drop);
     if (emulator.add !== null && (deviceName !== null || !needDevice)) {
       db.prepare('INSERT INTO ports (port, type, service, claim_id) VALUES (?, ?, ?, ?)').run(
@@ -1614,25 +1626,18 @@ export class Registry {
     );
   }
 
-  private countMemory(laneId: string, memoryMb: DeviceRequest['memoryMb']): void {
-    if (memoryMb === undefined) return;
-    const db = this.store.db;
-    const row = db.prepare('SELECT * FROM devices WHERE claim_id = ?').get(laneId);
-    if (row) recordMemory(db, text(row, 'name'), laneId, memoryMb(text(row, 'runtime'), laneId));
-  }
-
-  private memoryInUse(pool: readonly Row[], isMine: (row: Row) => boolean): number {
+  private memoryInUse(pool: readonly Row[], running: Verdicts['table'], isMine: (row: Row) => boolean): number {
     const leased = leaseReservations(this.store.db);
     let used = 0;
     for (const row of pool) {
       const busy = optText(row, 'claim_id') !== null || optText(row, 'device_id') === null;
       const deleting = leased.get(text(row, 'name')) === 'delete';
-      if (busy && !deleting && !isMine(row)) used += memoryOf(this.store.db, row);
+      if (busy && !deleting && !isMine(row)) used += memoryOf(this.store.db, row, running);
     }
     return used;
   }
 
-  private poolSummary(pool: readonly Row[]): string {
+  private poolSummary(pool: readonly Row[], running: Verdicts['table']): string {
     const leased = leaseReservations(this.store.db);
     const counts = (platform: Platform) => {
       const rows = pool.filter(r => text(r, 'platform') === platform);
@@ -1640,15 +1645,17 @@ export class Registry {
       const borrowed = rows.filter(r => leased.get(text(r, 'name')) === 'borrow').length;
       return `${String(claimed)} of ${String(rows.length)} ${NOUN[platform]}s claimed${borrowed > 0 ? `, ${String(borrowed)} borrowed` : ''} (at most ${String(poolCap(this.config, platform))})`;
     };
-    const used = this.memoryInUse(pool, () => false);
+    const used = this.memoryInUse(pool, running, () => false);
     return `${counts('ios')}, ${counts('android')}; ${gigabytes(used)} of the ${gigabytes(this.config.memoryBudgetMb)} memory budget in use`;
   }
 
   private planDevice(
     spec: DeviceSpec,
-    request: DeviceRequest,
+    strict: boolean,
+    prefer: string | undefined,
     backend: DeviceBackend,
     listed: Map<string, BackendDevice>,
+    running: Verdicts['table'],
     me: ProcessIdentity,
     keeper: ProcessIdentity | null,
     now: number,
@@ -1691,19 +1698,17 @@ export class Registry {
     });
     const others = rows.length - (mine ? 1 : 0);
     const room = Math.max(0, poolCap(this.config, platform) - others);
-    const spareMemory = this.config.memoryBudgetMb - this.memoryInUse(pool, isMine);
-    const memoryOn = request.memoryMb ?? (() => DEVICE_MEMORY_MB[platform]);
-    const memoryMb = memoryOn(spec.runtime, null);
-    const fits = Math.floor(spareMemory / memoryMb);
+    const spareMemory = this.config.memoryBudgetMb - this.memoryInUse(pool, running, isMine);
+    const fits = Math.floor(spareMemory / DEVICE_MEMORY_MB[platform]);
     const wait = (queuedAhead: number): Wait => {
       this.dropReservation(me);
-      return { kind: 'wait', platform, queuedAhead, ...this.poolHolders(now, ticket), pool: this.poolSummary(pool), memoryMb };
+      return { kind: 'wait', platform, queuedAhead, ...this.poolHolders(now, ticket), pool: this.poolSummary(pool, running) };
     };
     const obtainable = Math.min(free.length + room, fits);
     if (ahead > 0 && obtainable <= ahead) return wait(obtainable > 0 ? ahead : 0);
     if (fits > 0) {
       const matches = (r: Row) => text(r, 'device_type') === spec.deviceType && text(r, 'runtime') === spec.runtime;
-      const match = free.find(r => matches(r) && text(r, 'name') === request.prefer) ?? free.find(matches);
+      const match = free.find(r => matches(r) && text(r, 'name') === prefer) ?? free.find(matches);
       if (match) {
         this.dropReservation(me);
         return { kind: 'assign', name: text(match, 'name') };
@@ -1711,14 +1716,14 @@ export class Registry {
       const score = (r: Row) =>
         (text(r, 'device_type') === spec.deviceType ? 2 : 0) + (text(r, 'runtime') === spec.runtime ? 1 : 0);
       const spare = [...free].sort((a, b) => score(b) - score(a))[0];
-      if (spare && room === 0 && !request.strict && memoryOn(text(spare, 'runtime'), null) <= spareMemory) {
+      if (spare && room === 0 && !strict) {
         this.dropReservation(me);
         progress.notes.push(
           `took free pool ${noun} ${text(spare, 'name')} (${text(spare, 'device_type_name')}, ${text(spare, 'runtime_name')}) though ${spec.deviceTypeName}, ${spec.runtimeName} was asked for: the pool is full, and a device type is a preference unless the lane is strict`,
         );
         return { kind: 'assign', name: text(spare, 'name') };
       }
-      if (room > 0) return this.reserve(spec, memoryMb, backend, listed, me, now, mine, null);
+      if (room > 0) return this.reserve(spec, backend, listed, me, now, mine, null);
       if (spare) {
         const retire = leaseDevice(db, text(spare, 'name'), {
           reservation: this.leaseName(text(spare, 'name'), 'delete', [...listed.values()]),
@@ -1728,7 +1733,7 @@ export class Registry {
           consolePort: null,
           now,
         });
-        if (retire) return this.reserve(spec, memoryMb, backend, listed, me, now, mine, retire);
+        if (retire) return this.reserve(spec, backend, listed, me, now, mine, retire);
       }
     }
     return wait(0);
@@ -1736,7 +1741,6 @@ export class Registry {
 
   private reserve(
     spec: DeviceSpec,
-    memoryMb: number,
     backend: DeviceBackend,
     listed: Map<string, BackendDevice>,
     me: ProcessIdentity,
@@ -1754,10 +1758,9 @@ export class Registry {
         spec.runtimeName,
         name,
       );
-      recordMemory(db, name, null, memoryMb);
       return { kind: 'create', backend, name, spec, retire };
     }
-    const name = this.insertReservation(backend.platform, spec, memoryMb, listed, me, now);
+    const name = this.insertReservation(backend.platform, spec, listed, me, now);
     this.step('claim:reserved');
     return { kind: 'create', backend, name, spec, retire };
   }
@@ -1766,7 +1769,6 @@ export class Registry {
   private insertReservation(
     platform: Platform,
     spec: DeviceSpec,
-    memoryMb: number,
     listed: ReadonlyMap<string, BackendDevice>,
     me: ProcessIdentity,
     now: number,
@@ -1782,7 +1784,6 @@ export class Registry {
          creator_pid, creator_start, claim_id, created_at)
        VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, NULL, ?)`,
     ).run(name, platform, spec.deviceType, spec.deviceTypeName, spec.runtime, spec.runtimeName, me.pid, me.start, now);
-    recordMemory(db, name, null, memoryMb);
     return name;
   }
 
@@ -1965,7 +1966,7 @@ export class Registry {
               `${CLI} claim --timeout 1800   (wait up to 30 minutes for a slot)`,
               `${CLI} release   (run by a holder's session, in its folder)`,
             ]),
-        `set "${cap}": ${String(poolCap(this.config, wait.platform) + 1)} or "memoryBudgetGB": ${String(Math.ceil((this.config.memoryBudgetMb + wait.memoryMb) / 1000))} in ${configPath(this.dir)}   (allow one more ${NOUN[wait.platform]})`,
+        `set "${cap}": ${String(poolCap(this.config, wait.platform) + 1)} or "memoryBudgetGB": ${String(Math.ceil((this.config.memoryBudgetMb + DEVICE_MEMORY_MB[wait.platform]) / 1000))} in ${configPath(this.dir)}   (allow one more ${NOUN[wait.platform]})`,
       ],
     );
   }
@@ -2560,9 +2561,8 @@ export class Registry {
     });
     const cap = poolCap(this.config, platform);
     const room = Math.max(0, cap - rows.length);
-    const used = this.memoryInUse(pool, () => false);
-    const memoryMb = memoryOf(db, own);
-    const fits = Math.max(0, Math.floor((this.config.memoryBudgetMb - used) / memoryMb));
+    const used = this.memoryInUse(pool, verdicts.table, () => false);
+    const fits = Math.max(0, Math.floor((this.config.memoryBudgetMb - used) / DEVICE_MEMORY_MB[platform]));
     const sight: PortSight | null = platform === 'android' ? { listed, listening } : null;
     const consolePorts = sight ? this.freeConsolePorts(sight.listed, sight.listening) : null;
     const pairs = consolePorts?.length ?? Infinity;
@@ -2577,12 +2577,11 @@ export class Registry {
         keeper,
         consolePort: consolePorts?.[i] ?? null,
         lane: ref.id,
-        memoryMb,
         now,
       });
       return lease ? [lease] : [];
     });
-    const names = Array.from({ length: make }, () => this.insertReservation(platform, spec, memoryMb, listed, me, now));
+    const names = Array.from({ length: make }, () => this.insertReservation(platform, spec, listed, me, now));
     const making = names.length > 0 ? { backend, spec, names, ports: sight } : null;
     if (lend + make >= count) return { kind: 'plan', lent, making, short: null };
     const short: BorrowShort =
@@ -2591,7 +2590,7 @@ export class Registry {
         : fits < free.length + room
           ? {
               limit: 'memory-budget',
-              reason: `the memory budget allows no more ${noun}s: ${gigabytes(used + (lend + make) * memoryMb)} of ${gigabytes(this.config.memoryBudgetMb)} in use`,
+              reason: `the memory budget allows no more ${noun}s: ${gigabytes(used + (lend + make) * DEVICE_MEMORY_MB[platform])} of ${gigabytes(this.config.memoryBudgetMb)} in use`,
             }
           : {
               limit: 'pool-full',
@@ -2710,11 +2709,10 @@ export class Registry {
     });
   }
 
-  /** Records what the lane's device counts for in the memory budget from now on, as `up` finds what the app keeps on. */
-  countDevice(ref: LaneRef, memoryMb: DeviceRequest['memoryMb']): void {
+  /** Records what a pool device counts for in the memory budget from now on; null for its platform's figure. */
+  countDevice(id: string, memory: DeviceMemory | null): void {
     this.store.write(() => {
-      this.requireLane(ref);
-      this.countMemory(ref.id, memoryMb);
+      recordMemory(this.store.db, id, memory);
     });
   }
 

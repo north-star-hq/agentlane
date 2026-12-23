@@ -18,7 +18,7 @@ import type { ClaimedDevice, Lane } from '../registry/types.ts';
 import type { EnvDeps } from './deps.ts';
 import { laneDir } from './lane-files.ts';
 import { endLoan, liveLoan, loansDir, newLoanId, writeLoan } from './loans.ts';
-import { bootSimulator, slimPlan, type SlimSource } from './simulator.ts';
+import { bootSimulator, measureSimulator, slimPlan, type SlimSource } from './simulator.ts';
 
 const NOUN: Readonly<Record<Platform, string>> = { ios: 'simulator', android: 'emulator' };
 
@@ -108,7 +108,7 @@ export interface DeviceSetup {
   hygiene: HygieneOptions;
   /** On a simulator, the app's URL scheme to approve before boot, and the app it opens; null when there is none to approve. */
   approval: { scheme: string; bundleId: string } | null;
-  /** Where to read which background services a borrowed simulator goes without: those the lane's own does. */
+  /** Where to read what this lane's app needs, for the background services a borrowed simulator goes without. */
   slim: SlimSource;
   /** On an emulator, the adb reverse rules up sets on the lane's own, device port to Mac port; empty on a simulator. */
   reverse: ReadonlyMap<number, number>;
@@ -182,11 +182,28 @@ export function firstLine(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).split('\n')[0] ?? '';
 }
 
+/** Records what a borrowed simulator counts for in the memory budget. When it can't, the stock figure stands. */
+async function countSimulator(deps: EnvDeps, state: string, sim: SimTools, udid: string): Promise<void> {
+  const memory = await measureSimulator(sim, udid);
+  if (memory === null) return;
+  try {
+    const registry = openRegistry(deps, state, deps.lockWaitMs ?? BORROW_WAIT_MS);
+    try {
+      registry.countDevice(udid, memory);
+    } finally {
+      registry.close();
+    }
+  } catch {
+    return;
+  }
+}
+
 /**
  * Approves the app's scheme on each simulator, boots it and applies the hygiene; the reason each one is unfit, or null
  * for one ready.
  */
 async function prepareSimulators(
+  deps: EnvDeps,
   sim: SimTools,
   devices: readonly ClaimedDevice[],
   setup: DeviceSetup,
@@ -208,6 +225,7 @@ async function prepareSimulators(
       } catch (error) {
         throw new Error(`${device.name} did not boot (${firstLine(error)})`, { cause: error });
       }
+      await countSimulator(deps, slim.state, sim, device.id);
       const applying = hygieneTurn.then(() => applyHygiene(sim, device.id, hygiene));
       hygieneTurn = applying.catch(() => undefined);
       try {
@@ -258,7 +276,7 @@ function preparer(
 ): ((devices: readonly ClaimedDevice[], setup: DeviceSetup) => Promise<(string | null)[]>) | null {
   if (platform === 'ios') {
     const sim = deps.sim;
-    return sim ? (devices, setup) => prepareSimulators(sim, devices, setup) : null;
+    return sim ? (devices, setup) => prepareSimulators(deps, sim, devices, setup) : null;
   }
   const backend = deps.devices.android;
   return backend ? (devices, setup) => prepareEmulators(deps, backend, devices, setup) : null;

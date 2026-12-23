@@ -4,7 +4,8 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { readAppFacts } from '../../src/devices/app-facts.ts';
 import { writeServicesOff } from '../../src/devices/services-off.ts';
-import { planSlim, SLIMMABLE, usedFeatures } from '../../src/devices/slim.ts';
+import { FEATURES, memoryOfServices, planSlim, SLIMMABLE, usedFeatures } from '../../src/devices/slim.ts';
+import type { Keep } from '../../src/devices/slim.ts';
 import { machO, writeBundle } from '../support/mach-o.ts';
 import { tempDir } from '../support/fakes.ts';
 
@@ -19,9 +20,10 @@ test("an app's entitlements, linked frameworks, extensions and Info.plist keep o
   fs.writeFileSync(path.join(app, 'Fake.debug.dylib'), machO(['StoreKit']));
   writeBundle(path.join(app, 'PlugIns', 'Widget.appex'), 'Widget', machO(['WidgetKit']));
   fs.writeFileSync(path.join(app, 'Info.plist'), '<plist><dict><key>NSAppleMusicUsageDescription</key></dict></plist>');
+  fs.writeFileSync(path.join(app, 'OnDemandResources.plist'), '<plist><dict/></plist>');
 
   const uses = usedFeatures(readAppFacts(app));
-  assert.deepEqual(uses.map(u => u.feature).sort(), ['contacts', 'music', 'purchases', 'push', 'widgets']);
+  assert.deepEqual(uses.map(u => u.feature).sort(), ['contacts', 'music', 'on-demand-resources', 'purchases', 'push', 'widgets']);
   const { off } = planSlim(IOS_26, [], uses);
   for (const needed of [
     'com.apple.apsd',
@@ -29,6 +31,7 @@ test("an app's entitlements, linked frameworks, extensions and Info.plist keep o
     'com.apple.contactsd',
     'com.apple.chronod',
     'com.apple.medialibraryd',
+    'com.apple.appstored',
   ])
     assert.equal(off.has(needed), false, `${needed} is off`);
   assert.equal(off.has('com.apple.healthd'), true, 'what the app has no sign of using is off');
@@ -54,6 +57,13 @@ test('a runtime before iOS 18.5 and a project that keeps all run every service',
   assert.equal(planSlim('com.apple.CoreSimulator.SimRuntime.iOS-18-4', [], []).off.size, 0);
   assert.ok(planSlim('com.apple.CoreSimulator.SimRuntime.iOS-18-5', [], []).off.size > 100);
   assert.equal(planSlim(IOS_26, 'all', []).off.size, 0);
+});
+
+test('a simulator never counts for less memory than one was measured to take', () => {
+  const count = (keep: Keep) => memoryOfServices([...planSlim(IOS_26, keep, []).off]);
+  assert.ok(count([]) >= 1535, 'driven by Maestro with no feature on');
+  assert.ok(count(FEATURES) >= 3423, 'idle with every feature on');
+  assert.equal(count('all'), 4000);
 });
 
 test("turning services off and on again leaves the simulator's own launchd entries as they were", t => {

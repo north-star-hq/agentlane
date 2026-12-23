@@ -33,7 +33,7 @@ Every simulator or emulator in the pool is held by a lane. No lane takes over an
 ```text
 node_modules/.bin/agentlane claim --timeout 1800   (wait up to 30 minutes for a slot)
 node_modules/.bin/agentlane release   (run by a holder's session, in its folder)
-set "poolSize": 6 or "memoryBudgetGB": 22 in ~/.local/state/agentlane/config.json   (allow one more simulator)
+set "poolSize": 6 or "memoryBudgetGB": 24 in ~/.local/state/agentlane/config.json   (allow one more simulator)
 ```
 
 `npx agentlane status` shows who holds each device and when each lane last did something. A lane of your own in another folder counts too: release the ones you're done with.

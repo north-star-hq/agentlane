@@ -180,7 +180,7 @@ test(
     }
     assert.equal(w.driverStarts.length, startsBefore, 'no driver was started');
     const hygieneTurns = sim.calls
-      .filter(c => !/^(device|writeServicesOff|boot) /.test(c))
+      .filter(c => !/^(device|writeServicesOff|boot|launchd|readServicesOff) /.test(c))
       .map(c => c.split(' ')[1] ?? '')
       .filter(id => lent.includes(id))
       .filter((id, i, all) => i === 0 || all[i - 1] !== id);

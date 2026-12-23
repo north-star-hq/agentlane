@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import { UsageError } from '../registry/refusal.ts';
 import type { BackendDevice, DeviceBackend, DeviceSpec, SpecRequest } from './backend.ts';
 import { DeviceBackendError, DeviceRunningError } from './backend.ts';
-import { writeServicesOff } from './services-off.ts';
+import { takeServicesOffBack, writeServicesOff } from './services-off.ts';
 import { SLIMMABLE } from './slim.ts';
 
 export interface SimDeviceType {
@@ -153,15 +153,21 @@ export function parseDeviceList(json: string): BackendDevice[] {
   return devices;
 }
 
-/**
- * Has a simulator that goes back to the pool start with every service, as Apple ships it. The next lane may belong to a
- * project whose agentlane is older than slim simulators and couldn't turn on what its app needs.
- */
+/** Clears a list of services to leave off that a claim, up or exec wrote and ended before the boot it was for. */
 function turnServicesOn(id: string): void {
   try {
     writeServicesOff(id, new Set(), SLIMMABLE);
   } catch {
     return;
+  }
+}
+
+async function bootStep(args: string[]): Promise<void> {
+  const timeoutMs = 300_000;
+  try {
+    await execFileAsync('xcrun', ['simctl', ...args], { timeout: timeoutMs });
+  } catch (error) {
+    throw failure(args, error, timeoutMs, (error as { killed?: boolean }).killed === true);
   }
 }
 
@@ -200,12 +206,13 @@ export const simctlBackend: DeviceBackend = {
   },
 
   async boot(id) {
-    const args = ['bootstatus', id, '-b'];
-    const timeoutMs = 300_000;
     try {
-      await execFileAsync('xcrun', ['simctl', ...args], { timeout: timeoutMs });
+      await bootStep(['boot', id]);
     } catch (error) {
-      throw failure(args, error, timeoutMs, (error as { killed?: boolean }).killed === true);
+      if (!(error instanceof DeviceBackendError && /current state: Boot(?:ed|ing)/.test(error.message))) throw error;
+    } finally {
+      takeServicesOffBack(id);
     }
+    await bootStep(['bootstatus', id, '-b']);
   },
 };

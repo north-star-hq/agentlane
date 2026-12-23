@@ -4,10 +4,10 @@ import { readAppFacts } from '../devices/app-facts.ts';
 import { requireBooted } from '../devices/common.ts';
 import { rebootDevice } from '../devices/launch.ts';
 import {
-  FEATURES,
   featuresLacking,
+  featuresOff,
   isFeature,
-  memoryOfPlan,
+  memoryOfServices,
   planSlim,
   ROWS,
   runsSlim,
@@ -19,9 +19,10 @@ import {
   type SlimPlan,
 } from '../devices/slim.ts';
 import type { SimTools } from '../devices/tools.ts';
-import { CLI, CONFIG_FILE } from '../name.ts';
+import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { findProjectConfig, loadProjectConfig, type ProjectConfig } from '../project/config.ts';
 import { DEVICE_MEMORY_MB } from '../registry/config.ts';
+import type { DeviceMemory } from '../registry/memory.ts';
 import type { ClaimedDevice, DeviceRequest } from '../registry/types.ts';
 import { laneDir } from './lane-files.ts';
 
@@ -40,17 +41,26 @@ function readJson(file: string): unknown {
   }
 }
 
-function usesFile(state: string, bundleId: string): string {
+/** The features the last build of the app that any lane on this Mac had read used, for a lane that has had none read. */
+function lastSeenFile(state: string, bundleId: string): string {
   return path.join(state, 'app-features', `${bundleId}.json`);
 }
 
-/** The features the last build of the app that ran on this Mac used, so the next lane's simulator starts with them on. */
-function rememberedUses(state: string, bundleId: string): FeatureUse[] {
-  const raw = readJson(usesFile(state, bundleId));
-  if (!Array.isArray(raw)) return [];
+function laneUsesFile(dir: string): string {
+  return path.join(dir, 'app-features.json');
+}
+
+function parseUses(raw: unknown): FeatureUse[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
   return (raw as Partial<FeatureUse>[]).flatMap(({ feature, sign }) =>
     feature !== undefined && isFeature(feature) && typeof sign === 'string' ? [{ feature, sign }] : [],
   );
+}
+
+/** The features the app used in the last build of it read in this lane; undefined before one was. */
+function laneUses(dir: string, bundleId: string): FeatureUse[] | undefined {
+  const raw = readJson(laneUsesFile(dir)) as { bundleId?: unknown; uses?: unknown } | null;
+  return raw?.bundleId === bundleId ? parseUses(raw.uses) : undefined;
 }
 
 function keepFile(dir: string): string {
@@ -70,11 +80,9 @@ function laneKeep(dir: string): Keep {
 
 export interface SlimSource {
   state: string;
-  /** The lane's id; null before the lane is claimed. */
-  lane: string | null;
+  /** The lane's id. */
+  lane: string;
   config: ProjectConfig | null;
-  /** What `claim --keep` names, before the lane's folder records it. */
-  keep?: Keep;
 }
 
 /** The app's bundle id on iOS, whatever platform the config is read for. */
@@ -82,16 +90,18 @@ function iosBundleId(config: ProjectConfig | null): string | null {
   return config?.platformApps.ios?.bundleId ?? config?.baseApp?.bundleId ?? null;
 }
 
-/** What a simulator of `runtime` goes without for this project and lane; `uses` is what its app was last seen to use when absent. */
+/**
+ * What a simulator of `runtime` goes without for this project and lane. `uses` is what the app there was just read to use;
+ * without it, the last build read in this lane decides, and before there is one, another lane's build only guesses.
+ */
 export function slimPlan(source: SlimSource, runtime: string, uses?: readonly FeatureUse[]): SlimPlan {
   const { state, lane, config } = source;
-  const keeps = [config?.simulator.keep ?? [], lane === null ? [] : laneKeep(laneDir(state, lane)), source.keep ?? []];
+  const dir = laneDir(state, lane);
+  const keeps = [config?.simulator.keep ?? [], laneKeep(dir)];
   const bundleId = iosBundleId(config);
-  return planSlim(
-    runtime,
-    keeps.includes('all') ? 'all' : keeps.flatMap(k => (k === 'all' ? [] : k)),
-    uses ?? (bundleId === null ? [] : rememberedUses(state, bundleId)),
-  );
+  const read = uses ?? (bundleId === null ? undefined : laneUses(dir, bundleId));
+  const guess = read === undefined && bundleId !== null ? parseUses(readJson(lastSeenFile(state, bundleId))) : undefined;
+  return planSlim(runtime, keeps.includes('all') ? 'all' : keeps.flatMap(k => (k === 'all' ? [] : k)), read ?? [], guess);
 }
 
 /** The features the app in `bundle` uses; undefined when the bundle can't be read. */
@@ -103,8 +113,26 @@ export function readUses(bundle: string | undefined): FeatureUse[] | undefined {
   }
 }
 
-export function rememberUses(state: string, bundleId: string, uses: readonly FeatureUse[]): void {
-  writeJson(usesFile(state, bundleId), uses);
+/** Records what the build of the app in this lane uses. */
+export function rememberUses(state: string, lane: string, bundleId: string, uses: readonly FeatureUse[]): void {
+  writeJson(laneUsesFile(laneDir(state, lane)), { bundleId, uses });
+  writeJson(lastSeenFile(state, bundleId), uses);
+}
+
+/** Which background services are off in a running simulator, and what it counts for in the memory budget with them off. */
+export async function readServices(sim: SimTools, udid: string): Promise<{ off: string[]; memory: DeviceMemory | null }> {
+  const launchd = await sim.launchd(udid);
+  const off = await sim.readServicesOff(udid);
+  return { off, memory: launchd && runsSlim(off) ? { memoryMb: memoryOfServices(off), process: launchd } : null };
+}
+
+/** What a running simulator counts for in the memory budget; null for a stock one's figure, as when that can't be told. */
+export async function measureSimulator(sim: SimTools, udid: string): Promise<DeviceMemory | null> {
+  try {
+    return (await readServices(sim, udid)).memory;
+  } catch {
+    return null;
+  }
 }
 
 /** Turns the plan's services off for the next boot of a simulator that is shut down; why it couldn't, or null. */
@@ -194,12 +222,12 @@ async function prepareClaimed(sim: SimTools, plan: SlimPlan, device: ClaimedDevi
     await sim.shutdown(device.id);
     return [`restarting ${device.name} so ${turnedOn(plan, off)}${unset(await leaveOff(sim, device.id, plan))}`];
   }
-  if (state !== 'Shutdown') return [];
+  if (state !== 'Shutdown' || !boots) return [];
   const problem = await leaveOff(sim, device.id, plan);
   if (problem !== null) return [notSlimmed(device, problem)];
   if (plan.full !== null) return [];
   return [
-    `${device.name} starts without ${plan.without.join(', ')}; claim with --keep and the names of those the app needs, or --keep all, to have them`,
+    `${device.name} starts without ${featuresOff(plan.off).join(', ')}; claim with --keep and the names of those the app needs, or --keep all, to have them`,
   ];
 }
 
@@ -227,23 +255,21 @@ export interface SlimClaim {
 }
 
 /** What a claim asks of its simulator for a lane `up` does not run on: to start with only the services the lane needs. */
-export function slimDevice(sim: SimTools, claim: SlimClaim): Pick<DeviceRequest, 'memoryMb' | 'prepare'> {
+export function slimDevice(sim: SimTools, claim: SlimClaim): Pick<DeviceRequest, 'prepare' | 'measure'> {
   const { state, keep } = claim;
   const config = configAt(claim.folder);
-  const plan = (runtime: string, lane: string | null) =>
-    slimPlan({ state, lane, config, ...(keep === undefined ? {} : { keep }) }, runtime);
   return {
-    memoryMb: (runtime, lane) => memoryOfPlan(plan(runtime, lane)),
     prepare: async lane => {
       const { device } = lane;
       if (device === null) return [];
       try {
         if (keep !== undefined) writeLaneKeep(laneDir(state, lane.id), keep);
-        return await prepareClaimed(sim, plan(device.runtime, lane.id), device, claim.boots);
+        return await prepareClaimed(sim, slimPlan({ state, lane: lane.id, config }, device.runtime), device, claim.boots);
       } catch (error) {
         return [notSlimmed(device, error instanceof Error ? error.message : String(error))];
       }
     },
+    measure: id => measureSimulator(sim, id),
   };
 }
 
@@ -270,17 +296,17 @@ export function describeServices(plan: SlimPlan, off: readonly string[], runtime
   if (plan.full === 'forgets') {
     return `every one is on: ${runtimeName} forgets at each boot which are off, and iOS 18.5 and later remember`;
   }
-  if (!runsSlim(plan, off)) {
-    return `every one is on: this simulator was already running, and most are off from its next start, or ${runtimeName} doesn't keep them off`;
+  if (!runsSlim(off)) {
+    return `every one is on: ${TOOL} didn't start this simulator with them off, and will the next time it starts it, or ${runtimeName} doesn't keep them off`;
   }
-  const kept = FEATURES.filter(f => !plan.without.includes(f)).map(f => {
+  const kept = plan.needed.map(f => {
     const sign = plan.uses.find(u => u.feature === f)?.sign;
     return `${f} (${sign ?? 'simulator.keep'})`;
   });
   return [
-    `${String(off.length)} are off, so the simulator counts ${gigabytes(memoryOfPlan(plan))} GB in the memory budget, not ${gigabytes(DEVICE_MEMORY_MB.ios)}`,
+    `${String(off.length)} are off, so the simulator counts ${gigabytes(memoryOfServices(off))} GB in the memory budget, not ${gigabytes(DEVICE_MEMORY_MB.ios)}`,
     ...(kept.length > 0 ? [`on for the app: ${kept.join(', ')}`] : []),
-    `off: ${plan.without.join(', ')}`,
+    `off: ${featuresOff(off).join(', ')}`,
     `to turn one on, add it to simulator.keep in ${CONFIG_FILE}, then ${CLI} up`,
   ].join('; ');
 }

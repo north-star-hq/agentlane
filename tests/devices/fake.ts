@@ -10,6 +10,7 @@ import type {
   SpringBoardEvent,
   StatusBarFields,
 } from '../../src/devices/index.ts';
+import { identityOf, systemProcesses, type ProcessIdentity } from '../../src/processes.ts';
 
 export const UDID = 'FC2D4835-7AE5-4CEC-B354-DFE87A10A760';
 export const OTHER_UDID = '06F68A96-4A55-41A4-B4F7-651DB85173BB';
@@ -22,6 +23,8 @@ interface App {
   running: boolean;
   launchArgs: string[];
   container?: string;
+  /** Whether it was installed since the simulator booted. */
+  fresh?: boolean;
 }
 
 export const FAKE_BUNDLE_ID_FILE = 'bundle-id';
@@ -82,6 +85,10 @@ export class FakeSim implements SimTools {
   installsInto: string | undefined;
   /** A runtime whose launchd starts every service, whatever it was told to leave off. */
   forgetsServices = false;
+  /** The launchd each simulator runs under: this test's own process, which runs as long as the simulator does. */
+  launchdOf: (udid: string) => ProcessIdentity | undefined = () => identityOf(systemProcesses, process.pid);
+  /** Whether a shutdown loses the apps installed since the boot before it, as one within seconds of an install does. */
+  losesNewApps = false;
   private installs = 0;
   private clock = CLOCK.getTime();
 
@@ -265,6 +272,7 @@ export class FakeSim implements SimTools {
       launchArgs: [],
     };
     app.running = false;
+    app.fresh = true;
     if (this.installsInto === undefined) app.container = appPath;
     else {
       this.installs += 1;
@@ -380,6 +388,14 @@ export class FakeSim implements SimTools {
     const device = this.booted(udid);
     device.info.state = 'Shutdown';
     for (const app of device.apps.values()) app.running = false;
+    if (this.losesNewApps) {
+      for (const [id, app] of device.apps) {
+        if (!app.fresh) continue;
+        device.apps.delete(id);
+        if (this.installsInto !== undefined && app.container?.startsWith(this.installsInto))
+          fs.rmSync(app.container, { recursive: true, force: true });
+      }
+    }
     return Promise.resolve();
   }
 
@@ -388,10 +404,18 @@ export class FakeSim implements SimTools {
     const device = this.get(udid);
     device.info.state = 'Booted';
     device.bootedAt = this.clock;
+    for (const app of device.apps.values()) app.fresh = false;
     delete device.location;
     device.statusBar = {};
     device.services.off = this.forgetsServices ? new Set() : new Set(device.services.recorded);
+    device.services.recorded = new Set();
     return Promise.resolve();
+  }
+
+  launchd(udid: string): Promise<ProcessIdentity | undefined> {
+    this.call('launchd', udid);
+    this.booted(udid);
+    return Promise.resolve(this.launchdOf(udid));
   }
 
   readServicesOff(udid: string): Promise<string[]> {

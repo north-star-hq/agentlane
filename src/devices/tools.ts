@@ -1,3 +1,5 @@
+import type { ProcessIdentity } from '../processes.ts';
+
 export type DeviceState = 'Booted' | 'Shutdown' | 'Creating' | 'Booting' | 'Shutting Down' | (string & {});
 
 export interface DeviceInfo {
@@ -67,14 +69,14 @@ export interface SimTools {
   restartSpringBoard(udid: string): Promise<void>;
   readSpringBoardEvents(udid: string, since: Date): Promise<SpringBoardEvent[]>;
   shutdown(udid: string): Promise<void>;
+  /** Boots a simulator that is shut down, with the services off that `writeServicesOff` named since it last booted. */
   boot(udid: string): Promise<void>;
+  /** The launchd the simulator runs under, which starts and ends with each boot; undefined when none is found. */
+  launchd(udid: string): Promise<ProcessIdentity | undefined>;
 
   /** The launchd services that are turned off in the booted simulator, by label. */
   readServicesOff(udid: string): Promise<string[]>;
-  /**
-   * Turns off, of the services in `among`, exactly those in `off` from the simulator's next boot on. Only for one that is
-   * shut down: the launchd of a running one keeps its own copy and writes it back.
-   */
+  /** Has the next `boot` of a simulator that is shut down leave off, of the services in `among`, exactly those in `off`. */
   writeServicesOff(udid: string, off: ReadonlySet<string>, among: ReadonlySet<string>): Promise<void>;
 
   now(): Date;

@@ -9,6 +9,8 @@ export interface AppFacts {
   frameworks: ReadonlySet<string>;
   /** Whether its Info.plist holds this key. */
   infoHas: (key: string) => boolean;
+  /** Whether its bundle holds this file. */
+  holds: (file: string) => boolean;
 }
 
 const MH_MAGIC_64 = 0xfeedfacf;
@@ -98,5 +100,5 @@ export function readAppFacts(app: string): AppFacts {
   readBundle(app, found);
   const plist = path.join(app, 'Info.plist');
   const info = fs.existsSync(plist) ? fs.readFileSync(plist) : Buffer.alloc(0);
-  return { ...found, infoHas: key => info.includes(key) };
+  return { ...found, infoHas: key => info.includes(key), holds: file => fs.existsSync(path.join(app, file)) };
 }

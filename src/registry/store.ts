@@ -128,10 +128,11 @@ CREATE TABLE IF NOT EXISTS shared_needs (
   name TEXT NOT NULL,
   PRIMARY KEY (claim_id, name)
 ) STRICT;
-CREATE TABLE IF NOT EXISTS device_memory (
-  name TEXT PRIMARY KEY REFERENCES devices(name) ON DELETE CASCADE,
-  lane TEXT,
+CREATE TABLE IF NOT EXISTS running_memory (
+  device_id TEXT PRIMARY KEY,
   memory_mb INTEGER NOT NULL,
+  pid INTEGER NOT NULL,
+  start TEXT NOT NULL,
   CHECK (memory_mb > 0)
 ) STRICT;
 `;
@@ -145,7 +146,7 @@ const ADDED_TABLES = [
   'owner_checks',
   'shared_services',
   'shared_needs',
-  'device_memory',
+  'running_memory',
 ];
 const ADDED_COLUMNS: readonly { table: string; column: string; sql: string }[] = [
   { table: 'resources', column: 'repository', sql: 'ALTER TABLE resources ADD COLUMN repository TEXT' },

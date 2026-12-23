@@ -36,7 +36,7 @@ import { dialDefaults, writeDialDefaults } from '../devices/dial.ts';
 import { applyHygiene } from '../devices/hygiene.ts';
 import { readIosBundle } from '../devices/variant.ts';
 import { ensureSchemeApproval, launchApp, launchDevClient } from '../devices/launch.ts';
-import { memoryOfPlan, runsSlim, type FeatureUse, type SlimPlan } from '../devices/slim.ts';
+import type { FeatureUse, SlimPlan } from '../devices/slim.ts';
 import type { SimTools } from '../devices/tools.ts';
 import {
   BRINGING_UP_ENV,
@@ -54,7 +54,7 @@ import { identityOf, type ProcessIdentity } from '../processes.ts';
 import type { HookName, MobileConfig, PlatformConfig, ProjectConfig, ProjectPlatform, ServiceConfig } from '../project/config.ts';
 import { asMobile, findProjectConfig, forPlatform, loadProjectConfig, withoutApp } from '../project/config.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
-import { DEVICE_MEMORY_MB, loadConfig, withProjectBlocks } from '../registry/config.ts';
+import { loadConfig, withProjectBlocks } from '../registry/config.ts';
 import { formatAge, shellQuote } from '../registry/format.ts';
 import { ownerPin, resolveOwner } from '../registry/owner.ts';
 import { stateDir } from '../registry/paths.ts';
@@ -96,7 +96,16 @@ import { driverVariables } from './maestro-env.ts';
 import { androidBuildEnvironment, projectFindings, toolchainFindings, Unmet } from './preflight.ts';
 import { createResources, tearDownEndedResources } from './resources.ts';
 import { startSharedForLane, type SharedStarted } from './shared.ts';
-import { bootSimulator, describeServices, readUses, rememberUses, restartForServices, slimPlan } from './simulator.ts';
+import {
+  bootSimulator,
+  describeServices,
+  measureSimulator,
+  readServices,
+  readUses,
+  rememberUses,
+  restartForServices,
+  slimPlan,
+} from './simulator.ts';
 import { settleWake, takeLane, type LaneEntry, type WakeHandle } from './wake.ts';
 
 /** How long `up` queues for a pool device when not told otherwise. */
@@ -286,7 +295,10 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
   const install = async (file: string): Promise<void> => {
     if (target.platform === 'ios') {
       const restarted = await restartForServices(target.sim, target.udid, planFor(ctx, readUses(file)));
-      if (restarted !== null) ctx.deps.log(`${TOOL} ${ctx.command}: background services: ${restarted}`);
+      if (restarted !== null) {
+        ctx.registry.countDevice(target.udid, await measureSimulator(target.sim, target.udid));
+        ctx.deps.log(`${TOOL} ${ctx.command}: background services: ${restarted}`);
+      }
     }
     const stamp = fileStamp(file);
     await installer(target)(file);
@@ -564,11 +576,11 @@ async function backgroundServices(ctx: DeviceCtx, { sim, udid }: Extract<Target,
   const { bundleId } = config.app;
   const bundle = await sim.appContainer(udid, bundleId);
   const uses = readUses(bundle);
-  if (uses) rememberUses(stateDir(deps.env), bundleId, uses);
+  if (uses) rememberUses(stateDir(deps.env), lane.id, bundleId, uses);
   const plan = planFor(ctx, uses);
   const restarted = await restartForServices(sim, udid, plan, bundle === undefined ? null : { bundle, scratch: ctx.dir });
-  const off = await sim.readServicesOff(udid);
-  registry.countDevice(ctx.ref, () => (runsSlim(plan, off) ? memoryOfPlan(plan) : DEVICE_MEMORY_MB.ios));
+  const { off, memory } = await readServices(sim, udid);
+  registry.countDevice(udid, memory);
   return [
     ...(restarted === null ? [] : [restarted]),
     ...(bundle !== undefined && uses === undefined ? [`what ${bundleId} uses could not be read from ${bundle}`] : []),
@@ -982,9 +994,6 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
                   deviceType: mobile.app.device.type,
                   runtime: mobile.app.device.runtime,
                   strict: mobile.app.device.strict,
-                  ...(mobile.platform === 'ios'
-                    ? { memoryMb: (runtime, id) => memoryOfPlan(slimPlan({ state, lane: id, config }, runtime)) }
-                    : {}),
                 }
               : null,
             browser: config.platform === WEB_PLATFORM && config.web ? { driver: config.web.browser.driver } : null,
@@ -1059,7 +1068,10 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
               t.udid,
               slimPlan({ state, lane: lane.id, config }, deviceOf(lane).runtime),
               approval?.needsReboot ?? false,
-            )
+            ).then(async detail => {
+              registry.countDevice(t.udid, await measureSimulator(t.sim, t.udid));
+              return detail;
+            })
           : requireEmulatorBooted(t.adb).then(() => `booted by the lane as ${t.serial}`);
       return booting.then(
         detail => ({ ok: true as const, detail, ms: deps.clock.now() - bootStarted }),

@@ -3,10 +3,11 @@ import path from 'node:path';
 
 /**
  * CoreSimulator keeps a folder per simulator here, beside its launchd's log. The simulator's launchd reads the services it
- * leaves off from `disabled.plist` in it as it starts, and writes the file again whenever `launchctl disable` or `enable`
- * runs inside the simulator (iOS 18.5 and later; an earlier one starts every service whatever the file says).
+ * leaves off from `disabled.plist` in it as it starts, before `simctl boot` returns, and writes its own copy back whenever
+ * something in the simulator turns a service on or off, as nanoregistrylaunchd does within minutes of each boot (iOS 18.5
+ * and later; an earlier one starts every service whatever the file says).
  */
-const DEVICE_FOLDERS = '/private/var/tmp';
+const DEVICE_FOLDERS = '/var/tmp';
 
 const ENTRY = /<key>([^<]*)<\/key>\s*<(true|false)\s*\/>/g;
 
@@ -19,7 +20,7 @@ function readEntries(file: string): Map<string, boolean> {
   try {
     text = fs.readFileSync(file, 'utf8');
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return new Map();
+    if (['ENOENT', 'EISDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return new Map();
     throw error;
   }
   if (!text.includes('<dict')) throw new Error(`${file} is not the XML property list a simulator's launchd writes`);
@@ -55,6 +56,23 @@ export function writeServicesOff(
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const next = `${file}.${String(process.pid)}.tmp`;
   fs.writeFileSync(next, plist(entries));
+  if (fs.statSync(file, { throwIfNoEntry: false })?.isDirectory()) fs.rmdirSync(file);
   fs.renameSync(next, file);
   return true;
+}
+
+/**
+ * Takes the list away from a simulator that has started with it, so that its next boot starts every service unless
+ * `writeServicesOff` is called again: that boot may be by an agentlane from before slim simulators, or by hand. A folder in
+ * the file's place reads as no list, and keeps the running launchd from writing its copy back.
+ */
+export function takeServicesOffBack(udid: string, folders = DEVICE_FOLDERS): void {
+  const file = servicesFile(udid, folders);
+  try {
+    if (![...readEntries(file).values()].includes(true)) return;
+    fs.rmSync(file);
+    fs.mkdirSync(file);
+  } catch {
+    return;
+  }
 }

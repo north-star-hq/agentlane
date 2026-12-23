@@ -5,11 +5,12 @@ interface FeatureRow {
   /** What is missing while it is off, as a person testing an app meets it. */
   what: string;
   services: readonly string[];
-  /** The app uses the feature when it has one of these entitlements, links one of these frameworks, or has one of these Info.plist keys. */
+  /** The app uses the feature when it has one of these entitlements, links one of these frameworks, or has one of these Info.plist keys or files. */
   entitlements?: readonly string[];
   frameworks?: readonly string[];
   infoKeys?: readonly string[];
-  /** What it adds to an idle simulator's memory, for one that adds more than the headroom in SLIM_MEMORY_MB covers. */
+  files?: readonly string[];
+  /** What it adds to a simulator's memory, for one that adds more than FEATURE_MEMORY_MB. */
   memoryMb?: number;
 }
 
@@ -50,12 +51,12 @@ const FEATURE_ROWS = {
     ],
   },
   'sign-in-with-apple': {
-    what: 'Sign in with Apple',
+    what: 'Sign in with Apple, and signing in to an Apple Account in Settings',
     services: APPLE_ACCOUNT,
     entitlements: ['com.apple.developer.applesignin'],
   },
   purchases: {
-    what: 'in-app purchases, Apple Pay and Wallet',
+    what: 'in-app purchases, Apple Pay, Wallet and ID checks',
     services: [
       'com.apple.amsaccountsd',
       'com.apple.amsengagementd',
@@ -63,14 +64,24 @@ const FEATURE_ROWS = {
       'com.apple.appstorecomponentsd',
       'com.apple.appstored',
       'com.apple.askpermissiond',
+      'com.apple.coreidvd',
       'com.apple.financed',
       'com.apple.itunesstored',
       'com.apple.merchantd',
       'com.apple.passd',
       'com.apple.storekitd',
     ],
-    entitlements: ['com.apple.developer.in-app-payments', 'com.apple.developer.pass-type-identifiers'],
+    entitlements: [
+      'com.apple.developer.in-app-payments',
+      'com.apple.developer.pass-type-identifiers',
+      'com.apple.developer.in-app-identity-presentment',
+    ],
     frameworks: ['StoreKit', 'PassKit', 'FinanceKit'],
+  },
+  'on-demand-resources': {
+    what: 'On-Demand Resources, the tagged ones an app fetches as it runs',
+    services: ['com.apple.appstored'],
+    files: ['OnDemandResources.plist'],
   },
   contacts: {
     what: 'reading and changing contacts',
@@ -172,6 +183,18 @@ const FEATURE_ROWS = {
     services: ['com.apple.weatherd'],
     entitlements: ['com.apple.developer.weatherkit'],
   },
+  'game-center': {
+    what: 'signing in to Game Center',
+    services: [
+      ...APPLE_ACCOUNT,
+      'com.apple.amsaccountsd',
+      'com.apple.appstored',
+      'com.apple.cloudd',
+      'com.apple.identityservicesd',
+    ],
+    entitlements: ['com.apple.developer.game-center'],
+    frameworks: ['GameKit'],
+  },
   games: {
     what: 'game controllers and saved games',
     services: ['com.apple.GameController.gamecontrollerd', 'com.apple.gamesaved'],
@@ -195,6 +218,12 @@ const FEATURE_ROWS = {
       'com.apple.UsageTrackingAgent',
     ],
     frameworks: ['DeviceActivity', 'FamilyControls', 'ManagedSettings', 'ScreenTime'],
+  },
+  'age-range': {
+    what: 'the age range an Apple Account shares, and asking a parent for permission',
+    services: [...APPLE_ACCOUNT, 'com.apple.asktod', 'com.apple.familycircled'],
+    entitlements: ['com.apple.developer.declared-age-range'],
+    frameworks: ['DeclaredAgeRange', 'PermissionKit'],
   },
   carplay: {
     what: 'CarPlay',
@@ -249,14 +278,12 @@ const UNNEEDED = [
   'com.apple.activitysharingd',
   'com.apple.announced',
   'com.apple.appleaccounttransparencyd',
-  'com.apple.asktod',
   'com.apple.avatarsd',
   'com.apple.businessservicesd',
   'com.apple.cloudphotod',
   'com.apple.cloudsettingssyncagent',
   'com.apple.communicationtrustd',
   'com.apple.contacts.postersyncd',
-  'com.apple.coreidvd',
   'com.apple.countryd',
   'com.apple.dataaccess.dataaccessd',
   'com.apple.deviceaccessd',
@@ -265,7 +292,6 @@ const UNNEEDED = [
   'com.apple.email.maild',
   'com.apple.exchangesyncd',
   'com.apple.facetimemessagestored',
-  'com.apple.familycircled',
   'com.apple.familynotification',
   'com.apple.feedbackd',
   'com.apple.findmy.findmylocated',
@@ -323,7 +349,7 @@ export type Keep = 'all' | readonly Feature[];
 
 export interface FeatureUse {
   feature: Feature;
-  /** What in the built app shows it: an entitlement, a framework it links or an Info.plist key, such as StoreKit. */
+  /** What in the built app shows it: an entitlement, a framework it links, an Info.plist key or a file, such as StoreKit. */
   sign: string;
 }
 
@@ -334,11 +360,12 @@ export function isFeature(name: string): name is Feature {
 /** The features a built app uses, each with what shows it. */
 export function usedFeatures(facts: AppFacts): FeatureUse[] {
   return FEATURES.flatMap((feature): FeatureUse[] => {
-    const { entitlements = [], frameworks = [], infoKeys = [] } = ROWS[feature];
+    const { entitlements = [], frameworks = [], infoKeys = [], files = [] } = ROWS[feature];
     const sign =
       entitlements.find(e => facts.entitlements.has(e))?.replace('com.apple.developer.', '') ??
       frameworks.find(f => facts.frameworks.has(f)) ??
-      infoKeys.find(facts.infoHas);
+      infoKeys.find(facts.infoHas) ??
+      files.find(facts.holds);
     return sign === undefined ? [] : [{ feature, sign }];
   });
 }
@@ -354,53 +381,71 @@ function remembersServicesOff(runtime: string): boolean {
 
 /** Which background services a lane's simulator goes without. */
 export interface SlimPlan {
-  /** The launchd services to leave off; none for a simulator that runs them all. */
+  /** The launchd services to leave off when it boots; none for a simulator that runs them all. */
   off: ReadonlySet<string>;
-  /** The features that leaves out. */
-  without: readonly Feature[];
+  /** The features the project keeps or the app uses, which a running simulator without them restarts to have. */
+  needed: readonly Feature[];
   uses: readonly FeatureUse[];
   /** Why every service stays on; null when some are off. */
   full: 'kept' | 'forgets' | null;
 }
 
-/** Plans a simulator of `runtime` for an app that uses `uses`, in a project that keeps `keep`. */
-export function planSlim(runtime: string, keep: Keep, uses: readonly FeatureUse[]): SlimPlan {
+function servicesOf(features: readonly Feature[]): ReadonlySet<string> {
+  return new Set(features.flatMap(f => ROWS[f].services));
+}
+
+/**
+ * Plans a simulator of `runtime` for an app that uses `uses`, in a project that keeps `keep`. The features in `guess` are
+ * on when it boots too, but no simulator restarts for them.
+ */
+export function planSlim(runtime: string, keep: Keep, uses: readonly FeatureUse[], guess: readonly FeatureUse[] = []): SlimPlan {
   const full = keep === 'all' ? 'kept' : remembersServicesOff(runtime) ? null : 'forgets';
-  if (full !== null) return { off: new Set(), without: [], uses, full };
-  const wanted = new Set<Feature>([...(keep === 'all' ? [] : keep), ...uses.map(u => u.feature)]);
-  const on = new Set([...wanted].flatMap(f => ROWS[f].services));
-  return {
-    off: new Set([...SLIMMABLE].filter(s => !on.has(s))),
-    without: FEATURES.filter(f => !wanted.has(f)),
-    uses,
-    full,
-  };
+  if (keep === 'all' || full !== null) return { off: new Set(), needed: FEATURES, uses, full };
+  const wanted = new Set<Feature>([...keep, ...uses.map(u => u.feature)]);
+  const needed = FEATURES.filter(f => wanted.has(f));
+  const on = servicesOf([...needed, ...guess.map(u => u.feature)]);
+  return { off: new Set([...SLIMMABLE].filter(s => !on.has(s))), needed, uses, full };
+}
+
+/** The services the plan needs that are off in a simulator with `off` turned off. */
+export function servicesLacking(plan: SlimPlan, off: readonly string[]): string[] {
+  const needed = plan.full === null ? servicesOf(plan.needed) : SLIMMABLE;
+  return off.filter(s => needed.has(s));
+}
+
+/** The features the plan needs that a simulator with `off` turned off goes without. */
+export function featuresLacking(plan: SlimPlan, off: readonly string[]): Feature[] {
+  return featuresOff(off).filter(f => plan.needed.includes(f));
+}
+
+/** The features a simulator with `off` turned off goes without. */
+export function featuresOff(off: Iterable<string>): Feature[] {
+  const lacking = new Set(off);
+  return FEATURES.filter(f => ROWS[f].services.some(s => lacking.has(s)));
 }
 
 /** What a slim simulator counts for in the memory budget: up to 1.5 GB was measured with an app driven by Maestro on iOS 26.5. */
 export const SLIM_MEMORY_MB = 2000;
 
-export function memoryOfPlan(plan: SlimPlan): number {
-  if (plan.full !== null) return DEVICE_MEMORY_MB.ios;
-  const kept = FEATURES.filter(f => !plan.without.includes(f)).reduce((sum, f) => sum + (ROWS[f].memoryMb ?? 0), 0);
-  return Math.min(DEVICE_MEMORY_MB.ios, SLIM_MEMORY_MB + kept);
-}
+/** What each feature that is on adds. Few of them add this much alone, but an idle simulator with all of them on takes 3.4 GB. */
+const FEATURE_MEMORY_MB = 60;
 
-/** The services the plan keeps on that are off in a simulator with `off` turned off. */
-export function servicesLacking(plan: SlimPlan, off: readonly string[]): string[] {
-  return off.filter(s => SLIMMABLE.has(s) && !plan.off.has(s));
-}
-
-/** The features the plan keeps on that a simulator with `off` turned off goes without. */
-export function featuresLacking(plan: SlimPlan, off: readonly string[]): Feature[] {
-  const lacking = new Set(servicesLacking(plan, off));
-  return FEATURES.filter(f => !plan.without.includes(f) && ROWS[f].services.some(s => lacking.has(s)));
+/**
+ * What a running simulator with `off` turned off counts for in the memory budget. One that has the services on that every
+ * slim simulator goes without, or most of them, counts as one that runs every service.
+ */
+export function memoryOfServices(off: readonly string[]): number {
+  if (!runsSlim(off)) return DEVICE_MEMORY_MB.ios;
+  const without = new Set(featuresOff(off));
+  const on = FEATURES.filter(f => !without.has(f));
+  const added = on.reduce((sum, f) => sum + (ROWS[f].memoryMb ?? FEATURE_MEMORY_MB), 0);
+  return Math.min(DEVICE_MEMORY_MB.ios, SLIM_MEMORY_MB + added);
 }
 
 /**
- * Whether a simulator with `off` turned off runs as slim as planned. A runtime may turn a few services on again by
- * itself, so most of them being off is enough.
+ * Whether a simulator with `off` turned off runs slim. A runtime may turn a few services on again by itself, so most of the
+ * ones no feature needs being off is enough.
  */
-export function runsSlim(plan: SlimPlan, off: readonly string[]): boolean {
-  return plan.off.size > 0 && off.filter(s => plan.off.has(s)).length * 2 > plan.off.size;
+export function runsSlim(off: readonly string[]): boolean {
+  return UNNEEDED.filter(s => off.includes(s)).length * 2 > UNNEEDED.length;
 }

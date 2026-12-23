@@ -9,7 +9,7 @@ import { hostSession, isProven, judgeProcess, ownerState, worktreeState, type Pr
 import { readCheck, RETURN_WINDOW_MS } from './owner-checks.ts';
 import { readPark } from './parks.ts';
 import { pendingTeardowns } from './resources.ts';
-import { memoryOf, platformMemory } from './memory.ts';
+import { memoryOf, memoryPids, platformMemory } from './memory.ts';
 import { endedFromHistory, loadLaneInfo } from './rows.ts';
 import { readShared } from './shared.ts';
 import type { Row, Store } from './store.ts';
@@ -43,7 +43,7 @@ const SHARED_ADDITIONS = ['shared_services', 'shared_needs', 'resources.reposito
 const BORROW_ADDITIONS = ['device_leases.lane'];
 
 /** What a registry only 0.7.2 or earlier has opened lacks of each device's memory; status counts such a device by its platform. */
-const MEMORY_ADDITIONS = ['device_memory'];
+const MEMORY_ADDITIONS = ['running_memory'];
 
 const READ_WITHOUT = [...SHARED_ADDITIONS, ...BORROW_ADDITIONS, ...MEMORY_ADDITIONS];
 
@@ -84,9 +84,11 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
       .filter(l => l.work === 'borrow')
       .map(l => [l.reservation, l]),
   );
+  const measured = !lacking.some(a => MEMORY_ADDITIONS.includes(a));
   const table = sources.processes.startTimes([
     ...lanes.flatMap(c => [...(c.owner.process ? [c.owner.process.pid] : []), ...c.processes.map(p => p.pid)]),
     ...[...borrows.values()].map(l => l.holder.pid),
+    ...(measured ? memoryPids(db) : []),
   ]);
   const listed = new Map<Platform, Map<string, BackendDevice> | null>();
   for (const backend of Object.values(sources.devices)) {
@@ -141,8 +143,7 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
       ownerGone,
     };
   });
-  const countOf = (row: Row): number =>
-    lacking.some(a => MEMORY_ADDITIONS.includes(a)) ? platformMemory(row) : memoryOf(db, row);
+  const countOf = (row: Row): number => (measured ? memoryOf(db, row, table) : platformMemory(row));
   report.pool = db
     .prepare('SELECT * FROM devices ORDER BY created_at, name')
     .all()
