@@ -416,23 +416,33 @@ function workers({ w }: Expo): number[] {
   return listed.filter(line => line.includes('expo-ios.sh work') && line.includes(w.root)).map(line => Number.parseInt(line, 10));
 }
 
-test('one iOS build serves every up of its lane, whichever were cut off and however, until one takes it', LIMIT, async t => {
-  const expo = bare(t);
-  const { lane, build } = builds(t, expo);
-  fs.writeFileSync(expo.hold, '');
-  const first = build();
-  await compiling(expo, 1);
-  await first.cut();
-  const second = build();
-  const third = build();
-  await second.cutAlone();
-  fs.rmSync(expo.hold);
-  assert.equal(await third.code, 0);
-  assert.equal(await build().code, 0);
-  assert.deepEqual(expo.trace(), ['prebuild', 'pods', 'xcodebuild']);
-  await stopExpoBuild(lane, { notes: [], problems: [] });
-  assert.deepEqual(inExpo(expo.w), []);
-});
+test(
+  'one iOS build serves every up that comes for its code, whichever were cut off and however, until its lanes let it go',
+  LIMIT,
+  async t => {
+    const expo = bare(t);
+    const { lane, build } = builds(t, expo);
+    const other = builds(t, expo, path.join(expo.w.root, 'other-lane'));
+    fs.writeFileSync(expo.hold, '');
+    const first = build();
+    await compiling(expo, 1);
+    await first.cut();
+    const second = build();
+    const third = build();
+    await second.cutAlone();
+    const elsewhere = other.build();
+    await until(() => fs.existsSync(path.join(other.lane, 'expo-ios')), 20_000);
+    fs.rmSync(expo.hold);
+    assert.equal(await third.code, 0);
+    assert.equal(await build().code, 0);
+    await stopExpoBuild(lane, { notes: [], problems: [] });
+    assert.equal(await elsewhere.code, 0);
+    assert.equal(await other.build().code, 0);
+    assert.deepEqual(expo.trace(), ['prebuild', 'pods', 'xcodebuild']);
+    await stopExpoBuild(other.lane, { notes: [], problems: [] });
+    assert.deepEqual(inExpo(expo.w), []);
+  },
+);
 
 test("a build that another session's up left in the same folder keeps its files out of this one's", LIMIT, async t => {
   const expo = bare(t);
