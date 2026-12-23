@@ -60,16 +60,31 @@ else if (command === 'prebuild') {
 }
 `;
 
-/** Like Expo's, it doesn't see the files a plugin copies, and leaves out an app config it can't read. */
+/**
+ * Like Expo's before 58, it doesn't see the files a plugin copies, leaves out an app config it can't read, and hashes
+ * every file of an installed package that has a podspec. Like 58's, it lists a TypeScript plugin as the JavaScript made of it.
+ */
 const FINGERPRINT = `const { createHash } = require('node:crypto');
 const fs = require('node:fs');
+while (fs.existsSync(process.env.HOLD + '-key')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
 const sha = text => createHash('sha1').update(text).digest('hex');
 const sources = [];
+const installed = '../../../../node_modules';
+for (const name of fs.readdirSync(installed)) {
+  const filePath = installed + '/' + name;
+  const files = fs.readdirSync(filePath);
+  if (!files.some(file => file.endsWith('.podspec'))) continue;
+  const hash = sha(files.map(file => fs.readFileSync(filePath + '/' + file)).join());
+  sources.push({ type: 'dir', filePath, reasons: ['rncoreAutolinkingIos'], hash });
+}
 try {
   const contents = JSON.stringify(require('../config.js')());
   sources.push({ type: 'contents', id: 'expoConfig', contents, reasons: ['expoConfig'], hash: sha(contents) });
   const filePath = 'plugins/with-widget.js';
-  sources.push({ type: 'file', filePath, reasons: ['expoConfigPlugins'], hash: sha(fs.readFileSync(filePath)) });
+  const typed = 'plugins/with-widget.ts';
+  const plugin = fs.readFileSync(fs.existsSync(typed) ? typed : filePath, 'utf8');
+  const listed = fs.existsSync(typed) ? { type: 'contents', id: filePath, contents: plugin } : { type: 'file', filePath };
+  sources.push({ ...listed, reasons: ['expoConfigPlugins'], hash: sha(plugin) });
 } catch (error) {
   console.error(error.message);
 }
@@ -80,6 +95,7 @@ const POD = `#!/bin/sh
 if [ "$1" = --version ]; then echo 1.0.0; else echo pods >>"$TRACE"; fi
 `;
 
+/** Builds react-native-config where it is installed, which writes the env file and the folder of the build into itself. */
 const XCODEBUILD = `#!/bin/sh
 echo xcodebuild >>"$TRACE"
 while [ $# -gt 0 ]; do
@@ -92,11 +108,16 @@ done
 code=$(cat "$copy/ios/Fake/Widget.swift")
 while [ -e "$HOLD" ] || [ -e "$HOLD-$code" ]; do sleep 0.1; done
 if [ -e "$BROKEN" ]; then echo 'error: no such module' >&2; exit 65; fi
+project=$copy/../../../..
+if [ -e "$HOLD-never-steady" ]; then echo again >>"$project/packages/native/Thing.swift"; fi
+compiled=$project/node_modules/react-native-config
+if [ -d "$compiled" ]; then { echo "$derived"; cat "$copy/.env"; } >"$compiled/GeneratedDotEnv.m"; fi
 app=$derived/Build/Products/Debug-iphonesimulator/Fake.app
 mkdir -p "$app"
 id=$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).expo.ios.bundleIdentifier' "$copy/app.json")
 printf %s "$id" >"$app/bundle-id"
 echo "$code$API_SECRET" >"$app/made-from"
+if [ -d "$compiled" ]; then cat "$copy/.env" >"$app/env"; fi
 echo code >"$app/Fake"
 touch "$app/Fake.debug.dylib"
 printf '<plist><dict><key>CFBundleExecutable</key><string>Fake</string><key>CFBundleIdentifier</key>\\n<string>%s</string></dict></plist>' "$id" >"$app/Info.plist"
@@ -108,6 +129,7 @@ interface Expo {
   trace: () => string[];
   /** Makes the fake xcodebuild wait while it exists, or one that has the native code named after a dash. */
   hold: string;
+  /** The app won't build while it exists. */
   broken: string;
   put: (file: string, text: string) => void;
 }
@@ -176,10 +198,10 @@ const lanes = (w: World) => readRegistryStatus({ dir: w.state, processes: system
 const inExpo = (w: World) => fs.readdirSync(path.join(w.project, '.expo/agentlane')).sort();
 const builtTimes = (expo: Expo) => expo.trace().filter(step => step === 'xcodebuild').length;
 
-/** The native code that the app on the lane's simulator was built from. */
-function installed({ w }: Expo, udid = lanes(w)[0]?.device?.id ?? ''): string {
-  const container = w.sim.devices.get(udid)?.apps.get(ID)?.container ?? '';
-  return fs.readFileSync(path.join(container, 'made-from'), 'utf8').trim();
+/** What the app on the lane's simulator was built from: its native code, or the env values it has. */
+function installed({ w }: Expo, what: 'made-from' | 'env' = 'made-from'): string {
+  const container = w.sim.devices.get(lanes(w)[0]?.device?.id ?? '')?.apps.get(ID)?.container ?? '';
+  return fs.readFileSync(path.join(container, what), 'utf8').trim();
 }
 
 test(
@@ -347,6 +369,97 @@ test(
   },
 );
 
+/** A package of the project's workspace, which is built where it is and not in the copy. */
+function workspacePackage({ w, put }: Expo): string {
+  put('packages/native/package.json', JSON.stringify({ name: 'native' }));
+  put('packages/native/Thing.swift', 'one');
+  fs.symlinkSync('../packages/native', path.join(w.project, 'node_modules/native'));
+  put('package.json', JSON.stringify({ scripts: { start: 'expo start' }, dependencies: { expo: '~58.1.5', native: '*' } }));
+  return 'packages/native/Thing.swift';
+}
+
+test(
+  "an app is built again when one of the workspace's packages changes under it, and the first one isn't kept for that code",
+  LIMIT,
+  async t => {
+    const expo = bare(t);
+    const code = workspacePackage(expo);
+    fs.writeFileSync(expo.hold, '');
+    const upping = run(expo);
+    await compiling(expo, 1);
+    expo.put(code, 'two');
+    fs.rmSync(expo.hold);
+    const ran = await upping;
+    assert.equal(ran.code, 0, ran.text);
+    assert.equal(builtTimes(expo), 2);
+    expo.put(code, 'one');
+    const back = await run(expo);
+    assert.equal(back.code, 0, back.text);
+    assert.equal(builtTimes(expo), 3);
+  },
+);
+
+test(
+  'an app whose every build changes the code it is built from still gets to the simulator, after two builds',
+  LIMIT,
+  async t => {
+    const expo = bare(t);
+    workspacePackage(expo);
+    fs.writeFileSync(`${expo.hold}-never-steady`, '');
+    const ran = await run(expo);
+    assert.equal(ran.code, 0, ran.text);
+    assert.equal(builtTimes(expo), 2);
+  },
+);
+
+test(
+  'an app with react-native-config is built once for each .env, though that package writes into its own folder as it is built',
+  LIMIT,
+  async t => {
+    const expo = bare(t);
+    expo.put('node_modules/react-native-config/package.json', JSON.stringify({ name: 'react-native-config', version: '1.7.2' }));
+    expo.put('node_modules/react-native-config/react-native-config.podspec', 'ios/ReactNativeConfig/BuildDotenvConfig.rb');
+    const steps: [string, number][] = [
+      ['API_URL=one', 1],
+      ['API_URL=one\nEXPO_PUBLIC_PORT=2', 1],
+      ['API_URL=two', 2],
+    ];
+    for (const [env, times] of steps) {
+      expo.put('.env', env);
+      const ran = await run(expo);
+      assert.equal(ran.code, 0, ran.text);
+      assert.equal(installed(expo, 'env'), env.split('\n')[0]);
+      assert.equal(builtTimes(expo), times, env);
+    }
+  },
+);
+
+test("an app that another Xcode built isn't taken for this one's", LIMIT, async t => {
+  const expo = bare(t);
+  assert.equal((await run(expo)).code, 0);
+  expo.put(WIDGET, 'two');
+  assert.equal(await builds(t, expo, laneDir(expo.w.state, heldLane(expo.w).id)).build().code, 0);
+  const upgraded = { ...toolchain(), xcodeVersion: () => Promise.resolve('Xcode 27.0') };
+  const ran = await run(expo, [], { toolchain: upgraded });
+  assert.equal(ran.code, 0, ran.text);
+  assert.equal(builtTimes(expo), 3);
+});
+
+test('exec --devices gives its command the app that up built, from the build cache or without it', LIMIT, async t => {
+  const expo = bare(t);
+  for (const args of [[], ['--no-cache']]) {
+    const upped = await run(expo, args);
+    assert.equal(upped.code, 0, upped.text);
+    const lines: string[] = [];
+    const deps = { ...expo.w.deps({ env: expo.env, clock: HURRIED }), log: (line: string) => lines.push(line) };
+    const command = ['--devices', '1', '--', 'sh', '-c', 'cp "$AGENTLANE_APP/made-from" given'];
+    assert.equal(await runUpCommand('exec', command, deps, () => undefined), 0, lines.join('\n'));
+    assert.equal(expo.w.read('given').trim(), 'one');
+    fs.rmSync(path.join(expo.w.project, 'given'));
+  }
+  assert.equal(builtTimes(expo), 2);
+});
+
 test(
   'up stops before it builds when the project has got an ios folder of its own, and says how to have it built',
   LIMIT,
@@ -381,6 +494,8 @@ test(
   },
 );
 
+const XCODE = await toolchain().xcodeVersion();
+
 interface Builds {
   lane: string;
   build: () => { cut: () => Promise<void>; cutAlone: () => Promise<void>; interrupt: () => void; code: Promise<unknown> };
@@ -388,7 +503,7 @@ interface Builds {
 
 /** The build hook of a lane as `up` runs it, below a process that stands for that up and can be cut off with it or alone. */
 function builds(t: TestContext, { w, env }: Expo, lane = path.join(w.root, 'lane')): Builds {
-  const given = { ...env, AGENTLANE_PLATFORM: 'ios', AGENTLANE_DEVICE: 'a-device' };
+  const given = { ...env, AGENTLANE_PLATFORM: 'ios', AGENTLANE_DEVICE: 'a-device', AGENTLANE_EXPO_IOS_XCODE: XCODE };
   t.after(() => stopExpoBuild(lane, { notes: [], problems: [] }));
   const build = () => {
     const up = ['-c', 'sh "$0" build "$1"; exit $?', EXPO_IOS_SCRIPT, lane];
@@ -432,7 +547,8 @@ test(
     await second.cutAlone();
     const third = build();
     const elsewhere = other.build();
-    await until(() => fs.existsSync(path.join(other.lane, 'expo-ios')), 20_000);
+    const joined = path.join(expo.w.project, '.expo/agentlane', inExpo(expo.w)[0] ?? '', 'for');
+    await until(() => fs.readdirSync(joined).some(link => link.startsWith('other-lane.')), 20_000);
     fs.rmSync(expo.hold);
     assert.equal(await third.code, 0);
     assert.equal(await build().code, 0);
@@ -581,20 +697,38 @@ test('an iOS build that was killed itself is made again by the next up', LIMIT, 
   assert.equal(await again.code, 0);
 });
 
-test('an iOS build is refused when a package it compiles has changed under it', LIMIT, async t => {
-  const expo = bare(t);
-  expo.put('packages/native/package.json', JSON.stringify({ name: 'native' }));
-  expo.put('packages/native/Thing.swift', 'one');
-  fs.symlinkSync('../packages/native', path.join(expo.w.project, 'node_modules/native'));
-  expo.put('package.json', JSON.stringify({ scripts: { start: 'expo start' }, dependencies: { expo: '~58.1.5', native: '*' } }));
-  const { build } = builds(t, expo);
-  fs.writeFileSync(expo.hold, '');
-  const building = build();
-  await compiling(expo, 1);
-  expo.put('packages/native/Thing.swift', 'two');
-  fs.rmSync(expo.hold);
-  assert.equal(await building.code, 1);
-});
+/** Kills the process that works out a key for the lane whose files are in `lane`, once it has copied the project. */
+async function cutInCopy(expo: Expo, lane: string): Promise<void> {
+  const { w, env, hold } = expo;
+  fs.writeFileSync(`${hold}-key`, '');
+  const cut = spawn('sh', [EXPO_IOS_SCRIPT, 'key'], {
+    cwd: w.project,
+    env: { ...env, AGENTLANE_LOGS: lane },
+    detached: true,
+    stdio: 'ignore',
+  });
+  const copies = () => inExpo(w).map(copy => path.join(w.project, '.expo/agentlane', copy, 'app/plugins/with-widget.js'));
+  await until(() => fs.existsSync(path.join(w.project, '.expo/agentlane')) && copies().some(copy => fs.existsSync(copy)), 20_000);
+  process.kill(-(cut.pid ?? 0), 'SIGKILL');
+  await until(() => !alive(cut.pid ?? 0));
+  fs.rmSync(`${hold}-key`);
+}
+
+const CLEARS: [string, (expo: Expo, lane: string) => unknown][] = [
+  ['its lane is released', (_, lane) => stopExpoBuild(lane, { notes: [], problems: [] })],
+  ['another up comes', expo => key(expo)],
+];
+
+for (const [when, clear] of CLEARS) {
+  test(`the copy of the project that a killed up left goes when ${when}`, LIMIT, async t => {
+    const expo = bare(t);
+    const lane = path.join(expo.w.root, 'lane');
+    await cutInCopy(expo, lane);
+    assert.equal(inExpo(expo.w).length, 1);
+    await clear(expo, lane);
+    assert.deepEqual(inExpo(expo.w), []);
+  });
+}
 
 function key({ w, env }: Expo): { code: number | null; key: string; said: string } {
   const ran = spawnSync('sh', [EXPO_IOS_SCRIPT, 'key'], { cwd: w.project, env, encoding: 'utf8' });
@@ -604,15 +738,12 @@ function key({ w, env }: Expo): { code: number | null; key: string; said: string
 test('the key of an Expo app changes with the native code Expo misses, and not with its JavaScript', LIMIT, t => {
   const expo = bare(t);
   const { w, put } = expo;
-  put('packages/native/package.json', JSON.stringify({ name: 'native' }));
-  put('packages/native/Thing.swift', 'one');
-  fs.symlinkSync('../packages/native', path.join(w.project, 'node_modules/native'));
-  put('package.json', JSON.stringify({ dependencies: { native: '*' } }));
+  const inPackage = workspacePackage(expo);
   fs.appendFileSync(path.join(w.project, '.gitignore'), '*.plist\n');
   const edits: [string, boolean][] = [
     ['src/App.js', false],
     ['plugins/widget/names.txt', true],
-    ['packages/native/Thing.swift', true],
+    [inPackage, true],
     ['GoogleService-Info.plist', true],
   ];
   for (const [file, counts] of edits) {
@@ -622,6 +753,35 @@ test('the key of an Expo app changes with the native code Expo misses, and not w
     assert.equal(key(expo).key !== before.key, counts, file);
   }
 });
+
+const PLUGIN = 'plugins/with-widget.js';
+const READS_URL = 'module.exports = c => ({ ...c, url: process.env.API_URL });';
+const ENV_VALUES: [string, { plugin: string; code: string; name: string }, boolean][] = [
+  ['no plugin reads', { plugin: PLUGIN, code: 'module.exports = c => c;', name: 'API_URL' }, false],
+  ["the project's own plugin reads", { plugin: PLUGIN, code: READS_URL, name: 'API_URL' }, true],
+  ['its plugin in TypeScript reads', { plugin: 'plugins/with-widget.ts', code: READS_URL, name: 'API_URL' }, true],
+  ['a file its plugin loads reads', { plugin: PLUGIN, code: "const { url } = require('../config/api');", name: 'API_URL' }, true],
+  ['Expo puts in the JavaScript', { plugin: PLUGIN, code: READS_URL, name: 'EXPO_PUBLIC_URL' }, false],
+  [
+    'Expo puts in the JavaScript and a plugin reads',
+    { plugin: PLUGIN, code: 'module.exports = c => ({ ...c, url: process.env.EXPO_PUBLIC_URL });', name: 'EXPO_PUBLIC_URL' },
+    true,
+  ],
+];
+
+for (const [what, { plugin, code, name }, counts] of ENV_VALUES) {
+  test(`an env value that ${what} ${counts ? 'gets' : "doesn't get"} an app of its own`, LIMIT, t => {
+    const expo = bare(t);
+    expo.put('config/api.js', 'exports.url = process.env.API_URL;');
+    fs.rmSync(path.join(expo.w.project, PLUGIN));
+    expo.put(plugin, code);
+    expo.put('.env.local', `${name}=http://localhost:4001`);
+    const before = key(expo);
+    assert.match(before.key, /^[0-9a-f]{32}$/, before.said);
+    expo.put('.env.local', `${name}=http://localhost:4002`);
+    assert.equal(key(expo).key !== before.key, counts);
+  });
+}
 
 test("the copy an iOS build runs on has the project's env files, and nothing else that git ignores", LIMIT, async t => {
   const expo = bare(t);
@@ -654,9 +814,9 @@ const UNFIT: [string, string, RegExp][] = [
     /reads something that isn't in the copy/,
   ],
   [
-    'gives another result each time',
-    'module.exports = () => ({ extra: { now: process.hrtime() } });',
-    /another result each time it is read/,
+    'changes with the clock',
+    'module.exports = () => ({ extra: { built: new Date().toISOString().slice(0, 10) } });',
+    /the app config gives extra\.built another value as time passes[\s\S]*Pin it/,
   ],
 ];
 
@@ -703,16 +863,25 @@ test('a Ctrl-C in up ends the iOS build it started', LIMIT, async t => {
   assert.deepEqual(inExpo(expo.w), []);
 });
 
-test('an iOS build left in a worktree that is gone ends too', LIMIT, async t => {
-  const expo = bare(t);
-  const { lane, build } = builds(t, expo);
-  fs.writeFileSync(expo.hold, '');
-  const cut = build();
-  await compiling(expo, 1);
-  await cut.cut();
-  fs.renameSync(expo.w.project, `${expo.w.project}-gone`);
-  const said = { notes: [] as string[], problems: [] as string[] };
-  await stopExpoBuild(lane, said);
-  assert.deepEqual(said.problems, []);
-  assert.deepEqual(workers(expo), []);
-});
+test(
+  "an iOS build ends with its lane when its worktree is gone, whatever the folder was called and the caller's locale is",
+  LIMIT,
+  async t => {
+    const expo = bare(t);
+    const project = path.join(expo.w.root, 'José');
+    fs.renameSync(expo.w.project, project);
+    const { lane, build } = builds(t, { ...expo, w: { ...expo.w, project } });
+    fs.writeFileSync(expo.hold, '');
+    const cut = build();
+    await compiling(expo, 1);
+    await cut.cut();
+    fs.renameSync(project, `${project}-gone`);
+    const { LC_ALL } = process.env;
+    t.after(() => (LC_ALL === undefined ? delete process.env.LC_ALL : (process.env.LC_ALL = LC_ALL)));
+    process.env.LC_ALL = 'C';
+    const said = { notes: [] as string[], problems: [] as string[] };
+    await stopExpoBuild(lane, said);
+    assert.deepEqual(said.problems, []);
+    assert.deepEqual(workers(expo), []);
+  },
+);

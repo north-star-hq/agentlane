@@ -102,7 +102,7 @@ import { beginFirstUp, firstUpFailure, isIosStart, isWebStart, proveFirstUp, typ
 import {
   buildFailed,
   builtApp,
-  builtCodeVariable,
+  builtVariable,
   expoBuildNote,
   expoVariables,
   keepApp,
@@ -362,7 +362,7 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
     return { source: 'installed', reason: 'no-build-hook' };
   }
   const expo = isExpoBuild(config.hooks.build);
-  const laneEnv = expo ? { ...ctx.env, ...expoVariables(config) } : ctx.env;
+  const laneEnv = expo ? { ...ctx.env, ...expoVariables(config, await ctx.deps.toolchain.xcodeVersion()) } : ctx.env;
   const env = config.app.platform === 'android' ? await androidBuildEnvironment(laneEnv, ctx.deps.toolchain) : laneEnv;
   const build = async (): Promise<string> => {
     if (output === null && !expo) recordApp(ctx, null);
@@ -399,7 +399,7 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
       env: { ...laneEnv, ...variables },
       digests,
     });
-  const builtKey = () => key(builtCodeVariable(ctx.dir));
+  const builtKey = () => key(builtVariable(ctx.dir));
   const run = () =>
     cachedBuild({
       cache,
@@ -424,22 +424,27 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
         : {}),
     });
   if (!expo) return run();
-  for (;;) {
+  const runExpo = async (): Promise<CachedBuildResult> => {
     const result = await run().catch(async (error: unknown) => {
       if (buildFailed(ctx.dir)) await leaveExpoBuilds(ctx.dir, ctx.deps.log);
       throw error;
     });
-    const changed = result.source === 'build' && (await key()) !== (await builtKey());
     if (result.source === 'build') {
       const found = result.storedKey === undefined ? null : await cache.lookup(result.storedKey, config.app.variant);
       recordExpoApp(ctx, found?.hit ? found.entry.output : null);
     }
+    return result;
+  };
+  let result = await runExpo();
+  if (result.source === 'build' && (await key()) !== (await builtKey().catch(() => null))) {
     await leaveExpoBuilds(ctx.dir, ctx.deps.log);
-    if (!changed) return result;
     ctx.deps.log(
       `${TOOL} up: the app's native code changed while it was being built, so up builds it again from what is there now`,
     );
+    result = await runExpo();
   }
+  await leaveExpoBuilds(ctx.dir, ctx.deps.log);
+  return result;
 }
 
 /** Has the lane's record name an app it can keep, the cache's copy or its own, before the build it was installed from goes. */

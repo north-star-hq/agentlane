@@ -102,7 +102,11 @@ It builds the app itself and doesn't use Expo Go, so a project with config plugi
 
 The first build takes minutes. If your agent's time limit cuts `up` off, the build goes on without it. Run `up` again: it waits for that build, or takes it when it's done. A build that still runs when its lane is released or parked ends with it, and so does one that a later `up` of the lane has no use for, since the cache has what it needs.
 
-The finished build goes into the [build cache](build-cache.md), so the next worktree with the same native code installs it in seconds. Its key is Expo's own fingerprint, plus what that misses: native files such as Swift in the app and in the workspace packages it needs, and everything in the folder of a config plugin of your own. A change to other JavaScript builds nothing. If the native code changes while `up` is building it, `up` says so and builds it again before it opens the app.
+The finished build goes into the [build cache](build-cache.md), so the next worktree with the same native code installs it in seconds. Its key is Expo's own fingerprint, plus what that misses: native files such as Swift in the app and in the workspace packages it needs, and everything in the folder of a config plugin of your own. The versions of Xcode and CocoaPods count too. A change to other JavaScript builds nothing. If the native code changes while `up` is building it, `up` says so and builds it once more before it opens the app.
+
+Lanes with their own ports in `.env` share a build, because Metro gives the app those values. Where the native code is built with env values, they count. That is so with a package that compiles the env file into the app, such as `react-native-config`, and when a config plugin of your own reads `process.env`. A change to any line then builds the app again, except an `EXPO_PUBLIC_` one that no plugin of yours reads.
+
+An installed package counts by its name and version, as in Expo 58's fingerprint, and by where npm got it. Its files don't count, since some packages write into their own folder as they are built. So `up` doesn't see an edit you make by hand in `node_modules`: `npx agentlane up --no-cache` builds with it. To keep such an edit, make it a patch in the project's `patches` folder, which counts.
 
 If the project has a web app too, `npx agentlane up --platform web` opens it from the same Metro server. `up` starts the web app by itself on a machine that can't build for iOS, such as one with no Xcode, no simulator runtime or no CocoaPods, and on Linux. It does the same for a project it can't build for iOS: one outside git, one on an Expo before 52, which has no fingerprint, or one whose `platforms` in `app.json` leaves iOS out. It then says what iOS needs.
 
@@ -116,7 +120,7 @@ If the project has a web app too, `npx agentlane up --platform web` opens it fro
 | A `.expo` folder that git doesn't ignore | Add `.expo/` to `.gitignore`. |
 | An app that needs Android, or a React Native app without Expo | Write `agentlane.json` with an `app` block, or [ask your agent to](getting-started.md). |
 
-Two more show once the packages are installed, and `up` then stops before the build. An app config that reads a file outside the app's folder can't be read in the copy, so move that file into the folder. An app config that gives another result each time, such as the time of day, leaves `up` unable to tell which code a build is of, so take that part out while you develop.
+Two more show once the packages are installed, and `up` then stops before the build. An app config that reads a file outside the app's folder can't be read in the copy, so move that file into the folder. An app config with a value that changes with the clock, such as a build number made from the date, would need a new build at every `up`, so `up` names the setting for you to pin.
 
 ### Files and data
 

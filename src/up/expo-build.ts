@@ -17,16 +17,20 @@ const leftBuilds = (dir: string) => (fs.existsSync(buildsOf(dir)) ? fs.readdirSy
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** What the hooks that build an Expo project's iOS app get beside the lane's variables. */
-export function expoVariables(config: ProjectConfig): Record<string, string> {
+export function expoVariables(config: ProjectConfig, xcode: string): Record<string, string> {
   return {
     [EXPO_IOS_ENV]: EXPO_IOS_SCRIPT,
     [envName('EXPO_IOS_UP')]: String(process.pid),
     [envName('EXPO_IOS_SETS')]: expoStartVariables(config),
+    [envName('EXPO_IOS_XCODE')]: xcode,
   };
 }
 
-/** Has the script name the native code of the build this `up` came for, and not the project's. */
-export const builtCodeVariable = (dir: string) => ({ [envName('EXPO_IOS_KEY')]: path.basename(buildOfThisUp(dir)) });
+/**
+ * Has the script print the key of the build this `up` came for, and not the project's; it fails when a package outside
+ * the copy that was built has changed since.
+ */
+export const builtVariable = (dir: string) => ({ [envName('EXPO_IOS_BUILT')]: buildOfThisUp(dir) });
 
 /** The app in the build this `up` came for, once its build hook has ended well. */
 export const builtApp = (dir: string) => path.join(buildOfThisUp(dir), 'App.app');
