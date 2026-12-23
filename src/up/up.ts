@@ -56,7 +56,7 @@ import { asMobile, findProjectConfig, forPlatform, loadProjectConfig, withoutApp
 import { WEB_PLATFORM } from '../project/schema.ts';
 import { loadConfig, withProjectBlocks } from '../registry/config.ts';
 import { formatAge, shellQuote } from '../registry/format.ts';
-import { ownerPin, resolveOwner } from '../registry/owner.ts';
+import { resolveOwner } from '../registry/owner.ts';
 import { stateDir } from '../registry/paths.ts';
 import { UsageError } from '../registry/refusal.ts';
 import { describeWait, readLaneId, Registry } from '../registry/registry.ts';
@@ -90,7 +90,7 @@ import {
 import { rememberAnswers } from './answers.ts';
 import type { EnvDeps } from './deps.ts';
 import type { DoctorReport } from './doctor.ts';
-import { bringUpMark } from './exec-up.ts';
+import { bringUpMark, checkVariables, type LaneSeat } from './exec-up.ts';
 import { bundlerPort, diagnose, dialArguments, reversePorts } from './doctor.ts';
 import { driverVariables } from './maestro-env.ts';
 import { androidBuildEnvironment, projectFindings, toolchainFindings, Unmet } from './preflight.ts';
@@ -778,7 +778,12 @@ function describeShared(started: readonly SharedStarted[]): string {
   return started.map(s => `${s.name} ${SHARED_OUTCOMES[s.outcome]}`).join(', ');
 }
 
-async function sharedStep(ctx: Ctx, run: Run, platforms: readonly ProjectPlatform[], checkVars: CheckVariables): Promise<void> {
+async function sharedStep(
+  ctx: Ctx,
+  run: Run,
+  platforms: readonly ProjectPlatform[],
+  checkVars: Readonly<Record<string, string>>,
+): Promise<void> {
   const { deps, registry, config } = ctx;
   const needed = sharedNeedsOfPlatforms(config, platforms);
   const bringUp = () => {
@@ -846,13 +851,6 @@ function refuseAppLane(lane: Lane, record: UpRecord | null): void {
     `run the command under ${CLI} exec in this lane, which gives it the resources' values (${CLI} up creates any it lacks); or ${CLI} release, then ${CLI} up --no-app`,
   );
 }
-
-/**
- * What the checks `up` runs while it brings the lane up get, as its hooks do: its mark, and OWNER_PROCESS for an owner
- * that is a process, so an `agentlane exec` in one goes straight into the lane. A shared service's start gets neither,
- * since the server it starts outlives the up.
- */
-type CheckVariables = Readonly<Record<string, string>>;
 
 /** How far an `up` got, for noting how it ended: the process running it, the platform it brings up, and its lane's folder. */
 interface Attempt {
@@ -924,10 +922,9 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
   const state = stateDir(deps.env);
   const owner = resolveOwner(deps.env, deps.processes, deps.selfPid);
   const { me } = attempt;
-  const marked: Record<string, string> = me
-    ? { [BRINGING_UP_ENV]: bringUpMark({ state, owner, worktree: folder.worktree }, me) }
-    : {};
-  const checkVars: CheckVariables = { ...ownerPin(owner), ...marked };
+  const seat: LaneSeat = { state, owner, worktree: folder.worktree };
+  const marked = bringUpMark(seat, me);
+  const checkVars = checkVariables(seat, me);
 
   await run.step(
     'preflight',

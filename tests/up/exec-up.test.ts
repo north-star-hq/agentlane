@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { systemClock } from '../../src/clock.ts';
 import { systemProcesses } from '../../src/processes.ts';
+import { RETURN_WINDOW_MS } from '../../src/registry/owner-checks.ts';
 import { databasePath } from '../../src/registry/paths.ts';
 import { tcpProbe } from '../../src/registry/ports.ts';
 import { readRegistryStatus } from '../../src/registry/registry.ts';
@@ -20,7 +21,7 @@ import type { ExecRunPlan } from '../support/exec-runner.ts';
 import { FakeDevices, tempDir, untilGate } from '../support/fakes.ts';
 import { LinkedSim } from '../support/linked-sim.ts';
 import { signalGroupOf } from '../support/signals.ts';
-import { CONFIG, OPTIONS, until, WEB, world, type World } from '../support/up-world.ts';
+import { clockAt, CONFIG, OPTIONS, sleeper, until, WEB, world, type World } from '../support/up-world.ts';
 
 const CLI = path.resolve(import.meta.dirname, '..', '..', 'src', 'cli.ts');
 const RUNNER = path.join(import.meta.dirname, '..', 'support', 'exec-runner.ts');
@@ -565,50 +566,62 @@ test(
   },
 );
 
+/** A project whose data needs a shared service, whose ready check notes the lane and value an `agentlane exec` gives its command. */
+function checkedProject(): { project: string; state: string; started: string; seen: () => string[]; torn: string } {
+  const root = fs.realpathSync(tempDir('exec-up'));
+  const project = path.join(root, 'repo');
+  const state = path.join(root, 'state');
+  fs.mkdirSync(project);
+  fs.mkdirSync(state);
+  assert.equal(spawnSync('git', ['init', '-q', project]).status, 0);
+  const running = path.join(root, 'db-running');
+  const started = path.join(root, 'start.env');
+  const noted = path.join(root, 'ready.out');
+  const torn = path.join(root, 'torn.out');
+  const nested = `'${process.execPath}' '${CLI}' exec --no-app -- sh -c 'printf "%s %s\\n" "$AGENTLANE_LANE" "$DATABASE_URL" >> "${noted}"'`;
+  fs.writeFileSync(
+    path.join(project, 'agentlane.json'),
+    JSON.stringify({
+      web: {},
+      services: { site: { type: 'web', start: 'exit 1', ready: { kind: 'http', path: '/' } } },
+      shared: {
+        db: {
+          start: `env > '${started}'; touch '${running}'`,
+          stop: `rm -f '${running}'`,
+          ready: `test -f '${running}' && ${nested}`,
+          timeoutSeconds: 8,
+        },
+      },
+      resources: {
+        appdb: {
+          create: 'echo "DATABASE_URL=file:db" >> "$AGENTLANE_EXPORTS"',
+          exports: ['DATABASE_URL'],
+          teardown: `'${process.execPath}' '${CLI}' exec --no-app -- sh -c 'printf "%s %s" "$AGENTLANE_LANE" "$DATABASE_URL" > "${torn}"'`,
+          needs: ['db'],
+        },
+      },
+    }),
+  );
+  const seen = () => {
+    const lines = fs.existsSync(noted) ? fs.readFileSync(noted, 'utf8').trim().split('\n') : [];
+    fs.rmSync(noted, { force: true });
+    return lines;
+  };
+  return { project, state, started, seen, torn };
+}
+
 test(
-  "a shared service's ready check that runs agentlane exec while an exec brings the lane up from nothing goes straight into that lane, at the start and in doctor",
+  "a shared service's ready check that runs agentlane exec goes straight into the lane an exec brings up from nothing, at the start and in doctor; in its release it and the teardown get that lane's variables, and no lane is left",
   LIMIT,
   async () => {
-    const root = fs.realpathSync(tempDir('exec-up'));
-    const project = path.join(root, 'repo');
-    const state = path.join(root, 'state');
-    fs.mkdirSync(project);
-    fs.mkdirSync(state);
-    assert.equal(spawnSync('git', ['init', '-q', project]).status, 0);
-    const running = path.join(root, 'db-running');
-    const started = path.join(root, 'start.env');
-    const seen = path.join(root, 'ready.out');
-    const nested = `'${process.execPath}' '${CLI}' exec --no-app -- sh -c 'printf "%s\\n" "$AGENTLANE_LANE" >> "${seen}"'`;
-    fs.writeFileSync(
-      path.join(project, 'agentlane.json'),
-      JSON.stringify({
-        web: {},
-        services: { site: { type: 'web', start: 'exit 1', ready: { kind: 'http', path: '/' } } },
-        shared: {
-          db: {
-            start: `env > '${started}'; touch '${running}'`,
-            stop: `rm -f '${running}'`,
-            ready: `test -f '${running}' && ${nested}`,
-            timeoutSeconds: 8,
-          },
-        },
-        resources: {
-          appdb: {
-            create: 'echo "DATABASE_URL=file:db" >> "$AGENTLANE_EXPORTS"',
-            exports: ['DATABASE_URL'],
-            teardown: 'true',
-            needs: ['db'],
-          },
-        },
-      }),
-    );
+    const { project, state, started, seen, torn } = checkedProject();
     const ran = await cliExec(project, state, ['--no-app', '--', 'sh', '-c', 'printf %s "$AGENTLANE_LANE" > lane.out']);
     assert.equal(ran.code, 0, ran.stderr);
     const lane = only({ state });
     assert.equal(fs.readFileSync(path.join(project, 'lane.out'), 'utf8'), lane.id);
-    const lines = fs.readFileSync(seen, 'utf8').trim().split('\n');
+    const lines = seen();
     assert.ok(lines.length >= 2, `the ready check ran at the start and in doctor: ${lines.join(', ')}`);
-    assert.deepEqual(new Set(lines), new Set([lane.id]));
+    assert.deepEqual(new Set(lines.map(line => line.split(' ')[0])), new Set([lane.id]));
     assert.doesNotMatch(
       fs.readFileSync(started, 'utf8'),
       /^AGENTLANE_(BRINGING_UP|OWNER_PROCESS)=/m,
@@ -616,6 +629,73 @@ test(
     );
     const release = cliRun(project, state, ['release']);
     assert.equal(release.status, 0, `${release.stdout}${release.stderr}`);
+    assert.deepEqual(
+      lanes({ state }).map(l => l.id),
+      [],
+      `the release of ${lane.id} left a lane`,
+    );
+    assert.deepEqual(new Set(seen()), new Set([`${lane.id} file:db`]));
+    assert.equal(fs.readFileSync(torn, 'utf8'), `${lane.id} file:db`);
+  },
+);
+
+test(
+  "a shared service's ready check that runs agentlane exec lets its parked lane wake, and leaves no lane once the sweep ends the lane of an owner that is gone",
+  LIMIT,
+  async t => {
+    const { project, state, seen, torn } = checkedProject();
+    const owner = sleeper();
+    t.after(() => owner.kill('SIGKILL'));
+    const env = { ...cliEnv(state), AGENTLANE_OWNER_PID: String(owner.pid) };
+    const run = (args: string[]) => spawnSync(process.execPath, [CLI, ...args], { cwd: project, env, encoding: 'utf8' });
+    const sweep = (clock = systemClock) =>
+      runSweep({
+        dir: state,
+        env: { PATH: process.env.PATH, HOME: process.env.HOME, AGENTLANE_STATE_DIR: state },
+        processes: systemProcesses,
+        system: realServiceSystem,
+        clock,
+        devices: {},
+        ports: tcpProbe,
+      });
+    const brought = run(['up', '--no-app']);
+    assert.equal(brought.status, 0, brought.stderr);
+    const lane = only({ state });
+
+    const idle = await sweep(clockAt(Date.now() + 31 * 60_000));
+    assert.deepEqual(
+      idle.outcomes.map(o => [o.kind, o.lane]),
+      [['parked', lane.id]],
+      JSON.stringify(idle),
+    );
+    seen();
+    const woken = run(['exec', '--no-app', '--', 'true']);
+    assert.equal(woken.status, 0, woken.stderr);
+    assert.equal(only({ state }).park, null);
+    assert.deepEqual(new Set(seen()), new Set([`${lane.id} file:db`]));
+
+    const gone = new Promise(resolve => owner.once('exit', resolve));
+    owner.kill('SIGKILL');
+    await gone;
+    const found = Date.now() + 62 * 60_000;
+    assert.deepEqual(
+      (await sweep(clockAt(found))).found.map(f => f.lane),
+      [lane.id],
+    );
+    const ended = await sweep(clockAt(found + RETURN_WINDOW_MS));
+    assert.deepEqual(
+      ended.reaps.map(r => [r.kind, r.lane]),
+      [['ended', lane.id]],
+      JSON.stringify(ended),
+    );
+    assert.deepEqual(ended.problems, []);
+    assert.deepEqual(
+      lanes({ state }).map(l => l.id),
+      [],
+      `the end of ${lane.id} left a lane`,
+    );
+    assert.deepEqual(new Set(seen()), new Set([`${lane.id} file:db`]));
+    assert.equal(fs.readFileSync(torn, 'utf8'), `${lane.id} file:db`);
   },
 );
 

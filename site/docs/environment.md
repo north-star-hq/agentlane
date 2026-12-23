@@ -38,7 +38,8 @@ A lane's commands never take a variable a resource exports from the caller's env
 | `AGENTLANE_OWNER_PROCESS` | Every hook, service and `exec` command of a lane no agent owns, such as one claimed from a terminal, a CI job or cron | The process that owns the lane, such as the shell that ran `agentlane`, as its pid and start time. An `agentlane` command run under it, with no agent nearer, belongs to that process and finds its lane. See [One lane per session and folder](lanes.md#one-lane-per-session-and-folder). |
 | `AGENTLANE_RUN`           | `exec`                          | The folder of the run the command belongs to, while it runs. An `exec` the command runs is part of that run. |
 | `PW_TEST_REPORTER`        | `exec`                          | A reporter of agentlane's that tells `exec` [where Playwright tests point](up.md#whose-code-a-command-ran-against). A value you set yourself stays, and leaves the tests unverified. |
-| `AGENTLANE_BRINGING_UP`   | The hooks, resources and services `up` starts, and the checks it runs | The `up` that is running and the lane it brings up, so an `agentlane exec` that one of them runs goes straight into that lane. It counts only while that `up` runs. |
+| `AGENTLANE_BRINGING_UP`   | The hooks, resources and services `up` starts, the checks it runs, and the shared services' `ready` that `restart` and `doctor` run | The `agentlane` command that is running and its lane, so an `agentlane exec` that one of them runs goes straight into that lane. It counts only while that command runs. |
+| `AGENTLANE_ENDING`        | A resource's `teardown`, and a shared service's `ready` run before it, once the lane has ended | That lane's id and the variables the teardown gets, so an `agentlane exec` in either runs with them and brings up no lane. |
 
 ## On a browser lane
 
