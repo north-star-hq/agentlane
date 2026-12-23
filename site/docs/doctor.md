@@ -8,7 +8,7 @@ summary: "A server can return HTTP 200 while running another worktree's code. `a
 npx agentlane doctor
 ```
 
-`up` ends by running `doctor`, and agents run it again before they trust a running app and whenever something looks off. It changes nothing in the lane: its checks read, and the only commands it runs are each needed shared service's `ready`, and an agent's guard hook on a harmless command when that hook has left no recent mark. It counts as a call on the lane, so it puts off parking, but it doesn't bring a parked lane back.
+`up` ends by running `doctor`, and agents run it again before they trust a running app and whenever something looks off. It changes nothing in the lane: its checks read, and the only commands it runs are each needed shared service's `ready`, an agent's guard hook on a harmless command when that hook has left no recent mark, and the project's own Playwright, which loads each Playwright config and stops before any test. It counts as a call on the lane, so it puts off parking, but it doesn't bring a parked lane back.
 
 ## What it checks
 
@@ -23,6 +23,7 @@ npx agentlane doctor
 | `resource <name>`                | Each resource was created for this lane and exported its values.                                      |
 | `shared <name>`                  | Each [shared service](shared.md) the lane needs answers its `ready`. When it fails, the fix is `up`, which starts it. |
 | `device`                         | The lane's simulator or emulator is booted.                                                           |
+| `background services`            | On iOS, every [background service](devices.md#background-services) the app uses, or `simulator.keep` names, is on. The line lists what is off. |
 | `device network`                 | On Android, `adb reverse` forwards the ports the app dials.                                           |
 | `app installed`, `app running`   | The app is on the device and running.                                                                 |
 | `app variant`                    | The installed build is the one `up` installed, not a build someone made by hand.                      |
@@ -31,6 +32,8 @@ npx agentlane doctor
 | `hygiene`                        | Location, appearance, keyboard and status bar read back as set.                                       |
 | `browser driver`, `browser libraries`, `browser` | The pinned driver is installed, Chrome finds its system libraries, and the browser on the lane's port is on this lane's profile. |
 | `web app`                        | The web app's URL answers without a server error.                                                     |
+| `script <name>`                  | A package script that goes around the lane gets a warning, never a failure, as [below](#scripts-that-go-around-the-lane). `up` skips this check. |
+| `tests <config>`                 | The Playwright config sends its tests to this lane. It fails when another worktree's copy of the app answers where they point, which is when [`exec`](up.md#whose-code-a-command-ran-against) refuses to run them, and warns when they point anywhere else. It loads the five configs nearest the top of the worktree with the Playwright in a `node_modules` folder above each, and names any config it didn't check, with the reason. `up` skips this check. |
 
 ## Reading the output
 
@@ -158,6 +161,34 @@ It also can't tell whether a mobile app's `signin` hook really signs it in, or w
 
 A config with no `setup` that `up` didn't write on this machine gets none of these lines.
 
+## Scripts that go around the lane
+
+A healthy lane doesn't help when `npm run e2e` opens `localhost:3000`, or `npm run ios` picks a simulator of its own. `doctor` reads the scripts in `package.json` and the shell scripts they call, runs none of them, and warns about each one that does this, even under [`exec`](up.md):
+
+- opens an address with one of the project's own ports written out, such as `localhost:3000` in a Next.js project, with `curl`, or hands it to Playwright, Cypress or WebdriverIO as the app to test;
+- aims `simctl` at `booted`;
+- aims `maestro` or `adb` at an emulator or simulator it names, or runs a `maestro` by its path;
+- runs `expo run:ios`, `expo start --ios`, `react-native run-android` or a command like them, or `xcodebuild test` on a simulator it names.
+
+```text
+warn  script e2e: package.json:7 sets BASE_URL to http://localhost:3000, a fixed address that isn't this lane's
+        fix: use AGENTLANE_WEB_PORT for the port there, keeping 3000 as the default when it isn't set, then run node_modules/.bin/agentlane exec -- npm run e2e
+ok    scripts that drive a device: under exec they use this lane's: run node_modules/.bin/agentlane exec -- npm run flows, and smoke the same way
+```
+
+The fix names the lane's value and leaves the edit to you, since how a script reads a variable depends on its quotes and its tool. A shell reads `${AGENTLANE_WEB_PORT:-3000}` in double quotes or none, never in single quotes. `cross-env` on Windows doesn't read that form, so put the default in the test runner's config there. With the old value as the default, the script still works outside a lane.
+
+The last line names every script that runs plain `maestro` or `adb`. Those need no change: `exec` puts them on the lane's device, and without it they drive whichever one they find.
+
+`doctor` reads the project's `package.json` and those of the workspace packages the lane's services run. It takes a project's own ports from the services' start commands: the port a script, the server's file or the Vite config gives, else the tool's default. It warns only when it is sure, and says nothing about:
+
+- any other fixed address, which may be a shared server, a mail catcher or another project's API;
+- an address given to a unit test runner, `wait-on` or a tool it doesn't know;
+- an address in a script that may start its own server, itself, through another script or through Playwright's `webServer`;
+- a command that runs only in some cases, such as one inside an `if` or a function of a shell script.
+
+Past six warnings, it prints five and names the rest. `--json` has every one.
+
 ## Checking the other platform
 
 `doctor` checks the platform `up` last ran for, else the config's. In a project with a mobile app and a web app, `--platform` checks the other:
@@ -181,6 +212,8 @@ A `warn` line doesn't fail `doctor`. It flags something to fix soon:
 - an MCP server entry whose time limit on one call is missing or too short, with the key and value to set;
 - Claude Code's skills or MCP server wired twice, by the plugin and by the project's own files;
 - a project that enables the Claude Code plugin when Claude Code hasn't installed it on this machine;
+- a Playwright config whose tests open an address other than the lane's, with the line to change, or that `doctor` didn't check;
+- a package script that goes around the lane, with its file and line and what to run or write instead;
 - `parked`: the lane is parked, with what its next call brings back. `doctor` skips the device and service checks then, and any call on the lane, such as `look`, `exec` or `up`, brings it back first.
 
 ## JSON output

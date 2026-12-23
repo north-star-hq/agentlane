@@ -14,7 +14,7 @@ The commands they print run as printed from the folder you're in: `node_modules/
 | --------- | ----------------------------------------------------------------------- |
 | 1         | A step or check failed. The output names the fix.                       |
 | 2         | The command line or `agentlane.json` is wrong, such as a field the schema doesn't allow. |
-| 3         | Refused: another session holds what you asked for, this folder has no lane, or a sandbox keeps agentlane from what it needs. |
+| 3         | Refused: another session holds what you asked for, this folder has no lane, or a sandbox keeps agentlane from what it needs. Under `exec`, also tests that ran, or a command that would have run, against another worktree's code. |
 
 In a web project with no `agentlane.json`, `up` [works one out](up.md#in-a-project-with-no-config-yet). When it can't, or no agent is wired, `up` and `doctor` say so and name the `setup` skill. Ask your agent to set the project up with agentlane.
 
@@ -56,8 +56,10 @@ A port can be taken by a process agentlane didn't start, such as a dev server yo
 
 ```text
 FAIL  service web: ... the listener pid 4188 runs in ~/code/shop, outside this worktree ~/code/shop/.claude/worktrees/checkout-fix, so 41300 serves that folder's code
-        fix: make services.web.start run this worktree's code (its cwd and the paths it starts), then node_modules/.bin/agentlane restart web
+        fix: node_modules/.bin/agentlane release   (then node_modules/.bin/agentlane up, which gives this lane a fresh port and leaves pid 4188 running); or kill 4188   (only if pid 4188 is yours to stop; then node_modules/.bin/agentlane up)
 ```
+
+`exec` refuses to run a command on that lane while the process belongs to another worktree of the repository. When the listener is the lane's own service, started from the wrong folder, `exec` still runs commands, and the fix is to make its `start` run this worktree's code.
 
 When the server hard-codes its port, make it read `AGENTLANE_<NAME>_PORT`. Every hard-coded port is a collision between agents.
 
@@ -106,6 +108,14 @@ A page that shows a sign-in form means the `signin` hook or its account is wrong
 ## A build that seems stuck
 
 When `up` prints `waiting for <worktree>'s build of <key>`, another worktree is building the same native app, and `up` will install that build when it lands. It builds by itself after 45 minutes, or at once if that build's process has died. A first native build takes many minutes anyway; follow it in the log `up` names, `hooks/build.log`.
+
+## Something in the app never answers on a simulator
+
+A call that works in a simulator you made and never answers in a lane, such as a push token, a contact list or a CloudKit request, can need a background service agentlane turned off. `doctor`'s `background services` line lists what is off. Add the feature's name to `simulator.keep` in `agentlane.json` and run `up`. [Background services](devices.md#background-services) has the names. To rule the services out, set `"keep": "all"` and run `up` again.
+
+## Simulators use far more memory than the budget counts
+
+Look at one iOS process in Activity Monitor. When small ones, such as `cfprefsd`, take around 90 MB each, the iOS runtime has lost its shared library cache, which can happen after a macOS or Xcode update, and every simulator on it needs several times its usual memory. `xcrun simctl runtime dyld_shared_cache update --all` builds the caches again.
 
 ## Moving from 0.2.x
 

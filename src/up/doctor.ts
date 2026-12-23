@@ -33,11 +33,12 @@ import { formatTime } from '../registry/format.ts';
 import { readLaneNeeds } from '../registry/registry.ts';
 import { SHARED_READY_RUN_MAX_MS } from '../registry/shared.ts';
 import { describeRestarts } from '../registry/parks.ts';
-import type { LaneInfo, ParkStatus } from '../registry/types.ts';
+import type { ClaimedDevice, LaneInfo, ParkStatus } from '../registry/types.ts';
 import { explainInspection, inspectService, insteadOfLeaving, listenersElsewhere, runsInWorktree } from '../services/services.ts';
 import type { EnvDeps } from './deps.ts';
 import { laneDir, serviceLog } from './lane-files.ts';
 import { toolchainFindings } from './preflight.ts';
+import { describeLacking, describeServices, readUses, slimPlan } from './simulator.ts';
 
 export interface DoctorCheck {
   name: string;
@@ -181,6 +182,29 @@ async function androidHygieneCheck(deps: EnvDeps, config: MobileConfig, serial: 
     };
   } catch (error) {
     return { name: 'hygiene', ok: false, detail: message(error), fix: UP };
+  }
+}
+
+async function backgroundServicesCheck(
+  deps: EnvDeps,
+  sim: SimTools,
+  config: MobileConfig,
+  lane: LaneInfo & { device: ClaimedDevice },
+): Promise<DoctorCheck> {
+  const name = 'background services';
+  const { device } = lane;
+  try {
+    const [bundle, off] = await Promise.all([sim.appContainer(device.id, config.app.bundleId), sim.readServicesOff(device.id)]);
+    const plan = slimPlan({ state: stateDir(deps.env), lane: lane.id, config }, device.runtime, readUses(bundle));
+    const lacking = describeLacking(plan, off);
+    return {
+      name,
+      ok: lacking === null,
+      detail: lacking ?? describeServices(plan, off, device.runtimeName),
+      fix: `${UP} (it restarts the simulator with what it lacks on)`,
+    };
+  } catch (error) {
+    return { name, ok: false, detail: message(error), fix: UP };
   }
 }
 
@@ -399,6 +423,7 @@ export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<Docto
   });
 
   if (booted) {
+    if (lane.device) checks.push(await backgroundServicesCheck(deps, sim, mobile, { ...lane, device: lane.device }));
     try {
       checks.push(...(await appChecks(sim, mobile, lane, udid, input.installed)));
     } catch (error) {
@@ -447,7 +472,7 @@ async function serviceChecks(deps: EnvDeps, config: ProjectConfig, lane: LaneInf
     const code =
       elsewhere.length === 0
         ? ''
-        : `; ${elsewhere.map(l => `the listener pid ${String(l.pid)} runs in ${l.cwd ?? '(unknown)'}`).join(', ')}, outside this worktree ${lane.worktree}, so ${String(port)} serves that folder's code`;
+        : `; ${elsewhere.map(l => `the listener pid ${String(l.pid)} runs in ${l.cwd}`).join(', ')}, outside this worktree ${lane.worktree}, so ${String(port)} serves that folder's code`;
     checks.push({
       name: `service ${service.name}`,
       ok: seen.healthy && elsewhere.length === 0,
@@ -591,15 +616,33 @@ function parkCheck(lane: LaneInfo, park: ParkStatus): DoctorCheck {
   };
 }
 
+export function withChecks(report: DoctorReport, more: readonly DoctorCheck[]): DoctorReport {
+  return { ...report, ok: report.ok && more.every(c => c.ok), checks: [...report.checks, ...more] };
+}
+
 function finish(lane: LaneInfo | null, checks: DoctorCheck[]): DoctorReport {
   return { ok: checks.every(c => c.ok), lane: lane?.id ?? null, checks };
 }
 
+/** What the name of a warning about one of the project's package scripts starts with. */
+export const SCRIPT_CHECK = 'script ';
+const MOST_SCRIPTS = 5;
+
 export function renderDoctor(report: DoctorReport): string {
-  const lines = report.checks.map(c => {
-    const head = `${c.ok ? (c.warning ? 'warn' : 'ok  ') : 'FAIL'}  ${c.name}: ${c.detail}`;
-    return c.ok && !c.warning ? head : `${head}\n        fix: ${c.fix}`;
-  });
+  const scripts = report.checks.filter(c => c.name.startsWith(SCRIPT_CHECK));
+  const left = scripts.slice(scripts.length > MOST_SCRIPTS + 1 ? MOST_SCRIPTS : scripts.length);
+  const lines = report.checks
+    .filter(c => !left.includes(c))
+    .map(c => {
+      const head = `${c.ok ? (c.warning ? 'warn' : 'ok  ') : 'FAIL'}  ${c.name}: ${c.detail}`;
+      return c.ok && !c.warning ? head : `${head}\n        fix: ${c.fix}`;
+    });
+  if (left.length > 0) {
+    const names = left.map(c => c.name.slice(SCRIPT_CHECK.length)).join(', ');
+    lines.push(
+      `warn  ${String(left.length)} more scripts go around the lane: ${names}\n        fix: ${CLI} doctor --json has each one's fix`,
+    );
+  }
   const failed = report.checks.filter(c => !c.ok);
   if (failed.length === 0) lines.push('ready');
   else {

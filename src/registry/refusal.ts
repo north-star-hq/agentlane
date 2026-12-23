@@ -8,6 +8,7 @@ export const REFUSAL_CODES = [
   'registry-busy',
   'resource-busy',
   'lane-busy',
+  'wrong-code',
 ] as const;
 
 export type RefusalCode = (typeof REFUSAL_CODES)[number];

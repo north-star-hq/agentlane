@@ -8,6 +8,7 @@ import type { BuildCacheConfig } from '../cache/config.ts';
 import { parseBuildCacheConfig } from '../cache/config.ts';
 import type { Appearance, Coordinate } from '../devices/tools.ts';
 import type { Platform } from '../devices/backend.ts';
+import type { Keep } from '../devices/slim.ts';
 import { CLI, CONFIG_FILE, ENV_PREFIX, FORMER, SCHEMA_FILE, TOOL } from '../name.ts';
 import { UsageError } from '../registry/refusal.ts';
 import type {
@@ -150,6 +151,8 @@ export interface ProjectConfig {
   hooks: Partial<Record<HookName, string>>;
   preconditions: Precondition[];
   hygiene: { location?: Coordinate; appearance?: Appearance };
+  /** The background features the lanes' iOS simulators keep on besides the ones the app is seen to use. */
+  simulator: { keep: Keep };
   buildCache: BuildCacheConfig | null;
   driver: { flows: string | null } | null;
   /** What is left to set up; null for a config that keeps no such list. */
@@ -232,6 +235,7 @@ interface RawConfig {
   hooks?: Partial<Record<HookName, string>>;
   preconditions?: { name: string; run: string; fix: string; before?: PreconditionStage; platforms?: ProjectPlatform[] }[];
   hygiene?: { location?: Coordinate; appearance?: Appearance };
+  simulator?: { keep?: Keep };
   buildCache?: unknown;
   driver?: { flows?: string };
   setup?: SetupMarks;
@@ -474,6 +478,7 @@ function normalize(raw: RawConfig, file: string): PlatformConfig {
       platforms: p.platforms ?? null,
     })),
     hygiene: { ...raw.hygiene },
+    simulator: { keep: raw.simulator?.keep ?? [] },
     buildCache: raw.buildCache === undefined ? null : parseBuildCacheConfig(raw.buildCache),
     driver: raw.driver ? { flows: raw.driver.flows ?? null } : null,
     setup: raw.setup ? { ...raw.setup } : null,

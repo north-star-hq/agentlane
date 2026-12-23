@@ -3,6 +3,7 @@ import type { Platform } from '../devices/backend.ts';
 import type { RegistryConfig } from './config.ts';
 import type { Owner, OwnerState, ProvenState } from './owner.ts';
 import type { LaneHold } from './holds.ts';
+import type { DeviceMemory } from './memory.ts';
 import type { ParkRestarts, ParkState } from './parks.ts';
 import type { SharedServiceStatus } from './shared.ts';
 
@@ -18,6 +19,10 @@ export interface DeviceRequest {
   strict?: boolean | undefined;
   /** The pool device to take when it is free and fits, such as the one a parked lane gave back. */
   prefer?: string | undefined;
+  /** Readies the device once the lane holds it, before the claim boots it, and says what to tell the caller. */
+  prepare?: ((lane: Lane) => Promise<string[]>) | undefined;
+  /** What the device `id`, which the claim has booted, counts for in the memory budget; null for its platform's figure. */
+  measure?: ((id: string) => Promise<DeviceMemory | null>) | undefined;
 }
 
 export interface BrowserRequest {
@@ -250,6 +255,8 @@ export interface PoolDeviceStatus {
   state: DeviceState | 'creating';
   /** Null unless the device is lent to a run. */
   borrow: PoolBorrow | null;
+  /** What it counts for in the memory budget while a lane or a run holds it. */
+  memoryMb: number;
 }
 
 /** Why a borrow lent fewer devices than it was asked for. */

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { AGENT_HELP } from '../../src/agents/cli.ts';
 import { BENCH_HELP } from '../../src/bench-cli.ts';
+import { FEATURES, ROWS } from '../../src/devices/slim.ts';
 import { DRIVER_HELP } from '../../src/driver-cli.ts';
 import { TOOLS } from '../../src/mcp/tools.ts';
 import { HOOK_HELP } from '../../src/plugin/hook-cli.ts';
@@ -263,6 +264,7 @@ const CONFIG_NODES: Record<string, (schema: Schema) => { node: SchemaNode; prefi
   'cache-command': schema => ({ node: cacheInput(schema, 'command'), prefix: 'buildCache.inputs[].' }),
   setup: schema => ({ node: resolve(schema, { $ref: '#/$defs/setup' }), prefix: 'setup.' }),
   driver: schema => ({ node: resolve(schema, { $ref: '#/$defs/driver' }), prefix: 'driver.' }),
+  simulator: schema => ({ node: resolve(schema, { $ref: '#/$defs/simulator' }), prefix: 'simulator.' }),
 };
 
 function cacheInput(schema: Schema, kind: string): SchemaNode {
@@ -303,6 +305,29 @@ function mcpMarkdown(name: string): string {
 
 export const MCP_TOOLS = TOOLS.map(t => t.name);
 
+/** The background features a simulator goes without, from the table agentlane plans them with. */
+function simulatorMarkdown(name: string): string {
+  if (name !== 'features') throw new Error(`no simulator table '${name}'; the table is features`);
+  const rows = FEATURES.map(feature => {
+    const { what, entitlements = [], frameworks = [], infoKeys = [], files = [] } = ROWS[feature];
+    const signs = [
+      ...(entitlements.length > 0 ? [`the ${orList(entitlements)} entitlement`] : []),
+      ...(frameworks.length > 0 ? [`code that links ${orList(frameworks)}`] : []),
+      ...(infoKeys.length > 0 ? [`${orList(infoKeys)} in its Info.plist`] : []),
+      ...(files.length > 0 ? [`${orList(files)} in its bundle`] : []),
+    ];
+    return `| ${code(feature)} | ${cell(what)} | ${signs.length > 0 ? cell(signs.join(', or ')) : 'Nothing: name it in `simulator.keep`'} |`;
+  });
+  return ['| Name | What is missing while it is off | On by itself when the app has |', '| --- | --- | --- |', ...rows].join(
+    '\n',
+  );
+}
+
+function orList(names: readonly string[]): string {
+  const short = names.map(n => code(n.replace('com.apple.developer.', '')));
+  return short.length < 2 ? short.join('') : `${short.slice(0, -1).join(', ')} or ${short.at(-1) ?? ''}`;
+}
+
 const DIRECTIVE = /^<!-- generated: ([a-z]+) ([A-Za-z-]+) -->$/gm;
 
 /** Replaces each `<!-- generated: <kind> <name> -->` line with Markdown made from the source it names. */
@@ -311,6 +336,7 @@ export function expandGenerated(markdown: string): string {
     if (kind === 'cli') return cliMarkdown(name);
     if (kind === 'config') return configMarkdown(name);
     if (kind === 'mcp') return mcpMarkdown(name);
+    if (kind === 'simulator') return simulatorMarkdown(name);
     throw new Error(`unknown generated block '${kind}'`);
   });
 }

@@ -162,7 +162,7 @@ function readMark(raw: string | undefined): BringUpMark | null {
  * True for a call made by what an `up` of this seat's lane runs (its hooks, resources and services) while that up runs:
  * the process the mark names holds the seat's turn, or runs above this one.
  */
-function insideBringUp(deps: EnvDeps, seat: LaneSeat): boolean {
+export function insideBringUp(deps: EnvDeps, seat: LaneSeat): boolean {
   const mark = readMark(deps.env[BRINGING_UP_ENV]);
   if (mark?.seat !== seatHash(seat)) return false;
   const named = (p: ProcessIdentity | undefined) => p?.pid === mark.pid && p.start === mark.start;

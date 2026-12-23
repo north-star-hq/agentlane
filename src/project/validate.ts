@@ -231,10 +231,14 @@ export class SchemaValidator {
     if (passing === 1) return [];
     if (passing > 1) return [{ path, schemaPath: at, message: 'matches more than one of the allowed shapes' }];
     const isChild = (p: SchemaProblem) => p.path.startsWith(`${path}/`) && !p.path.slice(path.length + 1).includes('/');
-    const otherType = (p: SchemaProblem) => p.path === path && p.schemaPath.endsWith('/type');
-    const discriminated = results.filter(r => !r.some(p => (p.schemaPath.endsWith('/const') && isChild(p)) || otherType(p)));
+    const otherKind = (r: SchemaProblem[]) => r.find(p => p.path === path && /\/(?:type|const)$/.test(p.schemaPath));
+    const discriminated = results.filter(
+      r => otherKind(r) === undefined && !r.some(p => p.schemaPath.endsWith('/const') && isChild(p)),
+    );
     const [only] = discriminated;
     if (discriminated.length === 1 && only) return only;
-    return [{ path, schemaPath: at, message: `must match one of the ${String(branches.length)} allowed shapes` }];
+    const kinds = results.map(otherKind);
+    const why = kinds.every(k => k !== undefined) ? `: ${kinds.map(k => k.message).join('; ')}` : '';
+    return [{ path, schemaPath: at, message: `must match one of the ${String(branches.length)} allowed shapes${why}` }];
   }
 }
