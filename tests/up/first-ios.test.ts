@@ -428,8 +428,9 @@ test(
     await compiling(expo, 1);
     await first.cut();
     const second = build();
-    const third = build();
+    await until(() => inExpo(expo.w).length === 2, 20_000);
     await second.cutAlone();
+    const third = build();
     const elsewhere = other.build();
     await until(() => fs.existsSync(path.join(other.lane, 'expo-ios')), 20_000);
     fs.rmSync(expo.hold);
@@ -443,6 +444,19 @@ test(
     assert.deepEqual(inExpo(expo.w), []);
   },
 );
+
+test('an up whose iOS build is taken from under it builds the app again', LIMIT, async t => {
+  const expo = bare(t);
+  fs.writeFileSync(expo.hold, '');
+  const up = builds(t, expo).build();
+  await compiling(expo, 1);
+  const running = workers(expo);
+  fs.rmSync(path.join(expo.w.project, '.expo/agentlane'), { recursive: true });
+  for (const pid of running) process.kill(pid, 'SIGKILL');
+  fs.rmSync(expo.hold);
+  assert.equal(await up.code, 0);
+  assert.equal(builtTimes(expo), 2);
+});
 
 test("a build that another session's up left in the same folder keeps its files out of this one's", LIMIT, async t => {
   const expo = bare(t);

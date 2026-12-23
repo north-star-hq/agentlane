@@ -65,26 +65,34 @@ wanted() {
   return 1
 }
 
-end_build() {
+stop_workers() {
   for signal in TERM KILL; do
-    for group in $(workers "$1"); do kill -"$signal" "-$group" 2>/dev/null || true; done
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
-      if [ -z "$(workers "$1")" ]; then break 2; fi
-      sleep 1
+    for group in $(workers "$1"); do
+      kill -"$signal" "-$group" 2>/dev/null || true
+      for _ in 1 2 3 4 5 6 7 8 9 10; do
+        if ! alive "-$group"; then break; fi
+        sleep 1
+      done
     done
   done
-  # Compilers that outlive xcodebuild for a moment may still write there.
-  if ! rm -rf "${1:?}"; then
-    sleep 3
-    rm -rf "${1:?}"
-  fi
+}
+
+# A build leaves its place in one step, so nobody who comes for it takes an app that is half removed.
+remove_build() {
+  stop_workers "$1"
+  removed=${1%/*}/removed.$$
+  rm -rf "${removed:?}"
+  mv "$1" "$removed" 2>/dev/null || return 0
+  rm -rf "${removed:?}"
 }
 
 end_unwanted() {
   case $1 in
-    */new.*) if alive "${1##*.}"; then return 0; fi ;;
+    */new.* | */removed.*) if alive "${1##*.}"; then return 0; fi ;;
   esac
-  if ! wanted "$1"; then end_build "$1"; fi
+  if wanted "$1"; then return 0; fi
+  stop_workers "$1"
+  if ! wanted "$1"; then remove_build "$1"; fi
 }
 
 let_go() {
@@ -103,6 +111,15 @@ keep_dev_menu_closed() {
       fi
     done
   done
+}
+
+# For a build that ended or went while this hook waited for it, as when another up had just found it unwanted.
+start_over() {
+  if [ -n "$started_over" ] || [ ! -L "$mine" ]; then
+    die "the iOS build was ended before it was done, as when its lane is released. Run up again to build the app"
+  fi
+  end_unwanted "$build"
+  exec sh "$tools/expo-ios.sh" build "$lane" again
 }
 
 drop_working_files() {
@@ -151,6 +168,7 @@ case ${1-} in
 
   build)
     lane=${2:?"$usage"}
+    started_over=${3-}
     up=${AGENTLANE_EXPO_IOS_UP:-$PPID}
     mine=$lane/expo-ios/$up
     [ "${AGENTLANE_PLATFORM-}" = ios ] ||
@@ -169,9 +187,9 @@ case ${1-} in
       # A rename fails where there is a folder with files in it, so of two that come at once one makes the build.
       node -e 'require("node:fs").renameSync(process.argv[1], process.argv[2])' "$new" "$build" 2>/dev/null || true
     fi
-    ln -sfn "$mine" "$build/$link_to_me"
+    ln -sfn "$mine" "$build/$link_to_me" 2>/dev/null || start_over
     for other in "$lane"/expo-ios/*; do
-      if ! alive "${other##*/}"; then let_go "$other"; fi
+      if [ "$other" != "$mine" ] && ! alive "${other##*/}"; then let_go "$other"; fi
     done
     for other in "$builds"/*; do end_unwanted "$other"; done
 
@@ -186,12 +204,10 @@ case ${1-} in
     fi
     echo "the build writes its output to $build/log"
     until finished "$build"; do
-      if [ -z "$(workers "$build")" ] && ! finished "$build"; then
-        die "the iOS build was ended before it was done, as when its lane is released. Run up again to build the app"
-      fi
+      if [ -z "$(workers "$build")" ] && ! finished "$build"; then start_over; fi
       sleep 1
     done
-    cat "$build/log"
+    cat "$build/log" 2>/dev/null || start_over
     if [ -e "$build/failed" ]; then exit "$(cat "$build/failed")"; fi
     ;;
 
@@ -219,7 +235,7 @@ case ${1-} in
   leave)
     lane=${2:?"$usage"}
     up=${3:?"$usage"}
-    if [ -e "$lane/expo-ios/$up/failed" ]; then end_build "$(readlink "$lane/expo-ios/$up")"; fi
+    if [ -e "$lane/expo-ios/$up/failed" ]; then remove_build "$(readlink "$lane/expo-ios/$up")"; fi
     for link in "$lane"/expo-ios/*; do
       if [ "${link##*/}" = "$up" ] || ! alive "${link##*/}"; then let_go "$link"; fi
     done
