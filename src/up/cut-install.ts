@@ -1,31 +1,41 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { tryLock, unlock } from '../driver/lock.ts';
-import { TOOL } from '../name.ts';
+import { CLI, TOOL } from '../name.ts';
 import type { ProcessIdentity } from '../processes.ts';
 import type { ServiceSystem } from '../services/system.ts';
 
 const BEAT_MS = 500;
+/** How often an install that runs is asked whether it has made its node_modules yet. */
+const LOOK_MS = 50;
 const WAIT_MS = 500;
 /** How long after an `up` last noted that it runs its install may still have written, on a machine too busy to note it in time. */
 const LATE_MS = 2000;
-/** How far behind the clock a file system may stamp a new folder. */
-const STAMP_MS = 100;
 
-/** The files npm, pnpm and Yarn write into node_modules as an install ends. */
+/** The files npm, pnpm and Yarn write into node_modules once its packages are there, before the project's own scripts run. */
 const LAST_WRITTEN = ['.package-lock.json', '.modules.yaml', '.yarn-integrity', '.yarn-state.yml'];
 
+/** What an install makes in its folder, either of which says to the setup hook that there is nothing to install. */
+const MAKES = ['node_modules', '.pnp.cjs'];
+
+/** One thing an install made, told apart from another by the same name that somebody put there since. */
+interface Made {
+  name: string;
+  inode: number;
+  born: number;
+}
+
 /**
- * What an `up` keeps while it installs packages in a folder that had none, so a later one can tell a node_modules it left
- * half-written. The file's modification time is when that `up` last ran.
+ * What an `up` keeps from the start of an install in a folder that had none until it succeeds, so a later one can tell
+ * one that was cut off. The file's modification time is when the install was last seen to run.
  */
 interface Note {
   dir: string;
-  started: number;
-  by: ProcessIdentity;
-  /** The shell the install runs in and what it runs, any of which may outlive the `up`. */
+  /** The `up`, the shell its install runs in and what that runs, any of which may outlive the others. */
   running: ProcessIdentity[];
+  made: Made[];
 }
 
 interface Kept {
@@ -40,9 +50,16 @@ export interface InstallDeps {
   log: (line: string) => void;
 }
 
-/** Whether `dir`'s node_modules has a file its package manager writes last. */
+/** Whether `dir`'s node_modules has a file its package manager writes once the packages are in it. */
 export function wholeInstall(dir: string): boolean {
   return LAST_WRITTEN.some(file => fs.existsSync(path.join(dir, 'node_modules', file)));
+}
+
+function madeIn(dir: string): Made[] {
+  return MAKES.flatMap(name => {
+    const found = fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false });
+    return found === undefined ? [] : [{ name, inode: found.ino, born: found.birthtimeMs }];
+  });
 }
 
 function noteFile(stateDir: string, dir: string): string {
@@ -69,33 +86,34 @@ function identities(system: InstallDeps['system'], those: readonly { pid: number
 }
 
 /** Whether the install a note is about still runs; undefined when the process table can't be read. */
-function runs(system: InstallDeps['system'], { by, running }: Note): boolean | undefined {
-  const those = [by, ...running];
-  const starts = system.running(those.map(p => p.pid));
-  return starts && those.some(p => starts.get(p.pid) === p.start);
+function runs(system: InstallDeps['system'], { running }: Note): boolean | undefined {
+  const starts = system.running(running.map(p => p.pid));
+  return starts && running.some(p => starts.get(p.pid) === p.start);
 }
 
-/**
- * Whether the node_modules an install was cut off in is as it left it: a folder made while it ran, that it didn't finish
- * and nothing has changed since `ended`. Any other is somebody else's, however unfinished it looks.
- */
-function leftHalfWritten(note: Note, ended: number): boolean {
-  const modules = path.join(note.dir, 'node_modules');
+/** Whether nothing at the top of what an install made in `dir` has changed since `ended`. */
+function untouched(dir: string, made: readonly Made[], ended: number): boolean {
   try {
-    const made = fs.lstatSync(modules);
-    if (!made.isDirectory() || made.birthtimeMs < note.started - STAMP_MS || wholeInstall(note.dir)) return false;
-    const entries = fs.readdirSync(modules).map(name => fs.lstatSync(path.join(modules, name)).ctimeMs);
-    return Math.max(made.ctimeMs, ...entries) <= ended + LATE_MS;
+    const changes = made.flatMap(({ name }) => {
+      const at = path.join(dir, name);
+      const inside = fs.statSync(at).isDirectory() ? fs.readdirSync(at).map(entry => path.join(at, entry)) : [];
+      return [at, ...inside].map(file => fs.lstatSync(file).ctimeMs);
+    });
+    return Math.max(...changes) <= ended + LATE_MS;
   } catch {
     return false;
   }
 }
 
-/** What the next step is for `dir`: to wait for an install that runs, to leave its node_modules alone, or to install. */
+/**
+ * What the next step is for `dir`: to wait for an install that runs, to leave what is installed there alone, or to
+ * install, on nothing or on what an `up` that was cut off left. That is taken away first while it's as the `up` left it,
+ * and installed over once somebody has changed it.
+ */
 type Turn =
   | { kind: 'wait'; running: boolean }
   | { kind: 'leave'; cutOff: boolean }
-  | { kind: 'install'; note: Note; file: string; halfWritten: boolean };
+  | { kind: 'install'; note: Note; file: string; left: 'nothing' | 'as it was' | 'changed' };
 
 function takeTurn({ stateDir, system, me }: InstallDeps, dir: string, seenRunning: number): Turn {
   const file = noteFile(stateDir, dir);
@@ -107,14 +125,15 @@ function takeTurn({ stateDir, system, me }: InstallDeps, dir: string, seenRunnin
     const running = kept ? runs(system, kept.note) : false;
     if (running === undefined) return { kind: 'leave', cutOff: false };
     if (running) return { kind: 'wait', running };
-    const halfWritten = kept !== null && leftHalfWritten(kept.note, Math.max(kept.beat, seenRunning));
-    if (fs.existsSync(path.join(dir, 'node_modules')) && !halfWritten) {
+    const made = madeIn(dir);
+    if (made.length > 0 && (!kept || !isDeepStrictEqual(made, kept.note.made))) {
       fs.rmSync(file, { force: true });
       return { kind: 'leave', cutOff: kept !== null };
     }
-    const note: Note = { dir, started: halfWritten ? kept.note.started : Date.now(), by: me, running: [] };
+    const asItWas = kept !== null && untouched(dir, made, Math.max(kept.beat, seenRunning));
+    const note: Note = { dir, running: [me], made };
     writeNote(file, note);
-    return { kind: 'install', note, file, halfWritten };
+    return { kind: 'install', note, file, left: made.length === 0 ? 'nothing' : asItWas ? 'as it was' : 'changed' };
   } finally {
     unlock(lock, me);
   }
@@ -122,14 +141,14 @@ function takeTurn({ stateDir, system, me }: InstallDeps, dir: string, seenRunnin
 
 /**
  * Runs an install that does nothing where `dir` has a node_modules, after any other `up`'s install there has ended. One
- * that an earlier `up` was cut off in is taken away first, so that it runs again, and only when it's still as that left it.
+ * that was cut off, also in the project's own scripts, is run again: `over` what it left once somebody has changed that.
  */
 export async function installPackages<T>(
   deps: InstallDeps,
   dir: string,
-  install: (onStart: (pid: number) => void) => Promise<T>,
+  install: (onStart: (pid: number) => void, over: boolean) => Promise<T>,
 ): Promise<T> {
-  const { system } = deps;
+  const { system, me } = deps;
   const say = (line: string) => {
     deps.log(`${TOOL} up: ${line}`);
   };
@@ -143,40 +162,55 @@ export async function installPackages<T>(
     }
     await new Promise(resolve => setTimeout(resolve, WAIT_MS));
   }
+  const cutOff = `an earlier up was cut off while it installed packages in ${dir}`;
   if (turn.kind === 'leave') {
     if (turn.cutOff)
       say(
-        `an earlier up was cut off while it installed packages in ${dir}. The node_modules there now ${wholeInstall(dir) ? 'looks finished' : 'has changed since'}, so up leaves it alone. If the app lacks packages, stop what runs from that folder, delete its node_modules and run up again`,
+        `${cutOff}, and up can't tell who made the node_modules there now, so it stays as it is. If the app lacks packages, stop what runs from that folder, delete its node_modules and run ${CLI} up again`,
       );
-    return install(nothing);
+    return install(nothing, false);
   }
 
-  const { note, file, halfWritten } = turn;
+  const { note, file, left } = turn;
   let shell: ProcessIdentity | undefined;
+  const lookAround = () => {
+    const made = shell ? madeIn(dir) : [];
+    if (made.length === 0 || isDeepStrictEqual(made, note.made)) return;
+    note.made = made;
+    writeNote(file, note);
+  };
+  const look = setInterval(() => {
+    if (note.made.length === 0) lookAround();
+  }, LOOK_MS);
   const beat = setInterval(() => {
-    const below = shell && note.running.length < 2 ? (system.descendants(shell.pid) ?? []) : [];
-    if (shell && below.length > 0) {
-      note.running = [shell, ...identities(system, below)];
-      writeNote(file, note);
-      return;
-    }
-    const now = new Date();
-    fs.utimes(file, now, now, nothing);
+    lookAround();
+    const below = shell ? identities(system, system.descendants(shell.pid) ?? []) : [];
+    if (shell && below.length > 0) note.running = [me, shell, ...below];
+    writeNote(file, note);
   }, BEAT_MS);
   try {
-    if (halfWritten) {
-      say(
-        `an earlier up was cut off while it installed packages in ${dir}, so up deletes the half-written node_modules it left and installs again`,
-      );
-      await fs.promises.rm(path.join(dir, 'node_modules'), { recursive: true, force: true, maxRetries: 3 });
-    }
-    return await install(pid => {
-      [shell] = identities(system, [{ pid }]);
-      note.running = shell ? [shell] : [];
+    if (left === 'as it was') {
+      say(`${cutOff}, so up deletes what it left there and installs again`);
+      for (const { name } of note.made)
+        await fs.promises.rm(path.join(dir, name), { recursive: true, force: true, maxRetries: 3 });
+      note.made = [];
       writeNote(file, note);
-    });
-  } finally {
-    clearInterval(beat);
+    } else if (left === 'changed')
+      say(`${cutOff}, and what it left has changed since, so up keeps it and installs again over it`);
+    const done = await install(pid => {
+      [shell] = identities(system, [{ pid }]);
+      note.running = shell ? [me, shell] : [me];
+      writeNote(file, note);
+    }, left === 'changed');
     fs.rmSync(file, { force: true });
+    return done;
+  } catch (error) {
+    note.running = note.running.filter(({ pid }) => pid !== me.pid);
+    if (madeIn(dir).length === 0 && runs(system, note) === false) fs.rmSync(file, { force: true });
+    else writeNote(file, note);
+    throw error;
+  } finally {
+    clearInterval(look);
+    clearInterval(beat);
   }
 }

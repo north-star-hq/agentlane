@@ -76,6 +76,12 @@ const MANAGERS: [string, Record<string, unknown>, string, string][] = [
   ['pnpm-lock.yaml', { 'pnpm-lock.yaml': '' }, `exec pnpm run dev ${FLAGS}`, 'pnpm install --frozen-lockfile'],
   ["Yarn 1's yarn.lock", { 'yarn.lock': '# yarn lockfile v1\n' }, `exec yarn run dev ${FLAGS}`, 'yarn install --frozen-lockfile'],
   [
+    'a package-lock.json whose workspaces may have a node_modules, which npm ci would delete',
+    { 'package.json': { ...VITE, workspaces: ['packages/*'] }, 'package-lock.json': '{}' },
+    `exec npm run dev -- ${FLAGS}`,
+    'npm install --no-save --no-audit --no-fund',
+  ],
+  [
     'no lockfile, which the install must not write',
     {},
     `exec npm run dev -- ${FLAGS}`,
@@ -90,6 +96,21 @@ for (const [what, lock, start, install] of MANAGERS) {
     assert.equal(found.setup, guarded(install));
   });
 }
+
+test('up installs a Yarn 4 project with no lockfile by a command it has, and takes back both things a failed one leaves', t => {
+  const p = project(t, { 'package.json': { ...VITE, packageManager: 'yarn@4.9.2' } });
+  assert.equal(
+    configOf(p.workOut()).setup,
+    '[ -d node_modules ] || [ -f .pnp.cjs ] || yarn install --no-immutable || { rm -rf node_modules .pnp.cjs; exit 1; }',
+  );
+});
+
+test('a script whose name has a space is the one that runs, and not the one its first word names', t => {
+  const scripts = { dev: 'npm run "web local"', 'web local': 'vite', web: 'prisma db push' };
+  const plan = project(t, { 'package.json': { ...VITE, scripts } }).workOut();
+  assert.equal(configOf(plan).start, `exec npm run 'web local' -- ${FLAGS}`);
+  assert.equal(plan.runs, "npm run 'web local'");
+});
 
 test("up refuses two managers' lockfiles, and a manager that isn't installed, before anything runs", t => {
   const both = project(t, { 'package.json': VITE, 'package-lock.json': '{}', 'yarn.lock': '' });
@@ -196,6 +217,30 @@ const OWN_SERVERS: [string, Record<string, unknown>, RegExp][] = [
     /dev\.js can run other programs/,
   ],
   [
+    'a file its dev server loads first that runs other programs',
+    {
+      'package.json': { ...VITE, scripts: { dev: 'node -r ./migrate.cjs node_modules/vite/bin/vite.js' } },
+      'migrate.cjs': "require('node:child_process').execSync('prisma db push')",
+    },
+    /migrate\.cjs can run other programs/,
+  ],
+  [
+    'a migration in the wrangler config its script names',
+    {
+      'package.json': { scripts: { dev: 'wrangler dev -c cloudflare/wrangler.toml' } },
+      'cloudflare/wrangler.toml': '[build]\ncommand = "echo \\"tables\\" && prisma db push"\n',
+    },
+    /whose cloudflare\/wrangler\.toml runs `prisma db push` first/,
+  ],
+  [
+    "a migration in the wrangler config above its app's folder",
+    {
+      'apps/api/package.json': { scripts: { dev: 'wrangler dev src/index.ts' } },
+      'wrangler.toml': 'command = "tsc"\n[env.dev.build]\ncommand = "prisma db push"\n',
+    },
+    /whose \.\.\/\.\.\/wrangler\.toml runs `prisma db push` first/,
+  ],
+  [
     'a migration in its install',
     { 'package.json': { ...VITE, scripts: { dev: 'vite', postinstall: 'prisma generate && prisma migrate deploy' } } },
     /installing the packages may run `prisma migrate deploy` \(the postinstall script\) in package\.json/,
@@ -261,6 +306,13 @@ for (const [what, files, found] of OWN_SERVERS) {
 }
 
 const STARTS: [string, Record<string, unknown>][] = [
+  [
+    'a wrangler config its script names, which only compiles',
+    {
+      'package.json': { scripts: { dev: 'wrangler dev --config cloudflare/wrangler.jsonc' } },
+      'cloudflare/wrangler.jsonc': '{ // "command": "prisma db push"\n "build": { "command": "tsc" } }',
+    },
+  ],
   [
     'an install that generates code and wires up git hooks',
     {

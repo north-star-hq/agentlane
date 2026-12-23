@@ -8,7 +8,7 @@ import { shellQuote } from '../registry/format.ts';
 import { UsageError } from '../registry/refusal.ts';
 import { saysProduction, scriptsOf, type Manifest } from './commands.ts';
 import { configElsewhere, unseenDefaultBranch } from './other-configs.ts';
-import { installHook, unknownInInstalls, type PlacedPackage } from './install.ts';
+import { installHook, NPM_KEEPING_LOCK, unknownInInstalls, type PlacedPackage } from './install.ts';
 import {
   otherServerScript,
   readScript,
@@ -498,21 +498,12 @@ function serves(file: string, aliases: Aliases): boolean {
 /** Refuses a server of the project's own that can't take the lane's port or does more than serve, and returns the variables that give it a port. */
 function ownServerEnv({ top, start }: Project, { pkg, start: script }: Server): string {
   const { entry, loads, env } = script;
-  if (entry === null) return env;
   const dir = path.join(top, pkg.folder);
-  const file = resolveEntry(path.join(dir, entry));
+  const file = entry === null ? null : resolveEntry(path.join(dir, entry));
   const refuse = (why: string, fix: string): never => {
     throw new CantWorkOut(start, `and ${why}`, fix, saysOf(pkg, script));
   };
-  if (file === null) {
-    return refuse(
-      `${path.posix.join(pkg.folder, entry)} isn't here, so it may be a build's output`,
-      byHand(`add a dev script that runs the source, or write ${CONFIG_FILE} with the build in its setup hook`),
-    );
-  }
-  const text = readText(file);
-  const shown = path.relative(top, file);
-  const launcher = [file, ...loads.map(load => resolveEntry(path.join(dir, load)))].find(
+  const launcher = [file, ...loads.map(load => resolveEntry(path.resolve(dir, load)))].find(
     one => one !== null && RUNS_PROGRAMS.test(withoutComments(readText(one))),
   );
   if (typeof launcher === 'string') {
@@ -521,6 +512,15 @@ function ownServerEnv({ top, start }: Project, { pkg, start: script }: Server): 
       byHand(`write ${CONFIG_FILE} with the command that starts the app, once you know what that file runs`),
     );
   }
+  if (entry === null) return env;
+  if (file === null) {
+    return refuse(
+      `${path.posix.join(pkg.folder, entry)} isn't here, so it may be a build's output`,
+      byHand(`add a dev script that runs the source, or write ${CONFIG_FILE} with the build in its setup hook`),
+    );
+  }
+  const text = readText(file);
+  const shown = path.relative(top, file);
   const port = portInCode(text);
   if (port !== null) {
     return refuse(
@@ -614,14 +614,14 @@ function installing(project: Project, pkg: PlacedPackage): Installing {
   if (!needed) return { ...found, command: null };
 
   const locked = locks.some(([, manager]) => manager === choice.manager);
+  const hasWorkspaces = jsonObjectAt(path.join(dir, 'package.json'))?.workspaces !== undefined;
+  const npm = !locked ? 'npm install --no-package-lock' : hasWorkspaces ? NPM_KEEPING_LOCK : 'npm ci';
   const command = {
-    npm: locked ? 'npm ci --no-audit --no-fund' : 'npm install --no-package-lock --no-audit --no-fund',
+    npm: `${npm} --no-audit --no-fund`,
     pnpm: locked ? 'pnpm install --frozen-lockfile' : 'pnpm install --no-lockfile',
-    yarn: !locked
-      ? 'yarn install --no-lockfile'
-      : choice.classicYarn
-        ? 'yarn install --frozen-lockfile'
-        : 'yarn install --immutable',
+    yarn: choice.classicYarn
+      ? `yarn install ${locked ? '--frozen-lockfile' : '--no-lockfile'}`
+      : `yarn install ${locked ? '--immutable' : '--no-immutable'}`,
     bun: locked ? 'bun install --frozen-lockfile' : 'bun install --no-save',
   }[choice.manager];
   return { ...found, command };
@@ -629,7 +629,7 @@ function installing(project: Project, pkg: PlacedPackage): Installing {
 
 function startCommand(manager: PackageManager, start: ServerScript, env: string): string {
   const extra = start.args === '' ? '' : `${manager === 'npm' ? ' --' : ''} ${start.args}`;
-  return `${env === '' ? '' : `${env} `}exec ${manager} run ${start.script}${extra}`;
+  return `${env === '' ? '' : `${env} `}exec ${manager} run ${shellQuote(start.script)}${extra}`;
 }
 
 /** What to say about env files the app may read that this worktree lacks. */
@@ -851,7 +851,7 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
         : []),
       ...envNotes(missingEnv),
     ],
-    runs: `${install.manager} run ${server.start.script}`,
+    runs: `${install.manager} run ${shellQuote(server.start.script)}`,
     mayIgnorePort: server.start.entry !== null,
     entry: server.start.entry,
     restarts: server.start.restarts,

@@ -56,7 +56,7 @@ import type { HookName, MobileConfig, PlatformConfig, ProjectConfig, ProjectPlat
 import { envNotes, type Guess } from '../project/detect.ts';
 import { asMobile, findProjectConfig, forPlatform, loadProjectConfig, withoutApp } from '../project/config.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
-import { installHookFolder } from '../project/install.ts';
+import { readInstallHook } from '../project/install.ts';
 import { missingEnvFiles } from '../project/signs.ts';
 import { otherWorktrees } from '../project/worktree.ts';
 import { loadConfig, withProjectBlocks } from '../registry/config.ts';
@@ -216,13 +216,18 @@ interface DeviceCtx extends Ctx {
   config: MobileConfig;
 }
 
+interface HookChange {
+  /** What runs in place of the config's command. */
+  command?: string | undefined;
+  onStart?: (pid: number) => void;
+}
+
 async function hook(
   ctx: Ctx,
   name: HookName,
   extraEnv: Record<string, string> = {},
-  onStart?: (pid: number) => void,
+  { command = ctx.config.hooks[name], onStart }: HookChange = {},
 ): Promise<HookRun | null> {
-  const command = ctx.config.hooks[name];
   if (!command) return null;
   const log = hookLog(ctx.dir, name);
   ctx.deps.log(`${TOOL} ${ctx.command}: ${name}: ${command}   (log: ${log})`);
@@ -247,11 +252,13 @@ async function hook(
 
 /** The setup hook. One that `up` wrote to install packages runs again when an earlier `up` was cut off in it. */
 async function setupHook(ctx: Ctx, me: ProcessIdentity | undefined): Promise<HookRun | null> {
-  const folder = installHookFolder(ctx.config.hooks.setup);
-  if (folder === null || me === undefined) return hook(ctx, 'setup');
+  const own = readInstallHook(ctx.config.hooks.setup);
+  if (own === null || me === undefined) return hook(ctx, 'setup');
   const { system, log, env } = ctx.deps;
-  return installPackages({ stateDir: stateDir(env), system, me, log }, path.resolve(ctx.config.dir, folder), onStart =>
-    hook(ctx, 'setup', {}, onStart),
+  return installPackages(
+    { stateDir: stateDir(env), system, me, log },
+    path.resolve(ctx.config.dir, own.folder),
+    (onStart, over) => hook(ctx, 'setup', {}, { onStart, command: over ? own.over : undefined }),
   );
 }
 
@@ -1075,12 +1082,13 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     const target = mobile ? deviceTarget(deps, mobile, lane, options) : null;
     const dir = laneDir(state, lane.id);
     const previous = readUpRecord(dir);
+    const leftover = previous?.unwritten?.madeLane === true;
     const platforms = [...new Set([...upPlatforms(previous), ...(config.platform === null ? [] : [config.platform])])];
     writeUpRecord(dir, {
       version: 1,
       lane: lane.id,
       config: config.file,
-      ...(first ? { unwritten: true as const } : {}),
+      ...(first ? { unwritten: { madeLane: outcome.created || leftover } } : {}),
       platform: config.platform ?? previous?.platform ?? null,
       platforms,
       bundleId: mobile?.app.bundleId ?? previous?.bundleId ?? null,
@@ -1108,8 +1116,8 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       dir,
       env: laneEnvironment(runEnv, lane, config, dir),
     };
-    const leftover = previous?.unwritten === true && lastUpFailed(previous, WEB_PLATFORM, deps.processes);
-    if (first) firstLane = { ctx, own: outcome.created || leftover };
+    const own = outcome.created || (leftover && lastUpFailed(previous, WEB_PLATFORM, deps.processes));
+    if (first) firstLane = { ctx, own };
     const device: DeviceCtx | null = mobile && target ? { ...ctx, config: mobile, target } : null;
     const beforeResources: Ctx = { ...ctx, env: laneEnvironment(runEnv, { ...lane, resources: [] }, config, dir) };
 

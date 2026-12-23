@@ -93,6 +93,8 @@ const NODE_FLAG =
 export const NODE_VALUES =
   /^(?:--watch-path|--env-file(?:-if-exists)?|-r|--require|--import|--loader|--experimental-loader|--preload|--conditions|-C|--dns-result-order|--title|--project|-P|--compilerOptions|-O|--ignore|-I|--ignore-watch|--interval|--debounce|--tsconfig|--include|--exclude|--presets|--plugins|--extensions)$/;
 const PRELOADS = /^(?:-r|--require|--import|--loader|--experimental-loader|--preload)$/;
+/** What names a file of the project and not a package, in a preload. */
+const OWN_FILE = /^(?:[./#]|file:)/;
 
 export interface Flag {
   name: string;
@@ -123,9 +125,25 @@ export function nodeFlags(flags: readonly Flag[]): { problem: Problem } | { prob
       const problem = environmentProblem(name, value);
       if (problem) return { problem };
     }
-    if (PRELOADS.test(name) && value !== null && /^[./]/.test(value)) loads.push(value);
+    if (PRELOADS.test(name) && value !== null && OWN_FILE.test(value)) loads.push(value);
   }
   return { problem: null, loads };
+}
+
+/** Why `up` doesn't run a program with these options in NODE_OPTIONS; null when it knows them all. */
+function nodeOptionsProblem(value: string): Problem | null {
+  const flags: Flag[] = [];
+  for (let left = value.replaceAll('"', '').split(/\s+/).filter(Boolean); left.length > 0;) {
+    const read = flagsOf(left, NODE_VALUES);
+    flags.push(...read.flags);
+    left = read.rest.slice(1);
+  }
+  const read = nodeFlags(flags);
+  if (read.problem) return read.problem;
+  const [first] = read.loads;
+  return first === undefined
+    ? null
+    : unknown(`which sets NODE_OPTIONS to run ${first} first, and up can't tell what that changes`);
 }
 
 const ENVIRONMENT_NAME = /(?:^|_)(?:ENV|ENVIRONMENT|STAGE)$/;
@@ -140,8 +158,7 @@ export function assignmentProblem(name: string, value: string): Problem | null {
     return unknown(`which sets ${set}, and up can't tell that that's for development`);
   if (name === 'HTTPS' && !/^(?:|0|false)$/i.test(value)) return https(set);
   if (CHANGES_PROGRAMS.test(name)) return unknown(`which sets ${set}, and that can change which programs run`);
-  if (name === 'NODE_OPTIONS') return nodeFlags(flagsOf(value.split(/\s+/).filter(Boolean), NODE_VALUES).flags).problem;
-  return null;
+  return name === 'NODE_OPTIONS' ? nodeOptionsProblem(value) : null;
 }
 
 const LOADER_ENVIRONMENT =
@@ -172,7 +189,7 @@ function readLoader(
   bin: string,
   words: readonly string[],
   pkg: Package,
-): { problem: Problem } | { problem: null; command: string[] } {
+): { problem: Problem } | { problem: null; command: string[]; shell: boolean } {
   const at = words.indexOf('--');
   const options = at === -1 ? words : words.slice(0, at);
   let i = options[0] === 'run' ? 1 : 0;
@@ -194,11 +211,12 @@ function readLoader(
           : unknown(`which gives ${bin} ${name}, and up doesn't know what that does`);
     if (problem) return { problem };
   }
-  if (at === -1 && bin === 'env-cmd') return { problem: null, command: words.slice(i) };
+  const shell = options.slice(0, i).includes('--use-shell');
+  if (at === -1 && bin === 'env-cmd') return { problem: null, command: words.slice(i), shell };
   if (at === -1 || i < options.length) return { problem: unknown(`whose ${bin} up can't read`) };
   const problem = named ? null : defaultEnvironmentProblem(bin, pkg);
   if (problem) return { problem };
-  return { problem: null, command: words.slice(at + 1) };
+  return { problem: null, command: words.slice(at + 1), shell };
 }
 
 export type Unwrapped = {
@@ -207,6 +225,8 @@ export type Unwrapped = {
 } & (
   | { kind: 'command'; words: string[]; port: string | null }
   | { kind: 'script'; name: string; port: string | null }
+  /** A command line that a shell of the wrapper's reads. */
+  | { kind: 'line'; text: string; port: string | null }
   | { kind: 'elsewhere' }
   | { kind: 'refused'; problem: Problem }
   | { kind: 'unknown' }
@@ -233,6 +253,7 @@ export function unwrap(given: readonly string[], pkg: Package): Unwrapped {
   let words = [...given];
   let port: string | null = null;
   let plain = true;
+  let shell = false;
   for (;;) {
     const [first] = words;
     if (first === undefined) return { kind: 'unknown', plain };
@@ -245,12 +266,16 @@ export function unwrap(given: readonly string[], pkg: Package): Unwrapped {
       plain = false;
       continue;
     }
+    if (shell || /[\s&|;]/.test(first)) return { kind: 'line', text: words.join(' '), port, plain };
     const bin = INSTALLED_PROGRAM.exec(first)?.[1] ?? first;
-    if (['cross-env', 'cross-env-shell', 'env'].includes(bin)) words = words.slice(1);
-    else if (ENV_LOADERS.includes(bin)) {
+    if (['cross-env', 'cross-env-shell', 'env'].includes(bin)) {
+      words = words.slice(1);
+      shell = bin === 'cross-env-shell';
+    } else if (ENV_LOADERS.includes(bin)) {
       const loader = readLoader(bin, words.slice(1), pkg);
       if (loader.problem) return { kind: 'refused', problem: loader.problem, plain };
       words = loader.command;
+      shell = loader.shell;
       plain = false;
     } else if (['npx', 'bunx', 'pnpx'].includes(bin)) {
       const at = words.findIndex((word, i) => i > 0 && !MANAGER_FLAG.test(word));
@@ -321,6 +346,7 @@ export function unknownStep(step: readonly string[], pkg: Package, nesting = 0):
   const run = unwrap(step, pkg);
   if (run.kind === 'command' && harmless(run.words)) return null;
   if (run.kind === 'script' && nesting < MAX_NESTING) return unknownInScript(run.name, pkg, nesting + 1);
+  if (run.kind === 'line' && nesting < MAX_NESTING) return unknownIn(run.text, pkg, nesting + 1);
   return shown(step);
 }
 

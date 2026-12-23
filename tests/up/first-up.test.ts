@@ -353,7 +353,7 @@ for (const [what, server, says] of FAILS) {
 }
 
 test(
-  "a failed first up keeps the lane its folder had before, and never prints a credential from the script or the server's output",
+  "a first up that fails, once or twice, keeps the lane its folder had before, and never prints a credential from the script or the server's output",
   LIMIT,
   async t => {
     const w = bare(t);
@@ -373,6 +373,11 @@ test(
     assert.match(failed.text, /kept lane \w+: this folder had it before this run/);
     assert.deepEqual(lanes(w), held);
     assert.deepEqual(w.processes(), []);
+
+    const again = await run(w, 'up', [], { clock: fastClock() });
+    assert.equal(again.code, 1, again.text);
+    assert.match(again.text, /kept lane \w+: this folder had it before this run/);
+    assert.deepEqual(lanes(w), held);
   },
 );
 

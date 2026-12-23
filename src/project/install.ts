@@ -7,24 +7,35 @@ export interface PlacedPackage extends Package {
   folder: string;
 }
 
+/** npm's install that follows the lockfile and leaves it as it is, and unlike `npm ci` deletes no node_modules. */
+export const NPM_KEEPING_LOCK = 'npm install --no-save';
+
 const GUARD = '[ -d node_modules ]';
 const PLUG_AND_PLAY = ' || [ -f .pnp.cjs ]';
-const UNDO = '{ rm -rf node_modules; exit 1; }';
 const HOOK =
-  /^(?:cd ('(?:[^']|'\\'')+'|\S+) && \{ )?\[ -d node_modules \](?: \|\| \[ -f \.pnp\.cjs \])? \|\| .+ \|\| \{ rm -rf node_modules; exit 1; \}(?:; \})?$/;
+  /^(?:cd ('(?:[^']|'\\'')+'|\S+) && \{ )?\[ -d node_modules \](?: \|\| \[ -f \.pnp\.cjs \])? \|\| (.+) \|\| \{ rm -rf node_modules(?: \.pnp\.cjs)?; exit 1; \}(?:; \})?$/;
 
 /** The setup hook `up` writes for a project: it installs in `folder`, from the config's, when there's no node_modules. */
 export function installHook(command: string, folder: string, plugAndPlay: boolean): string {
-  const guarded = `${GUARD}${plugAndPlay ? PLUG_AND_PLAY : ''} || ${command} || ${UNDO}`;
+  const undo = `{ rm -rf node_modules${plugAndPlay ? ' .pnp.cjs' : ''}; exit 1; }`;
+  const guarded = `${GUARD}${plugAndPlay ? PLUG_AND_PLAY : ''} || ${command} || ${undo}`;
   return folder === '' ? guarded : `cd ${shellQuote(folder)} && { ${guarded}; }`;
 }
 
-/** The folder `installHook`'s hook installs in, '' for the config's own; null for a hook somebody else wrote. */
-export function installHookFolder(hook: string | undefined): string | null {
-  const read = HOOK.exec(hook ?? '');
-  if (!read) return null;
-  const folder = read[1] ?? '';
-  return folder.startsWith("'") ? folder.slice(1, -1).replaceAll(`'\\''`, "'") : folder;
+export interface InstallHook {
+  /** The folder it installs in, '' for the config's own. */
+  folder: string;
+  /** Runs its install over what is installed there and takes nothing away first, as `npm ci` would. */
+  over: string;
+}
+
+/** What `installHook`'s hook does; null for a hook somebody else wrote. */
+export function readInstallHook(hook: string | undefined): InstallHook | null {
+  const [whole, quoted = '', command = ''] = HOOK.exec(hook ?? '') ?? [];
+  if (whole === undefined) return null;
+  const folder = quoted.startsWith("'") ? quoted.slice(1, -1).replaceAll(`'\\''`, "'") : quoted;
+  const over = command.replace(/^npm ci /, `${NPM_KEEPING_LOCK} `);
+  return { folder, over: folder === '' ? over : `cd ${quoted} && ${over}` };
 }
 
 /** The scripts of a project's own that npm, pnpm, Yarn or Bun runs by itself on an install, each with its pre and post script. */
