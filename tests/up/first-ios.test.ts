@@ -788,7 +788,73 @@ const FROM_THE_SHELL: [string, string][] = [
   ['by destructuring', 'const { API_URL: url } = process.env; module.exports = c => ({ ...c, url });'],
   ['in brackets', "module.exports = c => ({ ...c, url: process.env['API_URL'] });"],
   ['under a name it works out', TAKES_BY_NAME],
+  ['through a name for the process', 'const p = process; module.exports = c => ({ ...c, url: p.env.API_URL });'],
+  [
+    'after a pattern with a quote in it',
+    "const quote = /'/; const { API_URL: url } = process.env; module.exports = c => ({ ...c, name: 'a b', url });",
+  ],
 ];
+
+const HANDED_ON = [
+  'export const env = process.env;',
+  'export const env: any = process.env;',
+  'export const { env } = process;',
+  'export class Config { static env = process.env; }',
+  'export = process.env;',
+];
+
+for (const helper of HANDED_ON) {
+  test(`a variable that a plugin reads in another file than its helper's \`${helper}\` gets an app of its own`, LIMIT, t => {
+    const expo = bare(t);
+    expo.put('plugins/env.js', helper);
+    expo.put(PLUGIN, "import { env } from './env'; export default c => ({ ...c, url: env.API_URL });");
+    const of = (url: string) => {
+      expo.put('.env.local', `API_URL=${url}`);
+      return key(expo).key;
+    };
+    const one = of('http://localhost:4001');
+    assert.match(one, /^[0-9a-f]{32}$/);
+    assert.notEqual(of('http://localhost:4002'), one);
+  });
+}
+
+const IN_A_PACKAGE: [string, string, string][] = [
+  [
+    'exports the environment',
+    'exports.env = process.env;',
+    "const { env } = require('@acme/env'); module.exports = c => ({ ...c, url: env.API_URL });",
+  ],
+  [
+    'reads the variable by its name',
+    'exports.url = process.env.API_URL;',
+    "const { url } = require('@acme/env'); module.exports = c => ({ ...c, url });",
+  ],
+];
+
+for (const [how, helper, code] of IN_A_PACKAGE) {
+  test(`a variable that a plugin takes from a workspace package that ${how} gets an app of its own`, LIMIT, t => {
+    const expo = bare(t);
+    expo.put('packages/env/index.js', helper);
+    expo.put('packages/env/package.json', JSON.stringify({ name: '@acme/env', main: 'index.js' }));
+    fs.mkdirSync(path.join(expo.w.project, 'node_modules/@acme'), { recursive: true });
+    fs.symlinkSync('../../packages/env', path.join(expo.w.project, 'node_modules/@acme/env'));
+    expo.put(PLUGIN, code);
+    const [one, other] = ['http://localhost:4001', 'http://localhost:4002'].map(url => key(expo, { API_URL: url }).key);
+    assert.match(one ?? '', /^[0-9a-f]{32}$/);
+    assert.notEqual(other, one);
+  });
+}
+
+test("a plugin that only writes the word process gets one app for every value of the shell's variables", LIMIT, t => {
+  const expo = bare(t);
+  expo.put(
+    PLUGIN,
+    "const { cwd } = process; module.exports = c => ({ ...c, step: 'post-process', swift: `// process it's ${cwd()}` });",
+  );
+  const [one, other] = ['http://localhost:4001', 'http://localhost:4002'].map(url => key(expo, { API_URL: url }).key);
+  assert.match(one ?? '', /^[0-9a-f]{32}$/);
+  assert.equal(other, one);
+});
 
 for (const [how, code] of FROM_THE_SHELL) {
   test(`a variable of the shell that a plugin reads ${how} gets an app of its own`, LIMIT, t => {

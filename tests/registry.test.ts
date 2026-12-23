@@ -670,16 +670,18 @@ test('touch and process records compare the lane token', async () => {
     const out = await w.registry().claim(w.request(owner, w.folder('a'), NO_DEVICE));
     const ref = { id: out.lane.id, token: out.lane.token };
     assert.throws(() => w.registry().touch({ id: ref.id, token: 'not-it' }, 'look'), { code: 'token-mismatch' });
-    w.registry().recordProcess(ref, { service: 'metro', pid: 4242, start: 'Mon Oct 12 09:00:00 2026', cwd: out.lane.worktree });
-    assert.deepEqual(
+    const recorded = () =>
       w
         .registry()
         .status()
-        .lanes[0]?.processes.map(p => p.pid),
-      [4242],
-    );
-    w.registry().forgetProcess(ref, 'metro');
-    assert.deepEqual(w.registry().status().lanes[0]?.processes, []);
+        .lanes[0]?.processes.map(p => p.pid);
+    const metro = { service: 'metro', pid: 4242, start: 'Mon Oct 12 09:00:00 2026', cwd: out.lane.worktree };
+    w.registry().recordProcess(ref, metro);
+    assert.deepEqual(recorded(), [4242]);
+    w.registry().forgetProcess(ref, { ...metro, pid: 4141 });
+    assert.deepEqual(recorded(), [4242], 'a start that failed erased the server another start recorded');
+    w.registry().forgetProcess(ref, metro);
+    assert.deepEqual(recorded(), []);
     w.registry().release(ref, owner);
     assert.throws(() => w.registry().touch(ref, 'look'), { code: 'lane-gone' });
   } finally {
@@ -743,7 +745,7 @@ test("the moment a service's process was last seen running is kept for that proc
       "the old process's later moment blocked the new one's",
     );
     assert.deepEqual(seen(), [[4343, 500]]);
-    w.registry().forgetProcess(ref, 'metro');
+    w.registry().forgetProcess(ref, restarted);
     w.registry().recordProcess(ref, metro);
     assert.deepEqual(seen(), [[4242, undefined]]);
 

@@ -32,7 +32,7 @@ const NATIVE = new RegExp(
 );
 const CODE = /\.[cm]?[jt]sx?$/;
 const CODE_ENDINGS = ['', '.js', '.ts', '.cjs', '.mjs', '.cts', '.mts', '.tsx', '.jsx', '/index.js', '/index.ts'];
-const LOADS = /\b(?:from|import|require\s*\(|import\s*\()\s*['"](\.[^'"]*)['"]/g;
+const LOADS = /\b(?:from|import|require\s*\(|import\s*\()\s*['"]([^'"]+)['"]/g;
 const MAKES_PLUGIN = /config-plugins|\bmods\b/;
 const READS_ENV_FILE = /dotenv|(?<!\w)\.env\b/i;
 /** Variables that tell one call or one simulator from another, and say nothing about the app. */
@@ -225,7 +225,14 @@ function ownPlugins(app, sources, config) {
   return { files, folders: [...folders].sort() };
 }
 
-/** These files of code and those they load by a relative path, each with its text. @param {string[]} files */
+/** The project's own file that `from` loads as `name`: by a relative path, or from a package of its workspace. @param {string} from @param {string} name */
+function ownModule(from, name) {
+  if (name.startsWith('.')) return codeAt(path.resolve(path.dirname(from), name));
+  const file = resolve(path.dirname(from), [name]);
+  return file !== null && path.isAbsolute(file) && !file.includes('/node_modules/') ? file : undefined;
+}
+
+/** These files of code and those of the project's own that they load, each with its text. @param {string[]} files */
 function codeOf(files) {
   /** @type {Map<string, string>} */
   const read = new Map();
@@ -235,7 +242,7 @@ function codeOf(files) {
     const text = textOf(file);
     read.set(file, text);
     for (const [, name = ''] of text.matchAll(LOADS)) {
-      const loaded = codeAt(path.resolve(path.dirname(file), name));
+      const loaded = ownModule(file, name);
       if (loaded !== undefined) visit(loaded);
     }
   };
@@ -243,26 +250,87 @@ function codeOf(files) {
   return read;
 }
 
-const COMMENT_OR_STRING = /\/\*[^]*?\*\/|(?<![\\:])\/\/.*|`(?:\\.|[^`\\])*`|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"/g;
-const PROCESS = String.raw`(?:(?<![\w$])(?:(?:global|globalThis)\.)?process|require\(\s*['"](?:node:)?process['"]\s*\))`;
-/** What follows an object that is used whole, and isn't read by a name. */
-const WHOLE = String.raw`(?![\w$])(?!\s*(?:\?\.|[.[]))`;
+const QUOTED_NAME = /^(['"`])(?:node:)?[\w$]+\1$/;
+const PART_OF_CODE = /\/\/.*|\/\*[^]*?(?:\*\/|$)|(['"])(?:\\[^]|(?!\1)[^\\\n])*\1?|`[\w$]*`|[`{}]|\s+|[\w$]+|[^]/y;
+const PATTERN = /\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\/\w*/y;
+const TEMPLATE_TEXT = /(?:\\[^]|\$(?!\{)|[^\\`$])*(?:`|\$\{|$)/y;
+/** What a pattern may follow. After anything else a slash divides. */
+const BEFORE_PATTERN = /^(?:[(,=:[!&|?{};+*%~^>-]|return|typeof|case|in|of|do|else|void|delete|throw|new|await|yield)?$/;
 
 /**
- * What a file of code takes from the environment: the names, and the line where it takes it in a way that names none, as
- * `process.env[name]` or `{ ...process.env }` does. Each read that has a name is struck out, and what is left has none.
+ * The code of a file at the same places, with its comments, its patterns and the text in its quotes blanked. A name in
+ * quotes stays, as in `process.env['API_URL']`, and so does the code inside a template.
+ * @param {string} text
+ */
+function codeOnly(text) {
+  let code = '';
+  let last = '';
+  /** @type {number[]} */
+  const templates = [];
+  let depth = 0;
+  /** @param {RegExp} part */
+  const next = part => {
+    part.lastIndex = code.length;
+    return part.exec(text)?.[0] ?? '';
+  };
+  const blank = (/** @type {string} */ found) => (code += found.replace(/[^\n]/g, ' '));
+  const template = () => {
+    const found = next(TEMPLATE_TEXT);
+    blank(found);
+    if (found.endsWith('${')) templates.push(depth);
+    last = found.endsWith('${') ? '{' : '`';
+  };
+  while (code.length < text.length) {
+    const pattern = text[code.length] === '/' && BEFORE_PATTERN.test(last) ? next(PATTERN) : '';
+    const found = next(PART_OF_CODE);
+    if (/^\/[/*]/.test(found)) blank(found);
+    else if (pattern !== '') {
+      blank(pattern);
+      last = '/pattern/';
+    } else if (found === '`') {
+      blank(found);
+      template();
+    } else if (found === '}' && templates.at(-1) === depth) {
+      templates.pop();
+      blank(found);
+      template();
+    } else {
+      if (found === '{') depth++;
+      if (found === '}') depth--;
+      if (/^['"]/.test(found) && !QUOTED_NAME.test(found)) blank(found);
+      else code += found;
+      if (found.trim() !== '') last = found;
+    }
+  }
+  return code;
+}
+
+/** What follows an object that is used whole, and isn't read by a name. */
+const WHOLE = String.raw`(?![\w$])(?!\s*(?:\?\.|[.[]))`;
+/** Before a name that is no property of another object. */
+const FREE = String.raw`(?<![\w$]|(?<!\.\.)\.)`;
+/** `process` where it may give the environment away: not where the code asks what type it is, calls it, or reads another of its members. */
+const GIVES_ENV = new RegExp(
+  [
+    String.raw`(?<!\btypeof\s+|['"\`])${FREE}process(?![\w$])(?!\s*(?:\(|&&|(?:\?\.|\.)\s*(?!env\b)[\w$]))(?!(?<=[{,]\s*process)\s*:)`,
+    String.raw`${FREE}(?:globalThis|global)${WHOLE}`,
+    String.raw`(?:\bfrom|\b(?:require|import)\s*\()\s*['"](?:node:)?process['"]`,
+  ].join('|'),
+);
+
+/**
+ * What a file of code takes from the environment: the names it reads there, and the line where it takes the environment
+ * in any other way, such as `process.env[name]`, `{ ...process.env }` or `const env = process.env`. Another file may read
+ * any name through what the last one makes.
  * @param {string} text
  */
 function envReads(text) {
   const names = new Set([...text.matchAll(/\bprocess\??\.env\??\.(\w+)/g)].map(([, name = '']) => name));
-  let code = text.replace(COMMENT_OR_STRING, found => {
-    if (found.startsWith('/')) return found.replace(/[^\n]/g, ' ');
-    return !found.startsWith('`') && /\s/.test(found) ? "''" : found;
-  });
-  /** @param {RegExp | string} pattern @param {(...groups: string[]) => boolean | void} read */
-  const strike = (pattern, read) => {
+  let code = codeOnly(text);
+  /** Blanks each read of names, so that what is left names none. @param {RegExp | string} pattern @param {(...groups: string[]) => boolean | void} [read] */
+  const strike = (pattern, read = () => undefined) => {
     code = code.replace(new RegExp(pattern, 'g'), (found, /** @type {string[]} */ ...groups) =>
-      read(...groups) === false ? found : found.replace(/[^\n]/g, ''),
+      read(...groups) === false ? found : found.replace(/[^\n]/g, ' '),
     );
   };
   /** Reads the names in a destructuring; false when it takes the rest too, or one by a name it works out. @param {string} list */
@@ -272,43 +340,22 @@ function envReads(text) {
     for (const name of found) if (name !== undefined) names.add(name);
     return !found.includes(undefined);
   };
-  /** @param {string} name */
-  const isEnv = name => {
-    code = code.replace(
-      new RegExp(String.raw`(?<!process\.|[\w$'"])${name.replaceAll('$', '\\$')}(?![\w$'"]|\s*:)`, 'g'),
-      'process.env',
-    );
-  };
 
+  strike(/import\s+(?:\*\s+as\s+)?process\s+from\s*['"](?:node:)?process['"]/);
+  strike(/\bprocess\s*=\s*require\(\s*['"](?:node:)?process['"]\s*\)/);
   code = code
-    .replace(new RegExp(String.raw`${PROCESS}\s*(?:\??\.\s*env\b|(?:\?\.)?\[\s*(['"\`])env\1\s*\])!?`, 'g'), 'process.env')
-    .replace(new RegExp(String.raw`\{\s*env\s*:\s*(\{[^{}]*\})\s*,?\s*\}\s*=\s*${PROCESS}${WHOLE}`, 'g'), '$1 = process.env')
+    .replace(
+      new RegExp(String.raw`${FREE}(?:globalThis|global)\s*(?:\??\.\s*process\b|(?:\?\.)?\[\s*(['"\`])process\1\s*\])`, 'g'),
+      'process',
+    )
+    .replace(new RegExp(String.raw`${FREE}process\s*(?:\??\.\s*env\b|(?:\?\.)?\[\s*(['"\`])env\1\s*\])!?`, 'g'), 'process.env')
     .replace(/(?<![\w$)\]])\(\s*process\.env(?:\s+(?:as|satisfies)\s[^()]*)?\)/g, 'process.env');
-  strike(/import\s+(?:\*\s+as\s+)?process\s+from\s*['"](?:node:)?process['"]/, () => undefined);
-  strike(String.raw`\bprocess\s*=\s*${PROCESS}${WHOLE}`, () => undefined);
-  /** @type {string[]} */
-  const called = [];
-  /** @param {string} list */
-  const bind = list => {
-    if (list.includes('...')) return false;
-    const [, , name] = /(?:^|,)\s*env\s*(?:(:|\bas\b)\s*([\w$]+)\s*)?(?:,|$)/.exec(list) ?? [];
-    if (/(?:^|,)\s*env\b/.test(list)) called.push(name ?? 'env');
-  };
-  strike(String.raw`\{([^{}]*)\}\s*=\s*${PROCESS}${WHOLE}`, bind);
-  strike(/import\s*\{([^{}]*)\}\s*from\s*['"](?:node:)?process['"]/, bind);
-  const given = String.raw`(?<![\w$.])([\w$]+)\s*(?::[^=;{}()]*)?=\s*process\.env${WHOLE}`;
-  strike(given, name => void called.push(name));
-  for (const name of called) {
-    isEnv(name);
-    strike(given, another => void called.push(another));
-  }
   strike(/process\.env\s*(?:\?\.|\.)\s*([\w$]+)/, name => (name in Object.prototype ? false : void names.add(name)));
   strike(/process\.env\s*(?:\?\.)?\[\s*(['"`])([\w$]+)\1\s*\]/, (_, name) => void names.add(name));
-  strike(/(['"])([\w$]+)\1\s+in\s+process\.env/, (_, name) => void names.add(name));
+  strike(String.raw`(['"\`])([\w$]+)\1\s+in\s+process\.env${WHOLE}`, (_, name) => void names.add(name));
   strike(String.raw`\{([^{}]*)\}\s*(?::[^=;{}]*)?=\s*process\.env${WHOLE}`, take);
-  const left = new RegExp(
-    String.raw`(?<![\w$])process\.env\b|\}\s*=\s*${PROCESS}${WHOLE}|(?:from|require\()\s*['"](?:node:)?process['"]`,
-  ).exec(code);
+  strike(String.raw`\{([^{}]*)\}\s*=\s*process${WHOLE}`, list => !/\benv\b|\.\.\.|\[/.test(list) && undefined);
+  const left = GIVES_ENV.exec(code);
   return { names: [...names], unnamed: left && code.slice(0, left.index).split('\n').length };
 }
 

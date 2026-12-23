@@ -122,7 +122,7 @@ export async function stopClaimedService(c: LaneServices, recorded: ServiceProce
   if (outcome.kind !== 'stopped' && outcome.kind !== 'already-gone') {
     throw new ServiceFailed(recorded.service, `can't be restarted: ${stopped}`, null);
   }
-  c.registry.forgetProcess(c.ref, recorded.service);
+  c.registry.forgetProcess(c.ref, recorded);
   return stopped;
 }
 
@@ -151,7 +151,7 @@ export async function startClaimedService(c: LaneServices, service: ServiceConfi
     const { problems, notes } = await leftOn(deps, c.registry.dir, c.lane, { service: service.name, port }, true);
     const left = [...problems, ...notes].join('; ');
     if (outcome.kind === 'stopped' || outcome.kind === 'already-gone') {
-      c.registry.forgetProcess(c.ref, service.name);
+      c.registry.forgetProcess(c.ref, proc);
       if (left !== '') throw new ServiceFailed(service.name, `failed to start, and ${left}\n${cause}`, null);
       if (listened.length === 0) throw error;
       throw new ServiceFailed(

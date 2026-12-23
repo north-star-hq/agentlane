@@ -8,7 +8,7 @@ summary: "Run `agentlane up` to get a working app on free ports. Run it again to
 
 | What your change needs | Start with |
 | --- | --- |
-| A web project with no `agentlane.json` running for the first time | [`npx agentlane up`](#in-a-project-with-no-config-yet) |
+| A web or Expo project with no `agentlane.json`, running for the first time | [`npx agentlane up`](#in-a-project-with-no-config-yet) |
 | A browser and the services for the web app | `npx agentlane up --platform web` |
 | An iPhone simulator or an Android emulator | `npx agentlane up --platform ios` or `--platform android` |
 | Just the database for an integration test | `npx agentlane up --no-app` |
@@ -135,7 +135,7 @@ The finished build goes into the [build cache](build-cache.md), so the next work
 
 Lanes with their own ports in `.env` share a build, because Metro gives the app those values. Where the native code is built with env values, they count. That is so with a package that compiles the env file into the app, such as `react-native-config`, and when a config plugin of your own reads `process.env`. A change to any line then builds the app again, except an `EXPO_PUBLIC_` one that no plugin of yours reads. So does another value in the shell for a variable that a plugin names, as `process.env.API_URL`, `process.env['API_URL']` or `const { API_URL } = process.env`.
 
-A plugin may also take the environment without naming a variable, as `process.env[name]` or `{ ...process.env }` does. Then `up` can't tell which values the app is built with, so lanes don't share that build, and `up` says which file and line is the reason. The lane keeps its own build until the native code or anything in its environment changes.
+A plugin may also take the environment without naming a variable, as `process.env[name]`, `{ ...process.env }` or `const env = process.env` does. Then `up` can't tell which values the app is built with, so lanes don't share that build, and `up` says which file and line is the reason. The lane keeps its own build until the native code or anything in its environment changes. When a plugin runs another program, or reads a variable through an installed package such as `getenv`, `up` doesn't see which one. Read it in the plugin as `process.env.NAME` and pass it on.
 
 An installed package counts by its name and version, as in Expo 58's fingerprint, and by where npm got it. Its files don't count, since some packages write into their own folder as they are built. So `up` doesn't see an edit you make by hand in `node_modules`: `npx agentlane up --no-cache` builds with it. To keep such an edit, make it a patch in the project's `patches` folder, which counts.
 
