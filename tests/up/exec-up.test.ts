@@ -567,7 +567,7 @@ test(
 );
 
 /** A project whose data needs a shared service, whose ready check notes the lane and value an `agentlane exec` gives its command. */
-function checkedProject(): { project: string; state: string; started: string; seen: () => string[]; torn: string } {
+function checkedProject(): { project: string; state: string; started: string; seen: () => string[]; torn: () => string[] } {
   const root = fs.realpathSync(tempDir('exec-up'));
   const project = path.join(root, 'repo');
   const state = path.join(root, 'state');
@@ -578,12 +578,16 @@ function checkedProject(): { project: string; state: string; started: string; se
   const started = path.join(root, 'start.env');
   const noted = path.join(root, 'ready.out');
   const torn = path.join(root, 'torn.out');
+  const hooked = path.join(root, 'hooked.out');
+  const ends = (out: string) =>
+    `'${process.execPath}' '${CLI}' exec --no-app -- sh -c 'printf "%s %s" "$AGENTLANE_LANE" "$DATABASE_URL" > "${out}"'`;
   const nested = `'${process.execPath}' '${CLI}' exec --no-app -- sh -c 'printf "%s %s\\n" "$AGENTLANE_LANE" "$DATABASE_URL" >> "${noted}"'`;
   fs.writeFileSync(
     path.join(project, 'agentlane.json'),
     JSON.stringify({
       web: {},
       services: { site: { type: 'web', start: 'exit 1', ready: { kind: 'http', path: '/' } } },
+      hooks: { teardown: ends(hooked) },
       shared: {
         db: {
           start: `env > '${started}'; touch '${running}'`,
@@ -596,7 +600,7 @@ function checkedProject(): { project: string; state: string; started: string; se
         appdb: {
           create: 'echo "DATABASE_URL=file:db" >> "$AGENTLANE_EXPORTS"',
           exports: ['DATABASE_URL'],
-          teardown: `'${process.execPath}' '${CLI}' exec --no-app -- sh -c 'printf "%s %s" "$AGENTLANE_LANE" "$DATABASE_URL" > "${torn}"'`,
+          teardown: ends(torn),
           needs: ['db'],
         },
       },
@@ -607,7 +611,7 @@ function checkedProject(): { project: string; state: string; started: string; se
     fs.rmSync(noted, { force: true });
     return lines;
   };
-  return { project, state, started, seen, torn };
+  return { project, state, started, seen, torn: () => [torn, hooked].map(file => fs.readFileSync(file, 'utf8')) };
 }
 
 test(
@@ -635,7 +639,7 @@ test(
       `the release of ${lane.id} left a lane`,
     );
     assert.deepEqual(new Set(seen()), new Set([`${lane.id} file:db`]));
-    assert.equal(fs.readFileSync(torn, 'utf8'), `${lane.id} file:db`);
+    assert.deepEqual(torn(), [`${lane.id} file:db`, `${lane.id} file:db`]);
   },
 );
 
@@ -695,7 +699,7 @@ test(
       `the end of ${lane.id} left a lane`,
     );
     assert.deepEqual(new Set(seen()), new Set([`${lane.id} file:db`]));
-    assert.equal(fs.readFileSync(torn, 'utf8'), `${lane.id} file:db`);
+    assert.deepEqual(torn(), [`${lane.id} file:db`, `${lane.id} file:db`]);
   },
 );
 

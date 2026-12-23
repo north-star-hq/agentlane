@@ -138,8 +138,8 @@ export async function startClaimedService(c: LaneServices, service: ServiceConfi
     );
   }
   const proc = startService(deps.system, service, c.env, log);
-  c.registry.recordProcess(c.ref, proc);
   try {
+    c.registry.recordProcess(c.ref, proc);
     const ready = await waitForService(deps.system, service, port, proc, deps.clock, log);
     c.registry.recordProcess(c.ref, ready);
     if (ready.aliveAt !== undefined) c.registry.recordLeaderAlive(c.ref.id, ready, ready.aliveAt);

@@ -23,6 +23,8 @@ import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { findProjectConfig, loadProjectConfig, type ProjectConfig } from '../project/config.ts';
 import { DEVICE_MEMORY_MB } from '../registry/config.ts';
 import type { DeviceMemory } from '../registry/memory.ts';
+import { NotClaimed } from '../registry/refusal.ts';
+import { readLane } from '../registry/registry.ts';
 import type { ClaimedDevice, DeviceRequest } from '../registry/types.ts';
 import { laneDir } from './lane-files.ts';
 
@@ -163,7 +165,7 @@ async function restart(
   udid: string,
   plan: SlimPlan,
   reasons: readonly string[],
-  requireHeld: () => void = () => undefined,
+  requireHeld: () => void,
 ): Promise<string> {
   let problem: string | null = null;
   requireHeld();
@@ -181,8 +183,15 @@ function unset(problem: string | null): string {
 /**
  * Boots the simulator with the plan's services off. One that is running restarts only for `forApproval`, or when a service
  * the plan keeps on is off in it; with more on than the plan needs it runs on, and goes without them from its next boot.
+ * `requireHeld` throws once the simulator may be another lane's, and is called before each step that changes it.
  */
-export async function bootSimulator(sim: SimTools, udid: string, plan: SlimPlan, forApproval: boolean): Promise<string> {
+export async function bootSimulator(
+  sim: SimTools,
+  udid: string,
+  plan: SlimPlan,
+  forApproval: boolean,
+  requireHeld: () => void,
+): Promise<string> {
   const device = await sim.device(udid);
   if (device?.state === 'Booted') {
     const off = await sim.readServicesOff(udid);
@@ -190,9 +199,11 @@ export async function bootSimulator(sim: SimTools, udid: string, plan: SlimPlan,
       ...(forApproval ? ['the scheme approval takes effect'] : []),
       ...(servicesLacking(plan, off).length > 0 ? [turnedOn(plan, off)] : []),
     ];
-    return reasons.length === 0 ? 'already booted' : restart(sim, udid, plan, reasons);
+    return reasons.length === 0 ? 'already booted' : restart(sim, udid, plan, reasons, requireHeld);
   }
+  requireHeld();
   const problem = device?.state === 'Shutdown' ? await leaveOff(sim, udid, plan) : null;
+  requireHeld();
   await sim.boot(udid);
   await requireBooted(sim, udid);
   return `booted${unset(problem)}`;
@@ -229,16 +240,25 @@ export async function restartForServices(
   }
 }
 
-async function prepareClaimed(sim: SimTools, plan: SlimPlan, device: ClaimedDevice, boots: boolean): Promise<string[]> {
+async function prepareClaimed(
+  sim: SimTools,
+  plan: SlimPlan,
+  device: ClaimedDevice,
+  boots: boolean,
+  requireHeld: () => void,
+): Promise<string[]> {
   const state = (await sim.device(device.id))?.state;
   if (state === 'Booted') {
     const off = await sim.readServicesOff(device.id);
     if (servicesLacking(plan, off).length === 0) return [];
     if (!boots) return [`${device.name} runs on as it is; claim again with --boot to restart it so ${turnedOn(plan, off)}`];
+    requireHeld();
     await sim.shutdown(device.id);
+    requireHeld();
     return [`restarting ${device.name} so ${turnedOn(plan, off)}${unset(await leaveOff(sim, device.id, plan))}`];
   }
   if (state !== 'Shutdown' || !boots) return [];
+  requireHeld();
   const problem = await leaveOff(sim, device.id, plan);
   if (problem !== null) return [notSlimmed(device, problem)];
   if (plan.full !== null) return [];
@@ -283,12 +303,21 @@ export function slimDevice(sim: SimTools, claim: SlimClaim): Pick<DeviceRequest,
     prepare: async lane => {
       const { device } = lane;
       if (device === null) return [];
+      const requireHeld = () => {
+        if (readLane(state, lane)?.device?.id === device.id) return;
+        throw new NotClaimed(
+          `lane ${lane.id} lost ${device.name} while it was being claimed, so nothing more is done on it`,
+          `${CLI} claim   (gives this folder a simulator again)`,
+        );
+      };
       try {
         const dir = laneDir(state, lane.id);
         const config = claimedConfig(dir, lane.worktree, folder);
         if (keep !== undefined) writeLaneKeep(dir, keep);
-        return await prepareClaimed(sim, slimPlan({ state, lane: lane.id, config }, device.runtime), device, claim.boots);
+        const plan = slimPlan({ state, lane: lane.id, config }, device.runtime);
+        return await prepareClaimed(sim, plan, device, claim.boots, requireHeld);
       } catch (error) {
+        if (error instanceof NotClaimed) throw error;
         return [notSlimmed(device, error instanceof Error ? error.message : String(error))];
       }
     },

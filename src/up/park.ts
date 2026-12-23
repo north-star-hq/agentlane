@@ -126,6 +126,7 @@ async function stopEverything(deps: ParkDeps, registry: Registry, dir: string, l
   await leftServers(deps, dir, lane, { notes: left, problems });
   await clearDeviceState(
     { env: deps.env, sim: deps.sim ?? null, ...(deps.adb ? { adb: deps.adb } : {}) },
+    dir,
     lane,
     readUpRecord(laneDir(dir, lane.id)),
     into,

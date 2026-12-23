@@ -12,6 +12,7 @@ import { runRegistryCommand } from '../../src/registry-cli.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
 import type { DoctorCheck } from '../../src/up/doctor.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
+import { tearDownLane } from '../../src/up/release.ts';
 import { up } from '../../src/up/up.ts';
 import { upWaker } from '../../src/up/waker.ts';
 import { FAKE_BUNDLE_ID_FILE, type FakeSim } from '../devices/fake.ts';
@@ -262,6 +263,72 @@ test('an up whose lane lost its simulator while it built leaves it to the lane t
     );
     assert.equal((await sim.device(id))?.state, 'Booted', why);
   }
+});
+
+/**
+ * Has the call that `read` is part of go on only once its lane is released and another lane has booted its simulator and
+ * done `then` there, and returns what the call changes on that simulator after.
+ */
+async function losesSimulator(
+  w: World,
+  sim: LinkedSim,
+  read: 'readServicesOff' | 'device',
+  work: () => Promise<unknown>,
+  then: () => Promise<void> = () => Promise.resolve(),
+): Promise<string[]> {
+  const plain = sim[read].bind(sim) as (udid: string) => Promise<never>;
+  let after = 0;
+  let lost: Promise<void> | null = null;
+  const lose = async () => {
+    assert.equal((await registryCommand(w, sim, w.project, 'release')).code, 0);
+    const next = await claim(w, sim, path.join(w.root, 'next'), '--boot');
+    assert.equal(next.code, 0, next.out);
+    assert.equal(sim.devices.size, 1, 'the next lane has another simulator');
+    await then();
+    after = sim.calls.length;
+  };
+  sim[read] = async (udid: string) => {
+    const seen = await plain(udid);
+    if (lost === null) await (lost = lose());
+    return seen;
+  };
+  await work();
+  assert.ok(after > 0, `${read} was not asked`);
+  return sim.calls.slice(after).filter(call => /^(shutdown|boot|write\w*|delete\w*) /.test(call));
+}
+
+const RESTARTS: [string, (w: World, sim: LinkedSim) => Promise<unknown>][] = [
+  ['up', (w, sim) => assert.rejects(up(w.deps({ sim }), OPTIONS), /lane \w+ has ended/)],
+  [
+    'claim --boot',
+    async (w, sim) => {
+      const { code, out } = await claim(w, sim, w.project, '--boot');
+      assert.equal(code, 3, out);
+      assert.match(out, /lost agentlane-pool\S* while it was being claimed/);
+    },
+  ],
+];
+
+for (const [command, work] of RESTARTS) {
+  test(`${command} that would restart its simulator leaves it alone once another lane has it`, async t => {
+    const w = world(t);
+    const sim = linked(w);
+    const config = { ...APP_ONLY, app: { ...APP_ONLY.app, scheme: undefined } };
+    w.write(config);
+    assert.equal((await claim(w, sim, w.project, '--boot')).code, 0);
+    w.write({ ...config, simulator: { keep: ['push'] } });
+    assert.deepEqual(await losesSimulator(w, sim, 'readServicesOff', () => work(w, sim)), []);
+  });
+}
+
+test("a lane that is ending leaves the app's settings on its simulator alone once another lane has it", async t => {
+  const w = world(t);
+  const sim = linked(w);
+  w.write({ ...CONFIG, app: { ...CONFIG.app, launch: 'bundler-pin', scheme: undefined } });
+  const { lane } = await up(w.deps({ sim }), OPTIONS);
+  const pin = () => sim.writeAppDefault(lane.device?.id ?? '', BUNDLE, 'RCT_jsLocation', 'localhost:1');
+  const ending = () => tearDownLane(w.deps({ sim }), w.state, lane);
+  assert.deepEqual(await losesSimulator(w, sim, 'device', ending, pin), []);
 });
 
 test("claim --boot in an app's folder of a monorepo keeps what that folder's config names, as up does, and so does the lane when it wakes", async t => {

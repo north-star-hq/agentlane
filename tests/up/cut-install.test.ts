@@ -16,7 +16,7 @@ import { installPackages } from ${JSON.stringify(path.resolve(import.meta.dirnam
 import { realServiceSystem } from ${JSON.stringify(path.resolve(import.meta.dirname, '../../src/services/system.ts'))};
 const [stateDir, dir, command] = process.argv.slice(1);
 const me = identityOf(systemProcesses, process.pid);
-await installPackages({ stateDir, system: realServiceSystem, me, log: () => {} }, dir, onStart => new Promise((done, fail) => {
+await installPackages({ command: 'up', stateDir, system: realServiceSystem, me, log: () => {} }, dir, onStart => new Promise((done, fail) => {
   const shell = spawn('sh', ['-c', command], { cwd: dir, stdio: 'ignore' });
   onStart(shell.pid);
   shell.once('close', code => (code === 0 ? done() : fail(new Error('the install failed'))));
@@ -65,7 +65,13 @@ async function installing(t: TestContext, command: string): Promise<Folder> {
 
   const me = identityOf(systemProcesses, process.pid);
   assert.ok(me);
-  const depsOf = (said: string[]) => ({ stateDir, system: realServiceSystem, me, log: (line: string) => said.push(line) });
+  const depsOf = (said: string[]) => ({
+    command: 'up' as const,
+    stateDir,
+    system: realServiceSystem,
+    me,
+    log: (line: string) => said.push(line),
+  });
   const next = async () => {
     const said: string[] = [];
     const over = await installPackages(depsOf(said), dir, (_onStart, over) => {
@@ -101,7 +107,7 @@ const CUT_IN: [string, string][] = [
 for (const [when, command] of CUT_IN) {
   test(`an install that was cut off ${when} runs again from nothing, once`, { timeout: 60_000 }, async t => {
     const { modules, next } = await cutOff(t, command);
-    assert.match((await next()).said, /cut off while it installed packages .* deletes what it left there and installs again/);
+    assert.match((await next()).said, /an earlier install was cut off in .* deletes what it left there and installs again/);
     assert.deepEqual(fs.readdirSync(modules), ['whole']);
     assert.deepEqual(await next(), { said: '', over: false });
     assert.deepEqual(fs.readdirSync(modules), ['whole'], 'a node_modules with no file a package manager writes last');
@@ -145,6 +151,22 @@ test(
     assert.equal(over, true);
     assert.deepEqual(fs.readdirSync(modules), ['half', 'theirs', 'whole']);
     assert.deepEqual(await next(), { said: '', over: false });
+  },
+);
+
+test(
+  'one edit deep in what an install that was cut off left keeps all of it, however soon after the end it came',
+  { timeout: 60_000 },
+  async t => {
+    const inside = 'node_modules/pkg/lib';
+    const { dir, note, next } = await cutOff(t, `mkdir -p ${inside} && echo theirs > ${inside}/index.js`);
+    await until(() => fs.existsSync(`${note}.ended`), 30_000);
+    const edited = path.join(dir, inside, 'index.js');
+    fs.appendFileSync(edited, 'mine\n');
+    const { said, over } = await next();
+    assert.match(said, /has changed since, so up keeps it and installs again over it/);
+    assert.equal(over, true);
+    assert.equal(fs.readFileSync(edited, 'utf8'), 'theirs\nmine\n');
   },
 );
 
@@ -203,7 +225,13 @@ test("an up that finds another's install running waits for it instead of install
   const me = identityOf(systemProcesses, process.pid);
   assert.ok(me);
   const said: string[] = [];
-  const deps = { stateDir: path.join(root, 'state'), system: realServiceSystem, me, log: (line: string) => said.push(line) };
+  const deps = {
+    command: 'up' as const,
+    stateDir: path.join(root, 'state'),
+    system: realServiceSystem,
+    me,
+    log: (line: string) => said.push(line),
+  };
   const order: string[] = [];
   let finish: () => void = () => undefined;
   const first = installPackages(deps, root, async () => {
