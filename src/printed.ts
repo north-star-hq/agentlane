@@ -119,17 +119,17 @@ function folderOf({ cwd, args }: Call): string | null {
   return dir !== null && isFolder(dir) ? realPath(dir) : cwd;
 }
 
-function inFolder(call: Call, folder: string): string {
-  return `cd ${shellQuote(folder)} && ${fromAnyFolder(call)}`;
+function inFolder(call: Call, folder: string, variables = ''): string {
+  return `cd ${shellQuote(folder)} && ${variables}${fromAnyFolder(call)}`;
 }
 
 /** What starts a command for the folder the call works on, as typed where its output is read. */
-export function commandOf(call: Call): string {
+export function commandOf(call: Call, variables = ''): string {
   const { cwd, args, env } = call;
   const folder = folderOf(call);
-  if (folder === null || RUN_BY_A_HOST.has(args[0] ?? '')) return fromAnyFolder(call);
-  if (folder !== cwd || mayReadElsewhere(cwd, env)) return inFolder(call, folder);
-  return runs(path.join(folder, BIN)) ? BIN : fromAnyFolder(call);
+  if (folder === null || RUN_BY_A_HOST.has(args[0] ?? '')) return variables + fromAnyFolder(call);
+  if (folder !== cwd || mayReadElsewhere(cwd, env)) return inFolder(call, folder, variables);
+  return variables + (runs(path.join(folder, BIN)) ? BIN : fromAnyFolder(call));
 }
 
 let started: Call | null = null;
@@ -155,6 +155,17 @@ export function commandAnywhere(): string {
   return fromAnyFolder(started ?? UNKNOWN);
 }
 
+/** `CLI` with variables set for the command it starts. */
+export function commandWith(variables: string): string {
+  return started === null ? `${variables} ${CLI}` : commandOf(started, `${variables} `);
+}
+
+/** The call as it was made: in the folder it ran in, where the paths among its arguments start. */
+export function sameCallAgain(command: string, args: readonly string[]): string {
+  const cli = started === null ? CLI : commandOf({ ...started, args: [command] });
+  return [cli, command, ...args.map(shellQuote)].join(' ');
+}
+
 /** Aims the commands printed from here on at the lane in `worktree`, which may be another folder than the call's. */
 export function aimAt(worktree: string): void {
   if (started === null) return;
@@ -168,7 +179,7 @@ export function lookAgain(): void {
 }
 
 /** Options without the folder, which a printed command names by itself. */
-export function withoutFolder(args: readonly string[]): string[] {
+function withoutFolder(args: readonly string[]): string[] {
   const own = options(['', ...args]).length;
   return args.filter(
     (arg, at) => at >= own || !(arg === FOLDER_OPTION || arg.startsWith(`${FOLDER_OPTION}=`) || args[at - 1] === FOLDER_OPTION),

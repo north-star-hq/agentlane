@@ -36,6 +36,8 @@ export const ALLOW_CONTAINER_ENV = envName('ALLOW_CONTAINER');
 
 const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s;
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish']);
+const TOOL_AT_VERSION = new RegExp(`^${TOOL}@[^/]+$`);
+const TOOL_FILE = /[\\/]cli\.js$/;
 const RUNNERS = new Set(['npx', 'bunx', 'pnpx']);
 const PACKAGE_MANAGERS = new Set(['pnpm', 'npm', 'yarn', 'bun']);
 const PASS_THROUGH = new Set(['exec', 'nohup', 'setsid', 'builtin', 'noglob']);
@@ -447,7 +449,9 @@ class Interpreter {
       return;
     }
     if (RUNNERS.has(head)) {
-      this.command(args.slice(skipOptions(args, 0, new Set(['-p', '--package', '-c']))), scope);
+      const ran = args.slice(skipOptions(args, 0, new Set(['-p', '--package', '-c'])));
+      if (head === 'npx' && ran[0]?.literal && TOOL_AT_VERSION.test(ran[0].text)) this.toolkit(ran.slice(1), scope);
+      else this.command(ran, scope);
       return;
     }
     if (PACKAGE_MANAGERS.has(head) && (args[0]?.text === 'exec' || args[0]?.text === 'dlx' || args[0]?.text === 'x')) {
@@ -458,9 +462,12 @@ class Interpreter {
       this.packageScript(head, args, scope);
       return;
     }
-    if (head === TOOL && args[0]?.text === 'exec') {
-      this.command(args.slice(skipOptions(args, 1, EXEC_VALUE_OPTIONS)), scope);
-    }
+    if (head === TOOL) this.toolkit(args, scope);
+    if (head === 'node' && args[0]?.literal && TOOL_FILE.test(args[0].text)) this.toolkit(args.slice(1), scope);
+  }
+
+  private toolkit(args: readonly Word[], scope: Scope): void {
+    if (args[0]?.text === 'exec') this.command(args.slice(skipOptions(args, 1, EXEC_VALUE_OPTIONS)), scope);
   }
 
   /**

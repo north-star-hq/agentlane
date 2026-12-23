@@ -244,19 +244,14 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
   });
   const { ok } = result.doctor;
   const summary = upSummary(result);
-  if (!values.json) {
-    for (const [key, value] of Object.entries(result.env)) stdout(`export ${key}=${shellQuote(value)}\n`);
-  } else if (ok) {
-    stdout(`${JSON.stringify({ ...result, lane: { ...result.lane, token: undefined } }, null, 2)}\n`);
+  if (values.json) {
+    const shown = { ...result, lane: { ...result.lane, token: undefined }, ...(ok ? {} : { error: summary.join('\n') }) };
+    stdout(`${JSON.stringify(shown, null, 2)}\n`);
   } else {
-    stdout(failureJson(summary));
+    for (const [key, value] of Object.entries(result.env)) stdout(`export ${key}=${shellQuote(value)}\n`);
   }
   if (!values.json || !ok) for (const line of summary) deps.log(line);
   return ok ? 0 : EXIT_FAILED;
-}
-
-function failureJson(said: readonly string[]): string {
-  return `${JSON.stringify({ error: said.join('\n') }, null, 2)}\n`;
 }
 
 function upSummary({ doctor, totalMs, logs, url, next }: UpResult): string[] {
@@ -420,7 +415,7 @@ export async function runUpCommand(
     if (error instanceof TypeError && (error as NodeJS.ErrnoException).code?.startsWith('ERR_PARSE_ARGS'))
       telling.log(`${TOOL} ${command}: ${error.message}\n\n${helpOf(UP_HELP, command) ?? UP_USAGE}`);
     else code = await report(error, command, { command, args, env: deps.env }, telling);
-    if (command === 'up' && args.includes('--json')) stdout(failureJson(said));
+    if (command === 'up' && args.includes('--json')) stdout(`${JSON.stringify({ error: said.join('\n') }, null, 2)}\n`);
     return code;
   }
 }

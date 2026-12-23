@@ -171,7 +171,7 @@ With no lane in the folder, `exec` brings one up first, as `up` does with its de
 
 `exec` ends with the process that ran it, or with any process above it, such as the terminal or Claude Code. When one of them exits while the command runs, as when an agent's shell is killed, `exec` sends SIGTERM to the command and every process under it, then SIGKILL to whatever still runs 5 seconds later, and exits 129. So a test run or server started under `exec` doesn't outlive the agent that started it. If the caller is already gone when the command would start, the command never runs. Under Codex, its shared app-server daemon and the processes above it don't count, since that daemon outlives the Codex window that started it.
 
-`up --json` prints the result as JSON instead: the lane, the platform, the web app's URL, the variables, each step with its time, and the doctor report. While part of the setup is open or lanes may share a database, `next` holds the tests command, that warning, what is open, and the question to ask with what to do after a yes and a no. Otherwise it is `null`. When `up` fails or ends not ready, the JSON holds one field, `error`, with what `up` said.
+`up --json` prints the result as JSON instead: the lane, the platform, the web app's URL, the variables, each step with its time, and the doctor report. While part of the setup is open or lanes may share a database, `next` holds the tests command, that warning, what is open, and the question to ask with what to do after a yes and a no. Otherwise it is `null`. When `up` ends not ready, the JSON holds all of that and `error`, with what `up` said, and `next` is `null`. When `up` stops before that, as when it refuses or a step fails, the JSON holds `error` alone.
 
 ## Releasing
 

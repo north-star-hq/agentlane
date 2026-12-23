@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
+import { machineFailure } from '../src/failure.ts';
 import { BIN } from '../src/name.ts';
 import { printCommandsFor, upAgain } from '../src/printed.ts';
 import { shellQuote } from '../src/registry/format.ts';
@@ -157,4 +158,62 @@ test('the up to run again has the options of the one that failed, and none of th
     printCommandsFor({ cwd: folder(), script: SCRIPT, args, env: {} });
     assert.equal(upAgain(), `node ${shellQuote(SCRIPT)} ${expected}`);
   }
+});
+
+/** The folders `a` and `b` side by side, with a shell in `a`. */
+function sideBySide(): { reader: string; other: string } {
+  const root = folder();
+  for (const name of ['a', 'b']) fs.mkdirSync(path.join(root, name));
+  return { reader: path.join(root, 'a'), other: path.join(root, 'b') };
+}
+
+test('the restart to run for another folder sets its variable for the restart', () => {
+  const { reader, other } = sideBySide();
+  const refused = spawnSync(process.execPath, [SCRIPT, 'restart', '--worktree', '../b'], { cwd: reader, encoding: 'utf8' });
+  const printed = /e\.g\. (.+)$/m.exec(refused.stderr)?.[1];
+  assert.ok(printed, refused.stderr);
+  const bin = folder('bin');
+  program(path.join(bin, 'node'), 'shift; echo "$KEY: $* in $(pwd -P)"');
+  const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}` };
+  const ran = spawnSync('/bin/sh', ['-c', printed], { cwd: reader, env, encoding: 'utf8' });
+  assert.equal(ran.stdout, `value: restart api in ${other}\n`, printed);
+});
+
+test('a flow run again as printed, for the lane of another folder, still finds its file', async () => {
+  const { reader, other } = sideBySide();
+  fs.writeFileSync(path.join(reader, 'flow.yaml'), '- back\n');
+  const args = ['flow.yaml', '--worktree', '../b'];
+  const env = { ...process.env, AGENTLANE_STATE_DIR: path.join(folder(), 'state') };
+  printCommandsFor({ cwd: reader, script: SCRIPT, args: ['run', ...args], env: {} });
+  const failed = await machineFailure(Object.assign(new Error('full'), { code: 'ENOSPC' }), { command: 'run', args, env });
+  const printed = /hen run: (.+)$/.exec(failed?.text ?? '')?.[1];
+  assert.ok(printed, failed?.text);
+  const ran = spawnSync('/bin/sh', ['-c', printed], { cwd: reader, env, encoding: 'utf8' });
+  assert.match(ran.stderr, /holds no lane/, printed);
+  assert.ok(ran.stderr.includes(`cd ${other} && `), ran.stderr);
+});
+
+test('no file init writes in a project holds a path or a command of the machine it ran on', () => {
+  const places = { project: folder('app'), reader: folder('shell'), home: folder('home'), state: folder('state') };
+  const manifest = path.join(places.project, 'package.json');
+  fs.writeFileSync(manifest, JSON.stringify({ devDependencies: { agentlane: '*' } }));
+  const script = throughNpx('agentlane@next');
+  const ran = spawnSync(process.execPath, [script, 'init', '--all'], {
+    cwd: places.project,
+    env: { PATH: process.env.PATH, HOME: places.home, AGENTLANE_STATE_DIR: places.state, INIT_CWD: places.reader },
+    encoding: 'utf8',
+  });
+  assert.equal(ran.status, 0, ran.stderr);
+  const unique = [...Object.values(places), path.resolve(script, '../../../..')].map(dir => path.basename(path.dirname(dir)));
+  const ofThisMachine = [...unique, path.resolve(import.meta.dirname, '..'), process.execPath, 'agentlane@next'];
+  const written = fs
+    .readdirSync(places.project, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile())
+    .map(entry => path.join(entry.parentPath, entry.name));
+  assert.ok(written.includes(path.join(places.project, '.mcp.json')), written.join('\n'));
+  const leaks = written.flatMap(file => {
+    const text = fs.readFileSync(file, 'utf8');
+    return ofThisMachine.filter(mark => text.includes(mark)).map(mark => `${path.relative(places.project, file)}: ${mark}`);
+  });
+  assert.deepEqual(leaks, []);
 });

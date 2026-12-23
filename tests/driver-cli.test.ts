@@ -82,10 +82,10 @@ function cliEnv(world: DriverWorld): NodeJS.ProcessEnv {
   };
 }
 
-function cli(world: DriverWorld, args: string[], input?: string) {
+function cli(world: DriverWorld, args: string[], input?: string, cwd = world.worktree) {
   const result = spawnSync(process.execPath, [CLI, ...args], {
     env: cliEnv(world),
-    cwd: world.worktree,
+    cwd,
     encoding: 'utf8',
     input,
   });
@@ -169,6 +169,20 @@ test("the MCP tools drive the caller's claimed simulator: look, run with a diff,
     );
   } finally {
     await client.close();
+    await world.close();
+  }
+});
+
+test("from another folder, a command on the session's only lane prints what to run in the lane's folder", async () => {
+  const world = await driverWorld({ platform: 'android' });
+  try {
+    fs.writeFileSync(path.join(world.env.ANDROID_HOME ?? '', 'platform-tools', 'adb'), '#!/bin/sh\necho 1\n');
+    const other = path.join(world.root, 'other');
+    fs.mkdirSync(other);
+    const refused = cli(world, ['device', 'reset-app'], undefined, other);
+    assert.equal(refused.code, 1, refused.stderr);
+    assert.ok(refused.stderr.includes(`: cd ${world.worktree} && node ${CLI} up `), refused.stderr);
+  } finally {
     await world.close();
   }
 });

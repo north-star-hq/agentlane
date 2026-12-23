@@ -141,7 +141,7 @@ export function benchEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 interface UpJson {
   steps?: { step: string; ms: number }[];
-  error?: string;
+  doctor?: { ok?: boolean; checks?: { name: string; ok: boolean; detail: string }[] };
 }
 
 function parseUp(stdout: string): UpJson | null {
@@ -160,8 +160,12 @@ async function up(
 ): Promise<{ ms: number; steps: Record<string, number> }> {
   const ran = await runCli(['up', '--json', '--platform', platform, ...(setup ? [] : ['--no-setup'])], folder, env);
   const parsed = parseUp(ran.stdout);
-  if (ran.code !== 0 || !parsed) {
-    const why = (parsed?.error ?? ran.stderr).trim().split('\n').slice(-4).join(' / ');
+  const failed = parsed?.doctor?.checks?.filter(c => !c.ok) ?? [];
+  if (ran.code !== 0 || !parsed || parsed.doctor?.ok !== true) {
+    const why =
+      failed.length > 0
+        ? `doctor: ${failed.map(c => `${c.name}: ${c.detail}`).join('; ')}`
+        : ran.stderr.trim().split('\n').slice(-4).join(' / ');
     throw new Error(`up exited ${String(ran.code)}: ${why}`);
   }
   const steps: Record<string, number> = {};

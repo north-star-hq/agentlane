@@ -124,22 +124,34 @@ test("up's config expects the status the first page answers with, so the next up
   assert.match((await run(w, 'up', [], over)).text, /service web: already running/);
 });
 
-test('up --json that ends not ready, or is given a bad option, prints only the error, and asks nothing', LIMIT, async t => {
-  const w = bare(t);
-  w.write({
-    web: { service: 'web' },
-    services: { web: { type: 'web', start: 'PORT="$AGENTLANE_WEB_PORT" exec node web.mjs', ready: { kind: 'tcp' } } },
-    setup: { guide: 'open' },
-  });
-  const failing = await run(w, 'up', ['--json'], { env: { ...w.deps().env, STATUS: '500' } });
-  const unknown = await run(w, 'up', ['--json', '--nope']);
-  assert.deepEqual([failing.code, unknown.code], [1, 2], failing.text);
-  const errors = [failing, unknown].map(({ out }) => JSON.parse(out) as { error: string });
-  assert.deepEqual(errors.map(Object.keys), [['error'], ['error']]);
-  assert.match(errors[0]?.error ?? '', /web app: [\s\S]*NOT ready/);
-  assert.match(errors[1]?.error ?? '', /--nope/);
-  assert.doesNotMatch(failing.text, /ask the person/);
-});
+test(
+  'up --json that ends not ready prints the whole result with the error and asks nothing, and one that refuses prints only the error',
+  LIMIT,
+  async t => {
+    const w = bare(t);
+    w.write({
+      web: { service: 'web' },
+      services: { web: { type: 'web', start: 'PORT="$AGENTLANE_WEB_PORT" exec node web.mjs', ready: { kind: 'tcp' } } },
+      setup: { guide: 'open' },
+    });
+    const failing = await run(w, 'up', ['--json'], { env: { ...w.deps().env, STATUS: '500' } });
+    const unknown = await run(w, 'up', ['--json', '--nope']);
+    assert.deepEqual([failing.code, unknown.code], [1, 2], failing.text);
+    const ready = await run(w, 'up', ['--json']);
+    assert.equal(ready.code, 0, ready.text);
+    const [ended, refused, whole] = [failing, unknown, ready].map(({ out }) => JSON.parse(out) as Record<string, unknown>);
+    assert.deepEqual(Object.keys(ended ?? {}), [...Object.keys(whole ?? {}), 'error']);
+    assert.equal((ended?.doctor as { ok: boolean }).ok, false);
+    assert.equal((ended?.env as Record<string, string>).AGENTLANE_WEB_PORT, String(WEB));
+    assert.equal(ended?.next, null);
+    assert.ok(whole?.next, 'the guide is still open');
+    assert.match(String(ended.error), /web app: [\s\S]*NOT ready/);
+    assert.equal('token' in (ended.lane as object), false);
+    assert.deepEqual(Object.keys(refused ?? {}), ['error']);
+    assert.match(String(refused?.error), /--nope/);
+    assert.doesNotMatch(failing.text, /ask the person/);
+  },
+);
 
 const FAILS: [string, string, RegExp][] = [
   [

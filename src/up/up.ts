@@ -150,7 +150,7 @@ export interface UpResult {
   steps: StepTime[];
   totalMs: number;
   doctor: DoctorReport;
-  /** What to do next while the project's setup isn't finished; null once it is. */
+  /** What to do next while the project's setup isn't finished; null once it is, and while doctor fails. */
   next: Next | null;
 }
 
@@ -1199,7 +1199,9 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       steps: run.steps,
       totalMs: deps.clock.now() - started,
       doctor,
-      next: whatsNext(ctx.config, folder.worktree, start, sharedDatabase(ctx.config), first?.plan.notes ?? missingEnvNotes(ctx)),
+      next: doctor.ok
+        ? whatsNext(ctx.config, folder.worktree, start, sharedDatabase(ctx.config), first?.plan.notes ?? missingEnvNotes(ctx))
+        : null,
     };
   } catch (error) {
     if (!first || first.written || firstLane === null) throw error;
