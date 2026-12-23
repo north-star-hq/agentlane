@@ -18,13 +18,13 @@ Usage: maestro/build.sh [--out DIR] [--release]
 Clones the Maestro tag pinned in maestro/upstream.env, applies maestro/patches/,
 rebuilds the iOS runner from source, runs the unit tests (the runner's Swift
 library, the iOS driver and client, the Android quick tap, launchApp's
-permissions and device lookup, flow env vars, the MCP server and the CLI
-session's runner port), checks the distribution carries no telemetry, and writes
+permissions and device lookup, a device that goes away, flow env vars, the MCP
+server and the CLI session's runner port), checks the distribution carries no telemetry, and writes
 DIR/maestro-<version>.zip and DIR/maestro-<version>.zip.sha256.
 DIR defaults to maestro/out.
 
 A local build's version is BUILD_VERSION with build metadata naming this
-checkout, for example 2.11.0-agentlane.1+local.abc1234 (.dirty when the
+checkout, for example 2.14.0-agentlane.1+local.abc1234 (.dirty when the
 checkout has uncommitted changes), so it can never pass as the release.
 --release builds the plain BUILD_VERSION, and only the release workflow may
 pass it: it needs GITHUB_ACTIONS=true and GITHUB_REF=refs/tags/maestro-v<BUILD_VERSION>.
@@ -99,7 +99,7 @@ read_pin() {
   [[ $maestro_commit =~ ^[0-9a-f]{40}$ ]] ||
     die "MAESTRO_COMMIT in maestro/upstream.env must be a full 40-character commit SHA."
   [[ $build_version =~ ^([0-9]+\.[0-9]+\.[0-9]+)-[a-z]+\.[1-9][0-9]*$ ]] ||
-    die "BUILD_VERSION '$build_version' in maestro/upstream.env must look like 2.11.0-agentlane.1."
+    die "BUILD_VERSION '$build_version' in maestro/upstream.env must look like 2.14.0-agentlane.1."
   upstream_version=${BASH_REMATCH[1]}
   [ "$maestro_tag" = "cli-$upstream_version" ] ||
     die "BUILD_VERSION $build_version doesn't match MAESTRO_TAG '$maestro_tag'. When you move to a new tag, set BUILD_VERSION to <tag version>-agentlane.1."
@@ -305,6 +305,7 @@ build_distribution() {
     :maestro-client:test --rerun --tests 'maestro.xctestdriver.*' --tests 'maestro.drivers.IOSDriverTest' \
     --tests 'maestro.drivers.AndroidDriverWindowSettleTest' --tests 'maestro.TapRetryTest' \
     --tests 'maestro.drivers.AndroidDriverPermissionsTest' --tests 'maestro.android.AndroidDeviceConnectionByIdTest' \
+    --tests 'maestro.DeviceGoneTest' \
     :maestro-orchestra-models:test --rerun --tests 'maestro.orchestra.util.EnvTest' \
     :maestro-cli:test --rerun --tests 'maestro.cli.mcp.*' --tests 'maestro.cli.session.MaestroSessionManagerTest' \
     :maestro-cli:distZip) >"$logs/gradle.log" 2>&1; then
@@ -318,6 +319,7 @@ build_distribution() {
     "$driver"/TEST-*.xml "$client"/TEST-maestro.xctestdriver.*.xml "$client"/TEST-maestro.drivers.IOSDriverTest.xml \
     "$client"/TEST-maestro.drivers.AndroidDriverWindowSettleTest.xml "$client"/TEST-maestro.TapRetryTest.xml \
     "$client"/TEST-maestro.drivers.AndroidDriverPermissionsTest.xml "$client"/TEST-maestro.android.AndroidDeviceConnectionByIdTest.xml \
+    "$client"/TEST-maestro.DeviceGoneTest.xml \
     "$env"/TEST-maestro.orchestra.util.EnvTest.xml \
     "$cli"/TEST-maestro.cli.mcp.*.xml "$cli"/TEST-maestro.cli.session.MaestroSessionManagerTest.xml)
   printf '%s\n' "$report" | sed 's/^/    /'
@@ -383,6 +385,10 @@ build_distribution() {
   require_test "$cli/TEST-maestro.cli.session.MaestroSessionManagerTest.xml" \
     'an Android session for a serial the adb server no longer lists fails, naming it, and reaches no other device' \
     "the CLI session's missing device test" 0031
+  require_test "$client/TEST-maestro.DeviceGoneTest.xml" \
+    'waitForAnimationToEnd takes no more screenshots once the device is gone' "the lost device's wait test" 0040
+  require_test "$client/TEST-maestro.DeviceGoneTest.xml" \
+    'waitUntilScreenIsStatic on iOS asks no more once the runner is gone' "the lost runner's settle test" 0040
 }
 
 verify_distribution() {

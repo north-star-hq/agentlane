@@ -1,0 +1,185 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Omer Dangoor <omerdn1@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 02:45:57 -0500
+Subject: [PATCH] fix: stop waiting for a static screen once the device is gone
+
+waitForAnimationToEnd, and the settle before and after an iOS gesture,
+ask the device for screenshots in a loop with no pause until the screen
+stops changing or the timeout passes. Once the iOS runner or the Android
+device server is gone, every call fails at once on the latched error, and
+each failure logs a nested stack trace. A Maestro whose simulator shut
+down during such a wait wrote 4.7 GB of them to its debug output in the
+14 seconds left of its timeout.
+
+The wait now ends at the first lost connection, with one line in the log,
+and still doesn't fail the command: the next call that needs the device
+reports it unreachable, as before. A screenshot that fails on a live
+device is still tried again.
+---
+ .../main/java/maestro/drivers/IOSDriver.kt    |  6 +-
+ .../java/maestro/utils/ScreenshotUtils.kt     | 31 +++++++--
+ .../src/test/java/maestro/DeviceGoneTest.kt   | 65 +++++++++++++++++++
+ 3 files changed, 91 insertions(+), 11 deletions(-)
+ create mode 100644 maestro-client/src/test/java/maestro/DeviceGoneTest.kt
+
+diff --git a/maestro-client/src/main/java/maestro/drivers/IOSDriver.kt b/maestro-client/src/main/java/maestro/drivers/IOSDriver.kt
+index 4a6dde0..2d3677c 100644
+--- a/maestro-client/src/main/java/maestro/drivers/IOSDriver.kt
++++ b/maestro-client/src/main/java/maestro/drivers/IOSDriver.kt
+@@ -494,11 +494,7 @@ class IOSDriver(
+ 
+     override fun waitUntilScreenIsStatic(timeoutMs: Long): Boolean {
+         return metrics.measured("operation", mapOf("command" to "waitUntilScreenIsStatic", "timeoutMs" to timeoutMs.toString())) {
+-             MaestroTimer.retryUntilTrue(timeoutMs) {
+-                val isScreenStatic = isScreenStatic()
+-
+-                return@retryUntilTrue isScreenStatic
+-            }
++            ScreenshotUtils.pollWhileConnected(timeoutMs) { isScreenStatic() }
+         }
+     }
+ 
+diff --git a/maestro-client/src/main/java/maestro/utils/ScreenshotUtils.kt b/maestro-client/src/main/java/maestro/utils/ScreenshotUtils.kt
+index 90128b3..cbcda24 100644
+--- a/maestro-client/src/main/java/maestro/utils/ScreenshotUtils.kt
++++ b/maestro-client/src/main/java/maestro/utils/ScreenshotUtils.kt
+@@ -1,6 +1,7 @@
+ package maestro.utils
+ 
+ import com.github.romankh3.image.comparison.ImageComparison
++import maestro.DeviceConnectionException
+ import maestro.Driver
+ import maestro.ViewHierarchy
+ import okio.Buffer
+@@ -29,12 +30,15 @@ class ScreenshotUtils {
+         }
+ 
+         fun tryTakingScreenshot(driver: Driver) = try {
+-            ImageIO.read(takeScreenshot(true, driver).inputStream())
++            readScreenshot(driver)
+         } catch (e: Exception) {
+             LOGGER.warn("Failed to take screenshot", e)
+             null
+         }
+ 
++        private fun readScreenshot(driver: Driver): BufferedImage? =
++            ImageIO.read(takeScreenshot(true, driver).inputStream())
++
+         fun waitForAppToSettle(
+             initialHierarchy: ViewHierarchy?,
+             driver: Driver,
+@@ -74,9 +78,9 @@ class ScreenshotUtils {
+         }
+ 
+         fun waitUntilScreenIsStatic(timeoutMs: Long, threshold: Double, driver: Driver): Boolean {
+-            return MaestroTimer.retryUntilTrue(timeoutMs) {
+-                val startScreenshot: BufferedImage? = tryTakingScreenshot(driver)
+-                val endScreenshot: BufferedImage? = tryTakingScreenshot(driver)
++            return pollWhileConnected(timeoutMs) {
++                val startScreenshot = readScreenshot(driver)
++                val endScreenshot = readScreenshot(driver)
+ 
+                 if (startScreenshot != null &&
+                     endScreenshot != null &&
+@@ -88,13 +92,28 @@ class ScreenshotUtils {
+                         endScreenshot
+                     ).compareImages().differencePercent
+ 
+-                    return@retryUntilTrue imageDiff <= threshold
++                    return@pollWhileConnected imageDiff <= threshold
+                 }
+ 
+-                return@retryUntilTrue false
++                return@pollWhileConnected false
+             }
+         }
+ 
++        /**
++         * [MaestroTimer.retryUntilTrue], except that it gives up as soon as the device's connection
++         * is gone. A driver never regains a lost connection, so every further poll would fail at once
++         * and log its stack trace, thousands of times a second until [timeoutMs].
++         */
++        fun pollWhileConnected(timeoutMs: Long, block: () -> Boolean): Boolean = try {
++            MaestroTimer.retryUntilTrue(timeoutMs, onException = {
++                if (it is DeviceConnectionException) throw it
++                LOGGER.warn("Failed to check whether the screen is static", it)
++            }, block = block)
++        } catch (gone: DeviceConnectionException) {
++            LOGGER.error("Stopped waiting for a static screen: ${gone.message}")
++            false
++        }
++
+         private fun viewHierarchy(driver: Driver): ViewHierarchy {
+             return ViewHierarchy.from(driver, false)
+         }
+diff --git a/maestro-client/src/test/java/maestro/DeviceGoneTest.kt b/maestro-client/src/test/java/maestro/DeviceGoneTest.kt
+new file mode 100644
+index 0000000..019356a
+--- /dev/null
++++ b/maestro-client/src/test/java/maestro/DeviceGoneTest.kt
+@@ -0,0 +1,65 @@
++package maestro
++
++import com.google.common.truth.Truth.assertThat
++import device.IOSDevice
++import io.mockk.every
++import io.mockk.mockk
++import ios.IOSDeviceErrors
++import kotlinx.coroutines.runBlocking
++import maestro.drivers.IOSDriver
++import okio.Buffer
++import okio.Sink
++import org.junit.jupiter.api.Test
++import java.awt.image.BufferedImage
++import java.io.ByteArrayOutputStream
++import java.io.IOException
++import javax.imageio.ImageIO
++
++/** Each fake answers again after three calls, so a wait that goes on asking ends and shows its count. */
++class DeviceGoneTest {
++
++    private val refused = IOException("Connection refused")
++    private var calls = 0
++
++    private fun driverFailingWith(failure: (call: Int) -> Exception): Driver = mockk(relaxed = true) {
++        every { takeScreenshot(any(), any()) } answers {
++            calls += 1
++            if (calls <= 3) throw failure(calls)
++            val png = ByteArrayOutputStream().also { ImageIO.write(BufferedImage(8, 8, BufferedImage.TYPE_INT_RGB), "png", it) }
++            firstArg<Sink>().write(Buffer().write(png.toByteArray()), png.size().toLong())
++        }
++    }
++
++    @Test
++    fun `waitForAnimationToEnd takes no more screenshots once the device is gone`() {
++        val driver = driverFailingWith { DeviceUnreachableException("takeScreenshot", refused) }
++
++        runBlocking { Maestro(driver).waitForAnimationToEnd(null) }
++
++        assertThat(calls).isEqualTo(1)
++    }
++
++    @Test
++    fun `waitForAnimationToEnd goes on after a screenshot that failed on a live device`() {
++        val driver = driverFailingWith { IllegalStateException("busy") }
++
++        runBlocking { Maestro(driver).waitForAnimationToEnd(null) }
++
++        assertThat(calls).isGreaterThan(3)
++    }
++
++    @Test
++    fun `waitUntilScreenIsStatic on iOS asks no more once the runner is gone`() {
++        val device = mockk<IOSDevice>(relaxed = true) {
++            every { isScreenStatic() } answers {
++                calls += 1
++                if (calls <= 3) throw IOSDeviceErrors.Unreachable("isScreenStatic", refused)
++                true
++            }
++        }
++
++        assertThat(IOSDriver(device).waitUntilScreenIsStatic(3_000)).isFalse()
++
++        assertThat(calls).isEqualTo(1)
++    }
++}

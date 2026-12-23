@@ -34,10 +34,10 @@ retryTapIfNoChange still reads no hierarchy after the tap.
  create mode 100644 maestro-client/src/test/java/maestro/TapRetryTest.kt
 
 diff --git a/maestro-client/src/main/java/maestro/Maestro.kt b/maestro-client/src/main/java/maestro/Maestro.kt
-index 1f850dc..f0e7542 100644
+index ddedf17..8646a56 100644
 --- a/maestro-client/src/main/java/maestro/Maestro.kt
 +++ b/maestro-client/src/main/java/maestro/Maestro.kt
-@@ -410,7 +410,7 @@ class Maestro(
+@@ -414,7 +414,7 @@ class Maestro(
          val hierarchyBeforeTap = initialHierarchy ?: viewHierarchy()
  
          val retries = getNumberOfRetries(retryIfNoChange)
@@ -46,7 +46,7 @@ index 1f850dc..f0e7542 100644
              if (longPress) {
                  runInterruptible(Dispatchers.IO) { driver.longPress(Point(x, y)) }
              } else if (tapRepeat != null) {
-@@ -427,7 +427,9 @@ class Maestro(
+@@ -431,7 +431,9 @@ class Maestro(
              } else {
                  runInterruptible(Dispatchers.IO) { driver.tap(Point(x, y)) }
              }
@@ -57,10 +57,10 @@ index 1f850dc..f0e7542 100644
              if (hierarchyAfterTap == null || hierarchyBeforeTap != hierarchyAfterTap) {
                  LOGGER.info("Something has changed in the UI judging by view hierarchy. Proceed.")
 diff --git a/maestro-client/src/main/java/maestro/drivers/AndroidDriver.kt b/maestro-client/src/main/java/maestro/drivers/AndroidDriver.kt
-index 6ad0f78..41aa931 100644
+index 91b77f6..d5e5565 100644
 --- a/maestro-client/src/main/java/maestro/drivers/AndroidDriver.kt
 +++ b/maestro-client/src/main/java/maestro/drivers/AndroidDriver.kt
-@@ -715,10 +715,13 @@ class AndroidDriver(
+@@ -720,10 +720,13 @@ class AndroidDriver(
  
      override fun waitForAppToSettle(initialHierarchy: ViewHierarchy?, appId: String?, timeoutMs: Int?): ViewHierarchy? {
          return metrics.measured("operation", mapOf("command" to "waitForAppToSettle", "appId" to appId, "timeoutMs" to timeoutMs.toString())) {

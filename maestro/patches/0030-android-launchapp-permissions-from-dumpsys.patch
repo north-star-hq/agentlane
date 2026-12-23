@@ -63,10 +63,10 @@ index 4a3895e..e62c25c 100644
          val remoteZip = "/data/local/tmp/app.zip"
          connection.push(appFilesZip, remoteZip).orThrowOnFailure()
 diff --git a/maestro-client/src/main/java/maestro/drivers/AndroidDriver.kt b/maestro-client/src/main/java/maestro/drivers/AndroidDriver.kt
-index 41aa931..6065dd7 100644
+index d5e5565..882320e 100644
 --- a/maestro-client/src/main/java/maestro/drivers/AndroidDriver.kt
 +++ b/maestro-client/src/main/java/maestro/drivers/AndroidDriver.kt
-@@ -1036,10 +1036,7 @@ class AndroidDriver(
+@@ -1041,10 +1041,7 @@ class AndroidDriver(
  
      private fun setAllPermissions(appId: String, permissionValue: String) {
          val permissionsResult = runCatching {

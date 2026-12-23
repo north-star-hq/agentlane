@@ -17,7 +17,7 @@ real-device driver build read that key.
  2 files changed, 2 insertions(+), 1 deletion(-)
 
 diff --git a/maestro-cli/build.gradle.kts b/maestro-cli/build.gradle.kts
-index 7d09274..1f6ad66 100644
+index 9819f03..f74b078 100644
 --- a/maestro-cli/build.gradle.kts
 +++ b/maestro-cli/build.gradle.kts
 @@ -357,6 +357,7 @@ tasks.create("createProperties") {
@@ -29,10 +29,10 @@ index 7d09274..1f6ad66 100644
          }
      }
 diff --git a/maestro-cli/src/main/java/maestro/cli/App.kt b/maestro-cli/src/main/java/maestro/cli/App.kt
-index 8df1b2f..2d621e4 100644
+index e489a51..3e6c410 100644
 --- a/maestro-cli/src/main/java/maestro/cli/App.kt
 +++ b/maestro-cli/src/main/java/maestro/cli/App.kt
-@@ -115,7 +115,7 @@ private fun printVersion() {
+@@ -132,7 +132,7 @@ private fun printVersion() {
          Properties().apply { load(it) }
      }
  
