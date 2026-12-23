@@ -15,7 +15,7 @@ npx agentlane doctor
 | Check                            | It passes when                                                                                        |
 | -------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | `config`                         | `agentlane.json` exists and matches the schema. A failure names each field that breaks it.           |
-| `database`                       | Always passes. It warns while the lanes may share one development database, which [`setup.database`](config.md#setup) records. |
+| `database`, `sign-in`, `verification skill` | Always pass. Each says where that part of setup stands, and warns while it's open or in doubt. [What is left to set up](#what-is-left-to-set-up) has more. |
 | `wiring <agent>`                 | Each wired agent's skills, MCP server and hooks are as `init` writes them.                            |
 | `hooks <agent>`                  | Each wired agent's hooks reach this project's toolkit: from the mark the hook left when it last ran, or by running the guard hook on a harmless command. |
 | `lane`                           | This session holds a lane in this folder, with the platform's device or browser.                      |
@@ -61,6 +61,87 @@ not ready: 2 checks failed
 
 Do the fix it names, not a workaround. Most fixes are `up` again, which keeps what is healthy and redoes what isn't.
 
+## What is left to set up
+
+An app that `up` started from its `package.json` runs, but its lanes may share a database, start signed out and have no guide for checking a change. `doctor` lists those three parts, and an open one doesn't make the lane unready:
+
+```text
+ok    database: each lane gets its own DATABASE_URL (resource db); agentlane found no other data the lanes share
+warn  sign-in: open; the app seems to have a sign-in, and no signin hook signs a lane in
+        fix: add a signin hook that signs each lane in, then take setup.signin out of agentlane.json; or set setup.signin to "none" if nobody signs in to the app. The setup skill says how: node_modules/.bin/agentlane skills get setup
+warn  verification skill: open; no run skill says how to check the app
+        fix: write the run skill and its feature pages in .agents/skills/run/, then take setup.guide out of agentlane.json; or set setup.guide to "none" to go without one. The create-verification-skill skill says how: node_modules/.bin/agentlane skills get create-verification-skill
+```
+
+The marks under [`setup`](config.md#setup) in `agentlane.json` say what the project means to do. `doctor` checks them against the project itself, so a mark taken out too early shows as open again. Setup is finished when nothing on the list is open or in doubt:
+
+| Part | Nothing is left when |
+| --- | --- |
+| `database` | `doctor` finds no data that the lanes share, and none it can't tell about: a [resource](resources.md) exports each variable the app finds its data by, such as `DATABASE_URL`, or the data is in the worktree. |
+| `sign-in` | `agentlane.json` has a `signin` hook. |
+| `verification skill` | `.agents/skills/run/SKILL.md`, or the one in `.claude/skills/run/`, runs the app through agentlane and has at least one page in `features/`. |
+
+`doctor` names the variables each lane has its own of and the ones the lanes still share, so a lane with its own `DATABASE_URL` beside a shared `DIRECT_URL` is still open:
+
+```text
+warn  database: open; agentlane.json no longer has setup.database, but the lanes still share DIRECT_URL (in prisma/schema.prisma), though each lane gets its own DATABASE_URL (resource db)
+```
+
+A variable counts when its value in an env file is the address of a database, a cache or a queue, such as `postgres://` or `redis://`, or a SQLite file. `doctor` looks at the value to tell that and never prints or keeps it. Where there is no value to go by, a variable counts when the app reads it from its environment and its name says it is about data. A variable a Prisma schema or a Drizzle config opens the database with counts under any name. The ones only tests read are left out. One piece of an address is enough: a resource that exports `DB_NAME` covers `DB_HOST` too.
+
+`doctor` always reads Prisma schemas and the configs of Drizzle, Prisma, Knex, TypeORM and MikroORM, and the env files in their folders and the folders above. It leaves out the other scripts your resources and hooks run.
+
+Some data is each worktree's own without a resource:
+
+- a SQLite file whose path is seen to start in the worktree, as in `new Database('./data/app.db')` or `DATABASE_URL=file:./dev.db`;
+- a Cloudflare Worker's D1 database or KV namespace, which `wrangler dev` keeps in the worktree unless its binding is set to `remote`.
+
+A path put together from another value, as in `path.join(dir, 'app.db')`, could lead anywhere, so `doctor` says it can't tell:
+
+```text
+warn  database: open; agentlane.json no longer has setup.database, but agentlane can't tell whether the lanes share app.db (in src/db.ts)
+```
+
+It says the same when the project names no variable it knows as data. Any one of these settles it:
+
+- Export the variable from a resource. For a SQLite file, have the app open it by a variable such as `DATABASE_PATH` first.
+- List the variable, or the file by its name, under `setup.database`, as below.
+- Set `setup.database` to `"none"` when the lanes share no data, for example because each already has its own.
+
+When the lanes share some data on purpose, or `doctor` names something that isn't the app's data, list it in `agentlane.json`:
+
+```json title="agentlane.json"
+{
+  "setup": { "database": ["KV_REST_API_URL"] }
+}
+```
+
+`up` and `doctor` then name what is listed every time, and the rest still has to be each lane's own.
+
+The marks can also say that a part stays as it is:
+
+| Mark | What `doctor` says |
+| --- | --- |
+| A list of variables and SQLite files, for the database only | The lanes share the data behind these on purpose. `up` and `doctor` name them every time, since what one lane writes can change what another sees. |
+| `"shared"`, for the database only | The same, for all of the project's data. |
+| `"later"` | The part is put off, with no warning. For the database, `up` and `doctor` still say that lanes may share one. |
+| `"none"` | The project needs none, or its lanes share no data. `up` and `doctor` say that this is the project's word and what they found all the same. The line warns that it is in doubt only when `doctor` sees data the lanes share, or a sign-in. |
+
+`doctor` reads the project's files and runs none of its code, so what it says about data is what it found and no more. These it misses or gets wrong:
+
+- A database whose address is written in the code, or one the app reaches through an API, isn't named.
+- A variable that no env file gives an address isn't named when its name doesn't say database, as with `CACHE_URL` or `QUEUE_HOST`. Neither is one whose value is in backticks, runs over several lines or is set in `.envrc`.
+- A Worker's other bindings, such as Hyperdrive, aren't named.
+- A path that your own function or class called `Database` moves out of the worktree counts as in the worktree.
+- When each lane has its own database on one server, by a variable such as `MONGODB_DB`, the server's address still counts as shared. List it.
+- In a file that hands on the whole environment, a constant such as `Errors.DATABASE_CONNECTION` can count as a variable. List it.
+- A line of a value that runs over several lines counts as a variable of its own when it looks like one, such as `X_DB=`, and what stands before the `=` is printed.
+- A misspelled name under `setup.database` isn't pointed out when nothing else is shared.
+
+It also can't tell whether a mobile app's `signin` hook really signs it in, or whether the guide is right. On the web, `up` stops when the hook saves no login that fits the app.
+
+A config with no `setup` that `up` didn't write on this machine gets none of these lines.
+
 ## Checking the other platform
 
 `doctor` checks the platform `up` last ran for, else the config's. In a project with a mobile app and a web app, `--platform` checks the other:
@@ -78,6 +159,7 @@ A lane brought up with `up --no-app` gets the `config`, wiring, `lane`, hook loc
 
 A `warn` line doesn't fail `doctor`. It flags something to fix soon:
 
+- a part of [setup](#what-is-left-to-set-up) that is still open, or in doubt;
 - a project with no agent wired at all, with the `init` command that wires them;
 - wiring that has gone stale, such as stubs or hooks an older version wrote;
 - an MCP server entry whose time limit on one call is missing or too short, with the key and value to set;

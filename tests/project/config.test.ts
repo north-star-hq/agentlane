@@ -205,6 +205,13 @@ test('an invalid config is refused with the path of the bad field and the schema
       /must match/,
     ],
     [
+      'a mark for the database that isn’t one, nor a list of variables',
+      config({ extra: { setup: { database: 'hosted' } } }),
+      '/setup/database',
+      '#/$defs/setup/properties/database/oneOf/0/enum',
+      /must be one of "open", "none", "later", "shared", not "hosted"/,
+    ],
+    [
       'an unknown cache platform',
       config({ extra: { buildCache: { inputs: [{ kind: 'command', run: 'x', platforms: ['web'] }], cacheableVariants: [] } } }),
       '/buildCache/inputs/0/platforms/0',

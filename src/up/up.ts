@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { sharingNotice } from '../agents/setup-status.ts';
 import { setupFix } from '../agents/skills.ts';
 import {
   describeSavedLogin,
@@ -96,7 +97,7 @@ import { installPackages } from './cut-install.ts';
 import type { EnvDeps } from './deps.ts';
 import type { DoctorReport } from './doctor.ts';
 import { bringUpMark } from './exec-up.ts';
-import { bundlerPort, diagnose, dialArguments, reversePorts, SHARED_DATABASE } from './doctor.ts';
+import { bundlerPort, diagnose, dialArguments, reversePorts } from './doctor.ts';
 import { beginFirstUp, firstUpFailure, proveFirstUp, type FirstUp } from './first-up.ts';
 import { driverVariables } from './maestro-env.ts';
 import { androidBuildEnvironment, projectFindings, toolchainFindings, Unmet } from './preflight.ts';
@@ -702,7 +703,8 @@ async function deviceSteps(
 function sayUnfinished(ctx: Ctx): void {
   const { config, deps, lane } = ctx;
   if (config.setup === null) return;
-  if (config.setup.database === 'open') deps.log(`${TOOL} up: database: ${SHARED_DATABASE}`);
+  const sharing = sharingNotice(config.setup);
+  if (sharing !== null) deps.log(`${TOOL} up: database: ${sharing}`);
   const dirs = [config.dir, ...config.services.map(s => s.cwd), lane.worktree].map(dir => path.relative(lane.worktree, dir));
   for (const note of envNotes(missingEnvFiles(lane.worktree, dirs, otherWorktrees(lane.worktree))))
     deps.log(`${TOOL} up: ${note}`);
@@ -1124,7 +1126,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
         await run.step(
           'setup',
           () => setupHook(beforeResources, me),
-          () => 'done',
+          () => 'the setup hook ran',
         );
       }
       await run.step(

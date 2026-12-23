@@ -17,6 +17,8 @@ export interface SignSource {
   manifests: ReadonlyMap<string, Manifest>;
   /** The folders whose env files the app reads, in this worktree and in the others. */
   envDirs: readonly string[];
+  /** Whether to read the project's code for variable names too, which takes seconds of CPU in a large repository. */
+  code: boolean;
 }
 
 const DATA_WORDS =
@@ -159,7 +161,7 @@ export function projectSigns(source: SignSource): Signs {
     for (const file of allEnvFilesIn(dir))
       for (const name of envNames(path.join(dir, file))) if (!named.has(name)) named.set(name, file);
   }
-  const code = namesInCode(top, files);
+  const code = source.code ? namesInCode(top, files) : { names: new Map<string, string>(), whole: true };
   for (const [name, file] of code.names) if (!named.has(name)) named.set(name, file);
   for (const [name, file] of named) {
     if (READS_DATA.test(name) || IS_ADDRESS.test(name)) signs.database.push(`${asAddress(name)} in ${file}`);
@@ -204,3 +206,12 @@ export function missingEnvFiles(top: string, dirs: readonly string[], others: re
   }
   return missing;
 }
+
+const NAMES_API = new RegExp(`^(?:${API_NAME})$`);
+
+/** Whether a variable's name says it is about data: a database, a cache, a queue or a service that keeps some. */
+export function saysData(name: string): boolean {
+  return READS_DATA.test(name) && !NAMES_API.test(name);
+}
+
+export { CODE, COMPOSE_FILE, ENV_EXAMPLE, envFilesIn, TEST_FILE };

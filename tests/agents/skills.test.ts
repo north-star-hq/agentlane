@@ -47,7 +47,7 @@ test('each skill says when it is done', () => {
 });
 
 function bareCommands(text: string): string[] {
-  return [...text.matchAll(/`[^`\n]+`/g)].map(m => m[0]).filter(span => /(?<![\w/.-]|npx )agentlane /.test(span));
+  return [...text.matchAll(/`[^`\n]+`/g)].map(m => m[0]).filter(span => /(?<![\w/.-]|npx (?:-y )?)agentlane /.test(span));
 }
 
 function toolkitCommands(text: string): string[] {

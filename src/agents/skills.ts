@@ -13,7 +13,7 @@ export interface Skill {
   body: string;
 }
 
-const FRONTMATTER = /^---\n([\s\S]*?)\n---\n/;
+const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/;
 
 export function parseSkill(text: string, file: string): Skill {
   const match = FRONTMATTER.exec(text);
@@ -48,6 +48,7 @@ export function fetchCommand(name: string, cli: string = CLI): string {
 }
 
 export const SETUP_SKILL = 'setup';
+export const VERIFICATION_SKILL = 'create-verification-skill';
 
 export function setupFix(byHand: string): string {
   return `${byHand}; or let an agent do it with the ${SETUP_SKILL} skill: /${TOOL}:${SETUP_SKILL} in Claude Code with the plugin, and in any agent, ask it to run '${fetchCommand(SETUP_SKILL)}' at the project root and follow what it prints`;

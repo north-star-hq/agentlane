@@ -76,4 +76,4 @@ Evidence beyond the assertion is your call, by who reads the result: a video whe
 
 ## Bootstrap and upkeep
 
-In a project with no `agentlane.json`, or no agent wiring, `up` and `doctor` say so and name the `setup` skill. Say so in one line with what setting it up involves, and on yes, load the `setup` skill. When only the run skill lacks the sections above or a feature map, load the `create-verification-skill` skill instead. `maintain-verification-skill` is the upkeep pass: it checks every page against the code and drives every feature live. A specific gap noticed mid-work gets a single offer.
+`doctor` lists what a project hasn't set up: its config, its agents, its database, its sign-in, its verification skill. Tell the user in one line what finishing that involves, and on yes, load the `setup` skill, or `create-verification-skill` when only the verification skill is open or lacks the sections above. `maintain-verification-skill` is the upkeep pass: it checks every page against the code and drives every feature live. A specific gap noticed mid-work gets a single offer.

@@ -19,7 +19,7 @@ import {
   type StartScript,
 } from './scripts.ts';
 import { scrubbed } from './shell.ts';
-import { missingEnvFiles, projectSigns, type MissingEnvFile } from './signs.ts';
+import { missingEnvFiles, projectSigns, type MissingEnvFile, type Signs } from './signs.ts';
 import { git, otherWorktrees, readText, repositoryFiles, nestedRepositoryFiles, walkedFiles, WALK_LIMIT } from './worktree.ts';
 
 /** One thing `up` worked out, and the file that says so. */
@@ -142,7 +142,7 @@ function saysOf(p: PlacedPackage, start: StartScript): string {
   return `the ${start.script} script in ${path.posix.join(p.folder, 'package.json')} is \`${start.command}\``;
 }
 
-function some(all: readonly string[], shown: number): string {
+export function some(all: readonly string[], shown: number): string {
   const rest = all.length - shown;
   return `${all.slice(0, shown).join(', ')}${rest > 0 ? ` and ${String(rest)} more` : ''}`;
 }
@@ -649,6 +649,73 @@ function repositoryAbove(start: string): string | null {
   }
 }
 
+function signsIn(
+  top: string,
+  files: readonly string[],
+  packages: readonly PlacedPackage[],
+  envDirs: readonly string[],
+  code: boolean,
+): Signs {
+  return projectSigns({
+    top,
+    files,
+    manifests: new Map(packages.map(p => [path.posix.join(p.folder, 'package.json'), p.manifest])),
+    envDirs,
+    code,
+  });
+}
+
+/** The files that make up the app some services run, in the repository their config is in. */
+export interface AppFiles {
+  top: string;
+  /** The config's folder, relative to `top`. */
+  home: string;
+  files: readonly string[];
+  packages: readonly PlacedPackage[];
+  /** The repository's other apps, relative to `top`, which no lane of this config starts. */
+  without: readonly string[];
+  /** The folders whose env files the app reads, in this worktree and in the others. */
+  envDirs: readonly string[];
+}
+
+interface Running {
+  cwd: string;
+  start: string;
+}
+
+/** The folders of apps with a server of their own that `services` don't run; none unless each of `services` is such an app. */
+function otherApps(top: string, packages: readonly PlacedPackage[], services: readonly Running[]): string[] {
+  const apps = packages.filter(p => startOf(p)?.kind === 'server');
+  const folders = services.map(service => path.relative(top, service.cwd));
+  if (folders.length === 0 || !folders.every(folder => apps.some(p => p.folder === folder))) return [];
+  const runs = ({ folder, manifest: { name } }: PlacedPackage) =>
+    folders.includes(folder) ||
+    services.some(({ start }) => start.includes(folder) || (typeof name === 'string' && start.includes(name)));
+  return apps.filter(p => !runs(p)).map(p => p.folder);
+}
+
+export function appFiles(dir: string, services: readonly Running[]): AppFiles {
+  const top = repositoryAbove(dir) ?? dir;
+  const listed = repositoryFiles(top) ?? walkedFiles(top) ?? [];
+  const all = packagesOf(top, listed);
+  const without = otherApps(top, all, services);
+  const isApp = (file: string) => !without.some(folder => file.startsWith(`${folder}/`));
+  const envFolders = [...new Set(['', ...[dir, ...services.map(s => s.cwd)].map(folder => path.relative(top, folder))])];
+  return {
+    top,
+    home: path.relative(top, dir),
+    files: listed.filter(isApp),
+    packages: all.filter(p => isApp(`${p.folder}/`)),
+    without,
+    envDirs: [top, ...otherWorktrees(top)].flatMap(root => envFolders.map(folder => path.join(root, folder))),
+  };
+}
+
+/** The signs an app shows outside its code. */
+export function signsOf({ top, files, packages, envDirs }: AppFiles): Signs {
+  return signsIn(top, files, packages, envDirs, false);
+}
+
 /**
  * Works out the config of a web project that has none, from its package.json scripts and lockfile. Throws CantWorkOut,
  * saying what it found and what to do, when the project has a config elsewhere or more than one reading fits.
@@ -709,12 +776,8 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
   const installFrom = path.relative(configDir, install.dir);
   const others = otherWorktrees(top);
   const envFolders = [...new Set([pkg.folder, ''])];
-  const signs = projectSigns({
-    top,
-    files,
-    manifests: new Map(packages.map(p => [path.posix.join(p.folder, 'package.json'), p.manifest])),
-    envDirs: [top, ...others].flatMap(root => envFolders.map(folder => path.join(root, folder))),
-  });
+  const envDirs = [top, ...others].flatMap(root => envFolders.map(folder => path.join(root, folder)));
+  const signs = signsIn(top, files, packages, envDirs, true);
 
   const command = startCommand(install.manager, server.start, serverEnv);
   const cwd = path.relative(configDir, appDir);

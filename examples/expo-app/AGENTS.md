@@ -25,3 +25,17 @@ pnpm run test:web
 ```
 
 and the Maestro flows in `.maestro/` against a running build when you change a screen.
+
+<!-- agentlane:start (init rewrites this note, so write your own text outside it) -->
+
+## Running the app
+
+Run this project's app and its servers through agentlane, from this folder, so sessions that work at the same time don't share a port, a browser or a device. In a fresh worktree, install the project's packages first.
+
+- `node_modules/.bin/agentlane up` starts the app and says what to do next.
+- `node_modules/.bin/agentlane exec -- <command>` runs a test or a script against it.
+- `node_modules/.bin/agentlane release` stops it when you're done.
+
+`node_modules/.bin/agentlane skills get dev-loop` prints the rest.
+
+<!-- agentlane:end -->
