@@ -43,7 +43,7 @@ export interface RunRecord {
   /** Milliseconds since the epoch. */
   startedAt: number;
   endedAt: number;
-  /** What ran the tests, such as Playwright; null for a command that runs none. */
+  /** What ran the tests: runners by name, such as Playwright, and `a script` for any other; null for a command that runs none. */
   tests: string | null;
   /** Absent when no Playwright ran to its end, or one of several didn't. */
   playwright?: PlaywrightResult;

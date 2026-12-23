@@ -44,6 +44,8 @@ export const RUN_ENV = envName('RUN');
 export const EXIT_WRONG_CODE = 3;
 
 const OPEN_RUN = 'open-';
+/** What a command is taken for when reading what it runs fails. */
+const UNREAD: CommandTests = { playwright: false, unreadable: [], opaque: 'this command', session: false };
 /** How long a command waits for `git status` to finish before it starts beside it. */
 const TREE_WAIT_MS = 300;
 /** How long `git status` may take before the run's record goes without it, for a test run and for any other command. */
@@ -51,6 +53,8 @@ const TREE_LIMIT_MS = { tests: 2000, other: 500 };
 /** How long what was read about the lane's ports stands for them, when exec first had a browser to install. */
 const SEEN_FRESH_MS = 3000;
 const KNOWN_KEPT = 20;
+/** What a run's record calls any test of the command's that isn't a runner known by name, whose own words may hold a secret. */
+const UNNAMED = 'a script';
 /** Runners that drive the lane's device, whose app `doctor` checks. */
 const ON_DEVICE = ['Maestro', 'Detox', 'xcodebuild', 'Gradle', 'Flutter'];
 
@@ -79,12 +83,23 @@ export function servicePorts(config: ProjectConfig | null, lane: LaneInfo): Serv
   });
 }
 
-function readJson(file: string): unknown {
+/** What `work` gives, or `otherwise` when it fails: no trouble with a run's files may stop a command or change its exit code. */
+function spared<T>(work: () => T, otherwise: T): T {
   try {
-    return JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
+    return work();
   } catch {
-    return null;
+    return otherwise;
   }
+}
+
+function readJson(file: string): unknown {
+  return spared(() => JSON.parse(fs.readFileSync(file, 'utf8')) as unknown, null);
+}
+
+function remove(folder: string): void {
+  spared(() => {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }, undefined);
 }
 
 function openRun(deps: EnvDeps, dir: string): LaneFacts | null {
@@ -98,13 +113,21 @@ export function insideRun(deps: EnvDeps, lane: LaneInfo): string | null {
   return dir !== undefined && openRun(deps, dir)?.lane === lane.id ? dir : null;
 }
 
-/** Opens a run's folder with its facts already in it, so another `exec` never takes it for one whose `exec` has ended. */
-function openWith(open: string, facts: LaneFacts): void {
+/**
+ * Opens a run's folder with its facts already in it, so another `exec` never takes it for one whose `exec` has ended; false
+ * when it can't be made.
+ */
+function openWith(open: string, facts: LaneFacts): boolean {
   const temp = `${open}.tmp`;
-  fs.mkdirSync(path.dirname(open), { recursive: true, mode: 0o700 });
-  fs.mkdirSync(temp, { mode: 0o700 });
-  fs.writeFileSync(path.join(temp, FACTS_FILE), JSON.stringify(facts), { mode: 0o600 });
-  fs.renameSync(temp, open);
+  const opened = spared(() => {
+    fs.mkdirSync(path.dirname(open), { recursive: true, mode: 0o700 });
+    fs.mkdirSync(temp, { mode: 0o700 });
+    fs.writeFileSync(path.join(temp, FACTS_FILE), JSON.stringify(facts), { mode: 0o600 });
+    fs.renameSync(temp, open);
+    return true;
+  }, false);
+  if (!opened) remove(temp);
+  return opened;
 }
 
 /** What the Playwright that `start` starts says of its config, ending before it loads a test; null when it says nothing. */
@@ -120,18 +143,16 @@ export async function askPlaywright(
     await start({ ...env, [RUN_ENV]: open, [REPORTER_ENV]: reporterFile() });
     return readReports(open)[0]?.report ?? null;
   } finally {
-    fs.rmSync(open, { recursive: true, force: true });
+    remove(open);
   }
 }
 
 /** Removes what the runs of `exec`s that were killed left open. */
 function dropEndedRuns(deps: EnvDeps, laneDir: string): void {
   const dir = runsDir(laneDir);
-  if (!fs.existsSync(dir)) return;
-  for (const name of fs.readdirSync(dir)) {
+  for (const name of spared(() => fs.readdirSync(dir), [])) {
     const open = path.join(dir, name);
-    if (name.startsWith(OPEN_RUN) && !name.endsWith('.tmp') && openRun(deps, open) === null)
-      fs.rmSync(open, { recursive: true, force: true });
+    if (name.startsWith(OPEN_RUN) && !name.endsWith('.tmp') && openRun(deps, open) === null) remove(open);
   }
 }
 
@@ -140,8 +161,9 @@ function knownFile(laneDir: string): string {
 }
 
 function readKnown(laneDir: string): KnownFolders {
-  const known = readJson(knownFile(laneDir));
-  return new Map(Array.isArray(known) ? (known as [number, { start: string; folder: string }][]) : []);
+  const none: KnownFolders = new Map();
+  type Entries = ConstructorParameters<typeof Map<number, { start: string; folder: string }>>[0];
+  return spared(() => new Map(readJson(knownFile(laneDir)) as Entries), none);
 }
 
 /** Keeps the folders of the servers' processes for the next call, the latest read of them. */
@@ -156,9 +178,7 @@ function writeKnown(laneDir: string, known: KnownFolders): void {
 }
 
 function readReports(open: string): Reported[] {
-  if (!fs.existsSync(open)) return [];
-  return fs
-    .readdirSync(open)
+  return spared(() => fs.readdirSync(open), [])
     .filter(name => name.endsWith(REPORT_SUFFIX))
     .flatMap(name => {
       const file = path.join(open, name);
@@ -224,7 +244,7 @@ export class RunCheck {
     this.id = newRunId(this.startedAt);
     this.open = path.join(runsDir(laneDir), `${OPEN_RUN}${this.id}`);
     this.services = servicePorts(config, lane);
-    this.tests = readCommand(argv, deps.cwd);
+    this.tests = spared(() => readCommand(argv, deps.cwd), UNREAD);
     this.tree = this.treeNow();
     this.known = readKnown(laneDir);
     this.seen = this.see();
@@ -245,7 +265,7 @@ export class RunCheck {
     }
     await Promise.race([this.tree, new Promise(resolve => setTimeout(resolve, TREE_WAIT_MS).unref())]);
     if (this.tests.session) return env;
-    dropEndedRuns(this.deps, this.laneDir);
+    dropEndedRuns(deps, this.laneDir);
     const facts: LaneFacts = {
       lane: this.lane.id,
       pid: process.pid,
@@ -256,10 +276,8 @@ export class RunCheck {
       urlVariable,
       judge: [process.execPath, besideThis('playwright-judge', 'ts')],
     };
-    openWith(this.open, facts);
-    const theirs = env[REPORTER_ENV];
-    const ours = theirs === undefined || path.parse(theirs).name === path.parse(reporterFile()).name;
-    return { ...env, [RUN_ENV]: this.open, ...(ours ? { [REPORTER_ENV]: reporterFile() } : {}) };
+    if (!openWith(this.open, facts)) return env;
+    return { ...env, [RUN_ENV]: this.open, [REPORTER_ENV]: env[REPORTER_ENV] ?? reporterFile() };
   }
 
   /** Says what the result of a command that ended by itself is worth, records it, and gives the code `exec` exits with. */
@@ -270,9 +288,9 @@ export class RunCheck {
     const finding: Finding = started
       ? await this.judge(seen, reported, tests, code)
       : { verdict: 'unverified', reason: 'the command did not start', fix: null };
-    fs.rmSync(this.open, { recursive: true, force: true });
+    remove(this.open);
     const wrong = finding.verdict === 'wrong-code';
-    if (!quiet && started && (wrong || tests !== null)) this.tell(finding, code);
+    if (!quiet && started) this.tell(finding, tests, code);
     const exit = wrong ? EXIT_WRONG_CODE : code;
     await this.record(started ? code : null, exit, finding, tests, after, addResults(reported.map(r => r.report)));
     return { exit, wrong };
@@ -289,16 +307,16 @@ export class RunCheck {
 
   /** Records a command `exec` ended because its caller went away. */
   async cutShort(exit: number): Promise<void> {
-    fs.rmSync(this.open, { recursive: true, force: true });
+    remove(this.open);
     const reason = 'exec ended the command, because the process that ran exec went away';
     await this.record(null, exit, { verdict: 'unverified', reason, fix: null }, this.expected(), UNKNOWN_TREE);
   }
 
-  /** What runs the command's tests, in words; null for a command that runs none. */
+  /** What runs the command's tests, as its record names them; null for a command that runs none. */
   private expected(reported = false): string | null {
     const { playwright, unreadable, opaque } = this.tests;
-    const names = [...(playwright || reported ? ['Playwright'] : []), ...unreadable];
-    return names.length > 0 ? names.join(' and ') : opaque;
+    const names = [...(playwright || reported ? ['Playwright'] : []), ...unreadable, ...(opaque === null ? [] : [UNNAMED])];
+    return names.length > 0 ? names.join(' and ') : null;
   }
 
   private async judge(seen: ServicesSeen, reported: readonly Reported[], tests: string | null, code: number): Promise<Finding> {
@@ -306,7 +324,8 @@ export class RunCheck {
     const service = wrongService(deps.processes, seen, lane.worktree);
     if (service) {
       const fix = service.recovery.join('; or ');
-      return { verdict: 'wrong-code', reason: `as the command ended, ${service.summary}`, fix };
+      const verdict = tests === null ? 'unverified' : 'wrong-code';
+      return { verdict, reason: `as the command ended, ${service.summary}`, fix };
     }
     const findings: Finding[] = [];
     for (const { report, judgement } of reported) findings.push(await this.judgeReported(report, judgement));
@@ -319,11 +338,14 @@ export class RunCheck {
     }
     if (tests === null) return { verdict: 'unverified', reason: `not a test run ${TOOL} knows`, fix: null };
     const { playwright, unreadable, opaque } = this.tests;
-    const unseen = unreadable.length > 0 ? unreadable.join(' and ') : reported.length === 0 && !playwright ? opaque : null;
-    if (unseen !== null) {
-      const onDevice = lane.device !== null && unreadable.length > 0 && unreadable.every(name => ON_DEVICE.includes(name));
-      const fix = onDevice ? `run ${CLI} doctor, which checks the app on this lane's device and the servers it uses` : null;
-      return { verdict: 'unverified', reason: `${TOOL} can't see which server ${unseen} used`, fix, unseen: true };
+    if (unreadable.length > 0 || opaque !== null) {
+      const onDevice = lane.device !== null && opaque === null && unreadable.every(name => ON_DEVICE.includes(name));
+      const alone = playwright || reported.length > 0 ? `run Playwright in an exec of its own` : null;
+      const fix = onDevice ? `run ${CLI} doctor, which checks the app on this lane's device and the servers it uses` : alone;
+      const cantSee = (unnamed: string | null) =>
+        `${TOOL} can't see which server ${[...unreadable, ...(unnamed === null ? [] : [unnamed])].join(' and ')} used`;
+      const reason = cantSee(opaque === null ? null : UNNAMED);
+      return { verdict: 'unverified', reason, told: cantSee(opaque), fix, unseen: true };
     }
     if (reported.length === 0) {
       const reason = `Playwright did not tell ${TOOL} where its tests point`;
@@ -354,19 +376,21 @@ export class RunCheck {
     for (const url of judgement.recheck) {
       const code = await judgeAddress(this.deps.system, { worktree, services: ownServices(this.before) }, url);
       if (code.kind === 'here' || code.kind === 'silent') continue;
-      const verdict = code.kind === 'elsewhere' ? 'wrong-code' : 'unverified';
+      const verdict = code.kind === 'elsewhere' && !judgement.ownBase ? 'wrong-code' : 'unverified';
       return { verdict, reason: `the tests opened ${url}, ${whyNotHere(code, worktree)} as they ended`, fix: null };
     }
     return finding;
   }
 
-  private tell({ verdict, reason, fix, stopped, unseen, failed }: Finding, code: number): void {
+  private tell({ verdict, reason, told, fix, stopped, unseen, failed }: Finding, tests: string | null, code: number): void {
     const { log } = this.deps;
-    if (verdict === 'unverified') {
+    if (tests === null) {
+      if (fix !== null) log(`${TOOL} exec: ${reason}. To fix it: ${fix}`);
+    } else if (verdict === 'unverified') {
       const doubt = failed
         ? "that exit doesn't mean that the tests passed"
         : `${unseen ? 'if its tests open the app, their' : 'this'} result doesn't prove that this worktree's code ran`;
-      log(`${TOOL} exec: unverified: ${reason}, so ${doubt}${fix === null ? '' : `. To verify it, ${fix}`}`);
+      log(`${TOOL} exec: unverified: ${told ?? reason}, so ${doubt}${fix === null ? '' : `. To verify it, ${fix}`}`);
     } else if (verdict === 'wrong-code') {
       log(
         `${TOOL} exec: ${stopped ? `stopped before any test ran: ${reason}` : `wrong code: ${reason}, so the command's exit ${String(code)} says nothing about this worktree`}`,
@@ -385,8 +409,10 @@ export class RunCheck {
   ): Promise<void> {
     const { deps, lane } = this;
     const before = await this.tree;
-    try {
+    spared(() => {
       writeKnown(this.laneDir, this.known);
+    }, undefined);
+    try {
       writeRun(this.laneDir, {
         version: 1,
         id: this.id,

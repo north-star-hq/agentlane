@@ -31,7 +31,7 @@ npx agentlane doctor
 | `browser driver`, `browser libraries`, `browser` | The pinned driver is installed, Chrome finds its system libraries, and the browser on the lane's port is on this lane's profile. |
 | `web app`                        | The web app's URL answers without a server error.                                                     |
 | `script <name>`                  | A package script that goes around the lane gets a warning, never a failure, as [below](#scripts-that-go-around-the-lane). `up` skips this check. |
-| `tests <config>`                 | The Playwright config sends its tests to this lane. It fails when another worktree's copy of the app answers where they point, which is when [`exec`](up.md#whose-code-a-command-ran-against) refuses to run them, and warns when they point anywhere else. `up` skips this check. |
+| `tests <config>`                 | The Playwright config sends its tests to this lane. It fails when another worktree's copy of the app answers where they point, which is when [`exec`](up.md#whose-code-a-command-ran-against) refuses to run them, and warns when they point anywhere else. It loads the five configs nearest the top of the worktree with the Playwright in a `node_modules` folder above each, and names any config it didn't check, with the reason. `up` skips this check. |
 
 ## Reading the output
 
@@ -112,7 +112,7 @@ A `warn` line doesn't fail `doctor`. It flags something to fix soon:
 - an MCP server entry whose time limit on one call is missing or too short, with the key and value to set;
 - Claude Code's skills or MCP server wired twice, by the plugin and by the project's own files;
 - a project that enables the Claude Code plugin when Claude Code hasn't installed it on this machine;
-- a Playwright config whose tests open an address other than the lane's, with the line to change;
+- a Playwright config whose tests open an address other than the lane's, with the line to change, or that `doctor` didn't check;
 - a package script that goes around the lane, with its file and line and what to run or write instead;
 - `parked`: the lane is parked, with what its next call brings back. `doctor` skips the device and service checks then, and any call on the lane, such as `look`, `exec` or `up`, brings it back first.
 

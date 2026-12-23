@@ -15,6 +15,7 @@ const path = require('node:path') as typeof import('node:path');
 
 interface Project {
   name?: string;
+  testDir?: string;
   use?: { baseURL?: unknown };
 }
 
@@ -69,6 +70,10 @@ const PATHS_ONLY = /^1\.(?:5[3-9]|6[0-2])\./;
 const PATH_IN_TITLE = /^(?:Navigate to|\{method\}|[A-Z]+|[a-z]+|Get|Post|Put|Patch|Delete|Head|) "(.*)"$/s;
 const TAG_TITLE = /^Add (?:script|style) tag$/;
 const LOOPBACK = /^(?:localhost|127\.0\.0\.1|\[::1\])$/;
+/** The step of a test file's own baseURL, which Playwright reports since 1.55. */
+const OWN_BASE = 'Fixture "baseURL"';
+/** Stands for the server that a path leads to when a test file may have set a baseURL. */
+const UNKNOWN_BASE = 'http://base.invalid';
 const NO_SERVER = /^(?:about|blob|chrome|chrome-extension|data|edge|javascript):/i;
 
 function text(value: unknown): string | null {
@@ -89,6 +94,7 @@ class LaneReporter {
   private config: Config = {};
   private report: PlaywrightReport | null = null;
   private suite: Suite | null = null;
+  private judgement: Judgement | null = null;
   private readonly judged = new Set<string>();
 
   constructor() {
@@ -125,11 +131,13 @@ class LaneReporter {
   }
 
   onStepBegin(test: Test, _result: unknown, step: Step): void {
-    if (!this.report || step.category !== 'pw:api') return;
+    if (!this.report) return;
     const title = step.title ?? '';
-    const address = text(step.params?.url) ?? ADDRESS_IN_TITLE.exec(title)?.[1];
     const { file, line, column } = step.location ?? test.location ?? { file: this.report.configFile ?? '', line: 1 };
     const at = `${file}:${String(line)}`;
+    if (step.category === 'fixture' && title === OWN_BASE) this.report.ownBase ??= at;
+    if (step.category !== 'pw:api') return;
+    const address = text(step.params?.url) ?? ADDRESS_IN_TITLE.exec(title)?.[1];
     if (address !== undefined) {
       this.opened(address, at, test);
       return;
@@ -202,17 +210,20 @@ class LaneReporter {
     const { report, facts } = this;
     if (!report || !facts || NO_SERVER.test(address)) return;
     const base = text(test.parent?.project?.()?.use?.baseURL) ?? report.environmentURL ?? undefined;
-    const to = parsed(address, base);
+    const to = parsed(address, this.judgement?.ownBase === false ? base : UNKNOWN_BASE);
     if (!to) return;
     report.opens = true;
-    const url = to.protocol === 'file:' ? to.href : `${to.protocol}//${to.host}`;
-    if (this.judged.has(url) || (base !== undefined && parsed(base)?.host === to.host)) return;
+    const isFile = to.protocol === 'file:';
+    const url = isFile ? to.href : `${to.protocol}//${to.host}`;
+    if (this.judged.has(url) || url === UNKNOWN_BASE) return;
     this.judged.add(url);
     const service = LOOPBACK.test(to.hostname) ? facts.services.find(s => String(s.port) === to.port) : undefined;
-    const here: AddressCode | null = service ? { kind: 'here', service: service.name, pid: null } : null;
-    const file = here ? null : this.write(report);
-    const code = file === null ? here : (this.ask([file, url]) as AddressCode | null);
-    report.opened.push({ url, at, code });
+    const seen: AddressCode | undefined = service
+      ? { kind: 'here', service: service.name, pid: null }
+      : this.judgement?.known[url];
+    const file = seen ? null : this.write(report);
+    const code = file === null ? (seen ?? null) : (this.ask([file, url]) as AddressCode | null);
+    report.opened.push({ url: isFile ? 'a file' : url, at, code });
     this.write(report);
   }
 
@@ -243,12 +254,14 @@ class LaneReporter {
       version: config.version ?? 'unknown',
       configFile: text(config.configFile),
       projects: projects.map(p => ({ name: p.name ?? '', baseURL: text(p.use?.baseURL) })),
+      testDirs: [...new Set(projects.map(p => p.testDir).filter(dir => dir !== undefined))],
       environmentURL,
       servers: servers.map(s => {
         const { url, port } = s as { url?: unknown; port?: unknown };
         return { url: text(url), port: typeof port === 'number' ? port : null };
       }),
       files,
+      ownBase: null,
       opens: false,
       opened: [],
       paths: [],
@@ -261,8 +274,8 @@ class LaneReporter {
       lanePorts.includes(/:(\d+)(\/|$)/.exec(p.baseURL ?? environmentURL ?? '')?.[1] ?? ''),
     );
     if (file === null || (phase === 'config' && onLane)) return;
-    const judgement = this.ask([file]) as Judgement | null;
-    if (judgement?.stop) process.exit(STOPPED_EXIT);
+    this.judgement = this.ask([file]) as Judgement | null;
+    if (this.judgement?.stop) process.exit(STOPPED_EXIT);
   }
 }
 

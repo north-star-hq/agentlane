@@ -26,7 +26,7 @@ const CONFIG = {
 /**
  * Plays Playwright Test's part: it gives the reporter the environment names the config's projects, runs a test for each
  * and reports the pages it opens, as version 1.64 does or, with FAKE_VERSION=1.58.0, as that version does, where FAKE_TITLE is
- * the method a request's step is titled with. Its tests end as FAKE_OUTCOMES says, where notRun is a test an earlier
+ * the method a request's step is titled with, and FAKE_OWN_BASE has a test file set a baseURL. Its tests end as FAKE_OUTCOMES says, where notRun is a test an earlier
  * failure kept from starting, or pass.
  */
 const PLAYWRIGHT = `#!/usr/bin/env node
@@ -34,11 +34,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const configFile = path.join(process.cwd(), 'playwright.config.ts');
 const valueOf = text => new Function('process', 'return ' + text)(process);
-const urls = [...fs.readFileSync(configFile, 'utf8').matchAll(/baseURL: (.*),/g)].map(match => valueOf(match[1]));
+const urls = [...fs.readFileSync(configFile, 'utf8').matchAll(/baseURL(?::| =) (.*)[,;]/g)].map(match => valueOf(match[1]));
 const Reporter = require(process.env.PW_TEST_REPORTER);
 const reporter = new Reporter({});
-const projects = urls.map((baseURL, i) => ({ name: 'p' + i, use: { baseURL } }));
-const file = path.join(process.cwd(), 'tests', 'a.spec.ts');
+const testDir = path.join(process.cwd(), 'tests');
+const projects = urls.map((baseURL, i) => ({ name: 'p' + i, testDir, use: { baseURL } }));
+const file = path.join(testDir, 'a.spec.ts');
 const version = process.env.FAKE_VERSION ?? '1.64.0';
 reporter.onConfigure({ version, configFile, projects, webServer: null });
 const outcomes = (process.env.FAKE_OUTCOMES ?? 'expected').split(',');
@@ -65,6 +66,8 @@ for (const project of projects) {
     const location = { file, line: i + 1, column: text.indexOf('goto') + 1 };
     reporter.onStepBegin(test, {}, { category: 'pw:api', location, ...step });
   });
+  if (process.env.FAKE_OWN_BASE)
+    reporter.onStepBegin(test, {}, { category: 'fixture', title: 'Fixture "baseURL"', location: { file, line: 1, column: 6 } });
 }
 const failed = outcomes.includes('unexpected');
 reporter.onEnd({ status: failed ? 'failed' : 'passed' });
@@ -138,6 +141,17 @@ async function site(t: TestContext, { apart = false } = {}): Promise<Site> {
   };
 }
 
+/** A reporter of the project's own, with the name agentlane's has. */
+function ownReporter(s: Site): string {
+  const file = path.join(s.w.project, 'playwright-reporter.cjs');
+  const methods = ['onConfigure', 'onBegin', 'onStepBegin'].map(name => `${name}() {}`).join(' ');
+  fs.writeFileSync(
+    file,
+    `module.exports = class { ${methods} onEnd() { require('node:fs').writeFileSync('own-reporter', 'ran'); } };`,
+  );
+  return file;
+}
+
 async function stopServer(s: Site): Promise<void> {
   for (const p of s.w.processes()) realServiceSystem.signalGroup(p.pid, 'SIGKILL');
   await until(() => realServiceSystem.listeners(s.port)?.length === 0, 15_000);
@@ -180,19 +194,37 @@ test(
   },
 );
 
-test("a command that exits 0 fails when another worktree's server took the lane's port while it ran", LIMIT, async t => {
-  const s = await site(t);
-  const [server] = s.w.processes();
-  assert.ok(server);
-  const swap = `kill ${String(server.pid)}; while kill -0 ${String(server.pid)} 2>/dev/null; do sleep 0.1; done
-cd '${s.other}'; node site.mjs ${String(s.port)} >/dev/null 2>&1 & echo $! > '${s.w.root}/pid'
+test(
+  "tests that exit 0 fail when another worktree's server took the lane's port while they ran, and any other command is told",
+  LIMIT,
+  async t => {
+    const s = await site(t);
+    const drop = () => {
+      realServiceSystem.listeners(s.port)?.forEach(pid => realServiceSystem.signal(pid, 'SIGKILL'));
+    };
+    t.after(drop);
+    const taken = /as the command ended, site's port \d+ is answered by pid \d+/;
+    for (const [file, exit, line] of [
+      ['e2e.sh', 3, new RegExp(`^agentlane exec: wrong code: ${taken.source}`)],
+      ['swap.sh', 0, new RegExp(`^agentlane exec: ${taken.source}.* To fix it: \\S*agentlane release`)],
+    ] as const) {
+      const [server] = s.w.processes();
+      assert.ok(server);
+      const swap = `kill ${String(server.pid)}; while kill -0 ${String(server.pid)} 2>/dev/null; do sleep 0.1; done
+cd '${s.other}'; node site.mjs ${String(s.port)} >/dev/null 2>&1 &
 until curl -s -o /dev/null http://127.0.0.1:${String(s.port)}/; do sleep 0.1; done`;
-  t.after(() => realServiceSystem.listeners(s.port)?.forEach(pid => realServiceSystem.signal(pid, 'SIGKILL')));
-  const { code, said } = await s.exec(['sh', '-c', swap]);
-  assert.equal(code, 3);
-  assert.match(said.join('\n'), /wrong code: as the command ended, site's port \d+ is answered by pid \d+/);
-  assert.deepEqual([s.runs()[0]?.commandExit, s.runs()[0]?.exit], [0, 3]);
-});
+      fs.writeFileSync(path.join(s.w.project, file), swap);
+      const { code, said } = await s.exec(exit === 3 ? ['sh', file] : ['sh', '-c', swap]);
+      assert.equal(code, exit, said.join('\n'));
+      assert.match(said[0] ?? '', line);
+      if (exit === 0) assert.equal(said.length, 1);
+      assert.deepEqual([s.runs()[0]?.commandExit, s.runs()[0]?.exit], [0, exit]);
+      drop();
+      await until(() => realServiceSystem.listeners(s.port)?.length === 0, 15_000);
+      await up(s.w.deps(), OPTIONS);
+    }
+  },
+);
 
 test(
   "Playwright is stopped before its first test when its config's fixed address is another worktree's server, however it is run",
@@ -202,22 +234,30 @@ test(
     playwrightConfig(s.w.project, `'http://localhost:${String(FIXED)}'`);
     const pid = await s.foreign(FIXED);
     const env = { ...s.w.deps().env, PATH: `${s.w.project}/node_modules/.bin:${process.env.PATH ?? ''}` };
-    for (const argv of [
-      ['node_modules/.bin/playwright', 'test'],
-      ['npm', 'run', '--silent', 'e2e'],
-    ]) {
+    const named = `const baseURL = 'http://localhost:${String(FIXED)}';\nexport default defineConfig({ use: { baseURL } });\n`;
+    const written = s.w.read('playwright.config.ts');
+    const prints = "  console.log(process.env.PLAYWRIGHT_TEST_BASE_URL);\n  await page.goto('/');\n";
+    fs.writeFileSync(path.join(s.w.project, 'tests', 'a.spec.ts'), `test('a', async ({ page }) => {\n${prints}});\n`);
+    for (const [argv, config, line, set] of [
+      [['node_modules/.bin/playwright', 'test'], written, 3, 'baseURL:'],
+      [['npm', 'run', '--silent', 'e2e'], written, 3, 'baseURL:'],
+      [['node_modules/.bin/playwright', 'test'], named, 1, 'const baseURL ='],
+    ] as const) {
+      fs.writeFileSync(path.join(s.w.project, 'playwright.config.ts'), config);
       const { code, said } = await s.exec(argv, { env });
       const text = said.join('\n');
       assert.equal(code, 3, text);
       assert.match(
         text,
-        new RegExp(`stopped before any test ran: playwright\\.config\\.ts:3 sets baseURL .*pid ${String(pid)} `),
+        new RegExp(`stopped before any test ran: playwright\\.config\\.ts:${String(line)} sets baseURL .*pid ${String(pid)} `),
       );
       assert.ok(text.includes(s.other), text);
-      assert.match(text, /to fix: change playwright\.config\.ts:3 to baseURL: process\.env\.PLAYWRIGHT_TEST_BASE_URL \?\? 'http/);
+      const fix = `to fix: change playwright.config.ts:${String(line)} to ${set} process.env.PLAYWRIGHT_TEST_BASE_URL ?? 'http`;
+      assert.ok(text.includes(fix), text);
       assert.equal(fs.existsSync(path.join(s.w.project, 'tests-ran')), false);
       assert.equal(s.runs()[0]?.verdict, 'wrong-code');
     }
+    fs.writeFileSync(path.join(s.w.project, 'playwright.config.ts'), written);
     const doctor: string[] = [];
     assert.equal(await runUpCommand('doctor', [], s.w.deps(), text => doctor.push(text)), 1);
     assert.match(doctor.join(''), new RegExp(`FAIL {2}tests playwright\\.config\\.ts: .*:3 sets baseURL .*pid ${String(pid)} `));
@@ -267,7 +307,7 @@ test("Playwright is stopped at its first test when one of its projects points at
 
 test(
   'tests that open a server past baseURL fail, or leave the run unverified when agentlane may have missed one',
-  LIMIT,
+  { timeout: 150_000 },
   async t => {
     const s = await site(t);
     playwrightConfig(s.w.project, 'process.env.PLAYWRIGHT_TEST_BASE_URL');
@@ -278,6 +318,7 @@ test(
     const built = `'http://localhost:' + Number(process.env.OLD_PORT) + '/'`;
     const followed = `process.getBuiltinModule('fs').readFileSync('link', 'utf8')`;
     fs.writeFileSync(path.join(s.w.project, 'link'), `http://localhost:${String(FIXED)}/`);
+    fs.writeFileSync(path.join(s.w.project, 'all.json'), JSON.stringify('x'.repeat(5_000_000)));
     const boxed = `'/');\n  base.extend({ user: [async ({ page }, use) => { await signIn(page); await use('ada'); }, { box: true }] }`;
     const old = { FAKE_VERSION: '1.58.0' };
     const hidden = /unverified: Playwright 1\.58\.0 doesn't say which server tests\/a\.spec\.ts:2 opened.* update it to 1\.63/;
@@ -289,7 +330,26 @@ test(
         /wrong code: tests\/a\.spec\.ts:2 opened http:\/\/localhost:\d+, and pid \d+ answers there with the code of /,
       ],
       [built, {}, 3, /wrong code: tests\/a\.spec\.ts:2 opened /],
-      [copy, old, 3, /wrong code: tests\/a\.spec\.ts:2 names http:\/\/localhost:\d+, and pid /],
+      [
+        copy,
+        old,
+        0,
+        /unverified: tests\/a\.spec\.ts:2 names http:\/\/localhost:\d+, and pid \d+ answers there with the code of /,
+      ],
+      [`'/');\n  expect(link).not.toBe(${copy}`, old, 0, /unverified: tests\/a\.spec\.ts:3 names http/],
+      [
+        `'/');\n  test.use({ "baseURL": ${followed} }`,
+        old,
+        0,
+        /unverified: tests\/a\.spec\.ts:3 sets baseURL to an address agent/,
+      ],
+      [`'/'`, { FAKE_OWN_BASE: '1' }, 0, /unverified: tests\/a\.spec\.ts:1 sets baseURL to an address agentlane can't read/],
+      [
+        `'/');\n  const all = require('../all.json'`,
+        {},
+        0,
+        /unverified: the tests' files are more than agentlane reads, up to all\.json/,
+      ],
       [built, old, 0, /unverified: tests\/a\.spec\.ts:2 names an address agentlane can't read/],
       [followed, {}, 3, /wrong code: tests\/a\.spec\.ts:2 opened /],
       [followed, old, 0, hidden],
@@ -380,6 +440,11 @@ test(
     const s = await site(t);
     executable(path.join(s.w.project, 'node_modules', '.bin', 'cypress'), '#!/bin/sh\nexit 4\n');
     fs.writeFileSync(path.join(s.w.project, 'check.sh'), 'exit 0\n');
+    playwrightConfig(s.w.project, 'process.env.PLAYWRIGHT_TEST_BASE_URL');
+    const env = { ...s.w.deps().env, PW_TEST_REPORTER: ownReporter(s) };
+    const own = await s.exec(['node_modules/.bin/playwright', 'test'], { env });
+    assert.deepEqual([own.code, s.w.read('own-reporter')], [0, 'ran'], "a project's own reporter stays in place");
+    assert.match(own.said.join('\n'), /unverified: Playwright did not tell agentlane where its tests point/);
     for (const [argv, exit, name] of [
       [['node_modules/.bin/cypress', 'run'], 4, 'Cypress'],
       [['sh', 'check.sh'], 0, 'check.sh (a shell script)'],
@@ -413,7 +478,8 @@ test("a server whose folder can't be read stops nothing, and leaves the tests ag
 test("an exec inside another's command is neither refused nor recorded as a run of its own", LIMIT, async t => {
   const s = await site(t);
   const waiting = `printf %s "$AGENTLANE_RUN" > run.tmp; mv run.tmp run; until [ -e go ]; do sleep 0.1; done`;
-  const outer = s.exec(['sh', '-c', waiting]);
+  fs.writeFileSync(path.join(s.w.project, 'e2e.sh'), waiting);
+  const outer = s.exec(['sh', 'e2e.sh']);
   await until(() => fs.existsSync(path.join(s.w.project, 'run')), 20_000);
   await stopServer(s);
   await s.foreign(s.port);
@@ -424,4 +490,105 @@ test("an exec inside another's command is neither refused nor recorded as a run 
   assert.equal((await outer).code, 3, 'the outer run judges what the port served');
   assert.equal(s.runs().length, 1);
   await assert.rejects(s.exec(['true'], { env }), Refusal, 'once the outer run ended, an exec is a run of its own again');
+});
+
+test(
+  "a config's address stops no run whose test files may send the tests elsewhere, and what they open settles it",
+  LIMIT,
+  async t => {
+    const s = await site(t);
+    playwrightConfig(s.w.project, `'http://localhost:${String(FIXED)}'`);
+    await s.foreign(FIXED);
+    const lane = 'process.env.PLAYWRIGHT_TEST_BASE_URL';
+    const judged = (verdict: string, line: string) => new RegExp(`${verdict}: ${line}`);
+    for (const [source, exit, line] of [
+      [
+        `test.use({ "baseURL": ${lane} });\n  await page.goto('/');`,
+        0,
+        judged('unverified', 'playwright\\.config\\.ts:3 sets baseURL to'),
+      ],
+      [`await page.goto(${lane});`, 0, judged('unverified', 'playwright\\.config\\.ts:3 sets baseURL to')],
+      [
+        `await page.goto(${lane});\n  await page.goto('/' + 1);`,
+        3,
+        judged('wrong code', 'tests/a\\.spec\\.ts:3 opened .*to fix: change playw'),
+      ],
+      [
+        `test.use({ baseURL: ${lane} });\n  await page.goto('http://localhost:${String(FIXED)}/a');`,
+        3,
+        judged('wrong code', 'tests'),
+      ],
+    ] as const) {
+      fs.writeFileSync(path.join(s.w.project, 'tests', 'a.spec.ts'), `test('a', async ({ page }) => {\n  ${source}\n});\n`);
+      const { code, said } = await s.exec(['node_modules/.bin/playwright', 'test']);
+      assert.equal(code, exit, said.join(' '));
+      assert.match(said.join(' '), line);
+      assert.equal(fs.existsSync(path.join(s.w.project, 'tests-ran')), true);
+    }
+  },
+);
+
+test(
+  "a run is verified only when all its tests were followed, and its record holds no word of the command's own",
+  LIMIT,
+  async t => {
+    const s = await site(t);
+    playwrightConfig(s.w.project, 'process.env.PLAYWRIGHT_TEST_BASE_URL');
+    fs.writeFileSync(path.join(s.w.project, 'tests', 'hunter2.mjs'), '');
+    const all = await s.exec(['sh', '-c', 'node_modules/.bin/playwright test && node tests/hunter2.mjs']);
+    assert.deepEqual([all.code, s.runs()[0]?.verdict], [0, 'unverified']);
+    assert.match(
+      all.said.join('\n'),
+      /unverified: agentlane can't see which server tests\/hunter2\.mjs used.*run Playwright in an exec of its/,
+    );
+    assert.equal(s.runs()[0]?.tests, 'Playwright and a script');
+    assert.doesNotMatch(s.runs()[0]?.reason ?? 'hunter2', /hunter2/);
+
+    const url = `PLAYWRIGHT_TEST_BASE_URL=http://127.0.0.1:${String(s.port)}/hunter2?sig=hunter2`;
+    assert.deepEqual(await s.exec(['env', url, 'node_modules/.bin/playwright', 'test']), { code: 0, said: [] });
+    assert.equal(s.runs()[0]?.verdict, 'verified');
+    assert.doesNotMatch(s.runs()[0]?.reason ?? 'hunter2', /hunter2/);
+  },
+);
+
+test('a command runs and keeps its exit code when nothing can be read or kept of its runs', LIMIT, async t => {
+  const s = await site(t);
+  playwrightConfig(s.w.project, 'process.env.PLAYWRIGHT_TEST_BASE_URL');
+  const [lane] = fs.readdirSync(path.join(s.w.state, 'lanes'));
+  const runs = path.join(s.w.state, 'lanes', lane ?? '', 'runs');
+  fs.mkdirSync(runs, { recursive: true });
+  fs.writeFileSync(path.join(runs, 'folders.json'), '[1]');
+  assert.equal((await s.exec(['sh', '-c', 'exit 4'])).code, 4);
+  fs.rmSync(runs, { recursive: true });
+  fs.writeFileSync(runs, '');
+  const other = await s.exec(['sh', '-c', 'exit 4']);
+  assert.equal(other.code, 4);
+  assert.match(other.said.join('\n'), /could not record this run/);
+  const tests = await s.exec(['node_modules/.bin/playwright', 'test'], {
+    env: { ...s.w.deps().env, PW_TEST_REPORTER: ownReporter(s) },
+  });
+  assert.equal(tests.code, 0);
+  assert.match(tests.said.join('\n'), /unverified: Playwright did not tell agentlane where its tests point/);
+});
+
+test('doctor names the Playwright configs it did not check, and why', LIMIT, async t => {
+  const s = await site(t);
+  for (const name of ['', '-a', '-b', '-c', '-d', '-e'])
+    fs.writeFileSync(path.join(s.w.project, `playwright${name}.config.ts`), 'baseURL: process.env.PLAYWRIGHT_TEST_BASE_URL,');
+  const doctor = async () => {
+    const said: string[] = [];
+    assert.equal(await runUpCommand('doctor', [], s.w.deps(), text => said.push(text)), 0, said.join(''));
+    return said
+      .join('')
+      .split('\n')
+      .filter(line => /^\S+ +tests/.test(line));
+  };
+  const some = await doctor();
+  assert.equal(some.length, 6, some.join('\n'));
+  assert.match(
+    some.at(-1) ?? '',
+    /^warn {2}tests: playwright\S*\.config\.ts wasn't checked, because \S+ doctor loads the 5 nearest/,
+  );
+  fs.rmSync(path.join(s.w.project, 'node_modules', '@playwright'), { recursive: true });
+  assert.match((await doctor())[0] ?? '', /^warn {2}tests: playwright\S*\.config\.ts wasn't checked, because no node_modules/);
 });

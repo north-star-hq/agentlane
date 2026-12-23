@@ -88,7 +88,8 @@ function describeLeader(check: LeaderCheck, proc: ServiceProcess): string {
   }
 }
 
-function connects(host: string, port: number): Promise<boolean> {
+/** Whether something takes a connection at a host and port. */
+export function connects(host: string, port: number): Promise<boolean> {
   return new Promise(resolve => {
     const socket = net.connect({ host, port });
     const done = (ok: boolean) => {

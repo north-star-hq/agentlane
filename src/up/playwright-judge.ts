@@ -14,7 +14,9 @@ const facts = { ...lane, runner: process.ppid };
 if (address !== undefined) process.stdout.write(JSON.stringify(await judgeAddress(realServiceSystem, facts, address)));
 else {
   const report = JSON.parse(fs.readFileSync(file, 'utf8')) as PlaywrightReport;
-  const judgement = JSON.stringify(await judgeReport(realServiceSystem, facts, report));
-  fs.writeFileSync(file.replace(REPORT_SUFFIX, JUDGEMENT_SUFFIX), judgement, { mode: 0o600 });
-  process.stdout.write(judgement);
+  const judgement = await judgeReport(realServiceSystem, facts, report);
+  const text = JSON.stringify(judgement);
+  if (report.phase !== 'config' || judgement.stop)
+    fs.writeFileSync(file.replace(REPORT_SUFFIX, JUDGEMENT_SUFFIX), text, { mode: 0o600 });
+  process.stdout.write(text);
 }

@@ -5,8 +5,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CLI } from '../name.ts';
 import { chainFrom } from '../processes.ts';
-import { listenersOn, runsElsewhere } from '../services/services.ts';
+import { connects, listenersOn, runsElsewhere } from '../services/services.ts';
 import type { ServiceSystem } from '../services/system.ts';
+import { isLoopback } from './address.ts';
 
 /** A lane's service and the port it claimed for it. */
 export interface ServicePort {
@@ -176,11 +177,10 @@ export interface AddressSite {
   unsure?: readonly UnsureService[];
 }
 
-const LOOPBACK = /^(localhost|.+\.localhost|127(\.\d{1,3}){3}|0\.0\.0\.0|::1?|host\.docker\.internal)$/i;
 const LOOKUP_MS = 1000;
 
 async function onThisMachine(host: string): Promise<boolean> {
-  if (LOOPBACK.test(host)) return true;
+  if (isLoopback(host)) return true;
   const own = new Set(
     Object.values(os.networkInterfaces())
       .flat()
@@ -189,7 +189,7 @@ async function onThisMachine(host: string): Promise<boolean> {
   if (own.has(host)) return true;
   const timeout = new Promise<null>(resolve => setTimeout(resolve, LOOKUP_MS, null).unref());
   const found = await Promise.race([dns.lookup(host, { all: true }).catch(() => null), timeout]);
-  return found !== null && found.length > 0 && found.every(a => LOOPBACK.test(a.address) || own.has(a.address));
+  return found !== null && found.length > 0 && found.every(a => isLoopback(a.address) || own.has(a.address));
 }
 
 const PASSES_ON =
@@ -263,17 +263,26 @@ function identityOf(file: string, repository: string): string {
   return checkout?.repository === repository ? path.relative(checkout.root, at) : at;
 }
 
-/** What a process runs and where in its checkout, without what differs between copies of one server: its port, host and options. */
+const PORT_OPTION = /^-(?:[pPHbl]\d*|-(?:[\w-]+-)?port|-\w+Port)$/;
+const HOST_OPTION = /^--(?:[\w-]+-)?(?:host|hostname|bind|listen|addr|address)$/;
+/** A port, a host or both, as a server is told where to answer. */
+const PLACE = /^(?:localhost|\*|[\d.]+|\[?[\da-f]*:[\da-f:.]*\]?)?(?::?\d{1,5})?$/i;
+
+/** What a process runs and where in its checkout, without what differs between copies of one server: its port and its host. */
 function roleOf(system: ServiceSystem, pid: number, folder: string): string | null {
   const checkout = checkoutOf(folder);
   const [program, ...rest] = (system.processes.info(pid)?.command ?? '').trim().split(/\s+/);
   if (checkout === null || !program) return null;
-  const words = rest.flatMap(word => {
-    const named = word.replace(/^file:\/\//, '');
-    if (/^[-([]|^[\d.:]+$|^localhost\b|:\/\//.test(named)) return [];
-    return identityOf(path.resolve(folder, named), checkout.repository);
+  const words = rest.flatMap(word => /^(--?[\w-]+)=(.*)$/.exec(word)?.slice(1) ?? word.replace(/^file:\/\//, ''));
+  const role = words.flatMap((word, index) => {
+    const before = words[index - 1] ?? '';
+    if (PORT_OPTION.test(word) || HOST_OPTION.test(word) || word.startsWith('(')) return [];
+    if (word.startsWith('-')) return word;
+    const isPlace = HOST_OPTION.test(before) ? !word.includes('/') : PLACE.test(word);
+    if (isPlace && (!before.startsWith('-') || PORT_OPTION.test(before) || HOST_OPTION.test(before))) return [];
+    return identityOf(path.resolve(folder, word), checkout.repository);
   });
-  return JSON.stringify([path.relative(checkout.root, realOf(folder)), path.basename(program), ...new Set(words)]);
+  return JSON.stringify([path.relative(checkout.root, realOf(folder)), path.basename(program), ...role]);
 }
 
 /** Why another worktree's server isn't sure to be a copy of what the lane serves, as a shared one isn't; null when it is one. */
@@ -289,13 +298,19 @@ function notACopy(system: ServiceSystem, { pid, folder }: Server, site: AddressS
   return `pid ${String(pid)} answers there from ${folder}, maybe as a server the worktrees share`;
 }
 
-export async function judgeAddress(system: ServiceSystem, site: AddressSite, address: string): Promise<AddressCode> {
+/** Whose code answers at `address`; `answers` says whether something does at its host, where one port can have a server for each. */
+export async function judgeAddress(
+  system: ServiceSystem,
+  site: AddressSite,
+  address: string,
+  answers: (host: string, port: number) => Promise<boolean> = connects,
+): Promise<AddressCode> {
   const cantTell = (of: 'machine' | 'server' | 'process', why: string): AddressCode => ({ kind: 'cant-tell', of, why });
   let url: URL;
   try {
     url = new URL(address);
   } catch {
-    return cantTell('machine', `${address} is not a full address`);
+    return cantTell('machine', 'it is not a full address');
   }
   if (url.protocol === 'file:') {
     return runsElsewhere(path.dirname(fileURLToPath(url)), site.worktree)
@@ -303,19 +318,25 @@ export async function judgeAddress(system: ServiceSystem, site: AddressSite, add
       : { kind: 'here', service: null, pid: null };
   }
   const port = Number(url.port || (/^(https|wss):$/.test(url.protocol) ? 443 : 80));
-  if (!(await onThisMachine(url.hostname.replace(/^\[|\]$/g, '')))) {
-    return cantTell('machine', `${url.host} is not on this machine`);
-  }
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  if (!(await onThisMachine(host))) return cantTell('machine', `${url.host} is not on this machine`);
   const service = site.services.find(s => s.port === port);
   if (service) return { kind: 'here', service: service.name, pid: null };
   const unsure = site.unsure?.find(s => s.port === port);
   if (unsure) return cantTell('server', unsure.why);
   const listeners = (await listeningOn(system, [port], site.worktree)).get(port) ?? null;
   if (listeners === null) return cantTell('process', `what listens on ${String(port)} can't be read`);
-  for (const { pid, folder } of listeners) {
-    if (folder === null || !runsElsewhere(folder, site.worktree)) continue;
-    const why = notAnotherWorktree(system, { pid, folder }, site.worktree) ?? notACopy(system, { pid, folder }, site);
-    return why === null ? { kind: 'elsewhere', pid, folder } : cantTell('server', why);
+  const others = listeners.flatMap(({ pid, folder }) =>
+    folder !== null && runsElsewhere(folder, site.worktree) ? [{ pid, folder }] : [],
+  );
+  const [other] = others;
+  if (other) {
+    const beside = listeners.find(l => !others.some(o => o.pid === l.pid));
+    const why = beside
+      ? `pid ${String(other.pid)} from ${other.folder} listens there beside pid ${String(beside.pid)}`
+      : others.map(o => notAnotherWorktree(system, o, site.worktree) ?? notACopy(system, o, site)).find(doubt => doubt !== null);
+    if (why !== undefined) return cantTell('server', why);
+    return (await answers(host, port)) ? { kind: 'elsewhere', ...other } : { kind: 'silent' };
   }
   const unread = listeners.find(l => l.folder === null);
   if (unread) return cantTell('process', `the folder of pid ${String(unread.pid)}, which answers there, can't be read`);

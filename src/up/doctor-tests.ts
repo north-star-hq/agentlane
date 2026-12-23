@@ -11,7 +11,7 @@ import type { LaneInfo } from '../registry/types.ts';
 import type { EnvDeps } from './deps.ts';
 import type { DoctorCheck } from './doctor.ts';
 import { laneDir } from './lane-files.ts';
-import { BASE_URL_ENV, judgeTargets, whyNotHere, type LaneFacts } from './playwright.ts';
+import { BASE_URL_ENV, judgeReport, judgeTargets, whyNotHere, type LaneFacts, type PlaywrightReport } from './playwright.ts';
 import { ownServices, seeServices } from './right-code.ts';
 import { askPlaywright, servicePorts, webUrlVariable } from './run-check.ts';
 
@@ -27,7 +27,6 @@ async function playwrightConfigs(worktree: string): Promise<string[]> {
   return names
     .filter(name => CONFIG_NAME.test(name))
     .sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b))
-    .slice(0, MOST_CONFIGS)
     .map(name => path.join(worktree, name))
     .filter(file => fs.existsSync(file));
 }
@@ -41,16 +40,33 @@ function above(dir: string, names: readonly string[]): string | null {
   }
 }
 
-function judged(name: string, facts: LaneFacts, { targets, without }: Awaited<ReturnType<typeof judgeTargets>>): DoctorCheck {
+function unchecked(worktree: string, files: readonly string[], why: string): DoctorCheck {
+  const names = files.map(file => path.relative(worktree, file)).join(', ');
+  const detail = `${names} ${files.length === 1 ? "wasn't" : "weren't"} checked, because ${why}`;
+  return {
+    name: 'tests',
+    ok: true,
+    warning: true,
+    detail,
+    fix: `nothing here; ${CLI} exec checks where tests point as they run`,
+  };
+}
+
+async function judged(deps: EnvDeps, name: string, facts: LaneFacts, report: PlaywrightReport): Promise<DoctorCheck> {
   const check = { name: `tests ${name}`, ok: true, fix: '' };
-  for (const { code, says, fix } of targets) {
-    if (code.kind !== 'elsewhere') continue;
-    const detail = `${says}, ${whyNotHere(code, facts.worktree)}, so ${CLI} exec refuses to run them`;
-    return { ...check, ok: false, detail, fix: fix ?? '' };
+  const { targets, without } = await judgeTargets(deps.system, facts, report);
+  const wrong = targets.find(t => t.code.kind === 'elsewhere');
+  const run: PlaywrightReport = { ...report, phase: 'tests', files: report.testDirs };
+  if (wrong?.code.kind === 'elsewhere' && (await judgeReport(deps.system, facts, run)).stop) {
+    const detail = `${wrong.says}, ${whyNotHere(wrong.code, facts.worktree)}, so ${CLI} exec refuses to run them`;
+    return { ...check, ok: false, detail, fix: wrong.fix ?? '' };
   }
   for (const { code, says, fix } of targets) {
     if (code.kind === 'here' && code.service !== null) continue;
-    const why = code.kind === 'cant-tell' ? `and ${code.why}` : 'not to this lane, so a run there tests whatever answers';
+    const why =
+      code.kind === 'cant-tell' || code.kind === 'elsewhere'
+        ? whyNotHere(code, facts.worktree)
+        : 'not to this lane, so a run there tests whatever answers';
     return { ...check, warning: true, detail: `${says}, ${why}`, fix: fix ?? LEAVE_IT };
   }
   if (without.length > 0) {
@@ -71,13 +87,13 @@ function judged(name: string, facts: LaneFacts, { targets, without }: Awaited<Re
  */
 export async function testChecks(deps: EnvDeps, config: ProjectConfig, lane: LaneInfo): Promise<DoctorCheck[]> {
   const url = webUrl(config, lane);
-  if (url === null) return [];
+  const files = await playwrightConfigs(lane.worktree);
+  if (files.length === 0) return [];
+  if (url === null) return [{ ...unchecked(lane.worktree, files, 'this lane runs no web app'), warning: false }];
   const state = stateDir(deps.env);
   const dir = laneDir(state, lane.id);
   const browser = hasBrowser(lane) ? { [BASE_URL_ENV]: url, [STORAGE_STATE_ENV]: pathsOf(state, lane).storageState } : {};
   const env = { ...laneEnvironment(deps.env, lane, config, dir), ...browser };
-  const configs = await playwrightConfigs(lane.worktree);
-  if (configs.length === 0) return [];
   const services = servicePorts(config, lane);
   const seen = await seeServices(deps.system, lane.worktree, services);
   const facts: LaneFacts = {
@@ -90,9 +106,9 @@ export async function testChecks(deps: EnvDeps, config: ProjectConfig, lane: Lan
     urlVariable: webUrlVariable(config, lane, env),
     judge: null,
   };
-  const checks = configs.map(async (file): Promise<DoctorCheck[]> => {
+  const checks = files.slice(0, MOST_CONFIGS).map(async (file): Promise<DoctorCheck> => {
     const cli = above(path.dirname(file), ['node_modules/@playwright/test/cli.js', 'node_modules/playwright/cli.js']);
-    if (cli === null) return [];
+    if (cli === null) return unchecked(lane.worktree, [file], 'no node_modules folder above it holds Playwright');
     const name = path.relative(lane.worktree, file);
     const cwd = path.dirname(above(path.dirname(file), ['package.json']) ?? file);
     const args = [cli, 'test', '--list', '--config', file];
@@ -101,7 +117,7 @@ export async function testChecks(deps: EnvDeps, config: ProjectConfig, lane: Lan
       const ran = await runCommand(process.execPath, args, { cwd, env: asked, timeoutMs: CONFIG_TIMEOUT_MS });
       output = ran.error ?? `${ran.stdout}\n${ran.stderr}`;
     });
-    if (report) return [judged(name, facts, await judgeTargets(deps.system, facts, report))];
+    if (report) return judged(deps, name, facts, report);
     const why =
       output
         .split('\n')
@@ -109,7 +125,9 @@ export async function testChecks(deps: EnvDeps, config: ProjectConfig, lane: Lan
         ?.trim() ??
       (tail(output, 1) || 'Playwright said nothing');
     const fix = `run ${CLI} exec -- npx playwright test --list --config ${name}, and fix what it prints`;
-    return [{ name: `tests ${name}`, ok: true, warning: true, detail: `${name} could not be loaded: ${why}`, fix }];
+    return { name: `tests ${name}`, ok: true, warning: true, detail: `${name} could not be loaded: ${why}`, fix };
   });
-  return (await Promise.all(checks)).flat();
+  const rest = files.slice(MOST_CONFIGS);
+  const why = `${CLI} doctor loads the ${String(MOST_CONFIGS)} nearest the top of the worktree`;
+  return [...(await Promise.all(checks)), ...(rest.length === 0 ? [] : [unchecked(lane.worktree, rest, why)])];
 }

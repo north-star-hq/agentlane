@@ -3,6 +3,7 @@ import path from 'node:path';
 import { CLI, envName, TOOL } from '../name.ts';
 import type { ServiceSystem } from '../services/system.ts';
 import { judgeAddress, type AddressCode, type AddressSite, type ServicePort, type UnsureService } from './right-code.ts';
+import { originOf } from './address.ts';
 import type { PlaywrightResult } from './runs.ts';
 import { readSources, type OpenedPath } from './test-sources.ts';
 
@@ -46,10 +47,14 @@ export interface PlaywrightReport {
   version: string;
   configFile: string | null;
   projects: { name: string; baseURL: string | null }[];
+  /** The folders its projects take tests from. */
+  testDirs: string[];
   /** Playwright's base address for a project that sets none. */
   environmentURL: string | null;
   servers: { url: string | null; port: number | null }[];
   files: string[];
+  /** Where a test file was seen to set a baseURL of its own; Playwright says so since 1.55. */
+  ownBase: string | null;
   /** Whether a step opened a page or sent a request. */
   opens: boolean;
   /** The servers its steps opened, each once: the origin, the line that opened it first, and whose code answered then. */
@@ -66,8 +71,10 @@ export interface Judgement {
   fix: string | null;
   /** End Playwright now. */
   stop: boolean;
-  /** Source lines that name another worktree's server, for a step that ran there and names none. */
-  watch: { at: string; reason: string }[];
+  /** Whether the tests' files set a baseURL of their own, or may, so that a path can lead to another server than the config's. */
+  ownBase: boolean;
+  /** Whose code answers at each address the config sets, by its origin. */
+  known: Record<string, AddressCode>;
   /** The paths of baseURL's server the sources open, written out in full, for a step that names none. */
   written: OpenedPath[];
   /** Addresses outside the lane to look at again once the command ends. */
@@ -85,12 +92,16 @@ export interface Finding {
   unseen?: boolean;
   /** Playwright reported that its tests didn't pass, and the command exited 0. */
   failed?: boolean;
+  /** What is printed in place of the reason: it names words of the command, which its record leaves out. */
+  told?: string;
 }
 
 interface Setting {
   /** The config's file and line, as a person reads them. */
   where: string;
   name: 'baseURL' | 'webServer';
+  /** What stands before the value there. */
+  before: string;
   value: string | null;
 }
 
@@ -108,15 +119,15 @@ function configLine(report: PlaywrightReport, worktree: string, url: string, nam
   const lines = configLines(report);
   const at = URL.canParse(url) ? new URL(url) : null;
   const names = at === null ? [url] : [at.host, ...(at.port === '' ? [] : [at.port])];
-  const setting = new RegExp(`\\b${name}\\b\\s*:\\s*(.*?)\\s*(?:,?\\s*(?:\\}.*)?)$`);
+  const setting = new RegExp(`\\b(${name}\\s*:|(?:const|let|var)\\s+${name}\\b[^=]*=)\\s*(.*?)\\s*(?:[,;]?\\s*(?:\\}.*)?)$`);
   const set = lines.flatMap((text, index) => {
-    const value = /^\s*(\/\/|\*)/.test(text) ? undefined : setting.exec(text)?.[1];
-    return value === undefined ? [] : [{ line: index + 1, value, exact: names.some(name => text.includes(name)) }];
+    const [, before = '', value] = (/^\s*(\/\/|\*)/.test(text) ? null : setting.exec(text)) ?? [];
+    return value === undefined ? [] : [{ line: index + 1, before, value, exact: names.some(name => text.includes(name)) }];
   });
   const best = set.find(s => s.exact) ?? (set.length === 1 ? set[0] : undefined);
-  if (!best) return { where: file, name, value: null };
+  if (!best) return { where: file, name, before: `${name}:`, value: null };
   const simple = /^(['"])[^'"]*\1$|^`[^`]*`$|^[\w.]+$/.test(best.value);
-  return { where: `${file}:${String(best.line)}`, name, value: simple ? best.value : null };
+  return { where: `${file}:${String(best.line)}`, name, before: best.before, value: simple ? best.value : null };
 }
 
 function fixFor(setting: Setting, report: PlaywrightReport, facts: LaneFacts): string {
@@ -124,12 +135,13 @@ function fixFor(setting: Setting, report: PlaywrightReport, facts: LaneFacts): s
   const first = facts.urlVariable === null ? `run ${CLI} up to start the web app in this lane, and ` : '';
   const server = `webServer: process.env.${variable} ? undefined : { ... }`;
   if (setting.name === 'webServer') return `${first}change ${setting.where} to ${server}, because the lane already runs the app`;
-  const change = `${first}change ${setting.where} to baseURL: process.env.${variable} ?? ${setting.value ?? '(its value now)'}`;
+  const change = `${first}change ${setting.where} to ${setting.before} process.env.${variable} ?? ${setting.value ?? '(its value now)'}`;
   const starts = report.servers.length > 0 || configLines(report).some(line => /^\s*webServer\b/.test(line));
   return starts ? `${change}, and ${server}, because the lane already runs the app` : change;
 }
 
 interface Target {
+  /** Its origin, or a file's whole address. */
   url: string;
   /** The first project that uses it, named when the config has several. */
   project: string | null;
@@ -140,11 +152,12 @@ function targetsOf(report: PlaywrightReport): { targets: Target[]; without: stri
   const targets: Target[] = [];
   const without: string[] = [];
   for (const project of report.projects) {
-    const url = project.baseURL ?? report.environmentURL;
-    if (url === null) {
+    const address = project.baseURL ?? report.environmentURL;
+    if (address === null) {
       without.push(project.name);
       continue;
     }
+    const url = address.startsWith('file:') ? address : (originOf(address) ?? 'an address with no server');
     if (targets.some(t => t.url === url)) continue;
     const served = project.baseURL === null && report.servers.some(s => s.port !== null && url.endsWith(`:${String(s.port)}`));
     targets.push({
@@ -154,6 +167,11 @@ function targetsOf(report: PlaywrightReport): { targets: Target[]; without: stri
     });
   }
   return { targets, without };
+}
+
+/** An address in words that hold no path. */
+function shown(url: string): string {
+  return url.startsWith('file:') ? 'a file' : url;
 }
 
 export interface JudgedTarget extends Target {
@@ -177,10 +195,10 @@ export async function judgeTargets(
     const code = codes[index];
     if (!code) return [];
     const setting = configLine(report, facts.worktree, target.url, target.setting);
-    const says = `${setting.where} sets ${setting.name} to ${target.url}${target.project === null ? '' : ` for project ${target.project}`}`;
+    const says = `${setting.where} sets ${setting.name} to ${shown(target.url)}${target.project === null ? '' : ` for project ${target.project}`}`;
     const change = fixFor(setting, report, facts);
     const mayBeMeant = code.kind === 'cant-tell' && code.of === 'server';
-    const fix = facts.ports.some(port => target.url.includes(`:${String(port)}`))
+    const fix = facts.ports.some(port => target.url.endsWith(`:${String(port)}`))
       ? `get this lane's own server back on that port; ${CLI} doctor says how`
       : mayBeMeant
         ? `point them at this lane if that is what they are for: ${change}`
@@ -202,66 +220,91 @@ function mayReplaceServers(report: PlaywrightReport): boolean {
   return report.servers.some(s => s.url === null && s.port === null);
 }
 
-type SourceDoubts = Pick<Judgement, 'watch' | 'written'> & { doubt: Pick<Judgement, 'reason' | 'fix'> | null };
+/** What the tests' files say of the servers they open. */
+interface SourcesJudged extends Pick<Judgement, 'ownBase' | 'written'> {
+  /** Whether their tests may leave the config's address alone: they set another, or open no path but name a server of this worktree. */
+  mayLeaveBase: boolean;
+  doubt: Pick<Judgement, 'reason' | 'fix'> | null;
+}
 
-async function judgeSources(system: ServiceSystem, facts: RunFacts, report: PlaywrightReport): Promise<SourceDoubts> {
+async function judgeSources(
+  system: ServiceSystem,
+  facts: RunFacts,
+  report: PlaywrightReport,
+  places: readonly string[],
+): Promise<SourcesJudged> {
   const env = { ...process.env, ...(report.environmentURL === null ? {} : { [BASE_URL_ENV]: report.environmentURL }) };
-  const { mentions, opens, boxed, unfollowed } = readSources(report.files, report.configFile, env);
+  const { mentions, opens, boxed, unfollowed, cutAt } = readSources(places, report.configFile, env);
   const placeOf = (file: string, line: number) => `${path.relative(facts.worktree, file)}:${String(line)}`;
+  const doubts: Pick<Judgement, 'reason' | 'fix'>[] = [];
+  if (cutAt !== null) {
+    const reason = `the tests' files are more than ${TOOL} reads, up to ${path.relative(facts.worktree, cutAt)}`;
+    doubts.push({ reason, fix: null });
+  }
   const codes = new Map<string, AddressCode>();
-  const found: SourceDoubts = { watch: [], written: opens, doubt: null };
   for (const { file, line, url, base, away } of mentions) {
-    const names = `${placeOf(file, line)} ${base ? 'sets baseURL to' : 'names'}`;
     if (away && !base) continue;
+    const names = `${placeOf(file, line)} ${base ? 'sets baseURL to' : 'names'}`;
     if (url === null) {
-      found.doubt ??= { reason: `${names} an address ${TOOL} can't read`, fix: base ? null : OPEN_A_PATH };
+      doubts.push({ reason: `${names} an address ${TOOL} can't read`, fix: base ? null : OPEN_A_PATH });
       continue;
     }
     const code = codes.get(url) ?? (await judgeAddress(system, facts, url));
     codes.set(url, code);
-    if (code.kind === 'here') continue;
-    const reason = `${names} ${url}, ${whyNotHere(code, facts.worktree)}`;
-    if (code.kind === 'elsewhere') {
-      for (const at of [line, line - 1]) found.watch.push({ at: `${file}:${String(at)}`, reason });
-    }
-    const copy = code.kind === 'elsewhere';
-    if (base || copy || (code.kind === 'cant-tell' && code.of !== 'machine'))
-      found.doubt ??= { reason, fix: copy && !base ? OPEN_A_PATH : null };
+    if (code.kind === 'here' || !(base || code.kind === 'elsewhere' || (code.kind === 'cant-tell' && code.of !== 'machine')))
+      continue;
+    const fix = code.kind === 'elsewhere' && !base ? OPEN_A_PATH : null;
+    doubts.push({ reason: `${names} ${url}, ${whyNotHere(code, facts.worktree)}`, fix });
   }
   const [hidden] = boxed;
   if (hidden && Number(/^1\.(\d+)/.exec(report.version)?.[1]) >= FIRST_TO_HIDE_BOXED) {
     const reason = `${placeOf(hidden.file, hidden.line)} boxes a fixture, so Playwright doesn't say what it opens`;
-    found.doubt ??= { reason, fix: 'take box off that fixture' };
+    doubts.push({ reason, fix: 'take box off that fixture' });
   }
   const [lost] = unfollowed;
   if (lost) {
     const reason = `${placeOf(lost.file, lost.line)} imports ${lost.name}, which ${TOOL} can't find to read`;
-    found.doubt ??= { reason, fix: null };
+    doubts.push({ reason, fix: null });
   }
-  return found;
+  const ownBase = cutAt !== null || mentions.some(m => m.base);
+  const mayLeaveBase = ownBase || (opens.length === 0 && [...codes.values()].some(code => code.kind === 'here'));
+  return { ownBase, mayLeaveBase, written: opens, doubt: doubts[0] ?? null };
 }
 
-/** Whether a Playwright run's tests reach this worktree's code, from what its process reported. */
+/**
+ * Whether a Playwright run's tests reach this worktree's code, from what its process reported. The config's address stops
+ * the run where it is another worktree's, unless the tests' files may send them somewhere else.
+ */
 export async function judgeReport(system: ServiceSystem, facts: RunFacts, report: PlaywrightReport): Promise<Judgement> {
   const { targets, without } = await judgeTargets(system, facts, report);
   const starting = report.phase === 'config';
   const wrong = targets.find(t => t.code.kind === 'elsewhere');
-  const base: Judgement = { verdict: 'unverified', reason: '', fix: null, stop: false, watch: [], written: [], recheck: [] };
+  const known = Object.fromEntries(targets.map(t => [t.url, t.code]));
+  const base: Judgement = {
+    ...{ verdict: 'unverified', reason: 'Playwright ended before its first test', fix: null, stop: false },
+    ...{ ownBase: false, known, written: [], recheck: [] },
+  };
   const every = without.length === 0 && targets.every(t => t.code.kind === 'elsewhere');
-  if (wrong?.code.kind === 'elsewhere' && (!starting || (every && !mayReplaceServers(report)))) {
+  if (starting && (!every || mayReplaceServers(report))) return base;
+  const { ownBase, mayLeaveBase, written, doubt } = await judgeSources(
+    system,
+    facts,
+    report,
+    starting ? report.testDirs : report.files,
+  );
+  if (wrong?.code.kind === 'elsewhere' && !mayLeaveBase) {
     const reason = `${wrong.says}, ${whyNotHere(wrong.code, facts.worktree)}`;
     return { ...base, verdict: 'wrong-code', reason, fix: wrong.fix, stop: true };
   }
-  if (starting) return { ...base, reason: 'Playwright ended before its first test' };
+  if (starting) return base;
   if (report.files.length === 0) {
     const off = targets.find(t => t.code.kind !== 'here' || t.code.service === null);
     return { ...base, reason: 'Playwright ran no test', fix: off?.fix ?? null };
   }
-  const { watch, written, doubt } = await judgeSources(system, facts, report);
   const recheck = targets
     .filter(t => t.code.kind === 'here' && t.code.service === null && !report.servers.some(s => servesAt(s, t.url)))
     .map(t => t.url);
-  const judged = { ...base, watch, written, recheck };
+  const judged = { ...base, ownBase, written, recheck };
   for (const { says, code, fix } of targets) {
     if (code.kind !== 'here') return { ...judged, reason: `${says}, ${whyNotHere(code, facts.worktree)}`, fix };
   }
@@ -282,24 +325,30 @@ export async function judgeReport(system: ServiceSystem, facts: RunFacts, report
     first?.code.kind === 'here' && first.code.service !== null
       ? `this lane's ${first.code.service}`
       : 'a server of this worktree';
-  return { ...judged, verdict: 'verified', reason: `the tests opened ${targets.map(t => t.url).join(' and ')}, ${by}` };
+  return { ...judged, verdict: 'verified', reason: `the tests opened ${targets.map(t => shown(t.url)).join(' and ')}, ${by}` };
 }
 
 /** What a finished Playwright run is worth: how its process was judged, and what its steps then opened. */
 export function settle(report: PlaywrightReport, judgement: Judgement, worktree: string): Finding {
-  const { verdict, reason, fix } = judgement;
+  const { verdict, reason, fix, ownBase, known } = judgement;
   if (verdict === 'wrong-code') return { verdict, reason, fix, stopped: true };
   const placed = (at: string) => path.relative(worktree, at);
   const says = report.opened.flatMap(({ url, at, code }) => {
     if (code?.kind === 'here') return [];
     const why = code === null ? `and ${TOOL} couldn't tell whose code answered` : whyNotHere(code, worktree);
-    return [{ wrong: code?.kind === 'elsewhere', reason: `${placed(at)} opened ${url}, ${why}` }];
+    return [{ url, wrong: code?.kind === 'elsewhere', reason: `${placed(at)} opened ${url}, ${why}` }];
   });
-  const wrong = says.find(s => s.wrong)?.reason ?? judgement.watch.find(w => report.paths.some(p => p.at === w.at))?.reason;
-  if (wrong !== undefined) return { verdict: 'wrong-code', reason: wrong, fix: OPEN_A_PATH };
+  const wrong = says.find(s => s.wrong);
+  if (wrong) return { verdict: 'wrong-code', reason: wrong.reason, fix: wrong.url in known ? fix : OPEN_A_PATH };
   if (verdict === 'unverified') return { verdict, reason, fix };
   const [doubt] = says;
   if (doubt) return { verdict: 'unverified', reason: doubt.reason, fix: null };
+  if (report.ownBase !== null && !ownBase)
+    return {
+      verdict: 'unverified',
+      reason: `${placed(report.ownBase)} sets baseURL to an address ${TOOL} can't read`,
+      fix: null,
+    };
   const isWritten = ({ at, column, path }: OpenedPath) =>
     judgement.written.some(w => w.at === at && w.column === column && w.path === path);
   const hidden = report.paths.find(opened => !isWritten(opened));
