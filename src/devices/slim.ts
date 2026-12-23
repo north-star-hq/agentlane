@@ -13,6 +13,9 @@ interface FeatureRow {
   memoryMb?: number;
 }
 
+/** What fetches the speech, voice and language models a simulator starts without. */
+const SYSTEM_MODELS = ['com.apple.assetsubscriptiond', 'com.apple.mobileassetd'] as const;
+
 const APPLE_ACCOUNT = ['com.apple.akd', 'com.apple.appleaccountd', 'com.apple.appleidsetupd'] as const;
 
 /**
@@ -115,6 +118,7 @@ const FEATURE_ROWS = {
   siri: {
     what: 'Siri and speech recognition',
     services: [
+      ...SYSTEM_MODELS,
       'com.apple.assistant_cdmd',
       'com.apple.assistant_service',
       'com.apple.corespeechd',
@@ -204,11 +208,12 @@ const FEATURE_ROWS = {
   },
   'system-downloads': {
     what: 'fonts, voices and dictionaries the system downloads when asked for',
-    services: ['com.apple.accessibility.axassetsd', 'com.apple.mobileassetd'],
+    services: [...SYSTEM_MODELS, 'com.apple.accessibility.axassetsd'],
   },
   'apple-intelligence': {
     what: 'the on-device language model and other Apple Intelligence features',
     services: [
+      ...SYSTEM_MODELS,
       'com.apple.generativeexperiencesd',
       'com.apple.intelligencecontextd',
       'com.apple.intelligenceflowd',
@@ -245,7 +250,6 @@ const UNNEEDED = [
   'com.apple.announced',
   'com.apple.appleaccounttransparencyd',
   'com.apple.asktod',
-  'com.apple.assetsubscriptiond',
   'com.apple.avatarsd',
   'com.apple.businessservicesd',
   'com.apple.cloudphotod',
@@ -373,7 +377,7 @@ export function planSlim(runtime: string, keep: Keep, uses: readonly FeatureUse[
   };
 }
 
-/** What a slim simulator counts for in the memory budget: 1.4 GB was measured with an app driven by Maestro on iOS 26.5. */
+/** What a slim simulator counts for in the memory budget: up to 1.5 GB was measured with an app driven by Maestro on iOS 26.5. */
 export const SLIM_MEMORY_MB = 2000;
 
 export function memoryOfPlan(plan: SlimPlan): number {

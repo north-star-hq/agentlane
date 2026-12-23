@@ -270,7 +270,9 @@ export function describeServices(plan: SlimPlan, off: readonly string[], runtime
   if (plan.full === 'forgets') {
     return `every one is on: ${runtimeName} forgets at each boot which are off, and iOS 18.5 and later remember`;
   }
-  if (!runsSlim(plan, off)) return 'every one is on, because this simulator started that way; most are off from its next start';
+  if (!runsSlim(plan, off)) {
+    return `every one is on: this simulator was already running, and most are off from its next start, or ${runtimeName} doesn't keep them off`;
+  }
   const kept = FEATURES.filter(f => !plan.without.includes(f)).map(f => {
     const sign = plan.uses.find(u => u.feature === f)?.sign;
     return `${f} (${sign ?? 'simulator.keep'})`;
