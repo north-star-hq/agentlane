@@ -41,11 +41,12 @@ keep_dev_menu_closed() {
 
 # Expo's prebuild writes to package.json and app.json as well as to ios, so it runs on a copy.
 generate() {
+  rm -rf "$work"
   mkdir -p "$work" "$state/home"
-  rsync -a --delete \
-    --exclude=/node_modules --exclude=/.expo --exclude=/.git --exclude=/android --exclude=/ios \
-    ./ "$work/"
-  rm -rf "$work/ios"
+  # shellcheck disable=SC2016
+  find . -mindepth 1 -maxdepth 1 \
+    ! -name node_modules ! -name .expo ! -name .git ! -name android ! -name ios \
+    -exec sh -c 'cp -R "$@" "$0"' "$work" {} +
   expo=$(package_file expo/bin/cli)
   # Expo names an app that has no bundle id after the Expo account signed in on this Mac, unless it finds none.
   (cd "$work" && CI=1 __UNSAFE_EXPO_HOME_DIRECTORY="$state/home" node "$expo" prebuild --platform ios --no-install)
