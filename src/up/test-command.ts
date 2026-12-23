@@ -64,9 +64,15 @@ const RUNNERS: Record<string, { name: string; when: (args: Args) => boolean }> =
   newman: { name: 'Newman', when: has('run') },
   hurl: { name: 'Hurl', when: has('--test') },
   robot: { name: 'Robot Framework', when: always },
+  behave: { name: 'behave', when: always },
+  jasmine: { name: 'Jasmine', when: always },
+  wtr: { name: 'Web Test Runner', when: always },
+  'web-test-runner': { name: 'Web Test Runner', when: always },
+  ng: { name: 'the Angular CLI', when: has('test', 'e2e') },
+  bazel: { name: 'Bazel', when: has('test', 'coverage') },
 };
 
-const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish']);
+export const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish']);
 const SESSIONS = new Set([
   ...['tmux', 'screen', 'zellij', 'claude', 'codex', 'gemini', 'grok', 'copilot', 'cursor-agent', 'agy', 'opencode', 'aider'],
 ]);
@@ -86,6 +92,7 @@ const TASK_RUNNERS = new Set([
   'mise',
   'poe',
   'invoke',
+  'composer',
 ]);
 /** Programs whose arguments are commands, or names of the package's scripts. */
 const COMBINERS = new Set([
@@ -120,12 +127,20 @@ const WRAPPERS: Record<string, readonly string[]> = {
   gtimeout: ['-s', '-k'],
   stdbuf: ['-i', '-o', '-e'],
   'xvfb-run': ['-n', '-s', '-e'],
+  nyc: ['-r', '--reporter'],
+  c8: ['-r', '--reporter'],
 };
-const PACKAGE_VALUE_OPTIONS = ['--prefix', '-C', '--dir', '--cwd', '-w', '--workspace', '--filter', '-F'];
+const FOLDER_OPTIONS = ['--prefix', '-C', '--dir', '--cwd'];
+const WORKSPACE_OPTIONS = ['-w', '--workspace', '--filter', '-F'];
+/** Where a workspace's package usually is, from the folder of the project. */
+const WORKSPACE_FOLDERS = ['.', 'node_modules', 'apps', 'packages'];
 const RUNS_NO_TEST = new Set(['--help', '-h', '--version', '--list', '--listTests']);
 
 const ASSIGNMENT = /^\w+=/;
 const TEST_NAME = /(^|[^a-z])(e2e|tests?|specs?|smoke|integration|acceptance|verify)([^a-z]|$)/i;
+/** Names of runners in the name of a script, a container or a task whose steps aren't here to read. */
+const RUNNER_NAME = /(^|[^a-z])(cy|cypress|playwright|pw|vitest|jest|pytest|rspec|wdio|detox|maestro)([^a-z]|$)/i;
+const PLAIN_NAME = /^[\w@][\w@.-]*(\/[\w.-]+)?(:[\w.-]+)*$/;
 const MAX_DEPTH = 8;
 const MAX_SCRIPT_BYTES = 64 * 1024;
 
@@ -174,7 +189,18 @@ function programName(word: string): string {
     .replace(/\.(cmd|exe|[cm]?js)$/, '');
 }
 
-function packageScripts(cwd: string): Record<string, unknown> {
+function namesTests(name: string): boolean {
+  return TEST_NAME.test(name) || RUNNER_NAME.test(name);
+}
+
+/** Whether a word is a program whose arguments are read here. */
+export function isKnownProgram(word: string): boolean {
+  const program = programName(word);
+  const sets = [SHELLS, INTERPRETERS, PACKAGE_MANAGERS, TASK_RUNNERS, COMBINERS];
+  return program === 'playwright' || program in RUNNERS || program in WRAPPERS || sets.some(set => set.has(program));
+}
+
+export function packageScripts(cwd: string): Record<string, unknown> {
   for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
     try {
       const { scripts } = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')) as {
@@ -243,15 +269,26 @@ class Reading {
   private packageManager(program: string, args: Args, depth: number): void {
     let at = 0;
     let cwd = this.cwd;
+    const inWorkspace = (workspace: string) => {
+      const name = workspace.replace(/^[.^]*\/?|\.{3}$/g, '');
+      const places = WORKSPACE_FOLDERS.flatMap(folder => [name, path.basename(name)].map(n => path.resolve(this.cwd, folder, n)));
+      cwd = places.find(place => fs.existsSync(path.join(place, 'package.json'))) ?? cwd;
+    };
     const options = () => {
       for (; args[at]?.startsWith('-'); at++) {
-        const option = args[at] ?? '';
-        if (!PACKAGE_VALUE_OPTIONS.includes(option)) continue;
-        at++;
-        if (['--prefix', '-C', '--dir', '--cwd'].includes(option)) cwd = path.resolve(this.cwd, args[at] ?? '.');
+        const [option = '', joined] = (args[at] ?? '').split('=', 2);
+        const ofFolder = FOLDER_OPTIONS.includes(option);
+        if (!ofFolder && !WORKSPACE_OPTIONS.includes(option)) continue;
+        const value = joined ?? args[++at] ?? '.';
+        if (ofFolder) cwd = path.resolve(this.cwd, value);
+        else inWorkspace(value);
       }
     };
     options();
+    if (args[at] === 'workspace') {
+      inWorkspace(args[at + 1] ?? '');
+      at += 2;
+    } else if (args[at] === 'workspaces') at = Math.max(at, args.indexOf('run', at));
     let name = args[at] ?? '';
     if (['exec', 'x', 'dlx'].includes(name)) {
       at++;
@@ -265,8 +302,27 @@ class Reading {
       name = args[at] ?? '';
     } else if (program === 'npm') name = ['t', 'tst'].includes(name) ? 'test' : name;
     if (name === '' || args.slice(at).some(arg => RUNS_NO_TEST.has(arg))) return;
-    if (!this.script(name, cwd, depth) && program !== 'npm') this.command(args.slice(at), depth + 1);
-    if (TEST_NAME.test(name)) this.found.opaque ??= `the ${name} script`;
+    const read = this.script(name, cwd, depth);
+    if (!read && program !== 'npm') this.command(args.slice(at), depth + 1);
+    if (read ? TEST_NAME.test(name) : namesTests(name) && !isKnownProgram(name)) this.found.opaque ??= `the ${name} script`;
+  }
+
+  /** What another tool runs, such as `uv run pytest`, `percy exec -- cypress run` or `docker compose run e2e`. */
+  private through(program: string, args: Args, depth: number): void {
+    const at = args.findIndex(arg => arg === 'run' || arg === 'exec');
+    if (at < 0 || program === 'gh') return;
+    const rest = args.slice(at + 1);
+    const after = rest.indexOf('--');
+    if (after >= 0) {
+      this.command(rest.slice(after + 1), depth + 1);
+      return;
+    }
+    for (const [index, word] of rest.entries()) {
+      if (isKnownProgram(word)) this.command(rest.slice(index), depth + 1);
+      if (this.found.playwright || this.found.unreadable.length > 0 || this.found.opaque !== null) return;
+    }
+    const name = args[at] === 'run' ? rest.find(arg => PLAIN_NAME.test(arg) && namesTests(arg)) : undefined;
+    if (name !== undefined) this.found.opaque = `${program} ${name}`;
   }
 
   private file(word: string, depth: number, shell: boolean): void {
@@ -359,12 +415,13 @@ class Reading {
       }
       return;
     }
-    if (TASK_RUNNERS.has(program)) {
-      const task = args.find(arg => TEST_NAME.test(arg));
+    if (TASK_RUNNERS.has(program) && args[0] !== 'exec') {
+      const task = args.find(arg => PLAIN_NAME.test(arg) && namesTests(arg));
       if (task !== undefined) this.found.opaque ??= `${program} ${task}`;
       return;
     }
     if (/[./]/.test(first) && !first.includes('node_modules')) this.file(first, depth, false);
+    else this.through(program, args, depth);
   }
 }
 
