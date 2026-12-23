@@ -558,7 +558,9 @@ test('a command runs and keeps its exit code when nothing can be read or kept of
   const runs = path.join(s.w.state, 'lanes', lane ?? '', 'runs');
   fs.mkdirSync(runs, { recursive: true });
   fs.writeFileSync(path.join(runs, 'folders.json'), '[1]');
-  assert.equal((await s.exec(['sh', '-c', 'exit 4'])).code, 4);
+  const garbled = `cd "$AGENTLANE_RUN"; echo '{}' > 1.report.json; echo '{"verdict":"verified"}' > 1.judgement.json; exit 4`;
+  assert.equal((await s.exec(['sh', '-c', garbled])).code, 4);
+  assert.equal(s.runs()[0]?.verdict, 'unverified');
   fs.rmSync(runs, { recursive: true });
   fs.writeFileSync(runs, '');
   const other = await s.exec(['sh', '-c', 'exit 4']);
