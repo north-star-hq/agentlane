@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Verdict } from './playwright.ts';
 
+export { withoutSecrets } from './secrets.ts';
+
 /** A worktree's code at one moment; each null where git can't say, or didn't in time. */
 export interface TreeState {
   commit: string | null;
@@ -18,7 +20,7 @@ export interface RunRecord {
   worktree: string;
   /** The folder the command ran in. */
   cwd: string;
-  /** The command and its arguments, their secrets replaced by `[secret]`. */
+  /** The command and its arguments, with `[secret]` for each word that isn't known to be plain. */
   command: string[];
   /** The command's own exit code; null when it never started or `exec` was cut short. */
   commandExit: number | null;
@@ -81,45 +83,5 @@ export function readRuns(laneDir: string): RunRecord[] {
     } catch {
       return [];
     }
-  });
-}
-
-const SECRET = '[secret]';
-const SECRET_NAME = String.raw`[\w-]*(?:token|secret|passw(?:or)?d|passphrase|api[-_]?key|access[-_]?key|private[-_]?key|credential|authorization|cookie)[\w-]*`;
-const VALUE = String.raw`(?:"[^"]*"|'[^']*'|[^\s"'&|;]+)`;
-const SHORTEST_SECRET = 6;
-const LONGEST_ARGUMENT = 2000;
-
-const PATTERNS: readonly (readonly [RegExp, string])[] = [
-  [/(\b\w[\w+.-]*:\/\/[^\s/:@]*:)[^\s/@]+@/g, `$1${SECRET}@`],
-  [new RegExp(String.raw`\b(bearer|basic)\s+[\w.~+/=-]{6,}`, 'gi'), `$1 ${SECRET}`],
-  [new RegExp(String.raw`(^|[\s"'?&])(${SECRET_NAME}\s*[=:]\s*)${VALUE}`, 'gi'), `$1$2${SECRET}`],
-  [new RegExp(String.raw`(^|\s)(--?${SECRET_NAME}\s+)${VALUE}`, 'gi'), `$1$2${SECRET}`],
-  [/\b(?:gh[pousr]_|github_pat_|sk-|[sprw]k_(?:live|test)_|xox[abeprs]-|glpat-|npm_|AKIA|AIza)[\w-]{10,}/g, SECRET],
-  [/\beyJ[\w-]{8,}\.[\w-]+(?:\.[\w-]*)?/g, SECRET],
-];
-
-function isRandom(word: string): boolean {
-  return word.length >= 32 && /[a-z]/.test(word) && /[A-Z]/.test(word) && /\d/.test(word);
-}
-
-/**
- * The command with its secrets replaced: the values of variables whose names say they are secret, wherever they appear,
- * the values given to options and assignments with such names, passwords in URLs, authorization headers, and words that
- * look like a token. A secret passed under a plain name and with a plain look is kept.
- */
-export function withoutSecrets(argv: readonly string[], env: NodeJS.ProcessEnv): string[] {
-  const name = new RegExp(`^${SECRET_NAME}$`, 'i');
-  const values = Object.entries(env)
-    .flatMap(([key, value]) => (value !== undefined && value.length >= SHORTEST_SECRET && name.test(key) ? [value] : []))
-    .sort((a, b) => b.length - a.length);
-  const option = new RegExp(`^--?${SECRET_NAME}$`, 'i');
-  return argv.map((argument, index) => {
-    if (index > 1 && option.test(argv[index - 1] ?? '') && !argument.startsWith('-')) return SECRET;
-    let text = argument;
-    for (const value of values) text = text.replaceAll(value, SECRET);
-    for (const [pattern, replacement] of PATTERNS) text = text.replace(pattern, replacement);
-    text = text.replace(/[\w+=-]{32,}/g, word => (isRandom(word) ? SECRET : word));
-    return text.length > LONGEST_ARGUMENT ? `${text.slice(0, LONGEST_ARGUMENT)}…` : text;
   });
 }

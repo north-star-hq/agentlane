@@ -1,54 +1,45 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
 import { test } from 'node:test';
 import { newRunId, readRuns, RUNS_KEPT, runsDir, withoutSecrets, writeRun, type RunRecord } from '../../src/up/runs.ts';
 import { tempDir } from '../support/fakes.ts';
 
-test('a run record holds no secret given on the command line, by option, assignment, URL, header, variable or shape', () => {
+test('a run record shows which tests a command ran, and hides every word that may hold a secret', () => {
+  const cwd = tempDir('command');
+  fs.writeFileSync(
+    path.join(cwd, 'package.json'),
+    JSON.stringify({ scripts: { e2e: 'playwright test', seed: 'node seed.mjs' } }),
+  );
+  fs.writeFileSync(path.join(cwd, 'a.spec.ts'), '');
   const env = { STRIPE_SECRET_KEY: 'plain-looking-value', HOME: '/home/ada' };
-  const cases: [string[], string[]][] = [
+  const cases: [string[], string][] = [
+    [['npx', 'playwright', 'test', 'a.spec.ts:12', '--grep', 'sign in', '--project=web', '--headed', 'login'], ''],
+    [['npm', 'run', 'e2e', '--', '--shard=1/3', '-g', 'sign in'], ''],
+    [['xcodebuild', 'test', '-scheme', 'App', '-destination', 'platform=iOS Simulator,name=iPhone 17'], ''],
+    [['env', 'PORT=3000', 'CI=1', 'NODE_ENV=test', 'npx', 'cypress', 'run'], ''],
+    [['npm', 'run', 'seed', '--', 'admin', 'hunter2'], 'npm run seed -- [secret] [secret]'],
+    [['seed', '--password', 'hunter2', '--user', 'ada'], 'seed --password [secret] --user [secret]'],
+    [['env', 'DB_PASS=hunter2', 'E2E_USER=ada', 'npm', 'test'], 'env DB_PASS=[secret] E2E_USER=[secret] npm test'],
+    [['psql', 'postgres://ada:p@ss@db:5432/app'], 'psql postgres://[secret]@db:5432/app'],
+    [['curl', '-u', 'admin:hunter2', 'http://localhost:1/a?key=x'], 'curl -u [secret] http://localhost:1/a?[secret]'],
+    [['curl', '-H', 'Cookie: theme=dark; session=abc', '-d', '{"password":"x"}'], 'curl -H Cookie: [secret] -d [secret]'],
+    [['mysql', '-uroot', '-phunter2', 'shop'], 'mysql -u[secret] -p[secret] [secret]'],
     [
-      ['npx', 'playwright', 'test', '--grep', 'sign in'],
-      ['npx', 'playwright', 'test', '--grep', 'sign in'],
+      ['npx', 'cypress', 'run', '--env', 'user=ada,password=x', '--key', 'a-b'],
+      'npx cypress run --env user=[secret] --key [secret]',
     ],
+    [['npx', 'playwright', 'test', 'plain-looking-value/1'], 'npx playwright test [secret]/1'],
+    [['npx', 'playwright', 'test', '--grep', 'ghp_0123456789abcdefghij'], 'npx playwright test --grep [secret]'],
     [
-      ['seed', '--password', 'hunter2', '--user', 'ada'],
-      ['seed', '--password', '[secret]', '--user', 'ada'],
-    ],
-    [
-      ['seed', '--api-key=abc123'],
-      ['seed', '--api-key=[secret]'],
-    ],
-    [
-      ['env', 'AUTH_TOKEN=abc123', 'PORT=3000', 'npm', 'test'],
-      ['env', 'AUTH_TOKEN=[secret]', 'PORT=3000', 'npm', 'test'],
-    ],
-    [
-      ['psql', 'postgres://ada:hunter2@db:5432/app'],
-      ['psql', 'postgres://ada:[secret]@db:5432/app'],
-    ],
-    [
-      ['curl', '-H', 'Authorization: Bearer abc.def-123'],
-      ['curl', '-H', 'Authorization: [secret] [secret]'],
-    ],
-    [
-      ['run', 'plain-looking-value/1'],
-      ['run', '[secret]/1'],
-    ],
-    [
-      ['gh', 'ghp_0123456789abcdefghij'],
-      ['gh', '[secret]'],
-    ],
-    [
-      ['sh', '-c', 'DB_PASSWORD="a b" npm run e2e -- --token t0ps3cret'],
-      ['sh', '-c', 'DB_PASSWORD=[secret] npm run e2e -- --token [secret]'],
-    ],
-    [
-      ['git', 'checkout', '92cc58bc1ecb794e5bd8dc9fb1b61237ed8a266e'],
-      ['git', 'checkout', '92cc58bc1ecb794e5bd8dc9fb1b61237ed8a266e'],
+      ['sh', '-c', 'DB_PASSWORD="a b" npm run e2e -- --token t0ps3cret && curl -u "a:b" http://localhost:1'],
+      'sh -c DB_PASSWORD=[secret] npm run e2e -- --token [secret] && curl -u [secret] http://localhost:1',
     ],
   ];
-  for (const [argv, kept] of cases) assert.deepEqual(withoutSecrets(argv, env), kept);
+  for (const [argv, shown] of cases)
+    assert.equal(withoutSecrets(argv, env, cwd).join(' '), shown === '' ? argv.join(' ') : shown);
+  const text = "tests/a.spec.ts:2 opened http://ada:hunter2@localhost:3000, and pid 7 answers there, and it isn't secret";
+  assert.deepEqual(withoutSecrets([text], env), [text.replace('ada:hunter2', '[secret]')]);
 });
 
 test("a lane's folder keeps the newest runs and drops the rest, and other commands don't push out a test run", () => {
