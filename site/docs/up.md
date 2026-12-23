@@ -140,7 +140,7 @@ agentlane exec: stopped before any test ran: playwright.config.ts:4 sets baseURL
 to fix: change playwright.config.ts:4 to baseURL: process.env.PLAYWRIGHT_TEST_BASE_URL ?? 'http://localhost:3000'
 ```
 
-A test that opens such a server by its full address, past `baseURL`, fails the run once it ends.
+A test that opens such a server by its full address, past `baseURL`, fails the run once it ends. agentlane finds those addresses in the test files, the files they import and the variables they read. It can't see an address a test works out while it runs, or one the app itself calls.
 
 When agentlane can't tell, the command runs and keeps its exit code, and `exec` adds one line on stderr that starts with `unverified:` and says why. That is what Cypress, Vitest, Maestro and shell scripts get, and Playwright tests that open another machine, a container or a proxy. Treat such a pass as unproven. A command that runs no tests gets no such line.
 
@@ -148,7 +148,7 @@ An `exec` that a command under `exec` runs belongs to that command, so it checks
 
 ### What each run leaves behind
 
-Each command under `exec` leaves a record in the `runs` folder of the lane's folder: the command, its exit code, when it started and ended, whether it was `verified`, `unverified` or `wrong-code` and why, and the worktree's commit and whether it had uncommitted changes, before and after. The newest 50 are kept. agentlane replaces secrets it recognizes in the command with `[secret]`: the values of options, assignments and variables with names such as `token` or `password`, passwords in URLs, and words that look like a token. Pass any other secret in a variable, not on the command line.
+Each command under `exec` leaves a record in the `runs` folder of the lane's folder: the command, its exit code, when it started and ended, whether it was `verified`, `unverified` or `wrong-code` and why, and the worktree's commit and whether it had uncommitted changes, before and after. The newest 50 test runs are kept, and the newest 50 other commands. agentlane replaces secrets it recognizes in the command with `[secret]`: the values of options, assignments and variables with names such as `token` or `password`, passwords in URLs, and words that look like a token. Pass any other secret in a variable, not on the command line.
 
 `exec` ends with the process that ran it, or with any process above it, such as the terminal or Claude Code. When one of them exits while the command runs, as when an agent's shell is killed, `exec` sends SIGTERM to the command and every process under it, then SIGKILL to whatever still runs 5 seconds later, and exits 129. So a test run or server started under `exec` doesn't outlive the agent that started it. If the caller is already gone when the command would start, the command never runs. Under Codex, its shared app-server daemon and the processes above it don't count, since that daemon outlives the Codex window that started it.
 

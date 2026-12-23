@@ -191,6 +191,8 @@ interface Finding {
   fix: string | null;
   /** Playwright was ended before its first test. */
   stopped?: boolean;
+  /** Nothing is known of the tests, not even whether they open the app. */
+  unseen?: boolean;
 }
 
 interface Reported {
@@ -266,7 +268,6 @@ export class RunCheck {
 
   /** Says what the result of a command that ended by itself is worth, records it, and gives the code `exec` exits with. */
   async end(code: number, started: boolean, quiet: boolean): Promise<{ exit: number; wrong: boolean }> {
-    const { deps, lane } = this;
     const [after, seen] = await Promise.all([this.treeNow(), this.see()]);
     const reported = readReports(this.open);
     const tests = this.expected(reported.length > 0);
@@ -321,7 +322,7 @@ export class RunCheck {
     if (unseen !== null) {
       const onDevice = lane.device !== null && unreadable.length > 0 && unreadable.every(name => ON_DEVICE.includes(name));
       const fix = onDevice ? `run ${CLI} doctor, which checks the app on this lane's device and the servers it uses` : null;
-      return { verdict: 'unverified', reason: `${TOOL} can't see which server ${unseen} used`, fix };
+      return { verdict: 'unverified', reason: `${TOOL} can't see which server ${unseen} used`, fix, unseen: true };
     }
     if (reported.length === 0) {
       const reason = `Playwright did not tell ${TOOL} where its tests point`;
@@ -363,11 +364,11 @@ export class RunCheck {
     return { verdict: judgement.verdict, reason: judgement.reason, fix: judgement.fix };
   }
 
-  private tell({ verdict, reason, fix, stopped }: Finding, code: number): void {
+  private tell({ verdict, reason, fix, stopped, unseen }: Finding, code: number): void {
     const { log } = this.deps;
     if (verdict === 'unverified') {
-      const verify = fix === null ? '' : `. To verify it, ${fix}`;
-      log(`${TOOL} exec: unverified: ${reason}, so this result doesn't prove that this worktree's code ran${verify}`);
+      const doubt = `${unseen ? 'if its tests open the app, their' : 'this'} result doesn't prove that this worktree's code ran`;
+      log(`${TOOL} exec: unverified: ${reason}, so ${doubt}${fix === null ? '' : `. To verify it, ${fix}`}`);
     } else if (verdict === 'wrong-code') {
       log(
         `${TOOL} exec: ${stopped ? `stopped before any test ran: ${reason}` : `wrong code: ${reason}, so the command's exit ${String(code)} says nothing about this worktree`}`,

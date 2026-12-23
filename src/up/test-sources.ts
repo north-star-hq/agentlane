@@ -18,6 +18,7 @@ const LOCAL_ADDRESS =
   /\bhttps?:\/\/(?:localhost|[\w.-]+\.localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1?\])(?::(?:(\d+)|\$\{([^}]+)\}))?/gi;
 const OWN_BASE = /\bbaseURL\s*:\s*((?:`[^`\n]*`|[^,}`\n])+)/g;
 const AFTER_VARIABLE = /process\.env(?:\.(\w+)|\[['"](\w+)['"]\])!?\s*(?:\?\?|\|\|)[^;,]*$/;
+const VARIABLE = /\bprocess\.env(?:\.(\w+)|\[['"](\w+)['"]\])/g;
 const COMMENT = /^\s*(\/\/|\*|\/\*)/;
 
 function isFile(file: string): boolean {
@@ -89,6 +90,10 @@ function mentionsIn(file: string, source: string, env: NodeJS.ProcessEnv): Menti
       const value = expression === undefined ? port : valueOf(expression, source, env);
       const url = expression === undefined ? whole : value === null ? null : whole.replace(/:\$\{.*$/, `:${value ?? ''}`);
       found.push({ file, line, url, base: false });
+    }
+    for (const match of text.matchAll(VARIABLE)) {
+      const value = env[match[1] ?? match[2] ?? ''] ?? '';
+      if (/^https?:\/\//.test(value)) found.push({ file, line, url: value, base: false });
     }
     for (const match of text.matchAll(OWN_BASE)) {
       const expression = match[1] ?? '';

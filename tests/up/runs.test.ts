@@ -51,17 +51,25 @@ test('a run record holds no secret given on the command line, by option, assignm
   for (const [argv, kept] of cases) assert.deepEqual(withoutSecrets(argv, env), kept);
 });
 
-test("a lane's folder keeps the newest runs and drops the rest", () => {
+test("a lane's folder keeps the newest runs and drops the rest, and other commands don't push out a test run", () => {
   const dir = tempDir('runs');
   const tree = { commit: null, dirty: null };
-  for (let i = 1; i <= RUNS_KEPT + 3; i++) {
+  for (let i = 0; i <= RUNS_KEPT + 3; i++) {
     const at = 1_700_000_000_000 + i;
     writeRun(dir, {
       ...{ version: 1, id: newRunId(at), lane: '0a1b2c3d', worktree: dir, cwd: dir, command: ['true'], commandExit: 0, exit: i },
-      ...{ startedAt: at, endedAt: at, tests: null, verdict: 'unverified', reason: '', before: tree, after: tree },
+      ...{
+        startedAt: at,
+        endedAt: at,
+        tests: i === 0 ? 'Playwright' : null,
+        verdict: 'unverified',
+        reason: '',
+        before: tree,
+        after: tree,
+      },
     } satisfies RunRecord);
   }
   const exits = readRuns(dir).map(run => run.exit);
-  assert.deepEqual([exits.length, exits[0], exits.at(-1)], [RUNS_KEPT, RUNS_KEPT + 3, 4]);
-  assert.equal(fs.readdirSync(runsDir(dir)).length, RUNS_KEPT);
+  assert.deepEqual([exits.length, exits[0], exits.at(-2), exits.at(-1)], [RUNS_KEPT + 1, RUNS_KEPT + 3, 4, 0]);
+  assert.equal(fs.readdirSync(runsDir(dir)).length, RUNS_KEPT + 1);
 });

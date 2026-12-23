@@ -35,8 +35,9 @@ export interface RunRecord {
   after: TreeState;
 }
 
+/** How many runs of tests a lane keeps, and how many other commands. */
 export const RUNS_KEPT = 50;
-const FILE = /^(\d+)-[0-9a-f]+\.json$/;
+const FILE = /^(\d+)-[0-9a-f]+(\.tests)?\.json$/;
 
 export function runsDir(laneDir: string): string {
   return path.join(laneDir, 'runs');
@@ -57,15 +58,17 @@ function recordFiles(dir: string): string[] {
   return names.filter(name => FILE.test(name)).sort((a, b) => at(b) - at(a));
 }
 
-/** Writes a run's record into the lane's folder and drops all but the newest RUNS_KEPT. */
+/** Writes a run's record into the lane's folder, and drops all but the newest RUNS_KEPT of its kind: test runs, or the rest. */
 export function writeRun(laneDir: string, record: RunRecord): void {
   const dir = runsDir(laneDir);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = path.join(dir, `${record.id}.json`);
+  const suffix = record.tests === null ? '.json' : '.tests.json';
+  const file = path.join(dir, `${record.id}${suffix}`);
   const temp = `${file}.${String(process.pid)}.tmp`;
   fs.writeFileSync(temp, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
   fs.renameSync(temp, file);
-  for (const old of recordFiles(dir).slice(RUNS_KEPT)) fs.rmSync(path.join(dir, old), { force: true });
+  const alike = recordFiles(dir).filter(name => name.endsWith('.tests.json') === (record.tests !== null));
+  for (const old of alike.slice(RUNS_KEPT)) fs.rmSync(path.join(dir, old), { force: true });
 }
 
 /** The lane's runs still on record, newest first. */

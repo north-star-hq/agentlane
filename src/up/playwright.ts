@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { TOOL } from '../name.ts';
+import { CLI, envName, TOOL } from '../name.ts';
 import type { ServiceSystem } from '../services/system.ts';
 import { judgeAddress, repositoryOf, type AddressCode, type ServicePort } from './right-code.ts';
 import { readMentions } from './test-sources.ts';
@@ -91,11 +91,11 @@ function configLine(report: PlaywrightReport, worktree: string, url: string, nam
 }
 
 function fixFor(setting: Setting, report: PlaywrightReport, facts: LaneFacts): string {
-  const variable = facts.urlVariable;
-  if (variable === null) return `point ${setting.name} in ${setting.where} at this lane's port`;
+  const variable = facts.urlVariable ?? envName('WEB_URL');
+  const first = facts.urlVariable === null ? `run ${CLI} up to start the web app in this lane, and ` : '';
   const server = `webServer: process.env.${variable} ? undefined : { ... }`;
-  if (setting.name === 'webServer') return `change ${setting.where} to ${server}, because the lane already runs the app`;
-  const change = `change ${setting.where} to baseURL: process.env.${variable} ?? ${setting.value ?? '(its value now)'}`;
+  if (setting.name === 'webServer') return `${first}change ${setting.where} to ${server}, because the lane already runs the app`;
+  const change = `${first}change ${setting.where} to baseURL: process.env.${variable} ?? ${setting.value ?? '(its value now)'}`;
   const starts = report.servers.length > 0 || configLines(report).some(line => /^\s*webServer\b/.test(line));
   return starts ? `${change}, and ${server}, because the lane already runs the app` : change;
 }

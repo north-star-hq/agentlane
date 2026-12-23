@@ -28,20 +28,24 @@ test("the addresses a test's files name are read as the run resolves them, throu
     "test('t', async ({ page, baseURL }) => { await page.goto(`http://127.0.0.1:${PORT}/x`); });",
     'const PORT = 5;',
     'await page.goto(`http://localhost:${server.port}/`);',
+    'await page.goto(process.env.OLD_URL);',
   ]);
   write('pages/login.ts', ["export const login = 'http://localhost:6/login';"]);
   write('unrelated.ts', ["export const other = 'http://localhost:7';"]);
   const found = readMentions([path.join(dir, 'a.spec.ts')], path.join(dir, 'playwright.config.ts'), [dir], {
     PLAYWRIGHT_TEST_BASE_URL: LANE,
+    OLD_URL: 'http://localhost:8/',
   });
   assert.deepEqual(
     found.map(m => [path.relative(dir, m.file), m.line, m.url, m.base]),
     [
+      ['a.spec.ts', 4, LANE, false],
       ['a.spec.ts', 5, 'http://localhost:4', false],
       ['a.spec.ts', 5, 'http://localhost:4', true],
       ['a.spec.ts', 6, 'https://api.example.com', false],
       ['a.spec.ts', 7, 'http://127.0.0.1:5', false],
       ['a.spec.ts', 9, null, false],
+      ['a.spec.ts', 10, 'http://localhost:8/', false],
       ['pages/login.ts', 1, 'http://localhost:6', false],
     ],
   );
