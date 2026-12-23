@@ -77,9 +77,11 @@ export function environmentProblem(flag: string, value: string): Problem | null 
     : unknown(`which takes its environment from ${flag} ${named}, and up can't tell that that's for development`);
 }
 
+/** Flags of Node, Bun and the programs that run a file with Node, which change how they run it and nothing else. */
 const NODE_FLAG =
   /^(?:--watch(?:-path|-preserve-output)?|--inspect|--env-file(?:-if-exists)?|-r|--require|--import|--loader|--preload|--experimental-[\w-]+|--no-[\w-]+|--trace-[\w-]+|--enable-source-maps|--max[-_]old[-_]space[-_]size|--max-http-header-size|--openssl-legacy-provider|--preserve-symlinks(?:-main)?|--conditions|-C|--dns-result-order|--expose[-_]gc|--stack-trace-limit|--unhandled-rejections|--use-(?:system|openssl)-ca|--title|--hot|--smol|--bun|--transpile-only|--transpileOnly|-T|--files|--esm|--swc|--project|-P|--compilerOptions|-O|--ignore|-I|--respawn|--cls|--clear(?:-screen)?|--exit-child|--ignore-watch|--deps|--tree-kill|--rs|--poll|--interval|--debounce|--quiet|--tsconfig|--include|--exclude)$/;
-const NODE_VALUED =
+/** Those of them that take the next word when they have no `=`. */
+export const NODE_VALUES =
   /^(?:--watch-path|--env-file(?:-if-exists)?|-r|--require|--import|--loader|--experimental-loader|--preload|--conditions|-C|--dns-result-order|--title|--project|-P|--compilerOptions|-O|--ignore|-I|--ignore-watch|--interval|--debounce|--tsconfig|--include|--exclude)$/;
 const PRELOADS = /^(?:-r|--require|--import|--loader|--experimental-loader|--preload)$/;
 
@@ -117,8 +119,6 @@ export function nodeFlags(flags: readonly Flag[]): { problem: Problem } | { prob
   return { problem: null, loads };
 }
 
-export const NODE_VALUES = NODE_VALUED;
-
 const ENVIRONMENT_NAME = /(?:^|_)(?:ENV|ENVIRONMENT|STAGE)$/;
 const ENV_FILE_NAME = /(?:^|_)ENV_(?:FILE|PATH)$|^dotenv_config_path$/i;
 const CHANGES_PROGRAMS = /^(?:PATH|NODE_PATH|BASH_ENV|LD_\w+|DYLD_\w+|npm_config_\w+)$/i;
@@ -130,7 +130,7 @@ export function assignmentProblem(name: string, value: string): Problem | null {
   if ((ENVIRONMENT_NAME.test(name) || ENV_FILE_NAME.test(name)) && !forDevelopment(value))
     return unknown(`which sets ${set}, and up can't tell that that's for development`);
   if (CHANGES_PROGRAMS.test(name)) return unknown(`which sets ${set}, and that can change which programs run`);
-  if (name === 'NODE_OPTIONS') return nodeFlags(flagsOf(value.split(/\s+/).filter(Boolean), NODE_VALUED).flags).problem;
+  if (name === 'NODE_OPTIONS') return nodeFlags(flagsOf(value.split(/\s+/).filter(Boolean), NODE_VALUES).flags).problem;
   return null;
 }
 
@@ -169,7 +169,7 @@ function readLoader(bin: string, words: readonly string[]): { problem: Problem }
 }
 
 export type Unwrapped = {
-  /** Whether nothing was taken off: no variables, env-file loader or package runner. */
+  /** Whether it has no variables and no env-file loader of its own. */
   plain: boolean;
 } & (
   | { kind: 'command'; words: string[]; port: string | null }
@@ -226,11 +226,11 @@ export function unwrap(given: readonly string[], scripts: ReadonlyMap<string, st
       words = words.slice(at);
     } else if (MANAGERS.includes(bin)) {
       if (inOtherFolders(bin, words.slice(1))) return { kind: 'elsewhere', plain };
-      const { flags, rest } = flagsOf(words.slice(1), NODE_VALUED);
+      const { flags, rest } = flagsOf(words.slice(1), NODE_VALUES);
       const [sub, ...after] = rest;
       if (sub === undefined || OWN_COMMAND.test(sub)) return { kind: 'unknown', plain };
       const running = sub === 'run' || sub === 'run-script';
-      const inner = running && bin === 'bun' ? flagsOf(after, NODE_VALUED) : { flags: [], rest: running ? after : rest };
+      const inner = running && bin === 'bun' ? flagsOf(after, NODE_VALUES) : { flags: [], rest: running ? after : rest };
       const [target = '', ...extra] = inner.rest;
       if (bin === 'bun' && !scripts.has(target) && (SCRIPT_FILE.test(target) || target.includes('/')))
         return { kind: 'command', words: ['bun', ...words.slice(1).filter(word => word !== 'run')], port, plain };
