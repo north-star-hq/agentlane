@@ -37,7 +37,7 @@ What only you can answer, such as a real trade-off, a credential it can't find o
 
 ## Wiring the agents
 
-When `node_modules/.bin/agentlane` is missing, setup adds agentlane as a dev dependency with the project's package manager. Then it runs `init` with the agents it decided on:
+When `node_modules/.bin/agentlane` is missing, setup runs `npx -y agentlane init` first, which adds agentlane as a dev dependency with the project's package manager. Then it runs `init` with the agents it decided on:
 
 ```sh
 node_modules/.bin/agentlane init --agents claude,codex
@@ -57,7 +57,7 @@ The map separates discovery from testing. Setup fills in three to five important
 
 ## Bringing each platform up
 
-For each configured platform, the agent runs `up --platform <name>`, follows the fixes from [`doctor`](doctor.md) and tries again until the app is ready or it finds a blocker. The first native build can take several minutes.
+For each configured platform, the agent runs `up --platform <name>`, follows the fixes from [`doctor`](doctor.md) and tries again until the app is ready and `doctor` lists [no part of setup as open](doctor.md#what-is-left-to-set-up), or it finds a blocker. The first native build can take several minutes.
 
 The agent follows its new guide in a fresh lane, drives one mapped feature per app and checks that cleanup leaves the evidence intact. It runs the project's committed suites and flows through `exec`, compares the results with the baseline and releases the lane. If setup wrote instructions for data-only tests, the agent tries those too.
 

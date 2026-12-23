@@ -45,7 +45,7 @@ The project guide tells the agent where to go in **your app**. The skills that s
 
 | Skill | When the agent uses it |
 | --- | --- |
-| [`setup`](#setup) | When adding agentlane to the project. |
+| [`setup`](#setup) | When adding agentlane to the project, or finishing what [`doctor`](doctor.md#what-is-left-to-set-up) lists as open. |
 | [`create-verification-skill`](#create-verification-skill) | When writing the config, the run skill and the first feature map. |
 | [`dev-loop`](#dev-loop) | While changing code and checking it in a running app. |
 | [`drive`](#drive) | When exploring a screen, acting on it or recording a test. |

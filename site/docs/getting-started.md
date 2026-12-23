@@ -30,7 +30,9 @@ From the root of your repository, run:
 npx agentlane init
 ```
 
-Select the agents you use. `init` detects the ones it recognizes, adds agentlane as a development dependency and connects the [skills, MCP server and hooks](parts.md) for the agents you choose. It backs up files it changes and shows any trust prompts you need to accept.
+Select the agents you use. `init` detects the ones it recognizes, adds agentlane as a development dependency and connects the [skills, MCP server and hooks](parts.md) for the agents you choose. It also adds a [short note](install.md#the-note-in-your-instructions-file) to the instructions file each one reads, so a new session runs the app through agentlane. It backs up files it changes and shows any trust prompts you need to accept.
+
+Your agent can run `npx -y agentlane init` itself. It gets no question to answer, and `init` ends by telling it how to do step 2.
 
 For a scripted install, name the agents explicitly. For example, this installs for Claude Code and Codex.
 
@@ -49,6 +51,8 @@ Set this project up with agentlane.
 ```
 
 The agent reads your repository, builds on the `agentlane.json` that `up` may have written, checks which tests already pass and asks about anything it can't infer, such as where to get a test account. It starts the app on each configured platform, checks the running services and tries the instructions it wrote. The first native build can take several minutes.
+
+[`doctor`](doctor.md#what-is-left-to-set-up) says which parts are done: a database for each lane, sign-in and the guide for checking the app.
 
 Review the changes together. Two files are good places to start.
 

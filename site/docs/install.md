@@ -42,7 +42,7 @@ Which agents do you use in this project?
 Press Enter to wire gemini, or type the numbers or names to wire instead (such as 1,3 or claude,codex):
 ```
 
-Outside a terminal, as when an agent runs it, `init` wires what it found and prints the signal for each. When it finds nothing, it exits 2 and asks for `--agents` or `--all`. Both flags work the same everywhere:
+When an agent or a CI job runs it, `init` never asks, even in a terminal. It wires what it found, prints the signal for each, and ends with what is left to set up and the command that tells the agent how. When it finds nothing, it exits 2 and asks for `--agents` or `--all`. Both flags work the same everywhere:
 
 ```sh
 npx agentlane init --agents claude,codex
@@ -83,6 +83,20 @@ The MCP server entry also raises the agent's time limit on one call to 60 minute
 Each skill file is a short stub that runs `node_modules/.bin/agentlane skills get <name>`, so the agent reads the skill for the version the project has installed. [The skills](skills.md) explains why.
 
 `init` edits a file it shares with you, such as `.claude/settings.json`, in place: it adds or replaces only its own entries. Running it again changes nothing. A file it changes is backed up first, and a file it can't parse is refused, with nothing written.
+
+### The note in your instructions file
+
+An agent in a new session reads the project's instructions file before anything else. `init` adds a short note there that says to run the app through agentlane, with the three commands for it.
+
+| Agent | File |
+| --- | --- |
+| Codex, Grok Build (Cursor), GitHub Copilot, Antigravity | `AGENTS.md` |
+| Claude Code | `CLAUDE.md` or `.claude/CLAUDE.md` when the project has one, else `AGENTS.md`, which Claude Code reads when there is no `CLAUDE.md` |
+| Gemini CLI | `GEMINI.md`, or the file `context.fileName` names in the project's `.gemini/settings.json` |
+
+When `CLAUDE.md` or `GEMINI.md` imports `AGENTS.md` or links to it, `AGENTS.md` gets the only note. `init` creates the file when there is none, unless a new `AGENTS.md` would hide the file your Codex settings name in `project_doc_fallback_filenames`. That file gets the note then.
+
+The note stands between two `agentlane` comments. Running `init` again updates it where it is and touches nothing outside them, so write your own text outside. When one of the two comments is missing, `init` refuses the file.
 
 ## Per agent
 
