@@ -407,7 +407,7 @@ export const projectSchema = {
             { type: 'array', items: { type: 'string', pattern: DATA_NAME_PATTERN }, minItems: 1, uniqueItems: true },
           ],
           description: aboutPart(
-            "open: the lanes may share one development database, and `up` and `doctor` warn about it until each variable the app finds its data by is a lane's own. A list of variables, such as `[\"KV_REST_API_URL\"]`: the lanes share that data on purpose, or it isn't the app's data, and the rest is each lane's own. A SQLite file goes by its name, such as `[\"app.db\"]`. shared: the lanes share all of it on purpose. `up` and `doctor` say what is shared every time. Set none too when each lane has its own already and `doctor` can't tell.",
+            'open: the lanes may share one development database, and `up` and `doctor` warn about it until each variable the app finds its data by is a lane\'s own. A list of variables, such as `["KV_REST_API_URL"]`: the lanes share that data on purpose, or it isn\'t the app\'s data, and the rest is each lane\'s own. A file goes by its name and a server by its host, such as `["app.db", "api.example.com"]`. shared: the lanes share all of it on purpose. `up` and `doctor` say what is shared every time. Set none too when each lane has its own already and `doctor` can\'t tell.',
           ),
         },
         signin: setupPart('open: the app has a sign-in, and no `signin` hook signs a lane in yet.'),

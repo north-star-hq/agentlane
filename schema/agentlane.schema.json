@@ -756,7 +756,7 @@
               "uniqueItems": true
             }
           ],
-          "description": "open: the lanes may share one development database, and `up` and `doctor` warn about it until each variable the app finds its data by is a lane's own. A list of variables, such as `[\"KV_REST_API_URL\"]`: the lanes share that data on purpose, or it isn't the app's data, and the rest is each lane's own. A SQLite file goes by its name, such as `[\"app.db\"]`. shared: the lanes share all of it on purpose. `up` and `doctor` say what is shared every time. Set none too when each lane has its own already and `doctor` can't tell. later: the person was asked and said not now. none: this project needs none. Remove it once this part is finished; `doctor` then checks the work."
+          "description": "open: the lanes may share one development database, and `up` and `doctor` warn about it until each variable the app finds its data by is a lane's own. A list of variables, such as `[\"KV_REST_API_URL\"]`: the lanes share that data on purpose, or it isn't the app's data, and the rest is each lane's own. A file goes by its name and a server by its host, such as `[\"app.db\", \"api.example.com\"]`. shared: the lanes share all of it on purpose. `up` and `doctor` say what is shared every time. Set none too when each lane has its own already and `doctor` can't tell. later: the person was asked and said not now. none: this project needs none. Remove it once this part is finished; `doctor` then checks the work."
         },
         "signin": {
           "enum": [
