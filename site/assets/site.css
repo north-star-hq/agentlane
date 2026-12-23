@@ -381,7 +381,7 @@ main {
 
 .figure-line a {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   align-items: center;
   padding: 14px 0;
   border-block: 1px solid var(--al-border);
@@ -650,7 +650,7 @@ main {
 
 .stats {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 16px;
   margin: 0;
 }

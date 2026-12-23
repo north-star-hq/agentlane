@@ -68,6 +68,9 @@ speed:
   - comparison: '**50×** faster iOS screen reads'
     value: 0.12 s
     label: per screen read with two iOS simulators, against 6.5 s with stock Maestro 2.8.0
+  - comparison: '**¼** of the memory per iOS simulator'
+    value: 0.9 GB
+    label: for an idle iOS simulator in a lane, against 3.4 GB with all its background services on
   - comparison: '**14×** faster iOS builds from cache'
     value: 6.5 s
     label: to get a cached iOS build in a new worktree, against 91.5 s to rebuild

@@ -15,6 +15,8 @@ summary: "A new worktree can reuse an iOS build, a second browser test can reuse
 
 Each row times the named operation. For example, the cached iOS build took 6.5 seconds to retrieve. The app was running after 38.6 seconds. [Measurement notes](#how-these-were-measured) cover the versions, hardware and sample sizes.
 
+An idle iOS simulator takes 0.9 GB in a lane, about **a quarter of the memory** it takes with all its background services on. [Background services](devices.md#background-services) says which are off and how to keep one on.
+
 ## Rerunning a browser test
 
 Start with [the Places example](verify.md#run-the-example). From `examples/expo-app` with the browser installed and no lane open, run the same command twice in one shell.
@@ -69,7 +71,8 @@ An iOS suite that distributes tests across destinations can [borrow extra simula
 
 We used an Apple M4 Max with 48 GB of memory. The comparisons come from separate runs.
 
-- **iOS screen reads.** We alternated between two simulators on another app, with 16 reads per simulator. The comparison used stock Maestro 2.8.0 and an early build with the runner port patch. The 50× figure describes that workload.
+- **iOS screen reads.** We alternated between two simulators on another app, with 16 reads per simulator. The comparison used stock Maestro 2.8.0 and an early build with the runner port patch. The 50× figure describes that workload. We ran it again with Maestro 2.14.0 in December 2026. Stock 2.14.0 answers in 0.14 s, but with Settings open on one simulator and Contacts on the other, 6 of its 12 reads returned the wrong simulator's screen, without an error. agentlane's build of 2.14.0 returned the right one all 12 times, also in 0.14 s.
+- **iOS simulator memory.** We booted an iPhone simulator in each of three lanes and added up the memory of its processes, with no app open. The three took 2.9 GB together. With every service on they took 12.4 to 12.9 GB a few minutes after their first start. One that had settled took 3.4 GB, which is the figure we compare with.
 - **iOS build.** We timed one build and one cache hit on the example app with agentlane 0.2.0. Retrieving the cached build and launching the app have different timings.
 - **Android startup.** We timed two cold starts and two Quick Boot starts on a Pixel 8 emulator running Android 36. The 8× figure uses the slower Quick Boot time.
 - **Web.** We measured five pairs of runs on the configured example at `35631ed` with Node 24.21.0 and Playwright 1.64.0. Each pair started with fresh agentlane state. We timed each `exec` from launch to exit, confirmed both records existed and released the lane. First runs took 4.19 to 4.30 seconds. Repeats took 1.22 to 1.24 seconds. The table reports the medians. Installation, agent thinking time and cleanup fall outside the timer.

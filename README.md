@@ -15,7 +15,7 @@
 
 <p align="center">Every agent gets its own running copy of your app, with tools to see it, drive it and test it.</p>
 
-<p align="center"><strong>50×</strong> faster iOS screen reads &nbsp;·&nbsp; <strong>14×</strong> faster iOS builds from cache &nbsp;·&nbsp; <strong>8×</strong> faster Android emulator starts with Quick Boot</p>
+<p align="center"><strong>50×</strong> faster iOS screen reads &nbsp;·&nbsp; <strong>¼</strong> of the memory per iOS simulator &nbsp;·&nbsp; <strong>14×</strong> faster iOS builds from cache &nbsp;·&nbsp; <strong>8×</strong> faster Android emulator starts with Quick Boot</p>
 
 <p align="center"><a href="#get-started">Get started</a> &nbsp;·&nbsp; <a href="https://north-star-hq.github.io/agentlane/docs/verify.html">Try the example</a> &nbsp;·&nbsp; <a href="#why-we-forked-maestro">Benchmarks</a> &nbsp;·&nbsp; <a href="https://north-star-hq.github.io/agentlane/">Docs</a></p>
 
@@ -101,6 +101,8 @@ On Android, an agent exploring a screen can skip a fixed 750 ms wait on a tap. O
 | Get an iOS build in a new worktree        | **14×**  | 6.5 s from cache             | 91.5 s to rebuild              |
 | Start an Android emulator                 | **8×**   | 1.6 to 1.8 s with Quick Boot | 14.6 s cold                    |
 | Repeat a Playwright test in the same lane | **3.4×** | 1.23 s                       | 4.25 s including app startup   |
+
+An idle iOS simulator takes 0.9 GB in a lane, against 3.4 GB with all its background services on.
 
 [How we measured each task](https://north-star-hq.github.io/agentlane/docs/speed.html#how-these-were-measured) covers the versions, hardware, sample sizes and commands. The film shows three local CLI sessions with edited timing and illustrative agent names.
 
