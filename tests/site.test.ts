@@ -255,35 +255,31 @@ describe('the docs site', () => {
 
     test('rejects a marked word the headline lacks', () => {
       assert.throws(
-        load(t => t.replace('marked: fighting', 'marked: racing')),
+        load(t => t.replace('marked: running app', 'marked: racing')),
         /marked is "racing", which the headline before its full stop doesn't contain/,
       );
     });
 
     test('marks a whole word of the headline', () => {
-      const landing = load(t => t.replace('marked: fighting', 'marked: coding'))();
+      const landing = load(t => t.replace('marked: running app', 'marked: lane'))();
       assert.deepEqual(landing.marked, {
-        before: 'Stop your ',
-        text: 'coding',
-        after: ' agents fighting over ports, simulators and databases',
+        before: 'A worktree gives each agent its own code. A ',
+        text: 'lane',
+        after: ' gives it its own running app',
       });
     });
 
     test('rejects a marked word that is only part of a word in the headline', () => {
       assert.throws(
-        load(t => t.replace('marked: fighting', 'marked: fight')),
-        /marked is "fight", which the headline before its full stop doesn't contain/,
+        load(t => t.replace('marked: running app', 'marked: run')),
+        /marked is "run", which the headline before its full stop doesn't contain/,
       );
       assert.throws(
-        load(t =>
-          t.replace('headline: Stop your coding', 'headline: Stop your cafe\u0301').replace('marked: fighting', 'marked: cafe'),
-        ),
+        load(t => t.replace('headline: A worktree', 'headline: A cafe\u0301').replace('marked: running app', 'marked: cafe')),
         /marked is "cafe", which the headline before its full stop doesn't contain/,
       );
       assert.throws(
-        load(t =>
-          t.replace('headline: Stop your coding', 'headline: Stop your foo_bar').replace('marked: fighting', 'marked: foo'),
-        ),
+        load(t => t.replace('headline: A worktree', 'headline: A foo_bar').replace('marked: running app', 'marked: foo')),
         /marked is "foo", which the headline before its full stop doesn't contain/,
       );
     });
@@ -319,8 +315,8 @@ describe('the docs site', () => {
 
     test("rejects a marked word that takes in the headline's full stop", () => {
       assert.throws(
-        load(t => t.replace('marked: fighting', 'marked: databases.')),
-        /marked is "databases\.", which the headline before its full stop doesn't contain/,
+        load(t => t.replace('marked: running app', 'marked: app.')),
+        /marked is "app\.", which the headline before its full stop doesn't contain/,
       );
     });
 

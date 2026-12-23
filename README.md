@@ -11,13 +11,11 @@
   <a href="https://github.com/north-star-hq/agentlane/actions/workflows/ci.yml"><img src="https://github.com/north-star-hq/agentlane/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
 </p>
 
-<h3 align="center">Stop your coding agents fighting over ports, simulators and databases.</h3>
+<h3 align="center">A worktree gives each agent its own code. A lane gives it its own running app.</h3>
 
-<p align="center">Every agent gets its own running copy of your app. Your agents keep a test guide in the repo, so a fresh session knows where to click and what to check.</p>
+<p align="center">agentlane sets up a real testing environment for every coding agent on your Mac: its own servers, ports and database, and its own browser, iPhone simulator or Android emulator. Put each agent in its own worktree and run several at once, on one project or many. No two share a port, a database or a device.</p>
 
-<p align="center"><strong>50×</strong> faster iOS screen reads &nbsp;·&nbsp; <strong>14×</strong> faster iOS builds from cache &nbsp;·&nbsp; <strong>8×</strong> faster Android emulator starts with Quick Boot</p>
-
-<p align="center"><a href="#get-started">Get started</a> &nbsp;·&nbsp; <a href="https://north-star-hq.github.io/agentlane/docs/verify.html">Try the example</a> &nbsp;·&nbsp; <a href="#why-we-forked-maestro">Benchmarks</a> &nbsp;·&nbsp; <a href="https://north-star-hq.github.io/agentlane/">Docs</a></p>
+<p align="center"><a href="#get-started">Get started</a> &nbsp;·&nbsp; <a href="#whats-in-a-lane">What's in a lane</a> &nbsp;·&nbsp; <a href="https://north-star-hq.github.io/agentlane/docs/verify.html">Try the example</a> &nbsp;·&nbsp; <a href="#why-we-forked-maestro">Benchmarks</a> &nbsp;·&nbsp; <a href="https://north-star-hq.github.io/agentlane/">Docs</a></p>
 
 <a href="https://north-star-hq.github.io/agentlane/#film">
   <picture>
@@ -30,11 +28,55 @@
   </picture>
 </a>
 
-The browser saved _Neon Vale_. On Android, the same film still says _Add to watchlist_. Three sessions ran on one Mac, each with its own database. [Watch the 20-second film at 60 fps](https://north-star-hq.github.io/agentlane/#film).
+Three sessions, one Mac. The browser saved _Neon Vale_. On Android, the same film still says _Add to watchlist_, because each session has its own database. [Watch the 20-second film at 60 fps](https://north-star-hq.github.io/agentlane/#film).
 
-A worktree gives an agent a copy of your code. **A lane gives it a running copy of your app.** agentlane picks free ports, starts the services the task needs and connects a browser, iOS simulator or Android emulator. You can give each lane its own test data. Use separate worktrees when agents also need to edit separate copies of the code.
+Works with **Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI and Antigravity**. Free, open source, and runs locally without an account.
 
-Works with **Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI and Antigravity**. Runs locally without an account.
+## What's in a lane
+
+Git worktrees let agents edit the same project without touching each other's files. The moment those agents run the app, they're back on one machine, reaching for the same port, the same database and the same simulator. Containers separate the servers, but an iPhone simulator needs macOS.
+
+A lane is the missing half. It takes the worktree an agent is in and builds a running copy of your app around it.
+
+<img src="media/lanes.png" width="960" alt="Left, worktrees: agents A and B share one port, one database and one simulator. Right, lanes: each agent has its own port, database and simulator.">
+
+| Part                                                                                                         | What the agent gets                                                                                                        |
+| ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| [Servers and ports](https://north-star-hq.github.io/agentlane/docs/services.html)                            | Your dev servers, started from its worktree on ports nobody else has                                                       |
+| [Data](https://north-star-hq.github.io/agentlane/docs/resources.html)                                        | A database of its own, created for the lane and removed with it                                                            |
+| [A browser](https://north-star-hq.github.io/agentlane/docs/browsers.html)                                    | Chrome with its own profile, driven by Playwright and already signed in once you've added a test account                   |
+| [A phone](https://north-star-hq.github.io/agentlane/docs/devices.html)                                       | An iOS simulator or Android emulator that no other agent can claim, driven by [our faster Maestro](#why-we-forked-maestro) |
+| [A check on itself](https://north-star-hq.github.io/agentlane/docs/doctor.html)                              | `doctor` confirms that every server on its ports runs this worktree's code                                                 |
+| [A guide to your app](https://north-star-hq.github.io/agentlane/docs/skills.html#what-lives-in-your-project) | How to sign in, where features are and what should happen, kept in your repo and updated by the agents                     |
+
+One [registry](https://north-star-hq.github.io/agentlane/docs/lanes.html#the-registry) on your machine hands out the ports and devices, across every project that uses agentlane. That's how agents in different repositories stay apart too.
+
+## What this opens up
+
+**One change, checked on web and phone.** A lane can hold a browser and an iPhone simulator on the same database. Ask the agent to save a record in the browser and find it on the phone.
+
+**Several bugs at once.** Give each agent a worktree and a bug, and ask for a test and a screenshot with the fix. Each one can run the whole app while the others run theirs.
+
+**Different projects at the same time.** An agent in one repository is never handed a simulator that an agent in another is using. When they're all taken, it waits its turn.
+
+**A new session that already knows your app.** The first agent writes down how to reach and check your main features. The next one starts from that instead of from zero.
+
+**A Mac you can still use.** A lane nobody has called for 30 minutes stops its servers and gives its simulator back. The next call wakes it with its data.
+
+## Whose code did your agent just test?
+
+Playwright can start your app before the tests, or reuse one that's already running. Reusing it is a sensible default for one developer. With two agents on one Mac, the app that's already running may be the other agent's.
+
+We tried it on two copies of a popular open-source budgeting app. Worktree A had the original code and its app open. In worktree B we broke the payee search on purpose, then ran B's own payee tests without a lane and with one, while A's app stayed open.
+
+| B's payee tests, with B's search broken | Result        | Whose code they tested |
+| --------------------------------------- | ------------- | ---------------------- |
+| Worktree only                           | 6 of 6 passed | A's                    |
+| Worktree with a lane                    | 3 of 6 failed | B's                    |
+
+The first run is a green check for code that doesn't work. This isn't a bug in the app or in Playwright. It's what happens when two copies of an app share one address.
+
+agentlane covers this in two steps. During setup, your agent [points your Playwright config at the lane's own address](https://north-star-hq.github.io/agentlane/docs/browsers.html#your-own-playwright-tests). Then [`doctor`](https://north-star-hq.github.io/agentlane/docs/doctor.html) checks that the server answering there was started from this worktree.
 
 ## Get started
 
