@@ -5,6 +5,7 @@ import type { Owner, OwnerState, ProvenState } from './owner.ts';
 import type { LaneHold } from './holds.ts';
 import type { ParkRestarts, ParkState } from './parks.ts';
 import type { SharedServiceStatus } from './shared.ts';
+import type { TemplateState } from './templates.ts';
 
 export interface ServiceRequest {
   name: string;
@@ -290,6 +291,19 @@ export interface QueueEntry {
   waiterPid: number;
 }
 
+export interface TemplateStatus {
+  platform: Platform;
+  deviceTypeName: string;
+  runtimeName: string;
+  state: TemplateState;
+  since: number;
+  name: string | null;
+  id: string | null;
+  /** The process making it. */
+  by: number | null;
+  problem: string | null;
+}
+
 export interface StatusReport {
   stateDir: string;
   now: number;
@@ -302,4 +316,6 @@ export interface StatusReport {
   teardowns: PendingTeardown[];
   /** The shared services agentlane has started, of every repository, and whether each runs, who needs it and when it stops. */
   shared: SharedServiceStatus[];
+  /** The templates new simulators are copied from, those still to be made among them. */
+  templates: TemplateStatus[];
 }

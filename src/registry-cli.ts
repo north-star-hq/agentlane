@@ -52,7 +52,9 @@ import type {
   PoolDeviceStatus,
   ServiceRequest,
   StatusReport,
+  TemplateStatus,
 } from './registry/types.ts';
+import { TEMPLATE_RETRY_MS } from './registry/templates.ts';
 import type { ServiceSystem } from './services/system.ts';
 import { realServiceSystem } from './services/system.ts';
 import type { Teardown } from './up/release.ts';
@@ -149,8 +151,9 @@ export const REGISTRY_HELP: UsageGroup<(typeof REGISTRY_COMMANDS)[number]> = {
                --json                print what it did as JSON
 `,
     prune: `  prune      List what takes disk and nothing uses, each with its size; --yes deletes it:
-             the pool simulators and emulators no lane holds, 0.2.x's included; devices named
-             like pool devices that no registry prune reads records and that are shut down;
+             the pool simulators and emulators no lane holds, 0.2.x's included; the template
+             simulators new ones are copied from, which are made again when wanted; devices named
+             like either that no registry prune reads records and that are shut down;
              and, while no registry 0.2.x may use has a lane, the downloads 0.2.x left in
              ~/.local/share/agent-env and its build cache in .git/agent-env of this repository
              and of every folder a registry names. prune reads the registries in
@@ -447,6 +450,17 @@ function poolHolder(d: PoolDeviceStatus, report: StatusReport): string {
   return `borrowed for lane ${lane} by pid ${String(d.borrow.pid)}${serial}${gone}`;
 }
 
+function templateLine(t: TemplateStatus): string[] {
+  const kind = `${t.deviceTypeName}, ${t.runtimeName}`;
+  if (t.state === 'ready') return [`  ${t.name ?? ''}  ${kind}  ${t.id ?? ''}  made ${formatTime(t.since)}`];
+  if (t.state === 'making')
+    return [`  ${t.name ?? ''}  ${kind}  being made by pid ${String(t.by ?? 'unknown')} since ${formatTime(t.since)}`];
+  if (t.problem === null) return [];
+  return [
+    `  none for ${kind}: making one failed at ${formatTime(t.since)}: ${t.problem}; the sweep tries again at ${formatTime(t.since + TEMPLATE_RETRY_MS)}`,
+  ];
+}
+
 export function renderStatus(report: StatusReport, sessionName: SessionNames = () => null): string {
   const { config } = report;
   const lines = [
@@ -477,6 +491,8 @@ export function renderStatus(report: StatusReport, sessionName: SessionNames = (
       lines.push(`  ${d.name}  ${d.deviceTypeName}, ${d.runtimeName}  ${d.id ?? ''}  ${poolHolder(d, report)}  ${d.state}`);
     }
   }
+  const templates = report.templates.flatMap(templateLine);
+  if (templates.length > 0) lines.push('', 'templates, which new simulators are copied from:', ...templates);
   if (report.teardowns.length > 0) {
     lines.push('', `teardowns pending (${CLI} release <id> runs them now):`);
     for (const t of report.teardowns) {
@@ -689,6 +705,11 @@ function prune(deps: CliDeps, yes: boolean, json: boolean): number {
       if (registry) {
         for (const device of report.free) {
           const result = registry.pruneDevice(device);
+          results.push(result);
+          tell(result.outcome, describePruneResult(result));
+        }
+        for (const template of report.templates) {
+          const result = registry.pruneTemplate(template);
           results.push(result);
           tell(result.outcome, describePruneResult(result));
         }

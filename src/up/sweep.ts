@@ -34,6 +34,8 @@ import { tearDownLane } from './release.ts';
 import { FailedStarts, tearDownEndedResources } from './resources.ts';
 import type { SharedStopped } from './shared.ts';
 import { describeRecords, stopUnneededShared } from './shared.ts';
+import type { TemplateOutcome } from './templates.ts';
+import { makeTemplates } from './templates.ts';
 
 export const SWEEP_COMMAND = 'sweep';
 
@@ -146,7 +148,7 @@ function reapDue(lane: SweptLane, now: number): boolean {
  * end, a lane no hold keeps up to park, or one a park or wake left partway; a process holding devices outside the lanes,
  * such as a run's borrowed simulators, that no sweep has asked about lately; a service leader not seen running lately;
  * a device recorder an ended lane left marked as running; a shared service nothing has needed for SHARED_IDLE_MS, or
- * whose failed stop is due again. One read of the registry, plus the lane-folder call record
+ * whose failed stop is due again; or a template to make for new simulators. One read of the registry, plus the lane-folder call record
  * of each lane the registry has as unused and the lane folders' list; no process starts. With `runningSince`, the start
  * of a sweep still running, only an owner check that fell due after that start counts, since that sweep covers the
  * rest and judges every device holder as it starts.
@@ -176,7 +178,7 @@ export function sweepDue(site: SweepSite, runningSince?: number): boolean {
     if (leased.some(since => holderUnseen(since, mark, now))) return true;
     if (aliveRefreshDue(registry, mark, now)) return true;
     if (endedFolders(folders, lanes).some(id => strayDue(laneEvidence(site.dir, id), now))) return true;
-    if (registry.sharedStopsDue()) return true;
+    if (registry.sharedStopsDue() || registry.templatesDue().length > 0) return true;
     return registry
       .parkCandidates(idleSince, now - PARK_RETRY_MS)
       .some(c => c.hold === null && !gone.has(c.ref.id) && unused(site.dir, c, idleSince));
@@ -301,6 +303,8 @@ export interface SweepReport {
   shared: SharedStopped[];
   /** The ended lanes whose files this sweep removed, LANE_FILES_KEEP_MS after they ended. */
   pruned: string[];
+  /** The templates this sweep made for new simulators to be copied from, or could not make. */
+  templates: TemplateOutcome[];
   /** What the sweep could not do, each line naming its lane. */
   problems: string[];
 }
@@ -376,7 +380,7 @@ async function reapLane(
  * owner's session takes it back first. Its reaps tear down resources as one pass, so a shared service whose start
  * fails is tried once however many reaped lanes need it. It parks each lane whose owner left it unused for the park
  * window and holds it no more. It stops each shared service no active lane and no running teardown has needed for
- * SHARED_IDLE_MS.
+ * SHARED_IDLE_MS. Last, since it takes as long as a simulator's first boot, it makes the template a claim wanted.
  */
 export async function runSweep(deps: SweepDeps): Promise<SweepReport> {
   const say = deps.log ?? (() => undefined);
@@ -391,6 +395,7 @@ export async function runSweep(deps: SweepDeps): Promise<SweepReport> {
     recorders: [],
     shared: [],
     pruned: [],
+    templates: [],
     problems: [],
   };
   const problem = (lane: string, line: string) => {
@@ -543,6 +548,12 @@ export async function runSweep(deps: SweepDeps): Promise<SweepReport> {
 
     report.pruned = pruneEndedLaneFiles(deps.dir, registry.keptLaneIds(now - LANE_FILES_KEEP_MS), now, deps.env);
     if (report.pruned.length > 0) say(`removed the files of ended lanes ${report.pruned.join(', ')}`);
+
+    try {
+      report.templates = await makeTemplates(deps.devices, registry, say);
+    } catch (error) {
+      say(`templates: PROBLEM: making them stopped partway: ${messageOf(error)}`);
+    }
     return report;
   } finally {
     registry.close();

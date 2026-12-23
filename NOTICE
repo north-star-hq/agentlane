@@ -36,6 +36,14 @@ simslim (https://github.com/MobAI-App/simslim), under the MIT License:
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
   SOFTWARE.
 
+The way of copying a simulator that has booted once, in src/devices/template.ts
+(one clone of its data folder, its UDID replaced in the files that name it, and
+the checksum of its app database), comes from Simlock
+(https://github.com/callstackincubator/simlock), under the MIT License, whose
+text is the one above:
+
+  Copyright (c) 2026 Szymon Chmal
+
 The Overpass fonts under scripts/hero/fonts and site/assets/fonts are licensed
 under the SIL Open Font License, Version 1.1; each of those folders holds its
 OFL.txt.

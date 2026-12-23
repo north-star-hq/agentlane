@@ -1,11 +1,14 @@
 import { execFile, execFileSync } from 'node:child_process';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { UsageError } from '../registry/refusal.ts';
-import type { BackendDevice, DeviceBackend, DeviceSpec, SpecRequest } from './backend.ts';
+import { templateSetupName } from '../registry/paths.ts';
+import type { BackendDevice, DeviceBackend, DeviceSpec, SpecRequest, TemplateMaker } from './backend.ts';
 import { DeviceBackendError, DeviceRunningError } from './backend.ts';
 import { writeServicesOff } from './services-off.ts';
-import { SLIMMABLE } from './slim.ts';
+import { planSlim, SLIMMABLE } from './slim.ts';
+import { copyTemplate, fillTemplate, hostSettings, savedLanguages, TEMPLATE_KIND, type TemplateRecord } from './template.ts';
 
 export interface SimDeviceType {
   identifier: string;
@@ -17,6 +20,7 @@ export interface SimRuntime {
   identifier: string;
   name: string;
   version: string;
+  buildversion?: string;
   isAvailable: boolean;
   platform?: string;
   supportedDeviceTypes?: SimDeviceType[];
@@ -130,6 +134,7 @@ export function resolveSimSpec(runtimes: readonly SimRuntime[], request: SpecReq
     deviceTypeName: deviceType.name,
     runtime: runtime.identifier,
     runtimeName: runtime.name,
+    ...(runtime.buildversion === undefined ? {} : { build: runtime.buildversion }),
   };
 }
 
@@ -165,12 +170,37 @@ function turnServicesOn(id: string): void {
   }
 }
 
-export const simctlBackend: DeviceBackend = {
+/** The version of the simulator software every Xcode on the Mac runs on, which an Xcode update brings; '' when it can't be read. */
+function simulatorSoftware(): string {
+  const info = '/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Resources/Info.plist';
+  try {
+    return execFileSync('plutil', ['-extract', 'CFBundleVersion', 'raw', info], {
+      encoding: 'utf8',
+      timeout: 10_000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    return '';
+  }
+}
+
+function dataFolder(udid: string): string {
+  const { devices = {} } = JSON.parse(simctl(['list', '-j', 'devices'])) as { devices?: Record<string, SimDevice[]> };
+  const data = Object.values(devices)
+    .flat()
+    .find(d => d.udid === udid)?.dataPath;
+  if (data === undefined) throw new DeviceBackendError(`xcrun simctl list names no data folder for ${udid}`);
+  return data;
+}
+
+const simulators: DeviceBackend = {
   platform: 'ios',
 
   resolveSpec(request) {
     const parsed = JSON.parse(simctl(['list', '-j', 'runtimes'], RUNTIMES_TIMEOUT_MS)) as { runtimes?: SimRuntime[] };
-    return resolveSimSpec(parsed.runtimes ?? [], request);
+    const { build, ...spec } = resolveSimSpec(parsed.runtimes ?? [], request);
+    if (build === undefined || planSlim(spec.runtime, [], []).full !== null) return spec;
+    return { ...spec, build: `${build} ${simulatorSoftware()} ${TEMPLATE_KIND}` };
   },
 
   list() {
@@ -209,3 +239,32 @@ export const simctlBackend: DeviceBackend = {
     }
   },
 };
+
+const LANGUAGES_WAIT_MS = 20_000;
+
+const simctlTemplates: TemplateMaker = {
+  async make(name, spec) {
+    const setup = simulators.create(templateSetupName(name), spec);
+    const made = dataFolder(setup);
+    const settings = hostSettings(made);
+    writeServicesOff(setup, planSlim(spec.runtime, [], []).off, SLIMMABLE);
+    await simulators.boot(setup);
+    for (let left = LANGUAGES_WAIT_MS; left > 0 && !savedLanguages(made); left -= 500) await sleep(500);
+    simulators.shutdown(setup);
+    const id = simulators.create(name, spec);
+    const record = fillTemplate({ udid: setup, data: made, settings }, dataFolder(id));
+    simulators.delete(setup);
+    return { name, id, record: JSON.stringify(record) };
+  },
+
+  copy(template, id, isCurrent) {
+    copyTemplate(JSON.parse(template.record) as TemplateRecord, id, isCurrent);
+  },
+};
+
+export const simctlBackend: DeviceBackend = { ...simulators, templates: simctlTemplates };
+
+/** In CI the Mac is often new for each run, so a template would only take time from the run that makes it. */
+export function simctlBackendFor(env: NodeJS.ProcessEnv): DeviceBackend {
+  return env.CI && env.CI !== 'false' ? simulators : simctlBackend;
+}

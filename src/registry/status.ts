@@ -14,6 +14,7 @@ import { endedFromHistory, loadLaneInfo } from './rows.ts';
 import { readShared } from './shared.ts';
 import type { Row, Store } from './store.ts';
 import { int, optText, text } from './store.ts';
+import { allTemplates } from './templates.ts';
 import type {
   LaneGone,
   LaneInfo,
@@ -45,7 +46,10 @@ const BORROW_ADDITIONS = ['device_leases.lane'];
 /** What a registry only 0.7.2 or earlier has opened lacks of each device's memory; status counts such a device by its platform. */
 const MEMORY_ADDITIONS = ['device_memory'];
 
-const READ_WITHOUT = [...SHARED_ADDITIONS, ...BORROW_ADDITIONS, ...MEMORY_ADDITIONS];
+/** What a registry only 0.7.2 or earlier has opened lacks of the templates' records; status reads such a registry as having none. */
+const TEMPLATE_ADDITIONS = ['device_templates'];
+
+const READ_WITHOUT = [...SHARED_ADDITIONS, ...BORROW_ADDITIONS, ...MEMORY_ADDITIONS, ...TEMPLATE_ADDITIONS];
 
 /** Whether status can read a registry that lacks `lacking` without upgrading it first. */
 export function readsAsIs(lacking: readonly string[]): boolean {
@@ -70,6 +74,7 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
     recent: [],
     teardowns: [],
     shared: [],
+    templates: [],
   };
   if (!store) return report;
   const db = store.db;
@@ -197,5 +202,18 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
     .map(endedFromHistory);
   report.teardowns = pendingTeardowns(db);
   if (!lacking.some(a => SHARED_ADDITIONS.includes(a))) report.shared = readShared(db, now);
+  if (!lacking.some(a => TEMPLATE_ADDITIONS.includes(a))) {
+    report.templates = allTemplates(db).map(({ platform, spec, state, since, name, id, maker, problem }) => ({
+      platform,
+      deviceTypeName: spec.deviceTypeName,
+      runtimeName: spec.runtimeName,
+      state,
+      since,
+      name,
+      id,
+      by: maker?.pid ?? null,
+      problem,
+    }));
+  }
   return report;
 }

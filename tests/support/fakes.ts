@@ -3,7 +3,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Clock } from '../../src/clock.ts';
-import type { BackendDevice, DeviceBackend, DeviceSpec, Platform, SpecRequest, WhenRunning } from '../../src/devices/backend.ts';
+import type {
+  BackendDevice,
+  DeviceBackend,
+  DeviceSpec,
+  DeviceTemplate,
+  Platform,
+  SpecRequest,
+  TemplateMaker,
+  WhenRunning,
+} from '../../src/devices/backend.ts';
 import { DeviceBackendError, DeviceRunningError } from '../../src/devices/backend.ts';
 import type { SystemImage } from '../../src/devices/emulator.ts';
 import { MAESTRO_DRIVER_PACKAGE, resolveAndroidSpec } from '../../src/devices/emulator.ts';
@@ -12,6 +21,7 @@ import { resolveSimSpec } from '../../src/devices/simctl.ts';
 import type { CommandLines } from '../../src/driver/superseded.ts';
 import type { ProcessIdentity, ProcessInfo, ProcessTable } from '../../src/processes.ts';
 import type { Owner } from '../../src/registry/owner.ts';
+import { templateSetupName } from '../../src/registry/paths.ts';
 import type { PortProbe } from '../../src/registry/ports.ts';
 
 const iphone = (name: string) => ({
@@ -184,6 +194,11 @@ export class FakeDevices implements DeviceBackend {
   during: ((call: SlowCall, target: string) => void) | null = null;
   /** Runs as each boot starts; a boot waits for it, and fails when it throws. */
   onBoot: ((id: string) => Promise<void> | void) | null = null;
+  /** Set by `useTemplates`, with the build the Mac's runtimes have now. */
+  templates?: TemplateMaker;
+  build: string | null = null;
+  /** Thrown by each copy of a template, once the new device exists. */
+  failCopy: Error | null = null;
 
   constructor(dir: string, platform: Platform = 'ios') {
     this.dir = dir;
@@ -219,7 +234,28 @@ export class FakeDevices implements DeviceBackend {
   }
 
   resolveSpec(request: SpecRequest): DeviceSpec {
-    return this.platform === 'ios' ? resolveSimSpec(CATALOG, request) : resolveAndroidSpec(ANDROID_IMAGES, request, 'arm64-v8a');
+    const spec =
+      this.platform === 'ios' ? resolveSimSpec(CATALOG, request) : resolveAndroidSpec(ANDROID_IMAGES, request, 'arm64-v8a');
+    return this.build === null ? spec : { ...spec, build: this.build };
+  }
+
+  useTemplates(build: string): void {
+    this.build = build;
+    this.templates = {
+      make: async (name: string, spec: DeviceSpec): Promise<DeviceTemplate> => {
+        const setup = this.create(templateSetupName(name), spec);
+        await this.boot(setup);
+        this.shutdown(setup);
+        const id = this.create(name, spec);
+        this.delete(setup);
+        return { name, id, record: 'made' };
+      },
+      copy: (template: DeviceTemplate, id: string, isCurrent: () => boolean): void => {
+        if (this.failCopy) throw this.failCopy;
+        if (!isCurrent()) throw new DeviceBackendError('replaced (fake)');
+        this.record(`copy ${template.id} ${id}`);
+      },
+    };
   }
 
   all(): StoredDevice[] {

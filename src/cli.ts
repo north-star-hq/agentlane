@@ -6,7 +6,7 @@ import { realInstaller } from './agents/package.ts';
 import { BENCH_COMMANDS, BENCH_HELP, BENCH_USAGE, runBenchCommand } from './bench-cli.ts';
 import { systemClock } from './clock.ts';
 import { createEmulatorBackend } from './devices/emulator.ts';
-import { simctlBackend } from './devices/simctl.ts';
+import { simctlBackendFor } from './devices/simctl.ts';
 import { createXcrunTools } from './devices/xcrun.ts';
 import { prewarmEngine } from './driver/client.ts';
 import { DRIVER_COMMANDS, DRIVER_HELP, DRIVER_USAGE, runDriverCommand } from './driver-cli.ts';
@@ -103,7 +103,7 @@ async function main(args: string[]): Promise<number> {
   if (!WITHOUT_PASS_BY.has(command)) passingBy();
   const mac = process.platform === 'darwin';
   const android = createEmulatorBackend({ env: process.env, logDir: path.join(state, 'emulators') });
-  const devices = mac ? { ios: simctlBackend, android } : { android };
+  const devices = mac ? { ios: simctlBackendFor(process.env), android } : { android };
   const sim = mac ? createXcrunTools() : null;
   const envDeps = (): EnvDeps => ({
     env: process.env,
