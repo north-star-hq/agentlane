@@ -42,7 +42,15 @@ export interface DeviceBackend {
   delete(id: string, whenRunning?: WhenRunning): void;
   shutdown(id: string): void;
   /** Resolves once the device has booted; `tell` hears what the caller should know about how it started. */
-  boot(id: string, consolePort?: number, tell?: (note: string) => void): Promise<void>;
+  boot(id: string, consolePort?: number, tell?: (note: string) => void, watch?: BootWatch): Promise<void>;
+}
+
+/** A caller's side of a boot, while it waits for it. */
+export interface BootWatch {
+  /** Hears, as it happens and once, that the boot is taking a while. */
+  slow?(note: string): void;
+  /** Whether the lane the device boots for still holds it; a lane that has ended gets no more of the boot. */
+  held?(): boolean;
 }
 
 export class DeviceBackendError extends Error {

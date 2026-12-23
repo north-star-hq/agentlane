@@ -16,7 +16,11 @@ Pool devices belong to agentlane, not to a project: simulators named `agentlane-
 
 The pool never touches a simulator or emulator you made yourself. Emulators run headless, without a window, audio or boot animation, and keep Android's Quick Boot snapshot, so a pool emulator that has booted once comes back in seconds. A lane releases its device by shutting it down, and so does a lane that parks after 30 minutes without a call; the next call gets it, or another pool device, back.
 
-On a Mac, emulators draw on the Mac's GPU, with the Android emulator's own `-gpu host`. Without it, an emulator with no window draws on the processor. An emulator that exits when it starts this way is started again without it, in the same claim. So is one whose Android doesn't answer `adb` within 2 minutes, or hasn't booted within 3 minutes 20 seconds. The claim says so. Emulators on that Mac then start without the GPU until you update the Android emulator. To try sooner, delete `emulators/no-gpu.json` in the registry's folder, which `status` names on its first line.
+On a Mac, emulators draw on the Mac's GPU, with the Android emulator's own `-gpu host`. Without it, an emulator with no window draws on the processor. An emulator that can't start this way is started again without it, in the same claim, and the claim says so. That covers one that exits as it starts, and one that hangs. An emulator counts as hung when its Android has never answered `adb` in the 2 minutes 30 seconds since it started, not counting time the Mac slept. A claim that was cut short leaves no hung emulator for the next one to wait out. The next claim that waits for it ends it and starts it again without the GPU, and releasing the lane ends it too.
+
+After an emulator has started without the GPU for one of those reasons, emulators on that Mac start without it until you update the Android emulator. They also do after one whose Android answered `adb` but didn't boot within the 5 minutes a claim waits, which fails that claim. To try the GPU sooner, delete `emulators/no-gpu.json` in the registry's folder, which `status` names on its first line.
+
+A claim that has waited 30 seconds for its emulator to boot prints a line that says so.
 
 An emulator can't load a snapshot it saved with the other setting. The first start of each pool emulator after you update agentlane is therefore a cold one, and so is each start where projects on agentlane 0.7.2 or older and projects on a newer version take turns with one emulator. Update agentlane in every project on the Mac to avoid that.
 

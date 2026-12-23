@@ -7,21 +7,29 @@ import { systemClock, type Clock } from '../clock.ts';
 import { rotateLog } from '../disk-limits.ts';
 import { JAVA_HOME_ENV } from '../hooks/env.ts';
 import { EMULATOR_NAME_PREFIX, FORMER } from '../name.ts';
+import { identityOf, systemProcesses } from '../processes.ts';
 import { emulatorSerial } from '../registry/config.ts';
 import { isPoolName } from '../registry/paths.ts';
 import { UsageError } from '../registry/refusal.ts';
-import type { BackendDevice, DeviceBackend, DeviceSpec, SpecRequest } from './backend.ts';
+import type { BackendDevice, BootWatch, DeviceBackend, DeviceSpec, SpecRequest } from './backend.ts';
 import { DeviceBackendError, DeviceRunningError } from './backend.ts';
+import { awakeAge, awakeTimer, gpuStarts, MAC_GPU_FLAGS, macWokeAt, stillRuns, type GpuStart } from './gpu-start.ts';
 
 export const MAESTRO_DRIVER_PACKAGE = 'dev.mobile.maestro';
 export const DEFAULT_DEVICE_PROFILE = 'pixel_8';
 export const EMULATOR_FLAGS = ['-no-window', '-no-audio', '-no-boot-anim'] as const;
-/** Without a window the emulator draws on the processor unless it is told to use the Mac's GPU. */
-export const MAC_GPU_FLAGS = ['-gpu', 'host'] as const;
 
 const BOOT_TIMEOUT_MS = 300_000;
-const GPU_ANSWER_TIMEOUT_MS = 120_000;
-const GPU_BOOT_TIMEOUT_MS = 200_000;
+/**
+ * How old a start on the GPU is when silence from its Android means a hang: twice the 75 s the slowest healthy one took to
+ * answer adb, on a Mac at a load of 380. It leaves as long again of BOOT_TIMEOUT_MS for a start without the GPU, which took
+ * up to 125 s there.
+ */
+const HUNG_AFTER_MS = 150_000;
+/** How long a claim listens to an emulator it finds running, whose Android may have answered with no claim there to hear it. */
+const LISTEN_MS = 60_000;
+/** How long a boot goes on before its caller hears that it does. */
+const SLOW_BOOT_MS = 30_000;
 const STOP_TIMEOUT_MS = 60_000;
 export const EMULATOR_LOG_MAX_BYTES = 5 * 1024 * 1024;
 const execFileAsync = promisify(execFile);
@@ -274,6 +282,8 @@ export interface EmulatorBackendOptions {
   sdk?: AndroidSdk | null;
   host?: NodeJS.Platform;
   clock?: Clock;
+  wokeAt?: () => number | null;
+  stopTimeoutMs?: number;
 }
 
 interface EmulatorChild {
@@ -284,10 +294,29 @@ interface EmulatorChild {
   toldToStop: boolean;
 }
 
+/** One caller's wait for an emulator to boot. */
+interface Boot {
+  id: string;
+  consolePort: number;
+  serial: string;
+  /** Milliseconds this wait has lasted, less what the Mac slept. */
+  waited: () => number;
+  watch: BootWatch;
+  saidSlow: boolean;
+}
+
 const STOP_SIGNALS: readonly (NodeJS.Signals | null)[] = ['SIGTERM', 'SIGINT', 'SIGHUP', 'SIGKILL'];
 
-function firstLine(text: string): string {
-  return text.split('\n')[0] ?? '';
+function seconds(ms: number): string {
+  return `${String(Math.round(ms / 1000))} s`;
+}
+
+function sendKill(pid: number): void {
+  try {
+    if (pid > 1) process.kill(pid, 'SIGKILL');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+  }
 }
 
 function assertPoolAvd(id: string): void {
@@ -354,6 +383,17 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
 
   const stopped = (id: string): boolean => !runningByProcess().has(id);
 
+  const stopTimeoutMs = options.stopTimeoutMs ?? STOP_TIMEOUT_MS;
+  const stopsInTime = (id: string): boolean => {
+    const deadline = Date.now() + stopTimeoutMs;
+    while (!stopped(id)) {
+      if (Date.now() >= deadline) return false;
+      pause(200);
+    }
+    return true;
+  };
+
+  const starts = gpuStarts(options.logDir);
   const gpuFile = path.join(options.logDir, 'no-gpu.json');
   const emulatorVersion = (): string =>
     readProperties(path.join(sdk().root, 'emulator', 'source.properties')).get('Pkg.Revision') ?? 'unknown';
@@ -367,23 +407,25 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
     }
   };
 
-  const rememberNoGpu = (why: string): void => {
-    fs.writeFileSync(gpuFile, `${JSON.stringify({ emulator: emulatorVersion(), why }, null, 2)}\n`, { mode: 0o600 });
-  };
-
-  /** Ends an emulator that never booted, which may not answer adb. SIGKILL also keeps it from saving a snapshot of that start. */
-  const kill = async (id: string, child: EmulatorChild): Promise<void> => {
-    const deadline = clock.now() + STOP_TIMEOUT_MS;
-    if (child.exited === null && child.pid !== undefined) process.kill(child.pid, 'SIGKILL');
-    while (child.exited === null) {
-      if (clock.now() >= deadline) throw new DeviceBackendError(`emulator ${id} hung as it started and could not be killed`);
-      await clock.sleep(200);
+  /** Has later starts skip the GPU, and says for how long, or why they won't. */
+  const rememberNoGpu = (why: string): string => {
+    try {
+      fs.writeFileSync(gpuFile, `${JSON.stringify({ emulator: emulatorVersion(), why }, null, 2)}\n`, { mode: 0o600 });
+    } catch (error) {
+      return `The next emulator here tries the GPU again, because that could not be written down (${(error as Error).message})`;
     }
+    return `Emulators here start without the GPU until the Android emulator is updated or ${gpuFile} is deleted`;
   };
 
   const logOf = (id: string): string => path.join(options.logDir, `${id}.log`);
 
-  const start = (id: string, consolePort: number, flags: readonly string[]): EmulatorChild => {
+  const assertHeld = ({ id, watch }: Boot): void => {
+    if (watch.held?.() === false) throw new DeviceBackendError(`the lane ended while emulator ${id} was starting for it`);
+  };
+
+  const start = (boot: Boot, flags: readonly string[]): EmulatorChild => {
+    assertHeld(boot);
+    const { id, consolePort } = boot;
     const log = logOf(id);
     fs.mkdirSync(options.logDir, { recursive: true, mode: 0o700 });
     rotateLog(log, EMULATOR_LOG_MAX_BYTES);
@@ -404,58 +446,97 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
     return child;
   };
 
-  /** Resolves once the emulator has booted; rejects when it exits, isn't booted by `deadline`, or is silent until `answerBy`. */
-  const booted = async (
-    id: string,
-    serial: string,
-    child: EmulatorChild | null,
-    deadline: number,
-    answerBy = deadline,
-  ): Promise<void> => {
-    const began = clock.now();
-    let answered = false;
+  const startOnGpu = (boot: Boot): { child: EmulatorChild; onGpu: GpuStart } => {
+    const child = start(boot, MAC_GPU_FLAGS);
+    const pid = child.pid ?? 0;
+    const began = identityOf(systemProcesses, pid)?.start;
+    if (began === undefined) return { child, onGpu: { pid, start: '', answered: false, shared: false } };
+    return { child, onGpu: starts.write(boot.id, { pid, start: began, answered: false }) };
+  };
+
+  /** Ends a hung start, which may not answer adb. SIGKILL also keeps the emulator from saving a snapshot of it. */
+  const kill = async (id: string, onGpu: GpuStart, child: EmulatorChild | null): Promise<void> => {
+    const runs = (): boolean => (child ? child.exited === null : stillRuns(id, onGpu));
+    const deadline = clock.now() + STOP_TIMEOUT_MS;
+    if (runs()) sendKill(onGpu.pid);
+    while (runs()) {
+      if (clock.now() >= deadline) throw new DeviceBackendError(`emulator ${id} hung as it started and could not be killed`);
+      await clock.sleep(200);
+    }
+  };
+
+  /**
+   * Waits for the emulator to boot, and resolves to null once it has. A start on the GPU that exited, or hung and was
+   * killed, resolves to the reason, for a start without the GPU. Rejects when the emulator was stopped or is out of time.
+   */
+  const booted = async (boot: Boot, started: EmulatorChild | null, onGpu: GpuStart | null = null): Promise<string | null> => {
+    const { id, serial, waited } = boot;
+    const from = waited();
+    const age = started === null && onGpu ? awakeAge(onGpu.start, clock.now(), (options.wokeAt ?? macWokeAt)()) : 0;
+    let child = started;
+    let gpu = onGpu;
     for (;;) {
+      assertHeld(boot);
+      if (gpu?.shared) {
+        const now = starts.read(id);
+        gpu = now?.pid === gpu.pid && now.start === gpu.start ? now : null;
+        if (gpu === null) child = null;
+      }
       if (child?.exited != null) {
-        throw new DeviceBackendError(
-          `emulator ${id} exited before it booted (${child.exited}); its log, ${logOf(id)}:\n${tail(logOf(id))}`,
-        );
+        const why = `emulator ${id} exited before it booted (${child.exited})`;
+        if (gpu !== null && !child.toldToStop) {
+          starts.forget(id);
+          return why;
+        }
+        throw new DeviceBackendError(`${why}; its log, ${logOf(id)}:\n${tail(logOf(id))}`);
       }
       const done = await adbAsync(['-s', serial, 'shell', 'getprop', 'sys.boot_completed']);
-      if (done?.trim() === '1') return;
-      if (done !== null) answered = true;
-      if (clock.now() >= (answered ? deadline : answerBy)) {
-        const waited = Math.round((clock.now() - began) / 1000);
-        throw new DeviceBackendError(
-          `emulator ${id} did not finish booting as ${serial} within ${String(waited)} s; its log is ${logOf(id)}`,
+      if (done?.trim() === '1') {
+        starts.forget(id);
+        return null;
+      }
+      const time = waited() - from;
+      if (gpu !== null && !gpu.answered) {
+        if (done !== null) gpu = starts.write(id, { ...gpu, answered: true });
+        else if (age + time >= HUNG_AFTER_MS && (child !== null || time >= LISTEN_MS) && starts.take(id, gpu)) {
+          await kill(id, gpu, child);
+          return `emulator ${id} did not answer adb in the ${seconds(age + time)} after it started`;
+        }
+      }
+      if (waited() >= BOOT_TIMEOUT_MS) {
+        const late = `emulator ${id} did not finish booting as ${serial} within ${seconds(time)}`;
+        throw new DeviceBackendError(`${late}; its log is ${logOf(id)}${gpu === null ? '' : `. ${rememberNoGpu(late)}`}`);
+      }
+      if (!boot.saidSlow && waited() >= SLOW_BOOT_MS) {
+        boot.saidSlow = true;
+        boot.watch.slow?.(
+          `emulator ${id} is still booting after ${seconds(waited())}, which can take minutes on a busy Mac; this waits ${seconds(BOOT_TIMEOUT_MS)} at most`,
         );
       }
       await clock.sleep(1000);
     }
   };
 
-  /** Starts the emulator on the Mac's GPU, and once more without it when that start exits or hangs. */
-  const startOnGpu = async (id: string, consolePort: number, deadline: number, tell?: (note: string) => void): Promise<void> => {
-    const serial = emulatorSerial(consolePort);
-    const onGpu = start(id, consolePort, MAC_GPU_FLAGS);
+  /** Kills an emulator that was told to stop and didn't, when it is a start on the GPU whose Android has never answered. */
+  const killSilent = (id: string, serial: string): boolean => {
+    const onGpu = starts.read(id);
+    if (onGpu === null || onGpu.answered || !stillRuns(id, onGpu)) return false;
+    if (adb(['-s', serial, 'shell', 'getprop', 'sys.boot_completed'], 10_000).status === 0) return false;
+    sendKill(onGpu.pid);
+    return true;
+  };
+
+  const startWithoutGpu = async (boot: Boot, why: string, tell?: (note: string) => void): Promise<void> => {
+    const { id } = boot;
+    if (!stopped(id)) throw new DeviceBackendError(`${why}, and another process runs ${id} now`);
     try {
-      const started = clock.now();
-      await booted(id, serial, onGpu, started + GPU_BOOT_TIMEOUT_MS, started + GPU_ANSWER_TIMEOUT_MS);
-      return;
-    } catch (error) {
-      if (onGpu.toldToStop) throw error;
-      await kill(id, onGpu);
-      if (!stopped(id)) throw error;
-      const why = firstLine((error as Error).message).replace(/:$/, '');
-      try {
-        await booted(id, serial, start(id, consolePort, []), deadline);
-      } catch (second) {
-        throw new DeviceBackendError(`${(second as Error).message}\nBefore that, on the Mac's GPU: ${why}`);
-      }
-      rememberNoGpu(why);
-      tell?.(
-        `${why}. That start drew on the Mac's GPU, so ${id} was started again without it, which uses more processor time. Emulators here start without the GPU until the Android emulator is updated or ${gpuFile} is deleted`,
-      );
+      await booted(boot, start(boot, []));
+    } catch (second) {
+      throw new DeviceBackendError(`${(second as Error).message}\nBefore that, on the Mac's GPU: ${why}`);
     }
+    tell?.(
+      `${why}. That start drew on the Mac's GPU, so ${id} was started again without it, which uses more processor time. ${rememberNoGpu(why)}`,
+    );
   };
 
   const backend: DeviceBackend = {
@@ -529,29 +610,32 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
         throw new DeviceBackendError(`emulator ${id} is running but adb does not list it, so it cannot be stopped through adb`);
       }
       adb(['-s', serial, 'shell', 'am', 'force-stop', MAESTRO_DRIVER_PACKAGE]);
-      const kill = adb(['-s', serial, 'emu', 'kill']);
-      const deadline = Date.now() + STOP_TIMEOUT_MS;
-      while (!stopped(id)) {
-        if (Date.now() >= deadline) {
-          throw new DeviceBackendError(
-            `emulator ${id} (${serial}) did not stop within ${String(STOP_TIMEOUT_MS / 1000)} s of adb emu kill${kill.status === 0 ? '' : `: ${kill.stderr.trim()}`}`,
-          );
-        }
-        pause(200);
+      const told = adb(['-s', serial, 'emu', 'kill']);
+      if (!stopsInTime(id) && !(killSilent(id, serial) && stopsInTime(id))) {
+        throw new DeviceBackendError(
+          `emulator ${id} (${serial}) did not stop within ${seconds(stopTimeoutMs)} of adb emu kill${told.status === 0 ? '' : `: ${told.stderr.trim()}`}`,
+        );
       }
+      starts.forget(id);
     },
 
-    async boot(id, consolePort, tell) {
+    async boot(id, consolePort, tell, watch = {}) {
       assertPoolAvd(id);
       if (consolePort === undefined) throw new DeviceBackendError(`emulator ${id} has no claimed console port to boot on`);
       const serial = emulatorSerial(consolePort);
       const live = running();
       const runs = live.get(id) === serial;
       if (!runs && live.has(id)) backend.shutdown(id);
-      const deadline = clock.now() + BOOT_TIMEOUT_MS;
-      if (runs) await booted(id, serial, null, deadline);
-      else if (usesMacGpu()) await startOnGpu(id, consolePort, deadline, tell);
-      else await booted(id, serial, start(id, consolePort, []), deadline);
+      const boot: Boot = { id, consolePort, serial, waited: awakeTimer(clock), watch, saidSlow: false };
+      let why: string | null;
+      if (runs) {
+        const onGpu = starts.read(id);
+        why = await booted(boot, null, onGpu && stillRuns(id, onGpu) ? onGpu : null);
+      } else if (usesMacGpu()) {
+        const { child, onGpu } = startOnGpu(boot);
+        why = await booted(boot, child, onGpu);
+      } else why = await booted(boot, start(boot, []));
+      if (why !== null) await startWithoutGpu(boot, why, tell);
       const name = ((await adbAsync(['-s', serial, 'emu', 'avd', 'name'])) ?? '').split(/\r?\n/)[0]?.trim();
       if (name !== id) throw new DeviceBackendError(`${serial} is the emulator '${name ?? ''}', not ${id}`);
     },
