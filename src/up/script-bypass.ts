@@ -57,6 +57,8 @@ interface Bypass {
   change: string | null;
   /** What to run then, or in the script's place. */
   run: string;
+  /** Whether the script does right as it stands once `exec` runs it. */
+  needsExec: boolean;
 }
 
 interface Place {
@@ -261,9 +263,9 @@ class ScriptReading {
     return verb === 'run' || known || program === 'npm' || name === '' ? null : at;
   }
 
-  private add(at: Place, reaches: string, change: string | null, run: string): void {
+  private add(at: Place, reaches: string, change: string | null, run: string, needsExec = false): void {
     if (this.found.some(f => f.file === at.file && f.line === at.line && f.reaches === reaches)) return;
-    this.found.push({ file: at.file, line: at.line, reaches, change, run });
+    this.found.push({ file: at.file, line: at.line, reaches, change, run, needsExec });
   }
 
   /** The command that runs this script in the lane, on a device of `platform` where it needs one. */
@@ -298,7 +300,7 @@ class ScriptReading {
       this.add(at, reaches, 'call it as plain maestro', this.inLane(platform));
     } else if (named === null) {
       if (!scope.inLane)
-        this.add(at, 'runs maestro on whichever device it finds, unless exec runs it', null, this.inLane(platform));
+        this.add(at, 'runs maestro on whichever device it finds, unless exec runs it', null, this.inLane(platform), true);
     } else if (!named.includes('$') && named !== '' && named !== (lane.device?.serial ?? lane.device?.id)) {
       this.add(at, `aims maestro at ${named}, not at this lane's device`, 'drop its --device', this.inLane(platform));
     }
@@ -364,7 +366,8 @@ class ScriptReading {
         const reaches = 'runs adb with no device named, so on whichever one it finds';
         if (picks !== undefined)
           this.add(at, `runs adb ${picks}, which passes over the lane's device`, `drop ${picks}`, this.inLane('android'));
-        else if (!scope.inLane) this.add(at, `${reaches}, unless exec runs it`, null, this.inLane('android'));
+        else if (!scope.inLane && this.site.config.baseApp)
+          this.add(at, `${reaches}, unless exec runs it`, null, this.inLane('android'), true);
       } else if (aim.kind === 'device' && /^emulator-\d+$/.test(aim.ref) && aim.ref !== lane.device?.serial) {
         this.add(
           at,
@@ -429,6 +432,10 @@ function placesOf(found: readonly Bypass[]): string {
   return files.map(file => `${file}:${found.flatMap(f => (f.file === file ? [String(f.line)] : [])).join(', ')}`).join(' and ');
 }
 
+function onlyNeedsExec(found: readonly Bypass[]): boolean {
+  return found.every(f => f.needsExec);
+}
+
 function checkOf(name: string, found: readonly Bypass[], also: readonly string[]): DoctorCheck {
   const reached = [...new Set(found.map(f => f.reaches))];
   const parts = reached.map(reaches => `${placesOf(found.filter(f => f.reaches === reaches))} ${reaches}`);
@@ -436,12 +443,14 @@ function checkOf(name: string, found: readonly Bypass[], also: readonly string[]
   const steps = [...new Set(found.flatMap(f => f.change ?? []))];
   const runs = [...new Set(found.map(f => f.run))];
   const fix = `${steps.length === 0 ? '' : `${steps.join(', and ')}, then `}${runs.join('; and ')}`;
-  return { name: `${SCRIPT_CHECK}${name}`, ok: true, warning: true, detail: `${parts.join('; ')}${others}`, fix };
+  const check = { name: `${SCRIPT_CHECK}${name}`, ok: true, detail: `${parts.join('; ')}${others}`, fix };
+  return onlyNeedsExec(found) ? { ...check, script: 'needs-exec' } : { ...check, warning: true, script: 'goes-around' };
 }
 
 /**
- * A warning for each package script that reaches a server or device outside the lane, for the project's package and the
- * workspace packages the lane's services run: first those that do so even under `exec`, then those only `exec` puts right.
+ * A check for each package script that reaches a server or device outside the lane, for the project's package and the
+ * workspace packages the lane's services run: first a warning for each that does so even under `exec`, then those that
+ * are right once `exec` runs them.
  */
 export function scriptChecks(env: NodeJS.ProcessEnv, config: ProjectConfig, lane: LaneInfo): DoctorCheck[] {
   if (config.platform === null) return [];
@@ -454,14 +463,14 @@ export function scriptChecks(env: NodeJS.ProcessEnv, config: ProjectConfig, lane
     const read = pkg.scripts.map(script => ({ name: script.name, reading: new ScriptReading(site, pkg, script) }));
     const inLane = new Set(read.flatMap(r => [...r.reading.runsInLane]));
     for (const { name, reading } of read) {
-      const found = reading.found.filter(f => f.change !== null || !inLane.has(name));
+      const found = reading.found.filter(f => !f.needsExec || !inLane.has(name));
       if (found.length === 0) continue;
       const key = JSON.stringify(found.map(f => [f.file, f.line, f.reaches]));
-      const same = checks.find(c => c.key === key);
+      const same = onlyNeedsExec(found) ? undefined : checks.find(c => c.key === key);
       if (same) same.also.push(name);
       else checks.push({ name, found, also: [], key });
     }
   }
-  const changes = (c: { found: Bypass[] }) => (c.found.some(f => f.change !== null) ? 0 : 1);
-  return checks.sort((a, b) => changes(a) - changes(b)).map(c => checkOf(c.name, c.found, c.also));
+  const order = (c: { found: Bypass[] }) => (onlyNeedsExec(c.found) ? 1 : 0);
+  return checks.sort((a, b) => order(a) - order(b)).map(c => checkOf(c.name, c.found, c.also));
 }

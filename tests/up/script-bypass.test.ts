@@ -6,11 +6,11 @@ import { forPlatform, parseProjectConfig } from '../../src/project/config.ts';
 import type { ProjectPlatform } from '../../src/project/config.ts';
 import type { LaneInfo } from '../../src/registry/types.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
-import type { DoctorReport } from '../../src/up/doctor.ts';
+import type { DoctorCheck, DoctorReport } from '../../src/up/doctor.ts';
 import { scriptChecks } from '../../src/up/script-bypass.ts';
 import { up } from '../../src/up/up.ts';
 import { tempDir } from '../support/fakes.ts';
-import { failures, OPTIONS, world } from '../support/up-world.ts';
+import { CONFIG, failures, OPTIONS, world } from '../support/up-world.ts';
 
 const READY = { kind: 'http', path: '/' };
 const WEB_PORT = 41300;
@@ -46,7 +46,7 @@ const DEVICES = {
   web: null,
 };
 
-/** Each script's warning on a lane up for `platform`, as `where and what | fix`. */
+/** What doctor says of each script on a lane up for `platform`, as `where and what | fix`. */
 function warnings(dir: string, platform: ProjectPlatform): Record<string, string> {
   const file = path.join(dir, 'agentlane.json');
   const config = forPlatform(parseProjectConfig(JSON.parse(fs.readFileSync(file, 'utf8')), file), platform);
@@ -58,8 +58,9 @@ function warnings(dir: string, platform: ProjectPlatform): Record<string, string
     resources: [],
   } as unknown as LaneInfo;
   const checks = scriptChecks({ HOME: '/home/me' }, config, lane);
-  assert.ok(checks.every(c => c.ok && c.warning));
-  return Object.fromEntries(checks.map(c => [c.name.replace('script ', ''), `${c.detail} | ${c.fix}`]));
+  assert.ok(checks.every(c => c.ok && (c.warning ?? false) === (c.script === 'goes-around')));
+  const kind = (c: DoctorCheck) => (c.script === 'needs-exec' ? 'exec: ' : '');
+  return Object.fromEntries(checks.map(c => [c.name.replace('script ', ''), `${kind(c)}${c.detail} | ${c.fix}`]));
 }
 
 function assertWarns(found: Record<string, string>, expected: Record<string, RegExp>): void {
@@ -97,6 +98,7 @@ test('each script that goes around the lane is named with its line, what it reac
       android: 'react-native run-android',
       api: 'curl -f localhost:4100/health',
       unit: "xcodebuild test -destination 'platform=iOS Simulator,name=iPhone 16'",
+      inside: 'agentlane exec -- npm run ios',
     },
     {
       'api.mjs': 'createServer(serve).listen(Number(process.env.PORT ?? 4100));',
@@ -112,9 +114,11 @@ test('each script that goes around the lane is named with its line, what it reac
     wait: /^scripts\/wait\.sh:1 opens http:\/\/localhost:3000, /,
     smoke: /^package\.json:10 opens /,
     open: /^scripts\/booted\.sh:6, 7 aims simctl at "booted", .*; again runs it too \| write "\$AGENTLANE_DEVICE" in place of booted, then run /,
-    flows: /^package\.json:13 runs maestro on whichever device it finds, unless exec runs it \| run \S+ exec -- npm run flows$/,
+    flows:
+      /^exec: package\.json:13 runs maestro on whichever device it finds, unless exec runs it \| run \S+ exec -- npm run flows$/,
     own: /runs ~\/\.maestro\/bin\/maestro, .* \| call it as plain maestro, /,
-    install: /runs adb with no device named, .* \| run \S+ release, then \S+ exec --platform android -- npm run install$/,
+    install:
+      /^exec: package\.json:15 runs adb with no device named, .* \| run \S+ release, then \S+ exec --platform android -- npm run install$/,
     serial: /aims adb at emulator-5554, .* \| write "\$AGENTLANE_DEVICE" in its place, /,
     ios: /^package\.json:17 runs expo run:ios, which picks an iOS simulator of its own \| run \S+ up instead, /,
     phone: /picks iPhone 16, /,
@@ -212,18 +216,25 @@ test("the scripts of the workspace package a service runs are read too, and anot
   }
 });
 
-test('doctor stays ready when scripts go around the lane, prints a few of them last and all of them with --json', async t => {
+test('doctor stays ready when scripts go around the lane, prints a few of them, one line for those that only need exec, and all with --json', async t => {
   const w = world(t);
   const server = `require('node:http').createServer((q, r) => r.end('ok')).listen(process.env.AGENTLANE_SITE_PORT, '127.0.0.1');`;
   fs.writeFileSync(path.join(w.project, 'site.cjs'), server);
-  w.write({ web: {}, services: { site: { type: 'web', start: 'exec npm run --silent dev', ready: READY, timeoutSeconds: 10 } } });
+  w.write({
+    app: { ...CONFIG.app, launch: 'hook' },
+    hooks: { launch: 'true' },
+    driver: {},
+    web: {},
+    services: { site: { type: 'web', start: 'exec npm run --silent dev', ready: READY, timeoutSeconds: 10 } },
+  });
   const names = Array.from({ length: 9 }, (_, i) => `check${String(i)}`);
   const scripts = Object.fromEntries(names.map(name => [name, 'curl http://localhost:3000']));
+  const onDevice = { flows: 'maestro test a.yaml', smoke: 'maestro test b.yaml', install: 'adb install app.apk' };
   fs.writeFileSync(
     path.join(w.project, 'package.json'),
-    JSON.stringify({ scripts: { dev: 'node site.cjs --port 3000', ...scripts } }, null, 2),
+    JSON.stringify({ scripts: { dev: 'node site.cjs --port 3000', ...onDevice, ...scripts } }, null, 2),
   );
-  const result = await up(w.deps(), OPTIONS);
+  const result = await up(w.deps(), { ...OPTIONS, platform: 'web' });
   assert.equal(result.doctor.ok, true, failures(result));
   const doctor = async (...args: string[]) => {
     const out: string[] = [];
@@ -232,11 +243,17 @@ test('doctor stays ready when scripts go around the lane, prints a few of them l
   };
   const lines = (await doctor()).trimEnd().split('\n');
   assert.equal(lines.at(-1), 'ready');
-  assert.match(lines.at(-3) ?? '', /^warn {2}4 more scripts go around the lane: check5, check6, check7, check8$/);
+  const line =
+    /^ok {4}scripts that drive a device: .* flows, smoke: run \S+ exec --platform ios -- npm run <name>; install: run \S+ exec --platform android -- npm run install$/;
+  assert.match(lines.at(-2) ?? '', line);
+  assert.match(lines.at(-4) ?? '', /^warn {2}4 more scripts go around the lane: check5, check6, check7, check8$/);
   assert.equal(lines.filter(line => line.startsWith('warn  script ')).length, 5);
   const report = JSON.parse(await doctor('--json')) as DoctorReport;
   assert.deepEqual(
-    report.checks.filter(c => c.name.startsWith('script ')).map(c => c.name),
-    names.map(name => `script ${name}`),
+    report.checks.filter(c => c.script).map(c => [c.name, c.script, c.warning ?? false]),
+    [
+      ...names.map(name => [`script ${name}`, 'goes-around', true]),
+      ...Object.keys(onDevice).map(name => [`script ${name}`, 'needs-exec', false]),
+    ],
   );
 });

@@ -27,7 +27,7 @@ import type { MobileConfig, ProjectConfig, ProjectPlatform, SharedServiceConfig 
 import { asMobile } from '../project/config.ts';
 import type { OwnerState } from '../registry/owner.ts';
 import { AGENTS, describeOwner, describeState } from '../registry/owner.ts';
-import { formatTime } from '../registry/format.ts';
+import { formatTime, shellQuote } from '../registry/format.ts';
 import { readLaneNeeds } from '../registry/registry.ts';
 import { SHARED_READY_RUN_MAX_MS } from '../registry/shared.ts';
 import { describeRestarts } from '../registry/parks.ts';
@@ -43,6 +43,8 @@ export interface DoctorCheck {
   detail: string;
   fix: string;
   warning?: boolean;
+  /** On a check of a package script: it goes around the lane even under `exec`, or is right once `exec` runs it. */
+  script?: 'goes-around' | 'needs-exec';
 }
 
 export interface DoctorReport {
@@ -576,11 +578,26 @@ function finish(lane: LaneInfo | null, checks: DoctorCheck[]): DoctorReport {
 export const SCRIPT_CHECK = 'script ';
 const MOST_SCRIPTS = 5;
 
+/** The scripts by the command that runs them in the lane: `flows, smoke: run agentlane exec -- npm run <name>`. */
+function underExec(scripts: readonly DoctorCheck[]): string {
+  const byCommand = new Map<string, DoctorCheck[]>();
+  for (const check of scripts) {
+    const command = check.fix.replace(` run ${shellQuote(check.name.slice(SCRIPT_CHECK.length))}`, ' run <name>');
+    byCommand.set(command, [...(byCommand.get(command) ?? []), check]);
+  }
+  return [...byCommand]
+    .map(([command, checks]) => {
+      const names = checks.map(c => c.name.slice(SCRIPT_CHECK.length)).join(', ');
+      return `${names}: ${checks.length === 1 ? (checks[0]?.fix ?? command) : command}`;
+    })
+    .join('; ');
+}
+
 export function renderDoctor(report: DoctorReport): string {
-  const scripts = report.checks.filter(c => c.name.startsWith(SCRIPT_CHECK));
+  const scripts = report.checks.filter(c => c.script === 'goes-around');
   const left = scripts.slice(scripts.length > MOST_SCRIPTS + 1 ? MOST_SCRIPTS : scripts.length);
   const lines = report.checks
-    .filter(c => !left.includes(c))
+    .filter(c => !left.includes(c) && c.script !== 'needs-exec')
     .map(c => {
       const head = `${c.ok ? (c.warning ? 'warn' : 'ok  ') : 'FAIL'}  ${c.name}: ${c.detail}`;
       return c.ok && !c.warning ? head : `${head}\n        fix: ${c.fix}`;
@@ -591,6 +608,9 @@ export function renderDoctor(report: DoctorReport): string {
       `warn  ${String(left.length)} more scripts go around the lane: ${names}\n        fix: ${CLI} doctor --json has each one's fix`,
     );
   }
+  const needExec = report.checks.filter(c => c.script === 'needs-exec');
+  if (needExec.length > 0)
+    lines.push(`ok    scripts that drive a device: under exec they use this lane's. ${underExec(needExec)}`);
   const failed = report.checks.filter(c => !c.ok).length;
   lines.push(failed === 0 ? 'ready' : `not ready: ${String(failed)} check${failed === 1 ? '' : 's'} failed`);
   return `${lines.join('\n')}\n`;
