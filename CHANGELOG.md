@@ -2,6 +2,72 @@
 
 Newest first.
 
+## Unreleased
+
+One sentence to your coding agent now starts a web app, test runs that reach another worktree's code are stopped, and iOS simulators need about a quarter of the memory.
+
+### Behaves differently after an update
+
+- **A test script can exit 3 where it passed before.** `exec` exits 3 when its tests ran against another worktree's copy of the app, or were about to, even if they passed. The message names the server and the line to change. It also refuses to run any command while another worktree's code answers on one of the lane's ports. `doctor` fails for a Playwright config that points at such a copy.
+- **`init --check` exits 1 until `init` has run once.** `init` now adds a short note on running the app to the instructions file each agent reads. In a project an earlier version wired, run `init` again and commit what it changes.
+- **iOS simulators run without the background services your app doesn't use.** `up` and `doctor` list what is off. When something in the app stops answering, such as a push token, add its feature to `simulator.keep` in `agentlane.json`. `"keep": "all"` runs every service, as before.
+- **`up` and `exec` start a web project that has no `agentlane.json`.** They used to refuse. `up` writes the file once the app answers.
+- **`release` and parking report a server that a start command left running in the background.** They name it and say how to stop it, and `release` exits 1. They used to leave it there without a word.
+- **`init` asks nothing when an agent or a CI job runs it, even in a terminal.** It wires the agents it finds. When nobody answers its list for 30 seconds, it writes nothing, prints the command that needs no answers and exits 2.
+
+### Added
+
+- **`up` works out how to start a web project from its `package.json`.** It installs the packages when they are missing, starts the dev server on the lane's port, and saves what it worked out in `agentlane.json` once the app answers. It starts Next.js, Vite, SvelteKit, Astro, React Router, Nuxt, Qwik, VitePress and other common dev servers, and Node servers that take their port from the environment, such as Express, Fastify, Nest, AdonisJS and Medusa. It does what `npm install` and `npm run dev` would do there and nothing worse, never starts production, and refuses a script that visibly changes data. When it can't tell what to start, it names what it found and what to do. In a repository with several apps, it names the ones it can start. When another worktree already has a config, it says how to bring that one over. An install that was cut off runs again, and a `node_modules` somebody else made stays.
+- **`up` ends on what to do next while the setup is open.** It names the command that runs the project's tests in the lane, what isn't set up yet, and one question for the person the agent works for, with what to do after a yes and after a no. `up --json` has the same as `next`. When `up` fails, the JSON has the reason as `error`.
+- **`up` and `doctor` say which data the lanes share.** Until each lane has a database of its own, they say so every time. `doctor` names the variables each lane has its own of, the ones the lanes share and what it can't tell. It never prints or keeps their values. A SQLite file or a local Cloudflare D1 or KV store inside the worktree counts as the worktree's own. When lanes share data on purpose, list it under `setup.database`.
+- **`doctor` lists what is left to set up.** The new `setup` block in `agentlane.json` marks the database, sign-in and the verification skill as open, put off or not needed, and `doctor` checks the marks against the project's files. An open part is a warning, and the lane stays ready. When `up` writes the config and finds no data the lanes share, it leaves the database unmarked, so `doctor` looks again each time. A config without `setup` gets none of these lines.
+- **`exec` checks whose code the tests ran.** It stops Playwright before its first test when the config points at another worktree's copy of the app, and names the line to change. A test that opens such a copy past the config fails the run. Tests that agentlane can't follow, such as Cypress, a shell script or a shared server, keep their exit code and get one line on stderr that says why they are unverified. Playwright 1.53 to 1.62 doesn't report which server a test opened, so there a run is verified only when the test files write out every path they open.
+- **Each command under `exec` leaves a record in the lane's folder.** It holds the command, the exit code, the times, whether the tests ran this worktree's code, the branch, the commit, uncommitted changes, and Playwright's own result and counts. Every word that isn't known to be plain becomes `[secret]`.
+- **`doctor` warns about package scripts that go around the lane.** It names a script that opens a fixed address such as `localhost:3000`, or picks a simulator or emulator of its own, with its file and line and the lane's value to use there.
+- **An idle iOS simulator needs about 0.9 GB instead of 3.4 GB.** Its first boot took 35 seconds instead of 133, side by side on a busy Mac. `up` reads the built app and keeps on what it needs, such as push or HealthKit, and `claim --keep` does the same for a lane without a config. The memory budget counts a simulator at 4 GB until agentlane has started it without those services, then at 2 GB and a little more for each feature that is on, so more lanes fit at once. The list of services comes from [simslim](https://github.com/MobAI-App/simslim).
+- **A new iOS simulator is ready in seconds.** agentlane prepares one simulator per device type and runtime in the background and copies it into each new one. On iOS 26.5 a `claim --boot` that had to create its simulator took 6 to 11 seconds instead of 21 to 83 on a busy Mac. The preparing waits until a lane is up and no other is starting, gives its place in the pool to a lane that needs it, and never runs in CI. Copies carry no keychain, clipboard, permissions or apps, and each has its own push token and vendor identifier. `status` and `prune` list the prepared simulators, named `agentlane-template-*`. Each takes about 160 MB.
+- **agentlane works with Grok Build, the new name for Cursor.** Its app and its `grok` terminal program own their lanes, and `init` finds a project's `.grok/` folder. `--agents grok` and `--agents cursor` mean the same agent, and a project set up for Cursor needs no change.
+
+### Changed
+
+- **Every command agentlane prints runs as printed, in the folder it is for.** That holds through npx, Yarn 4 or a package script, from a nested folder and for another worktree.
+- **When an agent's sandbox stops agentlane, one line says what it blocks and what to ask the person.** A full disk or a state folder that can't be written gets a fix instead of a stack trace.
+- **`doctor` and a failed `up` repeat the fixes at the end of their output.**
+- **`init` ends by naming what is left to set up and the command that says how.** It also says which agent gets no note in its instructions file, and how to give it one.
+- **`init` checks that it can write every file before it changes one, and replaces each file whole or not at all.** So a full disk can't cut your `AGENTS.md` short.
+- **Simulators borrowed with `exec --devices` run every background service the lane's own simulator runs.**
+- **The feature map holds only what an agent can't find out quickly.** The skills now have an agent write down exact commands, test accounts, control names and known traps, and list a feature nobody has driven in the index instead of giving it a page. A map you already have keeps working, and `maintain-verification-skill` trims it on its next pass.
+- **A config field that takes more than one shape says what is wrong with the value.**
+
+### Fixed
+
+- **`up` and `doctor` no longer take a healthy server for a broken one when the Mac is busy.** `up` used to restart it.
+- **Astro 7 stays in the foreground when an agent runs `up`.** It moved its server to the background, where `up` failed its check and `release` left it running.
+- **`release` no longer leaves a new lane behind when a resource's teardown or a shared service's `ready` runs `agentlane exec`.** A parked lane with such a check wakes again.
+- **`doctor` no longer takes a git worktree kept inside another for the outer one's code.**
+- **An agent started from a Cursor or Grok Build shell, such as `claude -p`, keeps its own lane in its hooks and MCP tools.** The device guard could refuse it its own simulator, and its lane stayed after it ended.
+- **The device guard reads the commands of Grok Build's terminal program.** It let every command through there. It also reads what `npx agentlane@<version> exec` runs.
+- **When Grok Build or GitHub Copilot runs Claude Code's session-end hook, the release waits for that program to exit.** Other conversations in it keep their lanes.
+- **A `signin` hook that saves an empty or malformed login no longer makes `up` print a stack trace.**
+
+### The patched Maestro
+
+The toolkit downloads the patched Maestro `2.14.0-agentlane.1`, built on Maestro 2.14.0. Compared with `2.11.0-agentlane.2`:
+
+- A step that waits for the screen fails when its simulator or emulator is gone. It used to pass.
+- On Android, a wait for the screen to stop moving goes on when the emulator drops off adb for a moment. It used to stop early.
+- On iOS, a step that fails because the app crashed says so without waiting for macOS to write the crash report.
+
+### Known issues
+
+- **A verified run can still have reached another server in ways agentlane doesn't see,** such as an app that sends its own requests to one, or a proxy in this worktree. [The full list](https://north-star-hq.github.io/agentlane/docs/up.html#whose-code-a-command-ran-against) is in the docs.
+- **`up` reads a project's scripts, not all that they lead to.** It doesn't stop for a migration the server's own code runs when it starts, or for production settings in an env file.
+- **agentlane can't see every feature an app uses.** It misses one the app reaches without linking its framework. Add that feature to `simulator.keep`.
+
+### Sharing a Mac with 0.7.2
+
+Each project installs its own agentlane, and all of them share one device pool. A simulator goes without services for one start only, so a project on 0.7.2 gets it with every service on. 0.7.2 counts every simulator at 4 GB, so its lanes can wait longer for one. Before you move a project back to 0.7.2, run `release` in its lanes.
+
 ## 0.7.2
 
 An agentlane of 0.6.3 or older elsewhere on the Mac no longer stops a shared server about 5 minutes after each start while lanes in another checkout use it.
