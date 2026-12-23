@@ -115,7 +115,7 @@ const CASES: Case[] = [
     agents: 'claude,codex,copilot,cursor',
     after: { 'CLAUDE.md': true },
     without:
-      /Codex doesn't read the project's CLAUDE\.md, .* Codex gets the skills and no note, .* mv CLAUDE\.md AGENTS\.md && ln -s AGENTS\.md CLAUDE\.md, .*\nGrok Build's .* its app .* no note/i,
+      /Codex doesn't read the project's CLAUDE\.md, .* Codex gets the skills and no note, .* mv CLAUDE\.md AGENTS\.md && ln -s AGENTS\.md CLAUDE\.md\nGrok Build's .* its app .* no note/i,
   },
   {
     what: 'GEMINI.md alone, which Zed reads only while there is neither AGENTS.md nor CLAUDE.md',
@@ -275,7 +275,7 @@ test('init leaves an instructions file that links out of the project alone, and 
   assert.equal(run.code, 0, run.out);
   assert.match(
     run.out,
-    /AGENTS\.md leads to .+app\/AGENTS\.md, outside .+apps\/web, so agentlane's note for new sessions isn't in it\./,
+    /AGENTS\.md leads to .+app\/AGENTS\.md, outside .+apps\/web, so agentlane's note isn't in it, and a new session .+ until that file says so\./,
   );
   assert.equal(p.read('AGENTS.md'), OWN);
 });

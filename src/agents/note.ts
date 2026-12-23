@@ -205,7 +205,7 @@ function follow(root: string, file: string): { file: string } | { left: string }
 
 /** What an agent without the note misses, and how its person can give it one: `file` becomes a link to `into`, which agents share. */
 function withoutNote(who: string, file: string, into: string): string {
-  return `gets the skills and no note, so a new session of ${who} won't know to run the app through ${TOOL} until someone tells it. To change that, if the person you work for agrees: mv ${file} ${into} && ln -s ${into} ${file}, then run init again.`;
+  return `gets the skills and no note, so a new session of ${who} won't know to run the app through ${TOOL} until someone tells it. To change that, if the person you work for agrees, run this and then init again: mv ${file} ${into} && ln -s ${into} ${file}`;
 }
 
 export function notePlaces(root: string, agents: readonly Agent[], env: NodeJS.ProcessEnv): NotePlaces {
@@ -227,7 +227,10 @@ export function notePlaces(root: string, agents: readonly Agent[], env: NodeJS.P
     for (const [file, wanted] of [[home.file, true] as const, ...home.without.map(f => [f, false] as const)]) {
       const followed = follow(root, file);
       if ('file' in followed) places.push({ file: followed.file, agent, wanted });
-      else if (wanted) left.add(`${followed.left}, so ${TOOL}'s note for new sessions isn't in it.`);
+      else if (wanted)
+        left.add(
+          `${followed.left}, so ${TOOL}'s note isn't in it, and a new session that reads it won't know to run the app through ${TOOL} until that file says so.`,
+        );
     }
   }
   return { places, left: [...left] };
