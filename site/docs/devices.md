@@ -26,10 +26,11 @@ A simulator's first boot takes far longer than its later ones, because iOS sets 
 
 These are seven pairs of runs on iOS 26.5, one after the other, on a Mac that other builds kept busy. On iOS 26.1 a copy gains less, about 20 s against 24 to 39 s, because that version builds its list of installed apps again in each copy.
 
-agentlane makes the template in the background, once the lane that asked for it is up and no other lane is starting. It boots a simulator named `agentlane-template-<id>-setup` for as long as a first boot takes, keeps what that left in a simulator named `agentlane-template-<id>`, and deletes the first. `xcrun simctl list` and `status` show the template. No lane gets it, and agentlane never boots it.
+agentlane makes the template in the background, once the lane that asked for it is up and no other lane is starting. It boots a simulator named `agentlane-template-<id>-setup`, without the [background services](#background-services) an app can do without, for as long as a first boot takes, keeps what that left in a simulator named `agentlane-template-<id>`, and deletes the first. `xcrun simctl list` and `status` show the template. No lane gets it, and agentlane never boots it.
 
 agentlane makes one template at a time. Until the `-setup` simulator has shut down, it takes a place in the pool and counts for 4 GB of the memory budget. A lane, or a run under `exec --devices`, that needs either gets it: agentlane deletes the half-made template first, says so, and tries again an hour later at the earliest.
 
+- **What a copy starts with.** The background services its own lane needs, or every one with `keep: "all"`. Which ones the template went without doesn't come with the copy, and a copy starts quickly either way.
 - **What a copy shares.** Nothing a person or a lane did, because the template was made before anyone used it. agentlane leaves out the clipboard, which Simulator puts into every simulator that boots, and the keychain, the permissions, the log and the identifiers iOS makes up once per device. Each copy makes its own, so two copies have different push tokens and vendor identifiers. They do share ids that Apple's own parts keep to themselves, such as those of its app folders and home screen icons.
 - **When it is made again.** When the runtime or Xcode's simulator software changes, when the Mac's language, region or clock format changes, and when someone boots, erases or deletes the template. The simulator that finds the template out of date goes through a full first boot.
 - **When it is deleted.** When no lane on this Mac can use it any more and nothing has used it for a week. A version of agentlane that leaves out other things makes a template of its own beside it.
@@ -68,11 +69,11 @@ A simulator starts more than 200 iOS processes, most of them for things an app u
 | iOS processes, idle                   | 213              | 71                           |
 | Memory, idle                          | 3.4 GB           | 0.9 GB                       |
 | Memory, the example app under Maestro | 4.2 to 4.5 GB    | 1.3 to 1.5 GB                |
-| First boot                            | 133 s            | 35 s                         |
+| First boot, without a template        | 133 s            | 35 s                         |
 
 These are two iPhone 17 simulators on iOS 26.5, measured side by side on a Mac that other builds kept busy. A later boot took from the same time to about half as long.
 
-What an app needs stays on. `up` reads the built app: its entitlements, the frameworks it and its extensions link, its `Info.plist` and the files in its bundle. A feature the app shows a sign of using keeps its services on. `up` remembers the features for the lane whose build it read, so that lane's simulator, and any it borrows, start with them. A lane that has built nothing yet starts with what the last build of the same app on the Mac used. When a build starts using a feature that is off, `up` restarts the simulator before it installs the app, which takes a few seconds.
+What an app needs stays on. `up` reads the built app: its entitlements, the frameworks it and its extensions link, its `Info.plist` and the files in its bundle. A feature the app shows a sign of using keeps its services on. `up` remembers the features for the lane whose build it read, so that lane's simulator, and any it borrows, start with them. A borrowed simulator also has on whatever the lane's own has on. A lane that has built nothing yet starts with what the last build of the same app on the Mac used. When a build starts using a feature that is off, `up` restarts the simulator before it installs the app, which takes a few seconds.
 
 `up`'s `background services` step and `doctor`'s line of that name list what is on for the app and what is off, and `doctor` fails when the app needs something that is off:
 
@@ -105,7 +106,7 @@ Two kinds of simulator run every service, and `doctor` says so: one on a runtime
 
 The memory budget counts a simulator at 4 GB until agentlane has started it with services off. Then it counts 2 GB, and a little more for each feature that is on: 0.7 GB for `widgets`, 0.06 GB for any other. It counts 4 GB again as soon as something else restarts it.
 
-Services are off for one start only. When anything else starts the simulator next, such as you or a project on an older agentlane, every service runs. So projects on different versions can share the pool. The one exception is a lane whose own project goes back to a version before this one while its simulator runs: run `release` first, and `up` then starts it with every service.
+Services are off for one start only. When anything else starts the simulator next, such as you or a project on an older agentlane, every service runs. So projects on different versions can share the pool. An older agentlane makes no template and copies none, so a simulator it creates goes through a full first boot. It never gives a template to a lane, and while one is made it counts its place in the pool and waits if it needs that place. The one exception is a lane whose own project goes back to a version before this one while its simulator runs: run `release` first, and `up` then starts it with every service.
 
 The list of services comes from [simslim](https://github.com/MobAI-App/simslim).
 

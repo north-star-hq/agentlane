@@ -773,17 +773,8 @@ export class Registry {
           const device = result.lane.device;
           const held = device ? this.backends[device.platform] : undefined;
           if (request.device && held) {
-            await this.ready(
-              held,
-              request.device,
-              bootsDevice(request),
-              result.lane,
-              result.created,
-              caller,
-              me,
-              keeper,
-              progress,
-            );
+            const boots = bootsDevice(request);
+            await this.ready(held, request.device, boots, result.lane, result.created, caller, me, keeper, progress);
           }
           const { notes, found, replacedDriver } = progress;
           const outcome = { lane: result.lane, created: result.created, notes, found, replacedDriver };
