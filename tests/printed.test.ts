@@ -110,6 +110,15 @@ const HOW: [string, () => Place][] = [
     },
   ],
   [
+    'by pnpm exec, from the folder above the package',
+    () => {
+      const reader = folder('monorepo');
+      const cwd = path.join(reader, 'apps', 'web');
+      install(cwd);
+      return { reader, cwd, target: cwd, env: { PNPM_PACKAGE_NAME: 'web' } };
+    },
+  ],
+  [
     "from Yarn's archive, which only Yarn can read",
     () => {
       const reader = folder('project');

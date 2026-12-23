@@ -378,7 +378,7 @@ test('a lane with no device, or an emulator that is not running, gets a maestro 
   const cases: [Lane, RegExp][] = [
     [
       { ...result.lane, device: null },
-      /because the lane holds no simulator or emulator\nto fix: node_modules\/\.bin\/agentlane release, then node_modules\/\.bin\/agentlane up$/,
+      /because the lane holds no simulator or emulator\nto fix: npx -y agentlane release, then npx -y agentlane up$/,
     ],
     [
       { ...result.lane, device: emulator },

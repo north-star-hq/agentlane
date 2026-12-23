@@ -87,10 +87,12 @@ function fromAnyFolder({ script, env }: Call): string {
 const RUN_BY_A_HOST: ReadonlySet<string> = new Set(['hook', 'mcp']);
 
 /**
- * Whether the reader's shell is somewhere else than this process. npm, pnpm and Yarn run a script in the package's
- * folder and name the caller's in INIT_CWD, and a shell's own folder is in PWD.
+ * Whether the reader's shell may be somewhere else than this process. npm, pnpm and Yarn run a script in the package's
+ * folder and name the caller's in INIT_CWD, and a shell's own folder is in PWD. `pnpm exec`, which sets
+ * PNPM_PACKAGE_NAME, runs in the folder --dir or --filter picks and doesn't name the caller's.
  */
-function readElsewhere(cwd: string, env: NodeJS.ProcessEnv): boolean {
+function mayReadElsewhere(cwd: string, env: NodeJS.ProcessEnv): boolean {
+  if (env.PNPM_PACKAGE_NAME !== undefined) return true;
   return [env.INIT_CWD, env.PWD].some(dir => dir !== undefined && dir !== '' && realPath(dir) !== cwd);
 }
 
@@ -126,7 +128,7 @@ export function commandOf(call: Call): string {
   const { cwd, args, env } = call;
   const folder = folderOf(call);
   if (folder === null || RUN_BY_A_HOST.has(args[0] ?? '')) return fromAnyFolder(call);
-  if (folder !== cwd || readElsewhere(cwd, env)) return inFolder(call, folder);
+  if (folder !== cwd || mayReadElsewhere(cwd, env)) return inFolder(call, folder);
   return runs(path.join(folder, BIN)) ? BIN : fromAnyFolder(call);
 }
 
