@@ -32,6 +32,7 @@ npx agentlane up
 | shared              | Starts each [shared service](shared.md) the lane's resources and services name in `needs`, unless it already answers. |
 | resources           | Runs each resource's `create` the first time, and passes the values it exports on.                            |
 | build               | Runs your `build` hook through the [build cache](build-cache.md), or installs a cached build.                 |
+| background services | On iOS, turns on the simulator's background services the installed app uses, and lists [what is off](devices.md#background-services). |
 | services            | Starts each service on its port in its own process group, and waits for its ready check.                      |
 | hygiene             | Sets the device's location, appearance, keyboard and status bar so screenshots are stable.                    |
 | launch              | Launches the app on the lane's bundler and API ports.                                                         |

@@ -33,7 +33,7 @@ Every simulator or emulator in the pool is held by a lane. No lane takes over an
 ```text
 node_modules/.bin/agentlane claim --timeout 1800   (wait up to 30 minutes for a slot)
 node_modules/.bin/agentlane release   (run by a holder's session, in its folder)
-set "poolSize": 6 or "memoryBudgetGB": 24 in ~/.local/state/agentlane/config.json   (allow one more simulator)
+set "poolSize": 6 or "memoryBudgetGB": 22 in ~/.local/state/agentlane/config.json   (allow one more simulator)
 ```
 
 `npx agentlane status` shows who holds each device and when each lane last did something. A lane of your own in another folder counts too: release the ones you're done with.
@@ -94,6 +94,14 @@ A page that shows a sign-in form means the `signin` hook or its account is wrong
 ## A build that seems stuck
 
 When `up` prints `waiting for <worktree>'s build of <key>`, another worktree is building the same native app, and `up` will install that build when it lands. It builds by itself after 45 minutes, or at once if that build's process has died. A first native build takes many minutes anyway; follow it in the log `up` names, `hooks/build.log`.
+
+## Something in the app never answers on a simulator
+
+A call that works in a simulator you made and never answers in a lane, such as a push token, a contact list or a CloudKit request, can need a background service agentlane turned off. `doctor`'s `background services` line lists what is off. Add the feature's name to `simulator.keep` in `agentlane.json` and run `up`. [Background services](devices.md#background-services) has the names. To rule the services out, set `"keep": "all"` and run `up` again.
+
+## Simulators use far more memory than the budget counts
+
+Look at one iOS process in Activity Monitor. When small ones, such as `cfprefsd`, take around 90 MB each, the iOS runtime has lost its shared library cache, which can happen after a macOS or Xcode update, and every simulator on it needs several times its usual memory. `xcrun simctl runtime dyld_shared_cache update --all` builds the caches again.
 
 ## Moving from 0.2.x
 

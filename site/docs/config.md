@@ -93,6 +93,12 @@ What capture hygiene sets on the lane's device. Leave it out for the defaults: t
 
 <!-- generated: config hygiene -->
 
+## simulator
+
+Which background services the lanes' iOS simulators keep on beyond the ones the built app uses. [Simulators and emulators](devices.md#background-services) lists the features by name. Android ignores it.
+
+<!-- generated: config simulator -->
+
 ## buildCache
 
 Lets `up` skip the native build when its inputs haven't changed. [The build cache](build-cache.md) explains the key.
