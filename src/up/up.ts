@@ -54,7 +54,7 @@ import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { upAgain } from '../printed.ts';
 import { identityOf, type ProcessIdentity } from '../processes.ts';
 import type { HookName, MobileConfig, PlatformConfig, ProjectConfig, ProjectPlatform, ServiceConfig } from '../project/config.ts';
-import { envNotes, type Guess } from '../project/detect.ts';
+import { envNotes, type WorkedOut } from '../project/detect.ts';
 import { asMobile, findProjectConfig, forPlatform, loadProjectConfig, withoutApp } from '../project/config.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
 import { readInstallHook } from '../project/install.ts';
@@ -160,7 +160,7 @@ export interface UpResult {
   /** Null for the web app, which `up` does not build. */
   build: BuildSummary | null;
   /** What `up` worked out for a web project that had no config, and the notes on it; null when it had one. */
-  workedOut: { guesses: Guess[]; notes: string[] } | null;
+  workedOut: Pick<WorkedOut, 'guesses' | 'notes' | 'advice'> | null;
   steps: StepTime[];
   totalMs: number;
   doctor: DoctorReport;
@@ -1274,11 +1274,20 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       logs: dir,
       env: laneVariables(fresh, ctx.config, dir),
       build,
-      workedOut: first && { guesses: first.plan.guesses, notes: first.plan.notes },
+      workedOut: first && { guesses: first.plan.guesses, notes: first.plan.notes, advice: first.plan.advice },
       steps: run.steps,
       totalMs: deps.clock.now() - started,
       doctor,
-      next: doctor.ok ? whatsNext(ctx.config, folder.worktree, start, setUp, first?.plan.notes ?? missingEnvNotes(ctx)) : null,
+      next: doctor.ok
+        ? whatsNext(ctx.config, {
+            top: folder.worktree,
+            cwd: start,
+            env: deps.env,
+            setup: setUp,
+            advice: first?.plan.advice ?? null,
+            notes: first?.plan.notes ?? missingEnvNotes(ctx),
+          })
+        : null,
     };
   } catch (error) {
     if (!first || first.written || firstLane === null) throw error;

@@ -75,9 +75,9 @@ An app that `up` started from its `package.json` runs, but its lanes may share a
 ```text
 ok    database: each lane gets its own DATABASE_URL (resource db); agentlane found no other data the lanes share
 warn  sign-in: open; the app seems to have a sign-in, and no signin hook signs a lane in
-        fix: add a signin hook that signs each lane in, then take setup.signin out of agentlane.json; or set setup.signin to "none" if nobody signs in to the app. The setup skill says how: node_modules/.bin/agentlane skills get setup
+        fix: ask the person you work for first. After a yes, add a signin hook that signs each lane in, then take setup.signin out of agentlane.json. The setup skill says how: node_modules/.bin/agentlane skills get setup. After a no, set setup.signin to "later" in agentlane.json. Or set setup.signin to "none" if nobody signs in to the app
 warn  verification skill: open; no run skill says how to check the app
-        fix: write the run skill and its feature pages in .agents/skills/run/, then take setup.guide out of agentlane.json; or set setup.guide to "none" to go without one. The create-verification-skill skill says how: node_modules/.bin/agentlane skills get create-verification-skill
+        fix: ask the person you work for first. After a yes, write the run skill and its feature pages in .agents/skills/run/, then take setup.guide out of agentlane.json. The create-verification-skill skill says how: node_modules/.bin/agentlane skills get create-verification-skill. After a no, set setup.guide to "later" in agentlane.json. Or set setup.guide to "none" if the project needs no guide
 ```
 
 The marks under [`setup`](config.md#setup) in `agentlane.json` say what the project means to do. `doctor` checks them against the project itself, so a mark taken out too early shows as open again. Setup is finished when nothing on the list is open or in doubt:
@@ -111,7 +111,7 @@ warn  database: open; agentlane.json has no setup.database, but agentlane can't 
 
 It says the same of what it can't look into, each by its name:
 
-- an env file it couldn't read, or one outside the app's folder that the start script loads;
+- an env file it couldn't read, one in JSON or in code, or one outside the app's folder, when the start script names it;
 - a server that the dev server sends requests to, by its host, as Vite's `proxy` or Next.js's `rewrites` do;
 - in a project whose lanes get nothing of their own from a resource, any other sign of a database, such as `pg` in `package.json` or a `redis://` address in the code.
 
@@ -143,7 +143,7 @@ The marks can also say that a part stays as it is:
 | --- | --- |
 | A list of variables, hosts and files, for the database only | The lanes share the data behind these on purpose. `up` and `doctor` name them every time, since what one lane writes can change what another sees. |
 | `"shared"`, for the database only | The same, for all of the project's data. |
-| `"later"` | The part is put off, with no warning. For the database, `up` and `doctor` still say that lanes may share one. |
+| `"later"` | The person said not now, so the part is put off, with no warning. Once no part is open, `doctor` also stops asking to connect an agent. For the database, `up` and `doctor` still say that lanes may share one. |
 | `"none"` | The project needs none, or its lanes share no data. `up` and `doctor` say that this is the project's word and what they found all the same. The line warns that it is in doubt only when `doctor` sees data the lanes share, or a sign-in. |
 
 `doctor` reads the project's files and runs none of its code, so what it says about data is what it found and no more. These it misses or gets wrong:

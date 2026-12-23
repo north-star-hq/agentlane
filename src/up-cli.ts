@@ -270,7 +270,9 @@ function upSummary({ doctor, totalMs, logs, url, next }: UpResult): string[] {
   const report = renderDoctor(doctor).trimEnd();
   if (!doctor.ok) return [report, `${TOOL} up: NOT ready ${time}`];
   const at = url === null ? [] : [`the web app is at ${url}`];
-  return [report, ...[`ready ${time}`, ...at, ...(next === null ? [] : describeNext(next))].map(line => `${TOOL} up: ${line}`)];
+  const end = `when your task is done, end this lane: ${CLI} release   (${TOOL} also ends it once your session ends)`;
+  const said = [`ready ${time}`, ...at, ...(next === null ? [] : describeNext(next)), end];
+  return [report, ...said.map(line => `${TOOL} up: ${line}`)];
 }
 
 async function runExec(args: string[], deps: EnvDeps): Promise<number> {
@@ -308,7 +310,7 @@ async function runExec(args: string[], deps: EnvDeps): Promise<number> {
     if (!app || (platform ?? WEB_PLATFORM) !== WEB_PLATFORM) {
       return {
         found: `up works a config out only for a web app`,
-        fix: setupFix(`write ${CONFIG_FILE} ('${CLI} schema' prints its JSON Schema) and run exec again`),
+        fix: setupFix(`write ${CONFIG_FILE} ('${CLI} schema' prints its JSON Schema)`),
       };
     }
     try {

@@ -7,6 +7,7 @@ import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { findProjectConfig } from '../project/config.ts';
 import type { ProjectPlatform } from '../project/config.ts';
 import { chainFrom, ownIdentity, type ProcessIdentity } from '../processes.ts';
+import { upAgain } from '../printed.ts';
 import { formatAge, formatTime } from '../registry/format.ts';
 import { describeOwner, ownerKey, ownerPin, type Owner } from '../registry/owner.ts';
 import { NotClaimed, Refusal } from '../registry/refusal.ts';
@@ -324,7 +325,7 @@ export async function throughDoor(deps: EnvDeps, seat: LaneSeat, held: Lane | nu
     if (stopped) {
       throw new NotClaimed(
         `${describeOwner(seat.owner)} holds no lane in ${seat.worktree}, and there is no ${CONFIG_FILE} in ${deps.cwd} or the folders above it to bring one up from: ${stopped.found}`,
-        `${CLI} claim   (a lane with no config), or ${stopped.fix}`,
+        stopped.fix.includes(`${CLI} up`) ? stopped.fix : `${stopped.fix}; then run ${upAgain()}`,
       );
     }
   }

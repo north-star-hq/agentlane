@@ -111,10 +111,14 @@ test(
     assert.match((await run(w, 'doctor')).text, WARNING);
 
     const asks =
-      /\nagentlane up: database: this project's lanes may use one .*\nagentlane up: not set up yet: a database for each lane and a guide to checking this app\nagentlane up: ask the person you work for: "[^"]+"\nagentlane up: after a yes, run: node_modules\/\.bin\/agentlane init\nagentlane up: after a no, set "database" and "guide" to "later" .*carry on with your task$/;
+      /\nagentlane up: database: this project's lanes may use one .*\nagentlane up: not set up yet: a database for each lane and a guide to checking this app\nagentlane up: ask the person you work for: "[^"]+"\nagentlane up: after a yes, run: node_modules\/\.bin\/agentlane init --all\nagentlane up: after a no, set "database" and "guide" to "later" .*carry on with your task\nagentlane up: when your task is done, end this lane: node_modules\/\.bin\/agentlane release {3}\(agentlane also ends it once your session ends\)$/;
     for (const { said } of [first, second]) assert.match(said, asks);
     const { next } = JSON.parse((await run(w, 'up', ['--json'])).out) as { next: { open: string[]; afterYes: string } };
-    assert.deepEqual([next.open, next.afterYes], [['database', 'guide'], 'node_modules/.bin/agentlane init']);
+    assert.deepEqual([next.open, next.afterYes], [['database', 'guide'], 'node_modules/.bin/agentlane init --all']);
+    assert.match(
+      second.text,
+      /warn {2}wiring: no agent's .*\n {8}fix: ask the person you work for first\. After a yes, run node_modules\/\.bin\/agentlane init --all,/,
+    );
 
     const { setup, ...unmarked } = JSON.parse(written) as Record<string, unknown>;
     assert.ok(setup);
@@ -130,7 +134,10 @@ test(
 
     w.write({ ...unmarked, setup: { database: 'none', signin: 'none', guide: 'none' } });
     const finished = await run(w, 'up');
-    assert.match(finished.said, /\nagentlane up: the web app is at http:\S+$/);
+    assert.match(
+      finished.said,
+      /\nagentlane up: the web app is at http:\S+\nagentlane up: when your task is done, .* release .*$/,
+    );
     assert.match(
       finished.text,
       /warn {2}database: in doubt; setup\.database is "none", though the lanes still share DATABASE_URL \(in web\.mjs\)/,
@@ -146,6 +153,29 @@ test(
       assert.equal(announced.code, 0, announced.text);
       assert.match(announced.text, new RegExp(`ok {4}database: ${status}; ${says}[\\s\\S]*\nagentlane up: database: ${says}`));
     }
+  },
+);
+
+test(
+  "a first up that finds no shared data says once how to say the lanes share some, doctor and the next up go by that, and neither asks again after the person's no",
+  LIMIT,
+  async t => {
+    const w = bare(t, SERVER.replace('process.env.DATABASE_URL', 'false'));
+    const first = await run(w, 'up');
+    assert.equal(first.code, 0, first.text);
+    const [advice, ...more] = first.said.match(/if the lanes do share data, .*/g) ?? [];
+    assert.deepEqual(more, []);
+    const mark = /set setup\.database to "(\w+)" in agentlane\.json/.exec(advice ?? '')?.[1];
+    const config = JSON.parse(w.read('agentlane.json')) as { setup: object };
+    w.write({ ...config, setup: { ...config.setup, database: mark, guide: 'later' } });
+
+    const second = await run(w, 'up');
+    const says = "this project's lanes use one database together, as agentlane.json says";
+    assert.ok(second.said.includes(`\nagentlane up: database: ${says}`), second.said);
+    assert.doesNotMatch(second.said, /if the lanes do share data|ask the person/);
+    const { text } = await run(w, 'doctor');
+    assert.ok(text.includes(`ok    database: shared; ${says}`), text);
+    assert.match(text, /ok {4}wiring: put off; no agent's/);
   },
 );
 
@@ -186,7 +216,7 @@ test(
     assert.equal('token' in (ended.lane as object), false);
     assert.deepEqual(Object.keys(refused ?? {}), ['error']);
     assert.match(String(refused?.error), /--nope/);
-    assert.doesNotMatch(failing.text, /ask the person/);
+    assert.doesNotMatch(failing.text, /up: ask the person/);
   },
 );
 

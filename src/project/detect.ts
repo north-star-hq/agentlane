@@ -55,6 +55,8 @@ export interface WorkedOut {
   /** The config, with a ready check that fits what the server answered. */
   config: (answered: Answered) => Record<string, unknown>;
   guesses: Guess[];
+  /** What to do if the lanes share data that wasn't found; null where some was. */
+  advice: string | null;
   notes: string[];
   /** The script that starts the server, as a person runs it. */
   runs: string;
@@ -820,11 +822,12 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
       setup,
     }),
     guesses,
+    advice:
+      data.mark === undefined
+        ? `if the lanes do share data, set setup.database to "shared" in ${CONFIG_FILE}, so up and doctor say so every time`
+        : null,
     notes: [
       ...(unseen === null ? [] : [unseen]),
-      ...(data.mark !== undefined
-        ? []
-        : [`if the lanes do share data, set setup.database to "open" in ${CONFIG_FILE}, so up and doctor say so every time`]),
       ...(around && around.kind !== 'server' && !('delegate' in around)
         ? [
             `up starts only this app. The ${around.script} script in the top folder's package.json is \`${around.command}\`, and up doesn't run it`,

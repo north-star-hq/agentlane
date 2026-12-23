@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { jsonObjectAt } from '../agents/claude-plugin.ts';
 import { nearestPackage, packageManagerOf, type PackageManager } from '../agents/package.ts';
+import { detectAgents, initCommand } from '../agents/detect.ts';
 import { sharingNotice, type PartStatus } from '../agents/setup-status.ts';
 import { fetchCommand, SETUP_SKILL } from '../agents/skills.ts';
 import { agentsSetUp } from '../agents/wiring-check.ts';
@@ -68,20 +69,25 @@ function sharing({ setup }: ProjectConfig, database: PartStatus | undefined): st
   return sharingNotice(setup ?? {}) ?? (database.status === 'open' ? database.detail : null);
 }
 
-/** What is left to do, or null when nothing is open and nothing says the lanes share data. */
-export function whatsNext(
-  config: ProjectConfig,
-  top: string,
-  cwd: string,
-  setup: readonly PartStatus[],
-  notes: readonly string[],
-): Next | null {
+export interface Ready {
+  top: string;
+  /** The folder the agent is in. */
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  setup: readonly PartStatus[];
+  /** What a first `up` says to do if the lanes share data it didn't find; null on any other. */
+  advice: string | null;
+  notes: readonly string[];
+}
+
+/** What is left to do, or null when nothing is open, nothing says the lanes share data and there is no advice on it. */
+export function whatsNext(config: ProjectConfig, { top, cwd, env, setup, advice, notes }: Ready): Next | null {
   const open = setup.filter(({ status, stale }) => status === 'open' && !stale).map(({ part }) => part);
   const sharedDatabase = sharing(
     config,
     setup.find(({ part }) => part === 'database'),
   );
-  if (open.length === 0 && sharedDatabase === null) return null;
+  if (open.length === 0 && sharedDatabase === null && advice === null) return null;
   const tests = testCommand(config, top, cwd);
   const asks = open.length > 0;
   const connected = asks && agentsSetUp(config.dir).length > 0;
@@ -89,12 +95,12 @@ export function whatsNext(
   return {
     tests: tests === null ? null : `${CLI} exec -- ${tests}`,
     sharedDatabase,
-    notes,
+    notes: [...(advice === null ? [] : [advice]), ...notes],
     open,
     ask: asks
       ? `Shall I finish setting up ${TOOL} in this project? Still missing: ${listed(open)}. It adds ${connected ? '' : `${TOOL} to package.json and `}some files for you to review.`
       : null,
-    afterYes: asks ? (connected ? fetchCommand(SETUP_SKILL) : `${CLI} init`) : null,
+    afterYes: asks ? (connected ? fetchCommand(SETUP_SKILL) : initCommand(detectAgents(config.dir, env))) : null,
     afterNo: asks ? `set ${later} to "later" under "setup" in ${config.file}, and up won't ask again` : null,
   };
 }

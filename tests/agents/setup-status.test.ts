@@ -525,5 +525,11 @@ test('setup is judged by the project’s files and hooks, not by its marks alone
     assert.equal(judged?.status, expected[0], `${what}: ${judged?.detail ?? 'missing'}`);
     assert.match(judged.detail, expected[1], what);
     assert.equal(judged.fix !== '', ['open', 'in doubt'].includes(judged.status), what);
+    if (judged.fix !== '' && !judged.stale)
+      assert.match(
+        judged.fix,
+        new RegExp(`^ask the person you work for first\\. .* After a no, set setup\\.${part} to "later"`),
+        what,
+      );
   }
 });

@@ -4,11 +4,21 @@ import path from 'node:path';
 import { test } from 'node:test';
 import type { PartStatus } from '../../src/agents/setup-status.ts';
 import { parseProjectConfig } from '../../src/project/config.ts';
-import { describeNext, whatsNext } from '../../src/up/next.ts';
+import { describeNext, type Ready, whatsNext } from '../../src/up/next.ts';
 import { tempDir } from '../support/fakes.ts';
 
 const SHARED: PartStatus = { part: 'database', name: 'database', status: 'open', detail: 'lanes share it', fix: '' };
 const GUIDE: PartStatus = { part: 'guide', name: 'guide', status: 'open', detail: 'none yet', fix: '' };
+
+const ready = (top: string, setup: PartStatus[], over: Partial<Ready> = {}): Ready => ({
+  top,
+  cwd: top,
+  env: {},
+  setup,
+  advice: null,
+  notes: [],
+  ...over,
+});
 
 const RUN = 'node_modules/.bin/agentlane exec -- ';
 
@@ -74,10 +84,7 @@ test('up names the command that runs the tests of the app it started, from the f
     const config = { web: { service: 'web' }, services: { web: service }, setup: { guide: 'open' } };
     const next = whatsNext(
       parseProjectConfig(config, path.join(top, 'agentlane.json')),
-      top,
-      path.join(top, cwd),
-      [SHARED, GUIDE],
-      ['a note'],
+      ready(top, [SHARED, GUIDE], { cwd: path.join(top, cwd), notes: ['a note'] }),
     );
     assert.ok(next, name);
     assert.equal(next.tests, expected === null ? null : `${RUN}${expected}`, name);
@@ -99,13 +106,13 @@ test('with nothing left to ask, up still warns about a database lanes share, unt
   const service = { type: 'web', start: 'x', ready: { kind: 'tcp' } };
   const raw = { web: { service: 'web' }, services: { web: service }, setup: { database: ['KV_URL'] } };
   const config = parseProjectConfig(raw, path.join(top, 'agentlane.json'));
-  const next = whatsNext(config, top, top, [{ ...SHARED, status: 'shared' }], []);
+  const next = whatsNext(config, ready(top, [{ ...SHARED, status: 'shared' }]));
   assert.ok(next);
   const [tests, database, ...more] = describeNext(next);
   assert.equal(tests, `run the project's tests in this lane: ${RUN}npm test`);
   assert.match(database ?? '', /^database: this project's lanes use KV_URL together/);
   assert.deepEqual(more, []);
-  assert.equal(whatsNext(config, top, top, [{ ...SHARED, stale: true }], []), null);
+  assert.equal(whatsNext(config, ready(top, [{ ...SHARED, stale: true }])), null);
 });
 
 test('once an agent is connected, a yes to finishing the setup leads to the setup skill and not to init', () => {
@@ -115,8 +122,8 @@ test('once an agent is connected, a yes to finishing the setup leads to the setu
     { web: { service: 'web' }, services: { web: service }, setup: { guide: 'open' } },
     path.join(top, 'agentlane.json'),
   );
-  const yes = () => whatsNext(config, top, top, [GUIDE], [])?.afterYes;
-  assert.equal(yes(), 'node_modules/.bin/agentlane init');
+  const yes = () => whatsNext(config, ready(top, [GUIDE]))?.afterYes;
+  assert.equal(yes(), 'node_modules/.bin/agentlane init --all');
   fs.mkdirSync(path.join(top, '.codex'));
   fs.writeFileSync(path.join(top, '.codex/config.toml'), '[mcp_servers.agentlane]\ncommand = "sh"\n');
   assert.equal(yes(), 'node_modules/.bin/agentlane skills get setup');
