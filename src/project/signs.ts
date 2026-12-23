@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
 import type { Manifest } from './scripts.ts';
-import { lines, readText } from './worktree.ts';
+import { GIT_TIMEOUT_MS, lines, readText } from './worktree.ts';
 
 /** Where a project shows that it uses a database, or that people sign in to it, each as a clause naming the file. */
 export interface Signs {
@@ -43,7 +43,7 @@ const APP_CONFIG =
   /(?:^|\/)(?:(?:vite|next|nuxt|astro|svelte|react-router|webpack|rsbuild|vue)\.config\.[cm]?[jt]s|proxy\.conf\.\w+)$/;
 const LOCAL_SERVER = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d+/;
 const TEST_FILE = /(?:^|\/)(?:tests?|__tests__|e2e|fixtures|examples?|docs)\//;
-const CODE = ['js', 'mjs', 'cjs', 'jsx', 'ts', 'mts', 'cts', 'tsx', 'vue', 'svelte', 'astro', 'prisma'].map(ext => `*.${ext}`);
+const CODE = ['js', 'mjs', 'cjs', 'jsx', 'ts', 'mts', 'cts', 'tsx', 'vue', 'svelte', 'astro', 'prisma'].map(ext => `.${ext}`);
 
 const ENV_FILE = /^\.(?:env(?:\..+)?|dev\.vars)$/;
 const ENV_EXAMPLE = /\.(?:example|sample|template|dist|defaults)$/;
@@ -71,21 +71,32 @@ function dependencies(manifest: Manifest): string[] {
   });
 }
 
+const NAMES = `${DATA_NAME}|${SIGNIN_NAME}`;
+
 /** Every variable name in the project's code that says it is about data or sign-in, with a file that has it. */
-function namesInCode(top: string): Map<string, string> {
-  const inRepository = fs.existsSync(path.join(top, '.git'));
+function namesInCode(top: string, files: readonly string[]): Map<string, string> {
+  const names = new Map<string, string>();
+  const note = (file: string, name: string) => {
+    if (!names.has(name) && !TEST_FILE.test(file)) names.set(name, file);
+  };
+  if (!fs.existsSync(path.join(top, '.git'))) {
+    const word = new RegExp(`\\b(?:${NAMES})\\b`, 'g');
+    for (const file of files.filter(f => CODE.some(ext => f.endsWith(ext)))) {
+      for (const [name] of readText(path.join(top, file)).matchAll(word)) note(file, name);
+    }
+    return names;
+  }
   const found = spawnSync(
     'git',
     [
-      ...['-C', top, 'grep', ...(inRepository ? ['--untracked'] : ['--no-index', '--exclude-standard'])],
-      ...['-I', '-w', '-o', '-E', '-e', `${DATA_NAME}|${SIGNIN_NAME}`, '--', ...CODE, ':(exclude)*node_modules/*'],
+      ...['-C', top, 'grep', '--untracked', '-I', '-w', '-o', '-E', '-e', NAMES],
+      ...['--', ...CODE.map(ext => `*${ext}`), ':(exclude)*node_modules/*'],
     ],
-    { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] },
+    { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] },
   );
-  const names = new Map<string, string>();
   for (const line of lines(found.stdout)) {
     const [, file, name] = /^(.*):([A-Z0-9_]+)$/.exec(line) ?? [];
-    if (file !== undefined && name !== undefined && !names.has(name) && !TEST_FILE.test(file)) names.set(name, file);
+    if (file !== undefined && name !== undefined) note(file, name);
   }
   return names;
 }
@@ -119,7 +130,7 @@ export function projectSigns(source: SignSource): Signs {
     for (const file of envFilesIn(dir))
       for (const name of envNames(path.join(dir, file))) if (!named.has(name)) named.set(name, file);
   }
-  for (const [name, file] of namesInCode(top)) if (!named.has(name)) named.set(name, file);
+  for (const [name, file] of namesInCode(top, files)) if (!named.has(name)) named.set(name, file);
   for (const [name, file] of named) {
     if (READS_DATA.test(name)) signs.database.push(`${name} in ${file}`);
     if (READS_SIGNIN.test(name) && !name.endsWith('_AUTH_TOKEN')) signs.signin.push(`${name} in ${file}`);

@@ -227,3 +227,15 @@ test('up names a config elsewhere in this worktree rather than write a second on
   assert.match(refused.found, /this worktree has apps\/a\/agentlane\.json/);
   assert.ok(refused.fix.includes(`up --worktree ${p.dir}/apps/a`), refused.fix);
 });
+
+test("up doesn't guess where git can't read the repository, since a config elsewhere would go unseen", t => {
+  const p = project(t, { 'package.json': VITE });
+  fs.rmSync(path.join(p.dir, '.git', 'HEAD'));
+  assert.match(p.refusal().found, /git can't read the repository at .*repo/);
+});
+
+test('up works out a project in no repository, its database included', t => {
+  const p = project(t, { 'package.json': VITE, 'src/db.ts': 'connect(process.env.DATABASE_URL)' });
+  fs.rmSync(path.join(p.dir, '.git'), { recursive: true });
+  assert.equal(configOf(p.workOut()).open.database, 'open');
+});

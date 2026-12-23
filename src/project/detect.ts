@@ -343,6 +343,13 @@ export function envNotes(missing: readonly MissingEnvFile[]): string[] {
   });
 }
 
+function repositoryAbove(start: string): string | null {
+  for (let dir = start; ; dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, '.git'))) return dir;
+    if (path.dirname(dir) === dir) return null;
+  }
+}
+
 /**
  * Works out the config of a web project that has none, from its package.json scripts and lockfile. Throws CantWorkOut,
  * saying what it found and what to do, when the project has a config elsewhere or more than one reading fits.
@@ -350,6 +357,14 @@ export function envNotes(missing: readonly MissingEnvFile[]): string[] {
 export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: string): WorkedOut {
   const start = fs.realpathSync(from);
   const listed = git(start, ['rev-parse', '--show-toplevel'])?.trim();
+  const unread = listed === undefined ? repositoryAbove(start) : null;
+  if (unread !== null) {
+    throw new CantWorkOut(
+      start,
+      `git can't read the repository at ${unread}, so up can't tell whether the project has a config elsewhere`,
+      `make git status work in ${start}, and run up again`,
+    );
+  }
   const top = listed === undefined ? start : fs.realpathSync(listed);
   const files = projectFiles(top);
   const packages = packagesOf(top, files);

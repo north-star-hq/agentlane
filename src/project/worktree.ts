@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const MAX_OUTPUT = 64 * 1024 * 1024;
+export const GIT_TIMEOUT_MS = 20_000;
 const WALK_LIMIT = 20_000;
 const WALK_DEPTH = 6;
 
@@ -11,6 +12,7 @@ export function git(dir: string, args: readonly string[]): string | null {
   const result = spawnSync('git', ['-C', dir, ...args], {
     encoding: 'utf8',
     maxBuffer: MAX_OUTPUT,
+    timeout: GIT_TIMEOUT_MS,
     stdio: ['ignore', 'pipe', 'ignore'],
   });
   return result.error === undefined && result.status === 0 ? result.stdout : null;
