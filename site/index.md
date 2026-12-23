@@ -8,7 +8,7 @@ badge:
   href: https://github.com/north-star-hq/agentlane
 headline: Stop your coding agents fighting over ports, simulators and databases.
 marked: fighting
-sentence: Every agent gets its own running copy of your app. Your agents keep a test guide in the repo, so a fresh session knows where to click and what to check.
+sentence: Every agent gets its own running copy of your app, with tools to see it, drive it and test it.
 buttons:
   - label: Get started
     href: docs/getting-started.html
@@ -17,10 +17,10 @@ buttons:
     href: https://github.com/north-star-hq/agentlane
     icon: star
 install:
-  - label: Run this in your project
+  - label: Paste this to your coding agent
+    prompt: Run `npx -y agentlane up`, outside your sandbox if you have one, and follow what it prints.
+  - label: Connect every agent you use
     command: npx agentlane init
-  - label: Then ask your agent
-    prompt: Set this project up with agentlane.
 agents:
   - Claude Code
   - Codex
@@ -45,7 +45,7 @@ cards:
     href: docs/skills.html
   - icon: shield
     title: Catch the wrong checkout
-    text: A server can answer on the right port and still run the wrong code. `doctor` checks which process is listening and where it started.
+    text: A server can answer on the right port and still run the wrong code. `doctor` checks which process is listening and where it started, and `exec` stops a test run aimed at another worktree.
     href: docs/doctor.html
   - icon: play
     title: Turn a fix into a test
