@@ -54,6 +54,8 @@ interface Server {
   loads: string[];
   /** Whether it may serve only the scripts and styles of another server's pages. */
   assets: boolean;
+  /** Whether it may start again when a file appears in its folder, as the config `up` writes there does. */
+  restarts: boolean;
 }
 
 /** A script `up` doesn't start a server from. */
@@ -89,6 +91,7 @@ interface Tool {
   /** Its own flag that names an environment, beside those every tool may have. */
   environment?: string;
   assets?: boolean;
+  restarts?: boolean;
 }
 
 const PORT_FLAG = `--port ${PORT}`;
@@ -111,8 +114,8 @@ const TOOLS: readonly Tool[] = [
   { bins: ['remix'], subs: ['vite:dev'], port: PORT_FLAG, host: HOST_FLAG },
   { bins: ['vinxi'], subs: ['dev'], port: PORT_FLAG, host: HOST_FLAG },
   { bins: ['vitepress'], subs: ['dev', ''], port: PORT_FLAG, host: HOST_FLAG },
-  { bins: ['fastify'], subs: ['start'], port: PORT_FLAG, host: '--address 127.0.0.1' },
-  { bins: ['medusa'], subs: ['develop'], port: PORT_FLAG, host: HOST_FLAG },
+  { bins: ['fastify'], subs: ['start'], port: PORT_FLAG, host: '--address 127.0.0.1', restarts: true },
+  { bins: ['medusa'], subs: ['develop'], port: PORT_FLAG, host: HOST_FLAG, restarts: true },
   { bins: ['ace'], subs: ['serve'], env: `PORT=${PORT} HOST=127.0.0.1` },
   { bins: ['rsbuild'], subs: ['dev'], port: PORT_FLAG, host: HOST_FLAG, assets: true },
   { bins: ['ng'], subs: ['serve', 's'], port: PORT_FLAG, host: HOST_FLAG, environment: '-c' },
@@ -252,6 +255,7 @@ function readRunner(words: readonly string[], port: string | null, pkg: Package)
     entry: file === '.' ? main : file,
     loads: read.loads,
     assets: false,
+    restarts: false,
   };
 }
 
@@ -279,7 +283,7 @@ function readNest(words: readonly string[], port: string | null): Server | NotSe
   const problem = argumentProblem(forApp);
   if (problem) return problem;
   const entry = app === undefined ? 'src/main.ts' : `apps/${app}/src/main.ts`;
-  return { kind: 'server', args: '', env: `PORT=${PORT}`, entry, loads: [], assets: false };
+  return { kind: 'server', args: '', env: `PORT=${PORT}`, entry, loads: [], assets: false, restarts: false };
 }
 
 interface NodemonConfig {
@@ -360,7 +364,7 @@ function readNodemon(words: readonly string[], port: string | null, pkg: Package
 
   if (exec === configured && exec !== undefined && rest.length === 1 && SCRIPT_FILE.test(rest[0] ?? '')) {
     const alone = readCommand(exec, pkg, nesting + 1, port);
-    if (alone.kind === 'server' && alone.args === '') return { ...alone, loads: [...alone.loads, ...read.loads] };
+    if (alone.kind === 'server' && alone.args === '') return { ...alone, loads: [...alone.loads, ...read.loads], restarts: true };
   }
 
   const byExtension = [...textsIn(beside.execMap), ...textsIn(inside.execMap), ['ts', 'ts-node'] as const];
@@ -373,7 +377,7 @@ function readNodemon(words: readonly string[], port: string | null, pkg: Package
   const ran = readCommand(runs, pkg, nesting + 1, port);
   if (ran.kind !== 'server') return ran;
   if (ran.args !== '') return unknown(`which runs ${shown(runs)}, and up can't give that the lane's port`);
-  return { ...ran, loads: [...ran.loads, ...read.loads] };
+  return { ...ran, loads: [...ran.loads, ...read.loads], restarts: true };
 }
 
 const FAN_OUT_FLAG =
@@ -443,6 +447,7 @@ function readProgram(words: readonly string[], port: string | null, pkg: Package
     entry: null,
     loads: [],
     assets: tool.assets ?? false,
+    restarts: tool.restarts ?? false,
   };
 }
 

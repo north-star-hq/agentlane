@@ -20,7 +20,7 @@ import {
 } from './scripts.ts';
 import { scrubbed } from './shell.ts';
 import { missingEnvFiles, projectSigns, type MissingEnvFile } from './signs.ts';
-import { git, otherWorktrees, projectFiles, readText, submoduleFiles } from './worktree.ts';
+import { git, otherWorktrees, readText, repositoryFiles, submoduleFiles, walkedFiles, WALK_LIMIT } from './worktree.ts';
 
 /** One thing `up` worked out, and the file that says so. */
 export interface Guess {
@@ -52,6 +52,8 @@ export interface WorkedOut {
   mayIgnorePort: boolean;
   /** The file such a server runs, relative to `file`'s folder. */
   entry: string | null;
+  /** Whether the server may start again when `file` appears. */
+  restarts: boolean;
   missingEnv: MissingEnvFile[];
   /** What installs the project's packages, and the folder it does that in; the command is null when there are none. */
   installs: { command: string | null; dir: string };
@@ -149,7 +151,7 @@ function packagesOf(top: string, files: readonly string[]): PlacedPackage[] {
   return files
     .filter(file => path.posix.basename(file) === 'package.json')
     .flatMap(file => {
-      const manifest = jsonObjectAt(path.join(top, file));
+      const manifest = jsonObjectAt(path.join(top, file)) ?? readJsonc(readText(path.join(top, file)));
       const folder = path.posix.dirname(file).replace(/^\.$/, '');
       const read = (beside: string) => readText(path.join(top, folder, beside));
       return manifest === null ? [] : [{ folder, manifest, read }];
@@ -652,9 +654,20 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
     );
   }
   const top = listed === undefined ? start : fs.realpathSync(listed);
-  const files = projectFiles(top);
-  const packages = packagesOf(top, files);
+  const files = listed === undefined ? walkedFiles(top) : repositoryFiles(top);
   const submodules = submoduleFiles(top);
+  if (files === null || submodules === null) {
+    throw new CantWorkOut(
+      start,
+      listed === undefined
+        ? `${top} is in no git repository and has more than ${String(WALK_LIMIT)} files, so up can't read them all`
+        : `git can't list the files of the repository at ${top}, so up can't read what an install would run`,
+      listed === undefined
+        ? `run up in the app's own folder, or make ${top} a git repository first`
+        : `make git ls-files work in ${top}, and run up again`,
+    );
+  }
+  const packages = packagesOf(top, files);
   const elsewhere = configElsewhere(
     top,
     files,
@@ -767,6 +780,7 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
     runs: `${install.manager} run ${server.start.script}`,
     mayIgnorePort: server.start.entry !== null,
     entry: server.start.entry,
+    restarts: server.start.restarts,
     missingEnv,
     installs: { command: install.command, dir: install.dir },
     scrub: text => scrubbed(text, commands),

@@ -74,15 +74,17 @@ Then it starts the server on the lane's port. Once the server answers there, `up
 
 It starts Next.js, Vite, SvelteKit, Astro, React Router, Nuxt and other common dev servers, and a Node server of your own that takes its port from the environment.
 
-Nobody has approved these commands yet, so `up` runs one only when it knows that it's harmless. Before it starts anything, it reads each command that the start would run: the script with its `pre` and `post` scripts, what nodemon executes, the project's own install scripts, and what a monorepo's root script does around the app. Generating code, such as `prisma generate`, is fine. When it doesn't know a command, or can't tell what to start, it stops before it claims anything, names what it found and says what to do next:
+Nobody has approved these commands yet, so `up` runs one only when it knows that it's harmless. Before it starts anything, it reads each command that the start would run: the script with its `pre` and `post` scripts, what nodemon executes, the install scripts of every package in the repository, and what a monorepo's root script does around the app. Generating code, such as `prisma generate`, is fine. When it doesn't know a command, or can't tell what to start, it stops before it claims anything, names what it found and says what to do next:
 
 | What it finds | What to do |
 | --- | --- |
 | A script that starts several things | Declare each server under [`services`](services.md). |
 | A command it doesn't know to be harmless before, after or around the server, such as `prisma migrate deploy` | Write `agentlane.json` with the steps you want in the `setup` hook. |
 | Production: a script, mode, environment or env file with that name | Add a dev script. `up` never starts production. |
-| Several apps in one repository | Pick one: `npx agentlane up --worktree apps/web`. |
-| A server with a number for its port in the code or the script, or one that serves only HTTPS | Make it read the port from the environment, and serve plain HTTP for development. |
+| An install script it doesn't know, in any `package.json` of the repository | Write `agentlane.json` with an install in the `setup` hook that you know is safe to run in every lane. |
+| Several apps in one repository | Pick one of those it says it can start: `npx agentlane up --worktree apps/web`. It says what stops each of the others. |
+| A server with a number for its port in the code or the script | Make it read the port from the environment. |
+| A server that speaks HTTPS, such as `next dev --experimental-https` | Take the flag out, or write `agentlane.json` with a start command without it. A lane opens its web app over HTTP. |
 | No start script, or an app in another language, also when Vite serves its styles and scripts | Write `agentlane.json`, or [ask your agent to set the project up](getting-started.md). |
 | A config on the default branch, or one somebody wrote in another worktree | Bring that one here with the command `up` prints. |
 

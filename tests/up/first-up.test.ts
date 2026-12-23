@@ -193,6 +193,44 @@ const waiting = setInterval(() => {
   assert.equal(await (await fetch(`http://127.0.0.1:${String(WEB)}/`)).text(), 'slow');
 });
 
+/** A nodemon whose server is down from when the config appears in its folder until `up` has waited for it a while. */
+const NODEMON = `#!/usr/bin/env node
+const { existsSync } = require('node:fs');
+const { createServer } = require('node:http');
+const listen = () => createServer((req, res) => res.end('watched')).listen(process.env.PORT);
+let server = listen();
+let closed = false;
+setInterval(() => {
+  if (!closed && existsSync('agentlane.json')) {
+    closed = true;
+    server.closeAllConnections();
+    server.close(() => require('node:fs').writeFileSync('closed.log', ''));
+  }
+  if (closed && existsSync('open.log') && !server.listening) server = listen();
+}, 10);
+`;
+
+test('up waits for a server that starts again because its folder got the config', LIMIT, async t => {
+  const w = bare(t);
+  fs.writeFileSync(path.join(w.project, 'package.json'), JSON.stringify({ type: 'module', scripts: { dev: 'nodemon web.mjs' } }));
+  fs.mkdirSync(path.join(w.project, 'node_modules/.bin'));
+  fs.writeFileSync(path.join(w.project, 'node_modules/.bin/nodemon'), NODEMON, { mode: 0o755 });
+  const has = (file: string) => fs.existsSync(path.join(w.project, file));
+  let now = systemClock.now();
+  let waits = 0;
+  const clock: Clock = {
+    now: () => now,
+    sleep: async ms => {
+      await systemClock.sleep(20);
+      if (!has('agentlane.json') || has('closed.log')) now += ms;
+      if (has('closed.log') && ++waits === 3) fs.writeFileSync(path.join(w.project, 'open.log'), '');
+    },
+  };
+  const ran = await run(w, 'up', [], { clock });
+  assert.equal(ran.code, 0, ran.text);
+  assert.equal(await (await fetch(`http://127.0.0.1:${String(WEB)}/`)).text(), 'watched');
+});
+
 const PORT_OF_ITS_OWN = `http://localhost:${String(WEB + 42)}`;
 
 const FAILS: [string, string, RegExp][] = [

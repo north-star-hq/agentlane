@@ -28,6 +28,8 @@ const CLOSED_MS = 3000;
 /** How long a server may answer with a server error before that counts as its page's answer: Nuxt sends 503 as it starts. */
 const STARTING_MS = 15_000;
 const UPGRADE_REQUIRED = 426;
+/** How long a server that watches its folder may take to notice the config `up` wrote there. */
+const NOTICES_MS = 3000;
 
 /** A first `up`: one in a web project with no config, on the config it worked out and hasn't written yet. */
 export interface FirstUp {
@@ -167,6 +169,18 @@ async function firstAnswer(port: number, timeoutMs: number, clock: Clock): Promi
     if (now >= deadline) return { kind: 'silent' };
     await clock.sleep(ANSWER_POLL_MS);
   }
+}
+
+/** Waits for a server that starts again when its folder changes to have done so for the config, and to answer. */
+async function afterRestart(port: number, timeoutMs: number, clock: Clock): Promise<void> {
+  const noticed = clock.now() + NOTICES_MS;
+  while ((await probeReady({ kind: 'tcp', host: 'localhost' }, port)).ready) {
+    if (clock.now() >= noticed) return;
+    await clock.sleep(ANSWER_POLL_MS);
+  }
+  const deadline = clock.now() + timeoutMs;
+  while (clock.now() < deadline && (await get(`http://localhost:${String(port)}/`, timeoutMs)) === null)
+    await clock.sleep(ANSWER_POLL_MS);
 }
 
 /** Whether a port is Node's debugger, which `--inspect` opens before the program runs. */
@@ -316,6 +330,7 @@ export async function proveFirstUp(first: FirstUp, starting: Starting): Promise<
     ? `so up wrote ${plan.file} with the guesses above. Change a wrong one there`
     : `and ${plan.file} appeared meanwhile, so up left that file as it is`;
   first.written = true;
+  if (plan.restarts) await afterRestart(port, service.timeoutMs, deps.clock);
   return `${detail}; it answers, ${wrote}${describePage(answered, leads)}`;
 }
 

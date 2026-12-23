@@ -90,8 +90,11 @@ function dependencies(manifest: Manifest): string[] {
 
 const NAMES = `${DATA_NAME}|${SIGNIN_NAME}`;
 
-/** Every variable name in the project's code that says it is about data or sign-in, and each kind of database address, with a file that has it. */
-function namesInCode(top: string, files: readonly string[]): Map<string, string> {
+/**
+ * Every variable name in the project's code that says it is about data or sign-in, and each kind of database address,
+ * with a file that has it; and whether all the code was read.
+ */
+function namesInCode(top: string, files: readonly string[]): { names: Map<string, string>; whole: boolean } {
   const names = new Map<string, string>();
   const note = (file: string, name: string) => {
     if (!names.has(name) && !TEST_FILE.test(file)) names.set(name, file);
@@ -101,13 +104,13 @@ function namesInCode(top: string, files: readonly string[]): Map<string, string>
     for (const file of files.filter(f => CODE.some(ext => f.endsWith(ext)))) {
       for (const [name] of readText(path.join(top, file)).matchAll(word)) note(file, name);
     }
-    return names;
+    return { names, whole: true };
   }
   const found = spawnSync(
     'git',
     [
       ...['-C', top, 'grep', '--untracked', '-I', '-w', '-o', '-E', '-e', NAMES, '-e', DATA_ADDRESS],
-      ...['--', ...CODE.map(ext => `*${ext}`), ':(exclude)*node_modules/*'],
+      ...['--', ...CODE.map(ext => `*${ext}`), ':(exclude)*node_modules/*', ':(exclude)*.yarn/*'],
     ],
     { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] },
   );
@@ -115,7 +118,7 @@ function namesInCode(top: string, files: readonly string[]): Map<string, string>
     const [, file, name] = FOUND_IN_CODE.exec(line) ?? [];
     if (file !== undefined && name !== undefined) note(file, name);
   }
-  return names;
+  return { names, whole: found.status === 0 || found.status === 1 };
 }
 
 const asAddress = (sign: string) => sign.replace(/:\/$/, '://');
@@ -156,11 +159,13 @@ export function projectSigns(source: SignSource): Signs {
     for (const file of allEnvFilesIn(dir))
       for (const name of envNames(path.join(dir, file))) if (!named.has(name)) named.set(name, file);
   }
-  for (const [name, file] of namesInCode(top, files)) if (!named.has(name)) named.set(name, file);
+  const code = namesInCode(top, files);
+  for (const [name, file] of code.names) if (!named.has(name)) named.set(name, file);
   for (const [name, file] of named) {
     if (READS_DATA.test(name) || IS_ADDRESS.test(name)) signs.database.push(`${asAddress(name)} in ${file}`);
     if (READS_SIGNIN.test(name) && !name.endsWith('_AUTH_TOKEN')) signs.signin.push(`${name} in ${file}`);
   }
+  if (!code.whole) signs.database.push("up couldn't read all the code to tell");
   return signs;
 }
 

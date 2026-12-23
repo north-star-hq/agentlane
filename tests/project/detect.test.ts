@@ -208,6 +208,11 @@ const OWN_SERVERS: [string, Record<string, unknown>, RegExp][] = [
     /`prisma migrate deploy` \(the postinstall script\) in package\.json/,
   ],
   [
+    'a migration in a manifest with a comment, which Bun reads',
+    { 'package.json': VITE, 'packages/db/package.json': '{ // tables\n"scripts": { "postinstall": "prisma migrate deploy" }, }' },
+    /`prisma migrate deploy` \(the postinstall script\) in packages\/db\/package\.json/,
+  ],
+  [
     "a migration in a workspace's install",
     {
       'package.json': { ...VITE, workspaces: ['packages/*'] },
@@ -499,8 +504,17 @@ test("up doesn't guess where git can't read the repository, since a config elsew
   assert.match(p.refusal().found, /git can't read the repository at .*repo/);
 });
 
-test('up works out a project in no repository, its database included', t => {
+test('up works out a project in no repository, its database and the install scripts far down in it included', t => {
   const p = project(t, { 'package.json': VITE, 'src/db.ts': 'connect(process.env.DATABASE_URL)' });
   fs.rmSync(path.join(p.dir, '.git'), { recursive: true });
+  assert.equal(configOf(p.workOut()).open.database, 'open');
+  p.write({ 'a/b/c/d/e/f/g/h/package.json': { scripts: { postinstall: 'prisma migrate deploy' } } });
+  assert.match(p.refusal().found, /`prisma migrate deploy` .* in a\/b\/c\/d\/e\/f\/g\/h\/package\.json/);
+});
+
+test("a search of the code that git doesn't finish counts as a database that lanes may share", t => {
+  const p = project(t, { 'package.json': VITE });
+  assert.equal(configOf(p.workOut()).open.database, 'none');
+  p.git('config', 'grep.threads', 'not a number');
   assert.equal(configOf(p.workOut()).open.database, 'open');
 });

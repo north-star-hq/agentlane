@@ -4,8 +4,7 @@ import path from 'node:path';
 
 const MAX_OUTPUT = 64 * 1024 * 1024;
 export const GIT_TIMEOUT_MS = 20_000;
-const WALK_LIMIT = 20_000;
-const WALK_DEPTH = 6;
+export const WALK_LIMIT = 20_000;
 
 /** What git prints for `args` in `dir`; null when it fails, `dir` is in no repository, or there is no git. */
 export function git(dir: string, args: readonly string[]): string | null {
@@ -22,42 +21,47 @@ export function lines(text: string | null | undefined, separator = '\n'): string
   return (text ?? '').split(separator).filter(line => line !== '');
 }
 
-function walk(top: string): string[] {
+/** The files under `top`, a folder in no repository, without installed packages and hidden folders; null when there are too many. */
+export function walkedFiles(top: string): string[] | null {
   const found: string[] = [];
-  const visit = (folder: string, depth: number) => {
+  const folders = [''];
+  for (const folder of folders) {
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(path.join(top, folder), { withFileTypes: true });
     } catch {
-      return;
+      continue;
     }
     for (const entry of entries) {
-      if (found.length >= WALK_LIMIT) return;
       const at = path.posix.join(folder, entry.name);
       if (entry.isFile()) found.push(at);
-      else if (entry.isDirectory() && depth < WALK_DEPTH && entry.name !== 'node_modules' && !entry.name.startsWith('.'))
-        visit(at, depth + 1);
+      else if (entry.isDirectory() && entry.name !== 'node_modules' && !entry.name.startsWith('.')) folders.push(at);
     }
-  };
-  visit('', 0);
-  return found;
+    if (found.length + folders.length > WALK_LIMIT) return null;
+  }
+  return found.sort();
 }
 
-/** The files under `top` that git tracks or would, without installed packages; outside a repository, those a walk finds. */
-export function projectFiles(top: string): string[] {
+/** The files of the repository at `top` that git tracks or would, without installed packages; null when git can't say. */
+export function repositoryFiles(top: string): string[] | null {
   const listed = git(top, ['ls-files', '-z', '--cached', '--others', '--exclude-standard']);
-  if (listed === null) return walk(top);
+  if (listed === null) return null;
   const own = lines(listed, '\0').filter(file => !/(?:^|\/)node_modules\//.test(file));
   return [...new Set(own)].filter(file => fs.existsSync(path.join(top, file)));
 }
 
-/** The files of `top`'s submodules, which git lists only by folder. */
-export function submoduleFiles(top: string): string[] {
-  return [...readText(path.join(top, '.gitmodules')).matchAll(/^\s*path\s*=\s*(.+?)\s*$/gm)].flatMap(([, folder = '']) => {
+/** The files of `top`'s submodules, which git lists only by folder; null when git can't say. */
+export function submoduleFiles(top: string): string[] | null {
+  const found: string[] = [];
+  for (const [, folder = ''] of readText(path.join(top, '.gitmodules')).matchAll(/^\s*path\s*=\s*(.+?)\s*$/gm)) {
     const inside = path.join(top, folder);
-    if (!fs.existsSync(path.join(inside, '.git'))) return [];
-    return [...projectFiles(inside), ...submoduleFiles(inside)].map(file => path.posix.join(folder, file));
-  });
+    if (!fs.existsSync(path.join(inside, '.git'))) continue;
+    const own = repositoryFiles(inside);
+    const below = submoduleFiles(inside);
+    if (own === null || below === null) return null;
+    found.push(...[...own, ...below].map(file => path.posix.join(folder, file)));
+  }
+  return found;
 }
 
 /** The other worktrees of `top`'s repository that have files on disk, its main checkout first. */
