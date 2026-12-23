@@ -1,25 +1,33 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Omer Dangoor <omerdn1@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 02:58:10 -0500
-Subject: [PATCH] perf(ios): don't check a passed flow for a crash nobody will
- see
+Subject: [PATCH] perf(ios): don't hold a run for a crash or a crash report
+ nobody will see
 
 Since cli-2.12.0, every iOS flow with an appId ends by reading the
-simulator's system log for a crash of the app (#3648). On a flow that
-passed, the only use of the answer is the crash report saved with the
-run's artifacts. The MCP run tool keeps no artifacts, so there the read
-only added its time to every call.
+simulator's system log for a crash of the app (#3648). If there was one,
+it waits up to 120 seconds for the system to write the crash report. On a
+flow that passed, the only use of the answer is the report saved with the
+run's artifacts, and on a flow that failed, its error uses only the
+crash's one-line summary. The MCP run tool keeps no artifacts, so there
+the read only added its time to every passed call, and the wait for the
+report its time to every call that failed on a crash.
 
-A passed flow with no artifacts folder now skips it. A failed flow is
-still checked, and `maestro test`, which does keep artifacts, is as it
-was.
+With no artifacts folder, a passed flow now skips the check, and a failed
+one is checked without waiting for the report: its error still names the
+crash. `maestro test`, which does keep artifacts, is as it was.
 ---
  .../maestro/cli/mcp/tools/RunToolTest.kt      | 20 +++++++++++++++++++
- .../main/java/maestro/orchestra/Orchestra.kt  |  6 ++++--
- 2 files changed, 24 insertions(+), 2 deletions(-)
+ .../src/main/java/maestro/Driver.kt           |  7 +++++--
+ .../src/main/java/maestro/Maestro.kt          |  4 ++--
+ .../main/java/maestro/drivers/IOSDriver.kt    |  7 ++++---
+ .../java/maestro/drivers/IOSDriverTest.kt     | 11 +++++++++-
+ .../main/java/maestro/orchestra/Orchestra.kt  | 11 ++++++----
+ .../kotlin/maestro/test/IntegrationTest.kt    |  2 +-
+ 7 files changed, 49 insertions(+), 13 deletions(-)
 
 diff --git a/maestro-cli/src/test/kotlin/maestro/cli/mcp/tools/RunToolTest.kt b/maestro-cli/src/test/kotlin/maestro/cli/mcp/tools/RunToolTest.kt
-index 597efaa..8d3f1f3 100644
+index 597efaa..62c6cc2 100644
 --- a/maestro-cli/src/test/kotlin/maestro/cli/mcp/tools/RunToolTest.kt
 +++ b/maestro-cli/src/test/kotlin/maestro/cli/mcp/tools/RunToolTest.kt
 @@ -11,6 +11,7 @@ import kotlinx.serialization.json.buildJsonObject
@@ -43,15 +51,15 @@ index 597efaa..8d3f1f3 100644
      }
  
 +    @Test
-+    fun `a passed run doesn't ask the device whether the app crashed, and a failed one names the crash`() {
++    fun `a passed run doesn't ask the device whether the app crashed, and a failed one names the crash without waiting for its report`() {
 +        val driver = recordingDriver()
-+        every { driver.findAppCrash("com.example.app", any()) } returns AppCrashReport("App crashed (SIGSEGV)", "crash")
++        every { driver.findAppCrash("com.example.app", any(), waitForReport = false) } returns AppCrashReport("App crashed (SIGSEGV)", "crash")
 +        val manager = sessionManager(driver)
 +
 +        val passed = RunTool.handle(runRequest { put("yaml", "appId: com.example.app\n---\n- assertTrue: true\n") }, manager)
 +
 +        assertThat(passed.isError).isFalse()
-+        verify(exactly = 0) { driver.findAppCrash(any(), any()) }
++        verify(exactly = 0) { driver.findAppCrash(any(), any(), any()) }
 +
 +        val failed = RunTool.handle(runRequest { put("yaml", "appId: com.example.app\n---\n- assertTrue: false\n") }, manager)
 +
@@ -63,11 +71,123 @@ index 597efaa..8d3f1f3 100644
      private fun recordingDriver(): Driver = mockk(relaxed = true)
  
      private fun sessionManager(driver: Driver) = McpMaestroSessionManager(
+diff --git a/maestro-client/src/main/java/maestro/Driver.kt b/maestro-client/src/main/java/maestro/Driver.kt
+index 9d6747b..13b700f 100644
+--- a/maestro-client/src/main/java/maestro/Driver.kt
++++ b/maestro-client/src/main/java/maestro/Driver.kt
+@@ -129,8 +129,11 @@ interface Driver {
+     /** Stop capture, write device logs into [outputDir], return descriptors for the manifest. */
+     fun stopAndCollectDeviceLogs(outputDir: File): List<CapturedDeviceArtifact> = emptyList()
+ 
+-    /** The crash of [appId] at/after [sinceEpochMs], if it crashed. Null when it did not, or when the driver cannot tell. */
+-    fun findAppCrash(appId: String, sinceEpochMs: Long): AppCrashReport? = null
++    /**
++     * The crash of [appId] at/after [sinceEpochMs], if it crashed. Null when it did not, or when the driver cannot tell.
++     * Without [waitForReport], a crash report the system hasn't written yet is left out of [AppCrashReport.content].
++     */
++    fun findAppCrash(appId: String, sinceEpochMs: Long, waitForReport: Boolean = true): AppCrashReport? = null
+ 
+     /** Crash + ANR for [appId] at/after [sinceEpochMs], written into [outputDir]. */
+     fun collectCrashArtifacts(appId: String?, sinceEpochMs: Long, outputDir: File): List<CapturedDeviceArtifact> = emptyList()
+diff --git a/maestro-client/src/main/java/maestro/Maestro.kt b/maestro-client/src/main/java/maestro/Maestro.kt
+index 8646a56..51c2e70 100644
+--- a/maestro-client/src/main/java/maestro/Maestro.kt
++++ b/maestro-client/src/main/java/maestro/Maestro.kt
+@@ -70,8 +70,8 @@ class Maestro(
+     suspend fun stopAndCollectDeviceLogs(outputDir: File): List<CapturedDeviceArtifact> =
+         runInterruptible(Dispatchers.IO) { driver.stopAndCollectDeviceLogs(outputDir) }
+ 
+-    suspend fun findAppCrash(appId: String, sinceEpochMs: Long): AppCrashReport? =
+-        runInterruptible(Dispatchers.IO) { driver.findAppCrash(appId, sinceEpochMs) }
++    suspend fun findAppCrash(appId: String, sinceEpochMs: Long, waitForReport: Boolean = true): AppCrashReport? =
++        runInterruptible(Dispatchers.IO) { driver.findAppCrash(appId, sinceEpochMs, waitForReport) }
+ 
+     suspend fun collectCrashArtifacts(appId: String?, sinceEpochMs: Long, outputDir: File): List<CapturedDeviceArtifact> =
+         runInterruptible(Dispatchers.IO) { driver.collectCrashArtifacts(appId, sinceEpochMs, outputDir) }
+diff --git a/maestro-client/src/main/java/maestro/drivers/IOSDriver.kt b/maestro-client/src/main/java/maestro/drivers/IOSDriver.kt
+index 2d3677c..622f09b 100644
+--- a/maestro-client/src/main/java/maestro/drivers/IOSDriver.kt
++++ b/maestro-client/src/main/java/maestro/drivers/IOSDriver.kt
+@@ -621,18 +621,19 @@ class IOSDriver(
+      * tens of seconds), so it is waited for only once a crash is known, and its absence does not
+      * make the crash any less of one.
+      */
+-    override fun findAppCrash(appId: String, sinceEpochMs: Long): AppCrashReport? {
++    override fun findAppCrash(appId: String, sinceEpochMs: Long, waitForReport: Boolean): AppCrashReport? {
+         val simulatorId = iosDevice.deviceId ?: return null
+         val terminations = terminationFinder.find(simulatorId, appId, sinceEpochMs)
+             ?: return findCrashReportOnly(simulatorId, appId, sinceEpochMs)
+         val crash = terminations.lastOrNull { it.isCrash } ?: return null
+ 
+-        val report = crashFileFinder.waitForCrashFileOfProcess(simulatorId, crash.pid, sinceEpochMs, CRASH_REPORT_TIMEOUT_MS)
++        val reportTimeoutMs = if (waitForReport) CRASH_REPORT_TIMEOUT_MS else 0
++        val report = crashFileFinder.waitForCrashFileOfProcess(simulatorId, crash.pid, sinceEpochMs, reportTimeoutMs)
+         return AppCrashReport(
+             message = crash.summary,
+             content = report?.readText()
+                 ?: "${crash.summary}: $appId (pid ${crash.pid}) was terminated by ${crash.signalName}.\n" +
+-                    "The system wrote no crash report for it within ${CRASH_REPORT_TIMEOUT_MS / 1000}s.\n",
++                    "The system wrote no crash report for it within ${reportTimeoutMs / 1000}s.\n",
+         )
+     }
+ 
+diff --git a/maestro-client/src/test/java/maestro/drivers/IOSDriverTest.kt b/maestro-client/src/test/java/maestro/drivers/IOSDriverTest.kt
+index a0af2b0..6dd48e0 100644
+--- a/maestro-client/src/test/java/maestro/drivers/IOSDriverTest.kt
++++ b/maestro-client/src/test/java/maestro/drivers/IOSDriverTest.kt
+@@ -109,6 +109,7 @@ class IOSDriverTest {
+         termination: AppTermination?,
+         report: File?,
+         logReadable: Boolean = true,
++        waitForReport: Boolean = true,
+     ): Triple<AppCrashReport?, IOSCrashFileFinder, File?> {
+         val iosDevice = mockk<IOSDevice>(relaxed = true) { every { deviceId } returns "SIM" }
+         val terminations = mockk<IOSAppTerminationFinder> {
+@@ -119,7 +120,7 @@ class IOSDriverTest {
+             every { waitForCrashFile("SIM", "com.example.app", any(), any(), any()) } returns report
+         }
+         val driver = IOSDriver(iosDevice, crashFileFinder = reports, terminationFinder = terminations)
+-        return Triple(driver.findAppCrash("com.example.app", sinceEpochMs = 0), reports, report)
++        return Triple(driver.findAppCrash("com.example.app", sinceEpochMs = 0, waitForReport), reports, report)
+     }
+ 
+     @Test
+@@ -148,6 +149,14 @@ class IOSDriverTest {
+         assertThat(crash.content).contains("com.example.app (pid 4242) was terminated by SIGSEGV")
+     }
+ 
++    @Test
++    fun `the app crashed and nobody saves the report - the crash is returned without waiting for one`() {
++        val (crash, reports) = findAppCrash(AppTermination(pid = 4242, domain = 2, code = 11), report = null, waitForReport = false)
++
++        assertThat(crash!!.message).isEqualTo("App crashed (SIGSEGV)")
++        verify(exactly = 1) { reports.waitForCrashFileOfProcess("SIM", 4242, any(), 0, any()) }
++    }
++
+     @Test
+     fun `the simulator log cannot be read - falls back to one look for a report, without waiting`() {
+         val (crash, reports) = findAppCrash(termination = null, report = null, logReadable = false)
 diff --git a/maestro-orchestra/src/main/java/maestro/orchestra/Orchestra.kt b/maestro-orchestra/src/main/java/maestro/orchestra/Orchestra.kt
-index 8cf7afb..4f43cc3 100644
+index 8cf7afb..79b299b 100644
 --- a/maestro-orchestra/src/main/java/maestro/orchestra/Orchestra.kt
 +++ b/maestro-orchestra/src/main/java/maestro/orchestra/Orchestra.kt
-@@ -297,14 +297,16 @@ class Orchestra(
+@@ -213,12 +213,13 @@ class Orchestra(
+ 
+     /**
+      * Asks the device whether the app under test crashed during this flow. Not cancellable, like the
+-     * rest of flow-end collection, and best-effort: failing to ask is not a crash.
++     * rest of flow-end collection, and best-effort: failing to ask is not a crash. The system can take a
++     * while to write the crash report, so it is waited for only when there is a bundle to save it in.
+      */
+     private suspend fun findAppCrash(flowStartMs: Long): AppCrashReport? {
+         val app = artifactsGenerator.appUnderTest ?: return null
+         return try {
+-            withContext(NonCancellable) { maestro.findAppCrash(app, flowStartMs) }
++            withContext(NonCancellable) { maestro.findAppCrash(app, flowStartMs, waitForReport = artifactsDir != null) }
+         } catch (e: Exception) {
+             logger.warn("Could not check whether $app crashed", e)
+             null
+@@ -297,14 +298,16 @@ class Orchestra(
  
              jsEngine.close()
  
@@ -86,3 +206,16 @@ index 8cf7afb..4f43cc3 100644
              if (crash != null && flowFailed) {
                  throw MaestroException.AppCrash(crash.message).also { appCrash -> exception?.let(appCrash::addSuppressed) }
              }
+diff --git a/maestro-test/src/test/kotlin/maestro/test/IntegrationTest.kt b/maestro-test/src/test/kotlin/maestro/test/IntegrationTest.kt
+index 8abf60b..461f9f0 100644
+--- a/maestro-test/src/test/kotlin/maestro/test/IntegrationTest.kt
++++ b/maestro-test/src/test/kotlin/maestro/test/IntegrationTest.kt
+@@ -3162,7 +3162,7 @@ class IntegrationTest {
+ 
+     /** A device on which the app under test left a crash report during the flow. */
+     private fun crashReportingDriver(): FakeDriver = object : FakeDriver() {
+-        override fun findAppCrash(appId: String, sinceEpochMs: Long) =
++        override fun findAppCrash(appId: String, sinceEpochMs: Long, waitForReport: Boolean) =
+             AppCrashReport(message = "EXC_BREAKPOINT (SIGTRAP)", content = "crash")
+     }.also {
+         it.setLayout(FakeLayoutElement())

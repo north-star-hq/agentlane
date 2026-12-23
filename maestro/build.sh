@@ -349,8 +349,11 @@ build_distribution() {
     "inline run echoes only the env the caller passed, and the flow still gets the shell's MAESTRO_ variables" \
     "the run tool's env test" 0009
   require_test "$cli/TEST-maestro.cli.mcp.tools.RunToolTest.xml" \
-    "a passed run doesn't ask the device whether the app crashed, and a failed one names the crash" \
+    "a passed run doesn't ask the device whether the app crashed, and a failed one names the crash without waiting for its report" \
     "the run tool's crash check test" 0041
+  require_test "$client/TEST-maestro.drivers.IOSDriverTest.xml" \
+    'the app crashed and nobody saves the report - the crash is returned without waiting for one' \
+    "the crash report's wait test" 0041
   require_test "$driver/TEST-xcuitest.RunnerTokenTest.xml" 'a random token carries 256 bits and differs on every launch' \
     "the runner token test" 0020
   require_test "$installer" 'a runner that refuses the token holds the port, so start fails without launching a runner' \
@@ -389,7 +392,15 @@ build_distribution() {
     'an Android session for a serial the adb server no longer lists fails, naming it, and reaches no other device' \
     "the CLI session's missing device test" 0031
   require_test "$client/TEST-maestro.DeviceGoneTest.xml" \
-    'waitForAnimationToEnd takes no more screenshots once the device is gone' "the lost device's wait test" 0040
+    'waitForAnimationToEnd goes on until the screen is still after an Android device was unreachable for a moment' \
+    "the briefly lost device's wait test" 0040
+  require_test "$client/TEST-maestro.DeviceGoneTest.xml" \
+    'a wait on a device that stays gone fails after a few paced tries, long before its timeout' \
+    "the lost device's wait test" 0040
+  require_test "$client/TEST-maestro.DeviceGoneTest.xml" \
+    'waitForAnimationToEnd fails when the device is still gone at its timeout' "the lost device's timeout test" 0040
+  require_test "$client/TEST-maestro.DeviceGoneTest.xml" \
+    'waitForAnimationToEnd fails at once when the iOS runner is gone' "the lost runner's wait test" 0040
   require_test "$client/TEST-maestro.DeviceGoneTest.xml" \
     'waitUntilScreenIsStatic on iOS asks no more once the runner is gone' "the lost runner's settle test" 0040
 }

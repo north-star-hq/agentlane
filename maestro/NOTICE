@@ -28,6 +28,7 @@ maestro-cli/src/test/kotlin/maestro/cli/mcp/tools/RunToolTest.kt
 maestro-cli/src/test/kotlin/maestro/cli/mcp/tools/ViewHierarchyFormattersTest.kt
 maestro-cli/src/test/kotlin/maestro/cli/session/MaestroSessionManagerTest.kt
 maestro-cli/src/test/kotlin/maestro/cli/update/UpdatesTest.kt
+maestro-client/src/main/java/maestro/Driver.kt
 maestro-client/src/main/java/maestro/Maestro.kt
 maestro-client/src/main/java/maestro/android/AdbServerDevices.kt
 maestro-client/src/main/java/maestro/android/AndroidAppFiles.kt
@@ -65,3 +66,4 @@ maestro-orchestra-models/build.gradle.kts
 maestro-orchestra-models/src/main/java/maestro/orchestra/util/Env.kt
 maestro-orchestra-models/src/test/kotlin/maestro/orchestra/util/EnvTest.kt
 maestro-orchestra/src/main/java/maestro/orchestra/Orchestra.kt
+maestro-test/src/test/kotlin/maestro/test/IntegrationTest.kt
