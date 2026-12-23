@@ -19,8 +19,8 @@ Clones the Maestro tag pinned in maestro/upstream.env, applies maestro/patches/,
 rebuilds the iOS runner from source, runs the unit tests (the runner's Swift
 library, the iOS driver and client, the Android quick tap, launchApp's
 permissions and device lookup, a device that goes away, flow env vars, the MCP
-server and the CLI session's runner port), checks the distribution carries no telemetry, and writes
-DIR/maestro-<version>.zip and DIR/maestro-<version>.zip.sha256.
+server and the CLI session's runner port), checks the distribution carries no
+telemetry, and writes DIR/maestro-<version>.zip and DIR/maestro-<version>.zip.sha256.
 DIR defaults to maestro/out.
 
 A local build's version is BUILD_VERSION with build metadata naming this
