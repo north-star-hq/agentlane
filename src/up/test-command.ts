@@ -77,8 +77,8 @@ const SESSIONS = new Set([
   ...['tmux', 'screen', 'zellij', 'claude', 'codex', 'gemini', 'grok', 'copilot', 'cursor-agent', 'agy', 'opencode', 'aider'],
 ]);
 const INTERPRETERS = new Set(['node', 'tsx', 'ts-node', 'bun', 'deno', 'python', 'python3', 'ruby', 'perl', 'php']);
-const PACKAGE_MANAGERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
-const TASK_RUNNERS = new Set([
+export const PACKAGE_MANAGERS: ReadonlySet<string> = new Set(['npm', 'pnpm', 'yarn', 'bun']);
+export const TASK_RUNNERS: ReadonlySet<string> = new Set([
   'turbo',
   'nx',
   'lerna',
@@ -132,10 +132,13 @@ const WRAPPERS: Record<string, readonly string[]> = {
 };
 const FOLDER_OPTIONS = ['--prefix', '-C', '--dir', '--cwd'];
 const WORKSPACE_OPTIONS = ['-w', '--workspace', '--filter', '-F'];
+/** The options of package managers that name a folder or a workspace. */
+export const MANAGER_OPTIONS: ReadonlySet<string> = new Set([...FOLDER_OPTIONS, ...WORKSPACE_OPTIONS]);
 /** Where a workspace's package usually is, from the folder of the project. */
 const WORKSPACE_FOLDERS = ['.', 'node_modules', 'apps', 'packages'];
 const RUNS_NO_TEST = new Set(['--help', '-h', '--version', '--list', '--listTests']);
 
+const PLAYWRIGHT_CLI = /[\\/](@playwright[\\/]test|playwright)[\\/]cli\.js$/;
 const ASSIGNMENT = /^\w+=/;
 const TEST_NAME = /(^|[^a-z])(e2e|tests?|specs?|smoke|integration|acceptance|verify)([^a-z]|$)/i;
 /** Names of runners in the name of a script, a container or a task whose steps aren't here to read. */
@@ -191,6 +194,13 @@ function programName(word: string): string {
 
 function namesTests(name: string): boolean {
   return TEST_NAME.test(name) || RUNNER_NAME.test(name);
+}
+
+/** The test runner a word names, as `readCommand` calls it; null for any other word. */
+export function runnerNamed(word: string): string | null {
+  const program = programName(word);
+  if (program === 'playwright' || PLAYWRIGHT_CLI.test(word)) return 'Playwright';
+  return Object.hasOwn(RUNNERS, program) ? (RUNNERS[program]?.name ?? null) : null;
 }
 
 /** Whether a word is a program whose arguments are read here. */
@@ -377,8 +387,7 @@ class Reading {
       return;
     }
     if (args.some(arg => RUNS_NO_TEST.has(arg))) return;
-    const inPlaywright = /[\\/](@playwright[\\/]test|playwright)[\\/]cli\.js$/.test(first);
-    if (program === 'playwright' || inPlaywright) {
+    if (runnerNamed(first) === 'Playwright') {
       this.found.playwright ||= args[0] === 'test';
       return;
     }
