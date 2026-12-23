@@ -3,8 +3,26 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { CONFIG_FILE } from '../name.ts';
 import { scriptsOf, type Manifest } from './commands.ts';
-import { CODE, COMPOSE_FILE, ENV_EXAMPLE, envFilesIn, isTestFile, proxiedServers, type Running, saysData } from './signs.ts';
-import { foldersInRepository, GIT_TIMEOUT_MS, isUnreadable, lines, otherWorktrees, readText } from './worktree.ts';
+import {
+  CODE,
+  COMPOSE_FILE,
+  ENV_EXAMPLE,
+  envFilesIn,
+  isTestFile,
+  isUsualEnvFile,
+  proxiedServers,
+  type Running,
+  saysData,
+} from './signs.ts';
+import {
+  foldersInRepository,
+  GIT_TIMEOUT_MS,
+  isUnreadable,
+  lines,
+  otherWorktrees,
+  readText,
+  withoutConfigComments,
+} from './worktree.ts';
 
 /** Where data is, seen from two lanes: in each one's worktree, in one place, or in a place the files don't tell. */
 export type Reach = 'own' | 'shared' | 'unclear';
@@ -183,10 +201,33 @@ function settingsIn(envFiles: readonly string[]): Map<string, Setting[]> {
   return new Map([...examples, ...real]);
 }
 
-const ENV_LOADER = /\b(?:dotenvx?|env-cmd)\b/;
-const LOADER_FILE = /(?:^|\s)(?:-e|-f|--file|-r|--rc-file)(?:=|\s+)["']?([^\s"'=]*[./][^\s"'=]*)/g;
+const ENV_LOADER = /^(?:.*\/)?(?:(env-cmd)|dotenv(?:x|-\w+)?)(?:@.*)?$/;
+const LOADS_FILE = /^(?:-e|-f|--file)$/;
+/** env-cmd's own, whose `-e` names an environment in the file and not the file. */
+const ENV_CMD_LOADS_FILE = /^(?:-f|--file|-r|--rc-file)$/;
+const LOADER_VALUED = /^(?:-[efrcvp]|-fk|--(?:env|file|rc-file|environments|env-keys-file|convention|log-level|path))$/;
+/** An env file as a loader's own code or data, whose variables aren't on lines of their own. */
+const NOT_LINES = /\.(?:[cm]?[jt]s|json|ya?ml|toml)$/;
 const ENV_FILE_SET =
-  /(?:^|\s)(?:--(?:env-file(?:-if-exists)?|dotenv)(?:=|\s+)|\w*(?:env_(?:file|path)|dotenv_config_path)=)["']?([^\s"']+)/gi;
+  /(?:^|[\s"'])(?:--(?:env-file(?:-if-exists)?|dotenv)(?:=|\s+)|\w*(?:env_(?:file|path)|dotenv_config_path)=)["']?([^\s"']+)/gi;
+
+/** The files that the env-file loaders among a command's words are told to load. */
+function filesOfLoaders(words: readonly string[]): string[] {
+  return words.flatMap((word, at) => {
+    const loader = ENV_LOADER.exec(word);
+    if (!loader) return [];
+    const isFile = loader[1] === undefined ? LOADS_FILE : ENV_CMD_LOADS_FILE;
+    const files: string[] = [];
+    for (let i = words[at + 1] === 'run' ? at + 2 : at + 1; i < words.length; i++) {
+      const [, name, joined] = /^(--?\w[\w-]*)(?:=(.*))?$/.exec(words[i] ?? '') ?? [];
+      if (name === undefined) break;
+      const next = words[i + 1] ?? '';
+      const value = joined ?? (LOADER_VALUED.test(name) && next !== '' && !next.startsWith('-') ? words[++i] : undefined);
+      if (isFile.test(name) && value !== undefined && !value.includes('=')) files.push(value);
+    }
+    return files;
+  });
+}
 
 /** The env files that a command names for what it runs, also through the scripts of its package. */
 function envFilesNamed(command: string, scripts: ReadonlyMap<string, string>): Set<string> {
@@ -194,9 +235,8 @@ function envFilesNamed(command: string, scripts: ReadonlyMap<string, string>): S
   const commands = new Set([command]);
   for (const one of commands) {
     for (const part of one.split(/[;&|\n]+/)) {
-      const patterns = ENV_LOADER.test(part) ? [LOADER_FILE, ENV_FILE_SET] : [ENV_FILE_SET];
-      for (const [, file = ''] of patterns.flatMap(pattern => [...part.matchAll(pattern)])) named.add(file);
       const words = part.split(/[\s"']+/);
+      for (const file of [...filesOfLoaders(words), ...[...part.matchAll(ENV_FILE_SET)].map(m => m[1] ?? '')]) named.add(file);
       for (const [name, script] of scripts)
         if (words.some((word, i) => word === name && /^(?:run|run-script|npm|pnpm|yarn|bun)$/.test(words[i - 1] ?? '')))
           commands.add(script);
@@ -205,7 +245,7 @@ function envFilesNamed(command: string, scripts: ReadonlyMap<string, string>): S
   return named;
 }
 
-/** The env files the app's commands name: those to read, and those of the rest that no lane has a copy of its own of. */
+/** The env files the app's commands name, less those any app reads: the ones to read, and the ones that can't be. */
 function loadedFiles({ top, runs, packages }: DataSource, envDirs: readonly string[]): { read: string[]; not: string[] } {
   const read: string[] = [];
   const not: string[] = [];
@@ -214,10 +254,11 @@ function loadedFiles({ top, runs, packages }: DataSource, envDirs: readonly stri
     const manifest = packages.find(p => p.folder === folder)?.manifest ?? {};
     for (const file of envFilesNamed(start, scriptsOf(manifest))) {
       const at = path.resolve(top, folder, file);
-      if (envDirs.includes(path.dirname(at))) continue;
+      if (isUsualEnvFile(path.basename(at)) && envDirs.includes(path.dirname(at))) continue;
       const inApp = !path.relative(path.join(top, folder), at).startsWith('..');
       const found = inApp ? roots.map(root => path.join(root, path.relative(top, at))).filter(copy => fs.existsSync(copy)) : [];
-      if (found.length > 0) read.push(...found);
+      const inLines = (copy: string) => !NOT_LINES.test(copy) && !readText(copy).trimStart().startsWith('{');
+      if (found.length > 0 && found.every(inLines)) read.push(...found);
       else not.push(/^~|\$/.test(file) ? file : path.relative(top, at));
     }
   }
@@ -356,11 +397,7 @@ function bindingsOf({ top, home, files, runs, packages }: DataSource): [string, 
   return files
     .filter(file => WRANGLER.test(file) && !isTestFile(file, home))
     .flatMap(file =>
-      [
-        ...readText(path.join(top, file))
-          .replace(/(^|\s)(?:\/\/|#).*$/gm, '$1')
-          .matchAll(BINDINGS),
-      ]
+      [...withoutConfigComments(readText(path.join(top, file))).matchAll(BINDINGS)]
         .flatMap(([, table, list = '']) => (table === undefined ? list.split('}') : [table]))
         .flatMap((binding): [string, DataLead][] => {
           const name = /\bbinding["']?\s*[:=]\s*["'](\w+)["']/.exec(binding)?.[1];

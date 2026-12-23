@@ -120,8 +120,13 @@ function allEnvFilesIn(dir: string): string[] {
   }
 }
 
+/** Whether a file of this name is one that an app reads its variables from by itself. */
+export function isUsualEnvFile(name: string): boolean {
+  return ENV_FILE.test(name) && !NOT_FOR_DEV.test(name);
+}
+
 function envFilesIn(dir: string): string[] {
-  return allEnvFilesIn(dir).filter(name => !NOT_FOR_DEV.test(name));
+  return allEnvFilesIn(dir).filter(isUsualEnvFile);
 }
 
 /** The variables an env file sets. Its values are never kept. */

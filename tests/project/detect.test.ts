@@ -217,6 +217,23 @@ const OWN_SERVERS: [string, Record<string, unknown>, RegExp][] = [
     /dev\.js can run other programs/,
   ],
   [
+    "a file loaded first by a name in package.json's imports, which runs other programs",
+    {
+      'package.json': {
+        ...VITE,
+        scripts: { dev: "node --import '#first' node_modules/vite/bin/vite.js" },
+        imports: { '#first': './migrate.mjs' },
+      },
+      'migrate.mjs': "import 'node:child_process'",
+    },
+    /migrate\.mjs can run other programs/,
+  ],
+  [
+    "a file loaded first that isn't there to read",
+    { 'package.json': { ...VITE, scripts: { dev: "node --import '#first' node_modules/vite/bin/vite.js" } } },
+    /up can't find #first, which it runs before the server/,
+  ],
+  [
     'a file its dev server loads first that runs other programs',
     {
       'package.json': { ...VITE, scripts: { dev: 'node -r ./migrate.cjs node_modules/vite/bin/vite.js' } },
@@ -454,6 +471,10 @@ const USES_DATA: [string, Record<string, unknown>][] = [
     { 'package.json': { ...VITE, scripts: { dev: 'dotenv -e config/.env -- vite' } }, 'config/.env': 'JOBS=redis://localhost' },
   ],
   [
+    'an env file of any name beside the app that its script names',
+    { 'package.json': { ...VITE, scripts: { dev: 'dotenv -e dev -- vite' } }, dev: 'JOBS=redis://localhost' },
+  ],
+  [
     "an env file outside the app's folder that its script names",
     { 'package.json': { ...VITE, scripts: { dev: 'dotenv -e ../shared/.env -- vite' } } },
   ],
@@ -505,7 +526,6 @@ test('an env file is read for its names and never its values, also the one only 
   const bare = p.workOut();
   assert.deepEqual(configOf(bare).open, { signin: 'none', guide: 'open' });
   assert.equal(bare.guesses.find(({ what }) => what === 'database')?.value, 'agentlane found no data the lanes share');
-  assert.match(bare.notes.join('\n'), /if the lanes do share data, set setup\.database to "open" in agentlane\.json/);
   p.write({
     '.env.local': 'POSTGRES_URL=postgres://hidden-value\nexport AUTH_SECRET="hidden-value"\n',
     '.env.production': 'A=1',

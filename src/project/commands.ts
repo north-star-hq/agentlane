@@ -93,8 +93,10 @@ const NODE_FLAG =
 export const NODE_VALUES =
   /^(?:--watch-path|--env-file(?:-if-exists)?|-r|--require|--import|--loader|--experimental-loader|--preload|--conditions|-C|--dns-result-order|--title|--project|-P|--compilerOptions|-O|--ignore|-I|--ignore-watch|--interval|--debounce|--tsconfig|--include|--exclude|--presets|--plugins|--extensions)$/;
 const PRELOADS = /^(?:-r|--require|--import|--loader|--experimental-loader|--preload)$/;
-/** What names a file of the project and not a package, in a preload. */
-const OWN_FILE = /^(?:[./#]|file:)/;
+/** What names a file of the project in a preload, as it stands: with nothing in it that a shell fills in. */
+const OWN_FILE = /^(?:[./#]|file:)[^$`~*?{}]*$/;
+/** What names a package, or a file in one. */
+const PACKAGE = /^(?!.*(?:^|\/)\.\.(?:\/|$))(?:node:)?(?:@[\w.-]+\/)?\w[\w.-]*(?:\/[\w.-]+)*$/;
 
 export interface Flag {
   name: string;
@@ -125,16 +127,28 @@ export function nodeFlags(flags: readonly Flag[]): { problem: Problem } | { prob
       const problem = environmentProblem(name, value);
       if (problem) return { problem };
     }
-    if (PRELOADS.test(name) && value !== null && OWN_FILE.test(value)) loads.push(value);
+    if (!PRELOADS.test(name) || (value !== null && PACKAGE.test(value))) continue;
+    if (value === null || !OWN_FILE.test(value))
+      return {
+        problem: unknown(`with ${name} ${value === null ? 'and no file' : shown(value)}, and up can't tell what that runs first`),
+      };
+    loads.push(value);
   }
   return { problem: null, loads };
 }
 
+/** The options the caller's own shell has set, which any command run there gets. */
+const INHERITED = /^\$(?:NODE_OPTIONS|\{NODE_OPTIONS(?::?-)?\})$/;
+
 /** Why `up` doesn't run a program with these options in NODE_OPTIONS; null when it knows them all. */
 function nodeOptionsProblem(value: string): Problem | null {
   const flags: Flag[] = [];
-  for (let left = value.replaceAll('"', '').split(/\s+/).filter(Boolean); left.length > 0;) {
+  const words = (value.match(/(?:"[^"]*"|[^\s"])+/g) ?? []).map(word => word.replaceAll('"', ''));
+  for (let left = words; left.length > 0;) {
     const read = flagsOf(left, NODE_VALUES);
+    const [other = ''] = read.rest;
+    if (other.includes('$') && !INHERITED.test(other))
+      return unknown(`which sets NODE_OPTIONS to ${shown(other)}, and up can't tell what that runs first`);
     flags.push(...read.flags);
     left = read.rest.slice(1);
   }

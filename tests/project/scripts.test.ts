@@ -66,7 +66,7 @@ const SERVERS: [string, Record<string, string>, { script?: string; args?: string
   ],
   [
     'options for Node that set a limit and load a package',
-    { dev: 'NODE_OPTIONS="--max-old-space-size=4096 --import tsx" next dev' },
+    { dev: 'NODE_OPTIONS="$NODE_OPTIONS --max-old-space-size=4096 --import tsx --require @acme/env/register" next dev' },
     { script: 'dev' },
   ],
   ['folders a build writes removed first', { predev: 'rimraf .next dist', dev: 'next dev' }, { script: 'dev' }],
@@ -140,6 +140,13 @@ const REFUSED: [string, Record<string, string>][] = [
   ['unknown', { dev: 'PATH=./bin:$PATH next dev' }],
   ['unknown', { dev: 'NODE_OPTIONS=--require=./migrate.cjs vite' }],
   ['unknown', { dev: `cross-env NODE_OPTIONS='$NODE_OPTIONS --import "./migrate.mjs"' vite` }],
+  ['unknown', { dev: 'NODE_OPTIONS="--require $PWD/migrate.cjs" vite' }],
+  ['unknown', { dev: 'NODE_OPTIONS="--inspect $PRELOADS" vite' }],
+  ['unknown', { dev: 'node -r $PWD/migrate.cjs node_modules/vite/bin/vite.js' }],
+  ['unknown', { dev: 'tsx --import ~/migrate.mjs src/index.ts' }],
+  ['unknown', { dev: `node --import 'data:text/javascript,import "./migrate.mjs"' server.js` }],
+  ['unknown', { dev: 'node -r dotenv/../../migrate.cjs server.js' }],
+  ['unknown', { dev: 'nodemon -r $PWD/migrate.cjs server.js' }],
   ['unknown', { dev: 'wrangler dev -c cloudflare/wrangler.toml' }],
   ['unknown', { dev: './scripts/next dev' }],
   ['fixed-port', { dev: 'astro dev --port 3000' }],
@@ -176,11 +183,21 @@ const BESIDE: [string, string, string, unknown, string][] = [
   ['nodemon.json sets', 'nodemon server.js', 'nodemon.json', { env: { NODE_ENV: 'production' } }, 'production'],
   ["Cloudflare's config builds first", 'wrangler dev', 'wrangler.json', { build: { command: 'sh migrate.sh' } }, 'unknown'],
   ["Cloudflare's config connects to", 'wrangler dev', 'wrangler.json', { d1_databases: [{ remote: true }] }, 'unknown'],
+  ["Cloudflare's config builds first by a dotted key", 'wrangler dev', 'wrangler.toml', 'build.command = "sh m.sh"', 'unknown'],
+  [
+    "Cloudflare's config builds first by a command that looks like a comment",
+    'wrangler dev',
+    'wrangler.toml',
+    '# command = "tsc"\n[build]\ncommand = "echo // && sh m.sh"',
+    'unknown',
+  ],
+  ["Cloudflare's config connects to by a dotted key", 'wrangler dev', 'wrangler.toml', 'ai.remote = true', 'unknown'],
 ];
 
 for (const [what, dev, file, config, kind] of BESIDE) {
   test(`up accounts for what ${what}`, () => {
-    const read = (asked: string) => (asked === file ? JSON.stringify(config) : '');
+    const text = typeof config === 'string' ? config : JSON.stringify(config);
+    const read = (asked: string) => (asked === file ? text : '');
     assert.equal(startScript({ scripts: { dev } }, read)?.kind, kind);
     assert.equal(startScript({ scripts: { dev } })?.kind, 'server');
   });

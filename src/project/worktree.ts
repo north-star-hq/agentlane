@@ -91,6 +91,15 @@ export function withoutComments(code: string): string {
   return code.replace(/^\s*\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
 }
 
+/** A text in TOML or JSON, with its quotes. */
+export const QUOTED_TEXT = String.raw`("""[\s\S]*?"""|'''[\s\S]*?'''|"(?:[^"\\\n]|\\.)*"|'[^'\n]*')`;
+
+/** A TOML or JSON file's text without its comments; what looks like one inside a text stays. */
+export function withoutConfigComments(config: string): string {
+  const comments = new RegExp(String.raw`${QUOTED_TEXT}|\/\*[\s\S]*?\*\/|(?:\/\/|#).*`, 'g');
+  return config.replace(comments, (_whole, text?: string) => text ?? '');
+}
+
 /** Whether something is there by this name that can't be read. */
 export function isUnreadable(file: string): boolean {
   try {

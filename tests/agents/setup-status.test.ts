@@ -319,6 +319,33 @@ const CASES: Case[] = [
     expected: ['open', /can't tell whether the lanes share what \.\.\/shared\/\.env sets \(agentlane hasn't read it\)$/],
   },
   {
+    what: 'an env file of any name in the app’s own folder that its start script loads, beside a SQLite file',
+    config: { setup: {}, start: 'exec npm run dev' },
+    files: {
+      'package.json': '{"scripts": {"dev": "env-cmd -f dev-vars node web.mjs"}}',
+      'dev-vars': `STORE=postgres://${SECRET}/dev\n`,
+      'src/data.ts': "new Database('./data/app.db');\nopen(process.env.STORE);\n",
+    },
+    part: 'database',
+    expected: ['open', /the lanes still share STORE \(in src\/data\.ts\), though each worktree has its own app\.db/],
+  },
+  {
+    what: 'an env file of JSON that its start script loads',
+    config: { setup: {}, start: 'exec npm run dev' },
+    files: {
+      'package.json': '{"scripts": {"dev": "env-cmd -r ./.env-cmdrc -e dev node web.mjs"}}',
+      '.env-cmdrc': `{"dev": {"STORE": "postgres://${SECRET}/dev"}}\n`,
+    },
+    part: 'database',
+    expected: ['open', /can't tell whether the lanes share what \.env-cmdrc sets \(agentlane hasn't read it\)$/],
+  },
+  {
+    what: 'dotenv preloaded by Node, which loads no file by a name of its own',
+    config: { setup: {}, start: 'exec nodemon -e ts -r dotenv/config web.mjs' },
+    part: 'database',
+    expected: ['finished', /^agentlane found no data the lanes share$/],
+  },
+  {
     what: 'the same file, whose data the lanes share on purpose',
     config: { setup: { database: ['.env'] }, start: 'exec npm run dev' },
     files: { 'package.json': '{"scripts": {"dev": "dotenv -e ../shared/.env -- node web.mjs"}}' },
