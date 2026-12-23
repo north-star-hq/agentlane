@@ -55,7 +55,7 @@ A JavaScript-only change can use an existing native build when the configured [c
 
 ## A device pool
 
-agentlane reuses [pool devices](devices.md#the-pool) of the requested type. When it has to create a simulator, it [copies one that has been through its first boot](devices.md#how-a-new-simulator-starts-fast), so a `claim --boot` that took 34 to 77 seconds takes 5 to 6. On Android, a clean emulator shutdown saves a Quick Boot snapshot for the next start. A new emulator still needs a cold boot.
+agentlane reuses [pool devices](devices.md#the-pool) of the requested type. When it has to create a simulator, it [copies one that has been through its first boot](devices.md#how-a-new-simulator-starts-fast), so a `claim --boot` that took 34 to 77 seconds takes 5 to 16. On Android, a clean emulator shutdown saves a Quick Boot snapshot for the next start. A new emulator still needs a cold boot.
 
 ## Lanes in parallel
 

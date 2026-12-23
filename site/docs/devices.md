@@ -20,18 +20,18 @@ The pool never touches a simulator or emulator you made yourself. Emulators run 
 
 A simulator's first boot takes far longer than its later ones, because iOS sets itself up. agentlane goes through that once per device type and runtime, and copies the result into each new simulator:
 
-|                                           | Without a template | From a template |
-| ----------------------------------------- | ------------------ | --------------- |
-| `claim --boot` that creates its simulator | 34 to 77 s         | 5 to 6 s        |
+|                                           | Without a template       | From a template        |
+| ----------------------------------------- | ------------------------ | ---------------------- |
+| `claim --boot` that creates its simulator | 34 to 77 s, median 41 s  | 5 to 16 s, median 6 s  |
 
-These are five pairs of runs on iOS 26.5, one after the other, on a Mac that other builds kept busy. On iOS 26.1 a copy gains less, 25 s against 37 to 44 s, because that version builds its list of installed apps again in each copy.
+These are eight pairs of runs on iOS 26.5, one after the other, on a Mac that other builds kept busy. On iOS 26.1 a copy gains less, about 25 s against 37 to 44 s, because that version builds its list of installed apps again in each copy.
 
 After a lane takes a simulator, agentlane makes the template for its type and runtime in the background. It boots a simulator named `agentlane-template-<id>-setup` for as long as a first boot takes, keeps what that left in a simulator named `agentlane-template-<id>`, and deletes the first. `xcrun simctl list` and `status` show the template. No lane gets it, and agentlane never boots it.
 
 - **What a copy shares.** Nothing a person or a lane did, because the template was made before anyone used it. agentlane leaves out the clipboard, which Simulator puts into every simulator that boots, and the keychain, the permissions, the log and the identifiers iOS makes up once per device. Each copy makes its own, so two copies have different push tokens and vendor identifiers. They do share the ids of Apple's own app folders and home screen icons.
 - **When it is made again.** When the runtime or Xcode's simulator software changes, when the Mac's language, region or clock format changes, and when someone boots, erases or deletes the template. The simulator that finds the template out of date goes through a full first boot.
 - **When there is none.** On a runtime before iOS 18.5, while the pool or the memory budget has no room for one more simulator, and where `CI` is set, since that Mac is often used once. If a copy fails, `claim` and `up` say why, and the new simulator goes through a full first boot. If a template can't be made, `status` says why, and agentlane tries again a day later.
-- **Disk.** A template takes about 170 MB. A copy shares the template's disk blocks until it changes them: after one boot, 27 to 41 MB were its own.
+- **Disk.** A template takes about 170 MB. A copy shares the template's disk blocks until it changes them: after a first boot, 25 to 75 MB were its own.
 
 ## Device types and runtimes
 
