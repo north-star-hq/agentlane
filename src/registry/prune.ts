@@ -271,10 +271,15 @@ export function deletePoolDevice(db: DatabaseSync, backend: DeviceBackend | unde
   return present ? result('deleted') : result('forgotten', 'it no longer exists');
 }
 
+function isRunning(device: FreePoolDevice): boolean {
+  return device.state === 'booted' || device.state === 'changing';
+}
+
 /** Deletes a template, which `forget` first takes out of the registry, so that no process copies it as it goes. */
 export function deleteTemplate(backend: DeviceBackend | undefined, device: FreePoolDevice, forget: () => boolean): PruneResult {
   const result = (outcome: PruneOutcome, detail: string | null = null): PruneResult => ({ device, outcome, detail });
   if (!backend) return result('kept', noTool(device.platform));
+  if (isRunning(device)) return result('kept', 'it is running');
   if (!forget()) return result('kept', 'its registry record changed after the listing');
   if (device.state === 'missing') return result('forgotten', 'it no longer exists');
   try {
@@ -912,8 +917,7 @@ export function renderPruneReport(report: PruneReport, deleting: boolean): strin
   if (templates.length > 0) {
     lines.push('', `templates, which new pool devices are copied from (${String(templates.length)}):`);
     for (const d of templates) {
-      const running = d.state === 'booted' || d.state === 'changing';
-      lines.push(listed(d, running ? 'running, though agentlane never boots it, so it is kept' : STATE[d.state]));
+      lines.push(listed(d, isRunning(d) ? `running, though ${TOOL} never boots it, so it is kept` : STATE[d.state]));
     }
   }
   if (kept.length > 0) {

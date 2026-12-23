@@ -30,9 +30,6 @@ const NOT_COPIED = [
 /** Differs between versions that leave out different things, so neither copies a template the other made. */
 export const TEMPLATE_KIND = createHash('sha256').update(NOT_COPIED.join('\n')).digest('hex').slice(0, 8);
 
-/** The Mac's language, region and clock settings, which CoreSimulator writes into each simulator it creates. */
-const HOST_SETTINGS = 'Library/Preferences/.GlobalPreferences.plist';
-
 export interface TemplateRecord {
   /** The simulator the data was made on, which some of the files name. */
   madeOn: string;
@@ -174,23 +171,26 @@ function replaceFolder(calls: FolderCalls, from: string, to: string, adapt: (clo
   }
 }
 
-function readSettings(data: string): Buffer {
+function readPreference(data: string, file: string): Buffer {
   try {
-    return fs.readFileSync(path.join(data, HOST_SETTINGS));
+    return fs.readFileSync(path.join(data, 'Library', 'Preferences', file));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return Buffer.alloc(0);
     throw error;
   }
 }
 
-/** What the Mac's settings were when `data`'s simulator, which hasn't booted, was created. */
+/** The Mac's language, region and clock settings when `data`'s simulator, which hasn't booted, was created with them. */
 export function hostSettings(data: string): string {
-  return readSettings(data).toString('base64');
+  return readPreference(data, '.GlobalPreferences.plist').toString('base64');
 }
 
-/** Whether the first boot has written the language settings, which it can do after the boot has ended. A simulator without them boots slowly. */
-export function savedLanguages(data: string): boolean {
-  return readSettings(data).includes('AppleLanguagesSchemaVersion');
+/**
+ * Whether iOS has recorded that it finished setting `data`'s simulator up. It can do so after the boot has ended, and one
+ * that is shut down before then goes through it all again at its next boot.
+ */
+export function isSetUp(data: string): boolean {
+  return readPreference(data, 'com.apple.migration.plist').includes('LastSystemVersion');
 }
 
 /** Gives a template, which has never booted, what one boot left in the simulator it is made on, which is shut down. */

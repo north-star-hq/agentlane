@@ -148,6 +148,8 @@ export const REGISTRY_HELP: UsageGroup<(typeof REGISTRY_COMMANDS)[number]> = {
              back to the pool. ${formatAge(RETURN_WINDOW_MS)} later it ends with everything release does, unless
              the owner's Claude Code session or Codex thread calls on it from its folder first and takes
              it back with its ports and resources. It also parks the lanes unused for the park window.
+             Last, when new simulators have no template to be copied from, it makes one, which takes as
+             long as a simulator's first boot.
                --json                print what it did as JSON
 `,
     prune: `  prune      List what takes disk and nothing uses, each with its size; --yes deletes it:

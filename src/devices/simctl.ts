@@ -8,7 +8,7 @@ import type { BackendDevice, DeviceBackend, DeviceSpec, SpecRequest, TemplateMak
 import { DeviceBackendError, DeviceRunningError } from './backend.ts';
 import { writeServicesOff } from './services-off.ts';
 import { planSlim, SLIMMABLE } from './slim.ts';
-import { copyTemplate, fillTemplate, hostSettings, savedLanguages, TEMPLATE_KIND, type TemplateRecord } from './template.ts';
+import { copyTemplate, fillTemplate, hostSettings, isSetUp, TEMPLATE_KIND, type TemplateRecord } from './template.ts';
 
 export interface SimDeviceType {
   identifier: string;
@@ -240,7 +240,7 @@ const simulators: DeviceBackend = {
   },
 };
 
-const LANGUAGES_WAIT_MS = 20_000;
+const SET_UP_WAIT_MS = 120_000;
 
 const simctlTemplates: TemplateMaker = {
   async make(name, spec) {
@@ -249,7 +249,11 @@ const simctlTemplates: TemplateMaker = {
     const settings = hostSettings(made);
     writeServicesOff(setup, planSlim(spec.runtime, [], []).off, SLIMMABLE);
     await simulators.boot(setup);
-    for (let left = LANGUAGES_WAIT_MS; left > 0 && !savedLanguages(made); left -= 500) await sleep(500);
+    const until = Date.now() + SET_UP_WAIT_MS;
+    while (!isSetUp(made)) {
+      if (Date.now() > until) throw new DeviceBackendError('iOS had not finished setting it up 2 minutes after it booted');
+      await sleep(500);
+    }
     simulators.shutdown(setup);
     const id = simulators.create(name, spec);
     const record = fillTemplate({ udid: setup, data: made, settings }, dataFolder(id));
