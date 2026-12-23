@@ -46,6 +46,9 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
              services, resources, build (through the build cache), services, hygiene, launch,
              signin, doctor; a web app skips the device steps. Prints shell exports on stdout:
              eval "$(${TOOL} up)".
+             In a web project with no ${CONFIG_FILE}, up works out how to start it from package.json
+             and writes the file once the app answers. When it can't tell, it says what it found
+             and what to do, and leaves no lane and no file.
                --platform <name>     ios, android or web (default: the config's app.platform, or
                                      web when it declares only a web app)
                --no-app              bring up the project's data alone, for commands that need
@@ -337,6 +340,7 @@ async function runDoctor(args: string[], deps: EnvDeps, stdout: (text: string) =
   const result = await diagnose(deps, {
     config,
     configProblem,
+    configMissing: file === null,
     lane,
     ownerState: lane?.ownerState ?? null,
     folder: folder.worktree,

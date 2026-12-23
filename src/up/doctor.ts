@@ -53,6 +53,8 @@ export interface DoctorReport {
 export interface DoctorInput {
   config: ProjectConfig | null;
   configProblem: string | null;
+  /** Whether the problem is that there is no config at all. */
+  configMissing?: boolean | undefined;
   lane: LaneInfo | null;
   ownerState: OwnerState | null;
   folder: string;
@@ -289,7 +291,11 @@ export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<Docto
           name: 'config',
           ok: false,
           detail: input.configProblem ?? 'no config',
-          fix: setupFix(`fix it by hand ('${CLI} schema' prints its JSON Schema)`),
+          fix: setupFix(
+            input.configMissing
+              ? `${UP} (in a web project, it works one out), or write it by hand ('${CLI} schema' prints its JSON Schema)`
+              : `fix it by hand ('${CLI} schema' prints its JSON Schema)`,
+          ),
         },
   );
   if (config?.setup?.database === 'open') {

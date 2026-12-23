@@ -15,6 +15,7 @@ npx agentlane doctor
 | Check                            | It passes when                                                                                        |
 | -------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | `config`                         | `agentlane.json` exists and matches the schema. A failure names each field that breaks it.           |
+| `database`                       | Always passes. It warns while the lanes may share one development database, which [`setup.database`](config.md#setup) records. |
 | `wiring <agent>`                 | Each wired agent's skills, MCP server and hooks are as `init` writes them.                            |
 | `hooks <agent>`                  | Each wired agent's hooks reach this project's toolkit: from the mark the hook left when it last ran, or by running the guard hook on a harmless command. |
 | `lane`                           | This session holds a lane in this folder, with the platform's device or browser.                      |

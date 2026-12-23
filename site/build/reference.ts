@@ -261,6 +261,7 @@ const CONFIG_NODES: Record<string, (schema: Schema) => { node: SchemaNode; prefi
   buildCache: schema => ({ node: resolve(schema, schema.properties?.buildCache ?? {}), prefix: 'buildCache.' }),
   'cache-files': schema => ({ node: cacheInput(schema, 'files'), prefix: 'buildCache.inputs[].' }),
   'cache-command': schema => ({ node: cacheInput(schema, 'command'), prefix: 'buildCache.inputs[].' }),
+  setup: schema => ({ node: resolve(schema, { $ref: '#/$defs/setup' }), prefix: 'setup.' }),
   driver: schema => ({ node: resolve(schema, { $ref: '#/$defs/driver' }), prefix: 'driver.' }),
 };
 

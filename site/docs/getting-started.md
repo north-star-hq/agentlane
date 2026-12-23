@@ -16,6 +16,12 @@ summary: "Set up a project once. The next time you ask for a change, a fresh age
 
 If you'd like to try agentlane before changing your own project, [run the Places example](verify.md). It already has a config, a feature map and tests.
 
+To see a web project of yours running first, start it in its folder. `up` works out the start command from `package.json` and saves it in `agentlane.json`. [Run the app in a lane](up.md#in-a-project-with-no-config-yet) says what it does when it can't tell.
+
+```sh
+npx agentlane up
+```
+
 ## 1. Run init in your project
 
 From the root of your repository, run:
@@ -42,7 +48,7 @@ Start your coding agent in the project and send this prompt.
 Set this project up with agentlane.
 ```
 
-The agent reads your repository, checks which tests already pass and asks about anything it can't infer, such as where to get a test account. It starts the app on each configured platform, checks the running services and tries the instructions it wrote. The first native build can take several minutes.
+The agent reads your repository, builds on the `agentlane.json` that `up` may have written, checks which tests already pass and asks about anything it can't infer, such as where to get a test account. It starts the app on each configured platform, checks the running services and tries the instructions it wrote. The first native build can take several minutes.
 
 Review the changes together. Two files are good places to start.
 
