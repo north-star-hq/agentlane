@@ -307,7 +307,7 @@ test('a lane released while its emulator boots gets no more of the boot, and lea
     w.emulators.onBoot = () => {
       w.registry().releaseOwn(owner, null);
     };
-    await assert.rejects(w.registry().claim(android(w, owner, 'a')), /the lane ended/);
+    await assert.rejects(w.registry().claim(android(w, owner, 'a')), /^Refusal: lane \w+ has ended/);
     assert.deepEqual(
       w.emulators.all().map(d => d.booted),
       [false],

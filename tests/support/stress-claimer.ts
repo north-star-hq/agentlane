@@ -242,6 +242,8 @@ async function main(): Promise<void> {
       if (!(error instanceof Refusal)) throw error;
       if (error.code === 'lane-gone') {
         verifyHeld();
+        if (op.kind === 'claim' && selfOwned)
+          fail(EXIT_LIVE_LANE_FREED, `a claim of live owner ${String(process.pid)} lost its lane: ${error.message}`);
         held = null;
       } else if (error.code === 'pool-busy' || error.code === 'ports-exhausted') {
         refused = true;

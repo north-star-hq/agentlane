@@ -1141,6 +1141,9 @@ export class Registry {
       this.step('claim:booted');
       if (measure) this.countDevice(id, await measure(id));
     } catch (error) {
+      const ended =
+        this.store.db.prepare('SELECT 1 FROM claims WHERE id = ? AND token = ?').get(lane.id, lane.token) === undefined;
+      if (ended) throw this.laneGone(lane.id);
       if (created) {
         const work = this.store.write(() => {
           const row = this.store.db.prepare('SELECT * FROM claims WHERE id = ? AND token = ?').get(lane.id, lane.token);
