@@ -30,7 +30,7 @@ import {
 import { rememberWorkedOut } from '../project/other-configs.ts';
 import { DEFAULT_READY_HOST, WEB_PLATFORM } from '../project/schema.ts';
 import { stateDir } from '../registry/paths.ts';
-import { probeReady, ServiceFailed } from '../services/services.ts';
+import { PortTaken, probeReady, ServiceFailed } from '../services/services.ts';
 import { portsOf, type ServiceSystem } from '../services/system.ts';
 import { commandIn } from '../printed.ts';
 import { git, readText } from '../project/worktree.ts';
@@ -493,6 +493,8 @@ export function firstUpFailure(first: FirstUp, error: unknown): FirstUpFailed | 
   const { plan } = first;
   if (error instanceof DeviceStateError || error instanceof DeviceCommandError || error instanceof DeviceBackendError)
     return new FirstUpFailed(plan.scrub(error.message), `run ${CLI} up again once that is right`);
+  if (error instanceof PortTaken)
+    return new FirstUpFailed(plan.scrub(error.message), `run ${CLI} up again, which takes another port for the lane`);
   if (!(error instanceof ServiceFailed) && !(error instanceof HookFailed)) return null;
   if (error instanceof HookFailed && error.run.hook === 'build') {
     return new FirstUpFailed(

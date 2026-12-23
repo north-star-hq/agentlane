@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -288,6 +289,28 @@ const waiting = setInterval(() => {
   assert.equal(ran.code, 0, ran.text);
   assert.equal(await (await fetch(`http://127.0.0.1:${String(WEB)}/`)).text(), 'slow');
 });
+
+test(
+  'a first up whose port another program took meanwhile says to run up again, and that one takes another port',
+  LIMIT,
+  async t => {
+    const w = bare(t);
+    const stranger = net.createServer().listen(WEB, '127.0.0.1');
+    await once(stranger, 'listening');
+    t.after(() => stranger.close());
+    const beforeItTookIt = { listening: () => Promise.resolve(new Set<number>()) };
+    const taken = await run(w, 'up', [], { ports: beforeItTookIt });
+    assert.equal(taken.code, 1, taken.text);
+    assert.match(taken.said, new RegExp(`${String(WEB)} is held by a process the toolkit did not start`));
+    assert.match(taken.said, /to fix: run \S+ up again, which takes another port for the lane\n?/);
+    assert.doesNotMatch(taken.said, /make .* work in/);
+    assert.deepEqual(lanes(w), []);
+
+    const again = await run(w, 'up');
+    assert.equal(again.code, 0, again.text);
+    assert.equal(await (await fetch(`http://127.0.0.1:${String(WEB + 1)}/`)).text(), 'without one');
+  },
+);
 
 /** A nodemon whose server is down from when the config appears in its folder until `up` has waited for it a while. */
 const NODEMON = `#!/usr/bin/env node

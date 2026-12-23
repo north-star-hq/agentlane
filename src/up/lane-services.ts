@@ -13,6 +13,7 @@ import {
   listenersAfterExit,
   listenersOn,
   runsInWorktree,
+  PortTaken,
   ServiceFailed,
   startService,
   stillListening,
@@ -131,10 +132,9 @@ export async function startClaimedService(c: LaneServices, service: ServiceConfi
   const foreign = listenersOn(deps.system, port, null);
   if (foreign && foreign.length > 0) {
     const own = foreign.every(l => runsInWorktree(deps.system, l, c.lane.worktree));
-    throw new ServiceFailed(
+    throw new PortTaken(
       service.name,
       `can't start: ${String(port)} is held by a process the toolkit did not start: ${describeListeners(foreign)}. ${own ? 'Stop it, or run' : 'Run'} ${CLI} release and ${CLI} up for a fresh port. If an earlier start of ${service.name} left it there, ${insteadOfLeaving(service.name, foreign)}`,
-      null,
     );
   }
   const proc = startService(deps.system, service, c.env, log);

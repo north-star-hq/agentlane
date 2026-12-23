@@ -5,6 +5,8 @@
 !tsconfig.build.json
 !src/
 !schema/
+!scripts/expo-ios.mjs
+!scripts/expo-ios.sh
 !skills/
 !CHANGELOG.md
 !README.md

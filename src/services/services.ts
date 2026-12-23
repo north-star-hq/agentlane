@@ -55,6 +55,14 @@ export class ServiceFailed extends Error {
   }
 }
 
+/** The lane's port went to another program after the lane claimed it. */
+export class PortTaken extends ServiceFailed {
+  constructor(service: string, problem: string) {
+    super(service, problem, null);
+    this.name = 'PortTaken';
+  }
+}
+
 const PROBE_TIMEOUT_MS = 2000;
 
 function checkLeader(system: ServiceSystem, proc: ServiceProcess): LeaderCheck {
