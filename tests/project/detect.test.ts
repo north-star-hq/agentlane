@@ -236,6 +236,12 @@ for (const [what, files] of AROUND) {
   });
 }
 
+test('up starts nothing from a shell set to production, which the app would run with', t => {
+  const p = project(t, { 'package.json': VITE });
+  p.workOut();
+  assert.throws(() => workOutConfig(p.dir, { ...p.env, NODE_ENV: 'production' }, p.state), /this shell sets NODE_ENV=production/);
+});
+
 test("what up says and refuses never has a credential from the project's scripts, nor does a server's output it repeats", t => {
   const dev = 'DATABASE_URL=postgres://app:hidden-value@db.example.com/app node server.js';
   const p = project(t, { 'package.json': { scripts: { dev } }, 'server.js': 'app.listen(process.env.PORT)' });

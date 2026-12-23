@@ -70,10 +70,11 @@ function forDevelopment(value: string): boolean {
 
 /** Why `up` doesn't use a mode, an environment or an env file; null for a development one. */
 export function environmentProblem(flag: string, value: string): Problem | null {
-  if (saysProduction(value)) return production(`uses ${value}`);
+  const named = withoutCredentials(value).shown;
+  if (saysProduction(value)) return production(`uses ${named}`);
   return forDevelopment(value)
     ? null
-    : unknown(`which takes its environment from ${flag} ${value}, and up can't tell that that's for development`);
+    : unknown(`which takes its environment from ${flag} ${named}, and up can't tell that that's for development`);
 }
 
 const NODE_FLAG =

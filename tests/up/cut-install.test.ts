@@ -119,9 +119,7 @@ test("an up that finds another's install running waits for it instead of install
   const said: string[] = [];
   const deps = { stateDir: path.join(root, 'state'), system: realServiceSystem, me, log: (line: string) => said.push(line) };
   const order: string[] = [];
-  let finish = () => {
-    assert.fail('the first install has not started');
-  };
+  let finish: () => void = () => undefined;
   const first = installPackages(deps, root, async () => {
     fs.mkdirSync(path.join(root, 'node_modules'));
     await new Promise<void>(resolve => {

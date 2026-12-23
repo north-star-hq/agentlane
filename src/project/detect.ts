@@ -6,7 +6,7 @@ import { setupFix } from '../agents/skills.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { shellQuote } from '../registry/format.ts';
 import { UsageError } from '../registry/refusal.ts';
-import { scriptsOf } from './commands.ts';
+import { saysProduction, scriptsOf } from './commands.ts';
 import { configElsewhere, unseenDefaultBranch } from './other-configs.ts';
 import { installHook, unknownInInstall, type PlacedPackage } from './install.ts';
 import {
@@ -534,6 +534,14 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
   );
   if (elsewhere)
     throw new CantWorkOut(start, `${elsewhere.found}, and up never guesses when the project has a config`, elsewhere.fix);
+
+  if (saysProduction(env.NODE_ENV ?? '')) {
+    throw new CantWorkOut(
+      start,
+      `this shell sets NODE_ENV=${env.NODE_ENV ?? ''}, which the app would start with, and up never starts production`,
+      `unset NODE_ENV, and run ${CLI} up again`,
+    );
+  }
 
   const nearest = nearestPackage(start, top);
   const home = nearest === null ? null : (packages.find(p => path.join(top, p.folder) === nearest) ?? null);
