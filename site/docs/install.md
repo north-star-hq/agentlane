@@ -60,7 +60,7 @@ The hooks and the MCP server that `init` writes run `node_modules/.bin/agentlane
 | pnpm            | `pnpm add --save-dev`, with `--workspace-root` at a workspace root      |
 | Yarn            | `yarn add --dev`, with `--ignore-workspace-root-check` at a Yarn 1 workspace root |
 | Bun             | `bun add --dev`                                                         |
-| npm             | `npm install --save-dev`                                                |
+| npm             | `npm install --save-dev`, with `--no-package-lock` in a project that has no lockfile |
 
 - A project with no `package.json` gets a private one to hold the dependency. `init` warns when `node_modules/` isn't in `.gitignore`.
 - A project that already lists agentlane keeps its version. `init` says so when that version differs from its own.

@@ -434,7 +434,7 @@ test('each package manager gets its own add command, from the packageManager fie
     { files: { 'bun.lock': '{}' }, expected: 'bun add --dev agentlane@1.2.3' },
     { files: { 'bun.lockb': '' }, expected: 'bun add --dev agentlane@1.2.3' },
     { files: { 'package-lock.json': '{}' }, expected: 'npm install --save-dev agentlane@1.2.3' },
-    { files: {}, expected: 'npm install --save-dev agentlane@1.2.3' },
+    { files: {}, expected: 'npm install --save-dev --no-package-lock agentlane@1.2.3' },
     { files: {}, env: { npm_config_user_agent: 'pnpm/10.0.0 npm/? node/v24' }, expected: 'pnpm add --save-dev agentlane@1.2.3' },
     {
       files: { 'package.json': '{"packageManager": "pnpm@12.11.2"}', 'package-lock.json': '{}' },

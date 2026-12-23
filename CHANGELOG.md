@@ -34,6 +34,7 @@ One sentence to your coding agent now starts a web app, test runs that reach ano
 - **When an agent's sandbox stops agentlane, one line says what it blocks and what to ask the person.** A full disk or a state folder that can't be written gets a fix instead of a stack trace.
 - **`doctor` and a failed `up` repeat the fixes at the end of their output.**
 - **`init` ends by naming what is left to set up and the command that says how.** It also says which agent gets no note in its instructions file, and how to give it one.
+- **`init` no longer leaves a `package-lock.json` in a project that had none.**
 - **`init` checks that it can write every file before it changes one, and replaces each file whole or not at all.** So a full disk can't cut your `AGENTS.md` short.
 - **Simulators borrowed with `exec --devices` run every background service the lane's own simulator runs.**
 - **The feature map holds only what an agent can't find out quickly.** The skills now have an agent write down exact commands, test accounts, control names and known traps, and list a feature nobody has driven in the index instead of giving it a page. A map you already have keeps working, and `maintain-verification-skill` trims it on its next pass.
