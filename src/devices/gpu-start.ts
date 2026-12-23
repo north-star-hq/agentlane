@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Clock } from '../clock.ts';
-import { startMs, systemProcesses, type ProcessIdentity } from '../processes.ts';
+import { runningStartTimes, startMs, systemProcesses, type ProcessIdentity } from '../processes.ts';
 
 /** Without a window the emulator draws on the processor unless it is told to use the Mac's GPU. */
 export const MAC_GPU_FLAGS = ['-gpu', 'host'] as const;
@@ -17,24 +17,66 @@ export interface GpuStart extends ProcessIdentity {
 
 /** The starts on the GPU that have not booted, a file each beside the emulators' logs, for whichever claim waits next. */
 export interface GpuStarts {
+  /** The start as the claims share it; null when there is none, or while a claim that still runs is ending it. */
   read(id: string): GpuStart | null;
   write(id: string, start: Omit<GpuStart, 'shared'>): GpuStart;
-  /** Takes the start away from every other claim that waits for it; false when another took it first, or heard it answer. */
+  /**
+   * Takes the start away from every other claim that waits for it; false when another took it first, or heard it answer.
+   * Its file stays, under this process's name, so that the next claim finds it when this one dies before `ended`.
+   */
   take(id: string, start: GpuStart): boolean;
+  /** Forgets a start this process took, whose emulator has stopped. */
+  ended(id: string): void;
+  /** Gives back a start this process took and couldn't end. */
+  giveBack(id: string): void;
   forget(id: string): void;
+}
+
+/** Whether the process that took a start, as its file's name says, is gone. */
+function takerIsGone(file: string): boolean {
+  const [, pid, start] = /\.ending\.(\d+)\.(\d+)\.json$/.exec(file) ?? [];
+  const running = runningStartTimes([Number(pid)]);
+  const now = running?.get(Number(pid));
+  return running !== undefined && (now === undefined || startMs(now) !== Number(start));
 }
 
 export function gpuStarts(dir: string): GpuStarts {
   const fileOf = (id: string): string => path.join(dir, `${id}.starting.json`);
+  let began: number | undefined;
+  const takenBy = (id: string): string => {
+    began ??= startMs(runningStartTimes([process.pid])?.get(process.pid) ?? '') || 0;
+    return path.join(dir, `${id}.ending.${String(process.pid)}.${String(began)}.json`);
+  };
+  /** The files of starts whose taker died before it ended them. */
+  const abandoned = (id: string): string[] => {
+    try {
+      const files = fs.readdirSync(dir).filter(name => name.startsWith(`${id}.ending.`));
+      return files.filter(takerIsGone).map(name => path.join(dir, name));
+    } catch {
+      return [];
+    }
+  };
+  const startIn = (file: string): GpuStart | null => {
+    try {
+      const { pid, start, answered } = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+      if (typeof pid !== 'number' || pid <= 1 || typeof start !== 'string') return null;
+      return { pid, start, answered: answered !== false, shared: true };
+    } catch {
+      return null;
+    }
+  };
+  /** The file that holds the start for whoever takes it next. */
+  const held = (id: string): string => (fs.existsSync(fileOf(id)) ? fileOf(id) : (abandoned(id)[0] ?? fileOf(id)));
+  const remove = (file: string): void => {
+    try {
+      fs.rmSync(file, { force: true });
+    } catch {
+      return;
+    }
+  };
   return {
     read(id) {
-      try {
-        const { pid, start, answered } = JSON.parse(fs.readFileSync(fileOf(id), 'utf8')) as Record<string, unknown>;
-        if (typeof pid !== 'number' || pid <= 1 || typeof start !== 'string') return null;
-        return { pid, start, answered: answered !== false, shared: true };
-      } catch {
-        return null;
-      }
+      return startIn(held(id));
     },
     write(id, { pid, start, answered }) {
       const temp = `${fileOf(id)}.${String(process.pid)}.tmp`;
@@ -48,20 +90,28 @@ export function gpuStarts(dir: string): GpuStarts {
     },
     take(id, start) {
       if (!start.shared) return true;
-      if (this.read(id)?.answered === true) return false;
+      const file = held(id);
+      const now = startIn(file);
+      if (now?.answered !== false || now.pid !== start.pid || now.start !== start.start) return false;
       try {
-        fs.unlinkSync(fileOf(id));
+        fs.renameSync(file, takenBy(id));
         return true;
       } catch (error) {
         return (error as NodeJS.ErrnoException).code !== 'ENOENT';
       }
     },
-    forget(id) {
+    ended(id) {
+      remove(takenBy(id));
+    },
+    giveBack(id) {
       try {
-        fs.rmSync(fileOf(id), { force: true });
+        fs.renameSync(takenBy(id), fileOf(id));
       } catch {
         return;
       }
+    },
+    forget(id) {
+      for (const file of [fileOf(id), ...abandoned(id)]) remove(file);
     },
   };
 }

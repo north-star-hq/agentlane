@@ -283,7 +283,8 @@ export interface EmulatorBackendOptions {
   host?: NodeJS.Platform;
   clock?: Clock;
   wokeAt?: () => number | null;
-  stopTimeoutMs?: number;
+  /** Waits while nothing else runs, by `clock`. */
+  pause?: (ms: number) => void;
 }
 
 interface EmulatorChild {
@@ -383,12 +384,11 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
 
   const stopped = (id: string): boolean => !runningByProcess().has(id);
 
-  const stopTimeoutMs = options.stopTimeoutMs ?? STOP_TIMEOUT_MS;
   const stopsInTime = (id: string): boolean => {
-    const deadline = Date.now() + stopTimeoutMs;
+    const deadline = clock.now() + STOP_TIMEOUT_MS;
     while (!stopped(id)) {
-      if (Date.now() >= deadline) return false;
-      pause(200);
+      if (clock.now() >= deadline) return false;
+      (options.pause ?? pause)(200);
     }
     return true;
   };
@@ -458,11 +458,17 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
   const kill = async (id: string, onGpu: GpuStart, child: EmulatorChild | null): Promise<void> => {
     const runs = (): boolean => (child ? child.exited === null : stillRuns(id, onGpu));
     const deadline = clock.now() + STOP_TIMEOUT_MS;
-    if (runs()) sendKill(onGpu.pid);
-    while (runs()) {
-      if (clock.now() >= deadline) throw new DeviceBackendError(`emulator ${id} hung as it started and could not be killed`);
-      await clock.sleep(200);
+    try {
+      if (runs()) sendKill(onGpu.pid);
+      while (runs()) {
+        if (clock.now() >= deadline) throw new DeviceBackendError(`emulator ${id} hung as it started and could not be killed`);
+        await clock.sleep(200);
+      }
+    } catch (error) {
+      starts.giveBack(id);
+      throw error;
     }
+    starts.ended(id);
   };
 
   /**
@@ -475,11 +481,12 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
     const age = started === null && onGpu ? awakeAge(onGpu.start, clock.now(), (options.wokeAt ?? macWokeAt)()) : 0;
     let child = started;
     let gpu = onGpu;
+    let shared = onGpu?.shared ? onGpu : null;
     for (;;) {
       assertHeld(boot);
-      if (gpu?.shared) {
+      if (shared) {
         const now = starts.read(id);
-        gpu = now?.pid === gpu.pid && now.start === gpu.start ? now : null;
+        gpu = now?.pid === shared.pid && now.start === shared.start ? now : null;
         if (gpu === null) child = null;
       }
       if (child?.exited != null) {
@@ -497,8 +504,10 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
       }
       const time = waited() - from;
       if (gpu !== null && !gpu.answered) {
-        if (done !== null) gpu = starts.write(id, { ...gpu, answered: true });
-        else if (age + time >= HUNG_AFTER_MS && (child !== null || time >= LISTEN_MS) && starts.take(id, gpu)) {
+        if (done !== null) {
+          gpu = starts.write(id, { ...gpu, answered: true });
+          shared = gpu.shared ? gpu : null;
+        } else if (age + time >= HUNG_AFTER_MS && (child !== null || time >= LISTEN_MS) && starts.take(id, gpu)) {
           await kill(id, gpu, child);
           return `emulator ${id} did not answer adb in the ${seconds(age + time)} after it started`;
         }
@@ -613,7 +622,7 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
       const told = adb(['-s', serial, 'emu', 'kill']);
       if (!stopsInTime(id) && !(killSilent(id, serial) && stopsInTime(id))) {
         throw new DeviceBackendError(
-          `emulator ${id} (${serial}) did not stop within ${seconds(stopTimeoutMs)} of adb emu kill${told.status === 0 ? '' : `: ${told.stderr.trim()}`}`,
+          `emulator ${id} (${serial}) did not stop within ${seconds(STOP_TIMEOUT_MS)} of adb emu kill${told.status === 0 ? '' : `: ${told.stderr.trim()}`}`,
         );
       }
       starts.forget(id);
