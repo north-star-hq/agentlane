@@ -61,6 +61,14 @@ const templates = (devices: FakeDevices) => devices.all().filter(d => d.name.sta
 
 const running = (w: World) => [...w.devices.all(), ...w.emulators.all()].filter(d => d.booted).map(d => d.name);
 
+/** The names of the pool's rows that stand for devices being created, the only rows of a template that every version reads. */
+function placesByName(w: World): unknown[] {
+  const db = new DatabaseSync(databasePath(w.dir), { readOnly: true });
+  const names = db.prepare('SELECT name FROM devices WHERE device_id IS NULL').all();
+  db.close();
+  return names.map(row => row.name);
+}
+
 const copies = (w: World) => w.devices.calls.filter(c => c.startsWith('copy ')).map(c => c.split(' ').slice(1));
 
 function onlyTemplate(w: World) {
@@ -238,6 +246,11 @@ test('a lane or run that needs the place or the memory of a template being made 
     const outcome = await whileMaking(w, async () => {
       const making = w.registry().status().pool;
       assert.equal(making.length, 2, `${why}: the template takes no place in the pool`);
+      assert.deepEqual(
+        templates(w.devices).filter(d => placesByName(w).includes(d.name)),
+        [],
+        `${why}: a version without templates takes the one being made into the pool once its maker has ended`,
+      );
       await next(w, lane);
       assert.equal(running(w).length, 2, `${why}: ${running(w).join(', ')} run at once`);
     });
@@ -251,6 +264,21 @@ test('a lane or run that needs the place or the memory of a template being made 
     await take(w, 'b', { boot: true });
   });
   assert.deepEqual(outcome, ['made'], 'a lane that had room beside it ended the making of a template');
+
+  for (const [runs, ended] of [
+    [true, 'made'],
+    [false, 'given-up'],
+  ] as const) {
+    const slim = mac(t, { memoryBudgetMb: 10_000 });
+    const { device } = await take(slim, 'a', { boot: true });
+    const launchd = slim.procs.spawn();
+    slim.registry().countDevice(device.id, { memoryMb: 2000, process: launchd });
+    if (!runs) slim.procs.kill(launchd.pid);
+    const outcome = await whileMaking(slim, async () => {
+      await take(slim, 'b', { boot: true });
+    });
+    assert.deepEqual(outcome, [ended], `beside a lane whose simulator ${runs ? 'counts 2 GB' : 'was restarted and counts 4 GB'}`);
+  }
 });
 
 test('what a maker that died left is deleted by its pid, with the pool full and where CI is set, and one that lives keeps its own', async t => {

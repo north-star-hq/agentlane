@@ -15,7 +15,7 @@ import {
   SimctlTimeout,
 } from '../src/devices/simctl.ts';
 import { writeServicesOff } from '../src/devices/services-off.ts';
-import { planSlim } from '../src/devices/slim.ts';
+import { planSlim, SLIMMABLE } from '../src/devices/slim.ts';
 import { createXcrunTools } from '../src/devices/xcrun.ts';
 import { UsageError } from '../src/registry/refusal.ts';
 import { bootSimulator } from '../src/up/simulator.ts';
@@ -192,6 +192,75 @@ esac
     assert.equal(isOff(list), false, 'a list no boot used is still there once the simulator is given back');
   });
 });
+
+/**
+ * An xcrun over the device set in `set`, where each simulator's first boot leaves iOS's record that it is set up, and
+ * `boots` gets a line for every boot: the simulator's name and how many services it was told to leave off.
+ */
+function xcrunOver(set: string, boots: string): string {
+  return `#!${process.execPath}
+const fs = require('node:fs'), path = require('node:path');
+const [, command, id = ''] = process.argv.slice(2);
+const inSet = (udid, ...rest) => path.join(${JSON.stringify(set)}, udid, ...rest);
+const launchd = udid => '/var/tmp/com.apple.CoreSimulator.SimDevice.' + udid;
+const nameOf = udid => fs.readFileSync(inSet(udid, 'name'), 'utf8');
+if (command === 'create') {
+  const udid = require('node:crypto').randomUUID().toUpperCase();
+  fs.mkdirSync(inSet(udid, 'data/Library/Preferences'), { recursive: true });
+  for (const [file, text] of [['name', id], ['device.plist', '']]) fs.writeFileSync(inSet(udid, file), text);
+  console.log(udid);
+} else if (command === 'list') {
+  const devices = fs.readdirSync(inSet('')).map(udid => ({ udid, name: nameOf(udid), dataPath: inSet(udid, 'data') }));
+  console.log(JSON.stringify({ devices: { devices } }));
+} else if (command === 'boot') {
+  const list = path.join(launchd(id), 'disabled.plist');
+  const off = fs.existsSync(list) && fs.statSync(list).isFile() ? fs.readFileSync(list, 'utf8').split('<true/>').length - 1 : 0;
+  fs.appendFileSync(${JSON.stringify(boots)}, nameOf(id) + ' ' + off + '\\n');
+  fs.writeFileSync(inSet(id, 'data/Library/Preferences/com.apple.migration.plist'), 'LastSystemVersion');
+} else if (command === 'delete') {
+  for (const folder of [inSet(id), launchd(id)]) fs.rmSync(folder, { recursive: true, force: true });
+}
+`;
+}
+
+test(
+  'a template is made by a simulator that starts without the services an app can do without, and a copy of it leaves off only what it is told to',
+  { skip: process.platform !== 'darwin' && 'a simulator is copied with calls only macOS has' },
+  async t => {
+    const root = tempDir('simctl-template');
+    const set = path.join(root, 'Devices');
+    const boots = path.join(root, 'boots');
+    fs.mkdirSync(set);
+    t.after(() => {
+      for (const udid of fs.readdirSync(set))
+        fs.rmSync(`/var/tmp/com.apple.CoreSimulator.SimDevice.${udid}`, { recursive: true, force: true });
+      fs.rmSync(root, { recursive: true, force: true });
+    });
+    fs.writeFileSync(path.join(root, 'xcrun'), xcrunOver(set, boots), { mode: 0o755 });
+    const spec = resolveSimSpec(CATALOG, {});
+    const { templates } = simctlBackend;
+    assert.ok(templates);
+    await withProcessEnv({ ...isolatedEnv(root), PATH: root }, async () => {
+      const template = await templates.make('agentlane-template-aaaaaa', spec, { goesOn: () => true, shutDown: () => undefined });
+      const copy = (name: string) => {
+        const id = simctlBackend.create(name, spec);
+        templates.copy(template, id, () => true);
+        return id;
+      };
+      await simctlBackend.boot(copy('by-hand'));
+      const slim = copy('slim');
+      const setUp = path.join(set, slim, 'data/Library/Preferences/com.apple.migration.plist');
+      assert.equal(fs.existsSync(setUp), true, 'the copy goes through a whole first boot');
+      writeServicesOff(slim, new Set(['com.apple.healthd']), SLIMMABLE);
+      await simctlBackend.boot(slim);
+    });
+    assert.deepEqual(fs.readFileSync(boots, 'utf8').trim().split('\n'), [
+      `agentlane-template-aaaaaa-setup ${String(planSlim(spec.runtime, [], []).off.size)}`,
+      'by-hand 0',
+      'slim 1',
+    ]);
+  },
+);
 
 test("no template is made or copied in CI, or while the version of Xcode's simulator software can't be read", async () => {
   for (const [CI, makes] of [
