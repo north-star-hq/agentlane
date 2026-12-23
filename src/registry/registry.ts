@@ -384,11 +384,6 @@ export type ReapStart = { kind: 'taken'; lane: Lane; gone: OwnerGone } | { kind:
 
 const NOUN: Readonly<Record<Platform, string>> = { ios: 'simulator', android: 'emulator' };
 
-/** Whether a claim boots a lane's device of `platform` itself; it always does an emulator, whose console port it holds. */
-function bootsDevice(request: LaneRequest, platform: Platform | undefined = request.device?.platform): boolean {
-  return request.device !== null && (request.boot === true || platform === 'android');
-}
-
 function emulatorConsolePorts(): number[] {
   const ports: number[] = [];
   for (let p = EMULATOR_PORTS.last - 1; p >= EMULATOR_PORTS.first; p -= 2) ports.push(p);
@@ -699,24 +694,14 @@ export class Registry {
   async claim(request: LaneRequest): Promise<LaneOutcome> {
     if (this.claiming) throw new Error('a Registry claims one lane at a time');
     this.claiming = true;
-    let start = null as number | null;
-    const starting = () => {
-      start ??= this.beginLaneStart();
-    };
-    let outcome: LaneOutcome;
     try {
-      if (bootsDevice(request)) starting();
-      outcome = await this.claimOnce(request, starting);
+      return await this.claimOnce(request);
     } finally {
       this.claiming = false;
-      if (start !== null) this.endLaneStart(start);
     }
-    if (start !== null && this.templatesDue().length > 0) this.sweepSoon();
-    return outcome;
   }
 
-  /** Calls `starting` before it boots a device. */
-  private async claimOnce(request: LaneRequest, starting: () => void): Promise<LaneOutcome> {
+  private async claimOnce(request: LaneRequest): Promise<LaneOutcome> {
     this.validate(request);
     const backend = request.device ? this.backend(request.device.platform) : null;
     const spec = backend && request.device ? backend.resolveSpec(request.device) : null;
@@ -786,8 +771,7 @@ export class Registry {
           const device = result.lane.device;
           const held = device ? this.backends[device.platform] : undefined;
           if (request.device && held) {
-            const boots = bootsDevice(request, held.platform);
-            if (boots) starting();
+            const boots = request.boot === true || held.platform === 'android';
             const work = held.platform === request.device.platform ? request.device : {};
             await this.ready(held, work, boots, result.lane, result.created, caller, me, keeper, progress);
           }
@@ -1115,7 +1099,10 @@ export class Registry {
     return next;
   }
 
-  /** Prepares the lane's device and boots it when `boots`; when either fails, a lane this claim created is released. */
+  /**
+   * Prepares the lane's device and boots it when `boots`; when either fails, a lane this claim created is released. No
+   * template is made meanwhile, and one that is due is asked for once the device has booted.
+   */
   private async ready(
     backend: DeviceBackend,
     { prepare, measure }: Pick<DeviceRequest, 'prepare' | 'measure'>,
@@ -1128,7 +1115,9 @@ export class Registry {
     progress: Progress,
   ): Promise<void> {
     if (!lane.device) return;
+    let start: number | null = null;
     try {
+      if (boots) start = this.beginLaneStart();
       if (prepare) progress.notes.push(...(await prepare(lane)));
       if (!boots) return;
       await backend.boot(lane.device.id, lane.ports.find(p => p.service === EMULATOR_SERVICE)?.port);
@@ -1144,7 +1133,10 @@ export class Registry {
         this.afterWrite(work, me, keeper, progress.notes, 'release:stopped-device');
       }
       throw error;
+    } finally {
+      if (start !== null) this.endLaneStart(start);
     }
+    if (this.templatesDue().length > 0) this.sweepSoon();
   }
 
   cancelPending(): Error | null {
