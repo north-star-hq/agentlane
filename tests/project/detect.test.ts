@@ -6,8 +6,8 @@ import { test, type TestContext } from 'node:test';
 import {
   CantWorkOut,
   readProject,
-  workOutConfig,
   workOutIos,
+  workOutWeb,
   type WorkedOut,
   type WorkedOutIos,
 } from '../../src/project/detect.ts';
@@ -52,7 +52,7 @@ function project(t: TestContext, files: Record<string, unknown>): Project {
   git('init', '-q', '-b', 'main');
   git('add', '-A');
   git('commit', '-qm', 'start');
-  const workOut = (at = dir) => workOutConfig(at, env, state);
+  const workOut = (at = dir) => workOutWeb(readProject(at, env, state));
   const refusal = (at = dir): CantWorkOut => {
     try {
       workOut(at);
@@ -427,10 +427,20 @@ for (const [what, files] of AROUND) {
   });
 }
 
+test('up reads a nodemon config named by its whole path, and what that runs', t => {
+  const p = project(t, { 'server.js': 'app.listen(process.env.PORT)' });
+  const config = path.join(path.dirname(p.dir), 'nodemon.json');
+  p.write({ 'package.json': { scripts: { dev: `nodemon --config ${config} server.js` } } });
+  fs.writeFileSync(config, '{"watch": ["src"]}');
+  p.workOut();
+  fs.writeFileSync(config, '{"events": {"start": "prisma db push"}}');
+  assert.match(p.refusal().found, /nodemon config runs `prisma db push` on start/);
+});
+
 test('up starts nothing from a shell set to production, which the app would run with', t => {
   const p = project(t, { 'package.json': VITE });
   p.workOut();
-  assert.throws(() => workOutConfig(p.dir, { ...p.env, NODE_ENV: 'production' }, p.state), /this shell sets NODE_ENV=production/);
+  assert.throws(() => readProject(p.dir, { ...p.env, NODE_ENV: 'production' }, p.state), /this shell sets NODE_ENV=production/);
 });
 
 test("what up says and refuses never has a credential from the project's scripts, nor does a server's output it repeats", t => {

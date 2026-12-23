@@ -178,7 +178,7 @@ function packagesOf(top: string, files: readonly string[]): PlacedPackage[] {
     .flatMap(file => {
       const manifest = jsonObjectAt(path.join(top, file)) ?? readJsonc(readText(path.join(top, file)));
       const folder = path.posix.dirname(file).replace(/^\.$/, '');
-      const read = (beside: string) => readText(path.join(top, folder, beside));
+      const read = (beside: string) => readText(path.resolve(top, folder, beside));
       return manifest === null ? [] : [{ folder, manifest, read }];
     });
 }
@@ -797,10 +797,6 @@ export function readProject(from: string, env: NodeJS.ProcessEnv, stateDir: stri
 }
 
 /** The config of a project that has none, for its web app, from its package.json scripts and lockfile. */
-export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: string): WorkedOut {
-  return workOutWeb(readProject(from, env, stateDir));
-}
-
 export function workOutWeb(project: AppToStart): WorkedOut {
   const { server, start } = project;
   const { plan, command, cwd, hooks, setup } = common(project, WEB_SERVICE, ownServerEnv(project, server));

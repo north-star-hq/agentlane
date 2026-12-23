@@ -6,6 +6,7 @@ import {
   environmentProblem,
   flagsOf,
   https,
+  isFilledIn,
   modeProblem,
   NODE_VALUES,
   type Flag,
@@ -191,10 +192,15 @@ function toolOf(words: readonly string[]): Tool | null {
 function toolProblem(tool: Tool, words: readonly string[], pkg: Package): Problem | null {
   const configs: string[] = [];
   for (const [i, word] of words.entries()) {
+    if (word.startsWith('$') && !words[i - 1]?.startsWith('-'))
+      return unknown(`which gives it ${shown(word)}, and up can't tell what that does`);
     if (!word.startsWith('-') || word === '--') continue;
     const [, name = word, joined] = /^(--?[^=]+)=(.*)$/s.exec(word) ?? [];
     const value = joined ?? words[i + 1] ?? '';
-    if (/^(?:-c|--config)$/.test(name)) configs.push(value);
+    if (/^(?:-c|--config)$/.test(name)) {
+      if (isFilledIn(value)) return unknown(`which takes its config from ${shown(value)}, and up can't read that`);
+      configs.push(value);
+    }
     if (HTTPS_FLAG.test(name)) {
       if (value !== 'false') return https(name);
     } else if (PROTOCOL_FLAG.test(name) && value !== 'http') return https(`${name} ${value}`);
@@ -339,12 +345,13 @@ interface NodemonConfig {
   execMap?: unknown;
 }
 
-function objectOf(text: string): Record<string, unknown> {
+/** A nodemon config's fields; null when the text isn't one. */
+function nodemonConfig(text: string): NodemonConfig | null {
   try {
     const value: unknown = JSON.parse(text);
-    return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+    return typeof value === 'object' ? value : null;
   } catch {
-    return {};
+    return null;
   }
 }
 
@@ -385,8 +392,12 @@ function readNodemon(words: readonly string[], port: string | null, pkg: Package
   const read = nodeFlags(forNode);
   if (read.problem) return read.problem;
 
-  const file = own.find(flag => flag.name === '--config')?.value ?? 'nodemon.json';
-  const beside = objectOf(pkg.read(file)) as NodemonConfig;
+  const named = own.filter(flag => flag.name === '--config').map(flag => flag.value ?? '');
+  if (named.length > 1) return unknown('with two --config flags, and up reads one');
+  const [file = 'nodemon.json'] = named;
+  const found = pkg.read(file);
+  const beside = found === '' && named.length === 0 ? {} : nodemonConfig(found);
+  if (beside === null) return unknown(`which takes its config from ${shown(file)}, and up can't read that`);
   const inside = (pkg.manifest.nodemonConfig ?? {}) as NodemonConfig;
   for (const config of [beside, inside]) {
     for (const [name, value] of textsIn(config.env)) {

@@ -72,16 +72,25 @@ function forDevelopment(value: string): boolean {
   });
 }
 
-/** Why `up` doesn't use a dev server's mode, which picks the env files it adds and the name its code sees; null for any but production. */
+/** The one variable whose value `up` has looked at: it starts nothing from a shell whose NODE_ENV says production. */
+const LOOKED_AT = /\$(?:NODE_ENV\b|\{NODE_ENV(?::?-[^${}]*)?\})/g;
+
+/** Whether a value holds a variable that the shell fills in with something `up` hasn't looked at. */
+export function isFilledIn(value: string): boolean {
+  return value.replace(LOOKED_AT, '').includes('$');
+}
+
+/** Why `up` doesn't use a dev server's mode, which picks the env files it adds and the name its code sees; null for any known not to be production. */
 export function modeProblem(value: string): Problem | null {
-  return saysProduction(value) || parts(value).includes('live') ? production(`uses the ${value} mode`) : null;
+  if (saysProduction(value) || parts(value).includes('live')) return production(`uses the ${value} mode`);
+  return isFilledIn(value) ? unknown(`which takes its mode from ${shown(value)}, and up can't tell that it isn't production`) : null;
 }
 
 /** Why `up` doesn't use an environment or an env file; null for a development one. */
 export function environmentProblem(flag: string, value: string): Problem | null {
   const named = withoutCredentials(value).shown;
   if (saysProduction(value)) return production(`uses ${named}`);
-  return forDevelopment(value)
+  return forDevelopment(value) && !isFilledIn(value)
     ? null
     : unknown(`which takes its environment from ${flag} ${named}, and up can't tell that that's for development`);
 }
@@ -168,7 +177,7 @@ const CHANGES_PROGRAMS = /^(?:PATH|NODE_PATH|BASH_ENV|LD_\w+|DYLD_\w+|npm_config
 export function assignmentProblem(name: string, value: string): Problem | null {
   const set = withoutCredentials(`${name}=${value}`).shown;
   if (saysProduction(name) || saysProduction(value)) return production(`sets ${set}`);
-  if ((ENVIRONMENT_NAME.test(name) || ENV_FILE_NAME.test(name)) && !forDevelopment(value))
+  if ((ENVIRONMENT_NAME.test(name) || ENV_FILE_NAME.test(name)) && (!forDevelopment(value) || isFilledIn(value)))
     return unknown(`which sets ${set}, and up can't tell that that's for development`);
   if (name === 'HTTPS' && !/^(?:|0|false)$/i.test(value)) return https(set);
   if (CHANGES_PROGRAMS.test(name)) return unknown(`which sets ${set}, and that can change which programs run`);
@@ -331,6 +340,14 @@ const WATCHES = /(?:^|\s)(?:-w|--watch)(?:\s|=|$)/;
 const REMOVES = /^(?:rm|rimraf)$/;
 const GENERATED =
   /^(?:\.\/)?(?:dist|build|out|coverage|generated|storybook-static|\.next|\.nuxt|\.output|\.svelte-kit|\.astro|\.turbo|\.cache|\.vite|\.parcel-cache|\.react-router|\.contentlayer|\.velite|\.docusaurus|\.vinxi|\.wrangler\/tmp|node_modules\/\.(?:cache|vite)|[\w.-]+\.tsbuildinfo)(?:\/|$)/;
+/** What names a database, or other data that no build makes again. */
+const DATA_PART =
+  /^(?:data|databases?|datastore|\w*dbs?\d*|sqlite\d*|postgres(?:ql)?|pg|pgdata|mysql|mongo|redis|dumps?|backups?|storage|uploads?)$/;
+
+/** Whether a removed path is known to be a build's output, and to stay inside it. */
+function isGenerated(file: string): boolean {
+  return GENERATED.test(file) && !/\.\.|\$/.test(file) && !parts(file).some(part => DATA_PART.test(part));
+}
 
 function harmless(words: readonly string[]): boolean {
   const [bin = '', ...rest] = words;
@@ -338,7 +355,7 @@ function harmless(words: readonly string[]): boolean {
   if (bin !== 'echo' && saysProduction(text)) return false;
   if (REMOVES.test(bin)) {
     const paths = rest.filter(word => !/^-[rRfv]+$|^--(?:recursive|force|glob|verbose)$/.test(word));
-    return paths.every(file => GENERATED.test(file) && !file.split('/').includes('..'));
+    return paths.every(isGenerated);
   }
   if (WATCHES.test(text) || rest.some(word => word === '--remote')) return false;
   return HARMLESS.test(text) || HARMLESS_ALONE.test(text);
