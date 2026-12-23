@@ -39,7 +39,7 @@ One sentence to your coding agent now starts a web or Expo app, test runs that r
 - **`claim`, `up` and `exec --devices` say so when an emulator hasn't booted after 30 seconds.** They used to wait up to 5 minutes without a word.
 - **`init` ends by naming what is left to set up and the command that says how.** It also says which agent gets no note in its instructions file, and how to give it one.
 - **`init` no longer leaves a `package-lock.json` in a project that had none.**
-- **`init` checks that it can write every file before it changes one, and replaces each file whole or not at all.** So a full disk can't cut your `AGENTS.md` short.
+- **`init` changes all of its files or none, and replaces each one whole.** When it can't write one, it puts back what it had changed. So a full disk can't cut your `AGENTS.md` short.
 - **Simulators borrowed with `exec --devices` run every background service the lane's own simulator runs.**
 - **The feature map holds only what an agent can't find out quickly.** The skills now have an agent write down exact commands, test accounts, control names and known traps, and list a feature nobody has driven in the index instead of giving it a page. A map you already have keeps working, and `maintain-verification-skill` trims it on its next pass.
 - **A config field that takes more than one shape says what is wrong with the value.**
@@ -73,6 +73,13 @@ The toolkit downloads the patched Maestro `2.14.0-agentlane.1`, built on Maestro
 - **agentlane can't see every feature an app uses.** It misses one the app reaches without linking its framework. Add that feature to `simulator.keep`.
 
 ### Sharing a Mac with 0.7.2
+
+**Update every project on the Mac, and every teammate's checkout, before you commit an `agentlane.json` with a `setup` or `simulator` block.** The config that `up` writes for a new project has a `setup` block. 0.7.2 doesn't know either block and rejects the whole file. Until everyone has updated:
+
+- In a checkout still on 0.7.2, `up` and `doctor` say the file is not a valid `agentlane.json`. `exec` brings up no lane there, and in a lane that is already up it runs the command without the project's own variables.
+- When 0.7.2 ends a lane of such a project, it skips the project's `teardown` hook, and nothing runs it later. This can happen in a project you have updated, because the 0.7.2 of any other project on the Mac, such as its MCP server, also ends lanes whose session is gone. Each resource's own `teardown` still runs. If a hook was skipped, run its command yourself.
+
+An MCP server keeps the version it started with, so restart the agents that are open after you update.
 
 Each project installs its own agentlane, and all of them share one device pool. A simulator goes without services for one start only, so a project on 0.7.2 gets it with every service on. 0.7.2 counts every simulator at 4 GB, so its lanes can wait longer for one. Before you move a project back to 0.7.2, run `release` in its lanes.
 

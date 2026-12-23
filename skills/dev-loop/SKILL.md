@@ -20,7 +20,7 @@ The loop is done when you have run `release` in your folder, or held the lane wi
    - For the web app (`--platform web`, the default when the project has only a web app) it claims a browser with its own profile, opens the web app in it, signs in through the project's `signin` hook, and prints `the web app is at <url>`. There is no build, and it is ready in seconds.
    - One lane can hold a device and a browser at once: `up` for one platform keeps what an earlier `up` for the other gave the lane.
 
-   In a web project with no `agentlane.json`, `up` works out how to start it from `package.json` and writes the file. While part of the setup is open, it ends on the command that runs the project's tests, what the lanes may share, and a question to put to the user.
+   In a web or Expo project with no `agentlane.json`, `up` works out how to start it from the project's own files and writes `agentlane.json` once the app runs. An Expo project starts on an iOS simulator, or in the browser with `--platform web` and where its iOS app can't be built. While part of the setup is open, it ends on the command that runs the project's tests, what the lanes may share, and a question to put to the user.
 
    Run it again to reuse the same lane; healthy services are kept, and one that fails its check is replaced, with the line naming the old pid and the failed check. A refusal names its fix; do the fix, not a workaround.
 
