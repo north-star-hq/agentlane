@@ -98,10 +98,13 @@ export function configElsewhere(
     if (file === undefined) continue;
     const at = `git -C ${shellQuote(top)} checkout ${shellQuote(commit)} -- ${shellQuote(file)}`;
     return commit === 'HEAD'
-      ? { found: `this branch's last commit has ${file}, which is gone from the folder`, fix: `${at}   (then run up again)` }
+      ? {
+          found: `this branch's last commit has ${file}, which is gone from the folder`,
+          fix: `${at}   (then run ${CLI} up again)`,
+        }
       : {
           found: `the ${commit} branch has ${file}`,
-          fix: `${at}   (then run up again; if it runs scripts this branch lacks, merge ${commit} into it)`,
+          fix: `${at}   (then run ${CLI} up again; if it runs scripts this branch lacks, merge ${commit} into it)`,
         };
   }
   const places = [...new Set(['', ...folders])];
@@ -112,7 +115,7 @@ export function configElsewhere(
         if (!fs.existsSync(file) || asWorkedOut(stateDir, fs.realpathSync(file))) continue;
         return {
           found: `another worktree of this repository has ${file}, which isn't in its default branch yet`,
-          fix: `cp ${shellQuote(file)} ${shellQuote(path.join(top, folder, name))}   (then run up again)`,
+          fix: `cp ${shellQuote(file)} ${shellQuote(path.join(top, folder, name))}   (then run ${CLI} up again)`,
         };
       }
     }

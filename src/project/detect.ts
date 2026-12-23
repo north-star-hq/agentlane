@@ -146,7 +146,7 @@ function chooseServer(
   if (own?.kind === 'fixed-port') {
     return refuse(
       `${says}, ${own.found}, and each lane needs its own port`,
-      `take the port out of that script, so the server takes the port ${TOOL} gives it, and run up again`,
+      `take the port out of that script, so the server takes the port ${TOOL} gives it, and run ${CLI} up again`,
     );
   }
   if (own && own.kind !== 'elsewhere') {
@@ -261,7 +261,7 @@ function fixedPort(start: string, found: string, port: string): CantWorkOut {
   return new CantWorkOut(
     start,
     `${found}, and each lane needs its own port`,
-    `make the server take its port from the environment, such as process.env.PORT ?? ${port}, and run up again`,
+    `make the server take its port from the environment, such as process.env.PORT ?? ${port}, and run ${CLI} up again`,
   );
 }
 
@@ -295,14 +295,14 @@ function installing(top: string, configDir: string, appDir: string, start: strin
     throw new CantWorkOut(
       start,
       `${label(path.relative(top, root))} has ${locks.map(([file]) => file).join(' and ')}, which belong to different package managers`,
-      `delete the lockfile the project doesn't use, or set packageManager in package.json, and run up again`,
+      `delete the lockfile the project doesn't use, or set packageManager in package.json, and run ${CLI} up again`,
     );
   }
   if (!onPath(choice.manager, env)) {
     throw new CantWorkOut(
       start,
       `the project uses ${choice.manager} (${choice.source}), and there is no ${choice.manager} on the PATH`,
-      `install ${choice.manager}, and run up again`,
+      `install ${choice.manager}, and run ${CLI} up again`,
     );
   }
   const packages = [appDir, root].map(d => jsonObjectAt(path.join(d, 'package.json')));
@@ -362,7 +362,7 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
     throw new CantWorkOut(
       start,
       `git can't read the repository at ${unread}, so up can't tell whether the project has a config elsewhere`,
-      `make git status work in ${start}, and run up again`,
+      `make git status work in ${start}, and run ${CLI} up again`,
     );
   }
   const top = listed === undefined ? start : fs.realpathSync(listed);
