@@ -77,13 +77,14 @@ function configLine(report: PlaywrightReport, worktree: string, url: string, nam
   const { configFile } = report;
   const file = configFile === null ? 'the Playwright config' : path.relative(worktree, configFile);
   const lines = configLines(report);
-  const port = /:(\d+)/.exec(url.replace(/^\w+:/, ''))?.[1];
+  const at = URL.canParse(url) ? new URL(url) : null;
+  const names = at === null ? [url] : [at.host, ...(at.port === '' ? [] : [at.port])];
   const setting = new RegExp(`\\b${name}\\b\\s*:\\s*(.*?)\\s*(?:,?\\s*(?:\\}.*)?)$`);
   const set = lines.flatMap((text, index) => {
     const value = /^\s*(\/\/|\*)/.test(text) ? undefined : setting.exec(text)?.[1];
-    return value === undefined ? [] : [{ line: index + 1, value, exact: port !== undefined && text.includes(port) }];
+    return value === undefined ? [] : [{ line: index + 1, value, exact: names.some(name => text.includes(name)) }];
   });
-  const best = set.find(s => s.exact) ?? set[0];
+  const best = set.find(s => s.exact) ?? (set.length === 1 ? set[0] : undefined);
   if (!best) return { where: file, name, value: null };
   const simple = /^(['"])[^'"]*\1$|^`[^`]*`$|^[\w.]+$/.test(best.value);
   return { where: `${file}:${String(best.line)}`, name, value: simple ? best.value : null };
@@ -94,10 +95,7 @@ function fixFor(setting: Setting, report: PlaywrightReport, facts: LaneFacts): s
   if (variable === null) return `point ${setting.name} in ${setting.where} at this lane's port`;
   const server = `webServer: process.env.${variable} ? undefined : { ... }`;
   if (setting.name === 'webServer') return `change ${setting.where} to ${server}, because the lane already runs the app`;
-  const change =
-    setting.value === null
-      ? `put process.env.${variable} ?? before the value of baseURL in ${setting.where}`
-      : `change ${setting.where} to baseURL: process.env.${variable} ?? ${setting.value}`;
+  const change = `change ${setting.where} to baseURL: process.env.${variable} ?? ${setting.value ?? '(its value now)'}`;
   const starts = report.servers.length > 0 || configLines(report).some(line => /^\s*webServer\b/.test(line));
   return starts ? `${change}, and ${server}, because the lane already runs the app` : change;
 }
@@ -216,7 +214,10 @@ export async function judgeReport(system: ServiceSystem, facts: LaneFacts, repor
     };
   }
   if (starting) return { ...base, reason: 'Playwright ended before its first test' };
-  if (report.files.length === 0) return { ...base, reason: 'Playwright found no test to run' };
+  if (report.files.length === 0) {
+    const off = targets.find(t => t.code.kind !== 'here' || t.code.service === null);
+    return { ...base, reason: 'Playwright ran no test', fix: off?.fix ?? null };
+  }
   const { watch, doubt } = await judgeSources(system, facts, report);
   const recheck = targets
     .filter(t => t.code.kind === 'here' && t.code.service === null && !report.servers.some(s => servesAt(s, t.url)))

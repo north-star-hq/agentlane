@@ -1,13 +1,14 @@
-import { spawnSync } from 'node:child_process';
-import fs from 'node:fs';
-import path from 'node:path';
-import { envName } from '../name.ts';
-import type { Judgement, LaneFacts, PlaywrightReport } from './playwright.ts';
+import type { Judgement, LaneFacts, PlaywrightReport } from './playwright.ts' with { 'resolution-mode': 'import' };
+
+const childProcess = require('node:child_process') as typeof import('node:child_process');
+const fs = require('node:fs') as typeof import('node:fs');
+const path = require('node:path') as typeof import('node:path');
 
 /**
  * A reporter `exec` adds to every Playwright run through PW_TEST_REPORTER. Playwright loads it with the project's Node
- * and calls it with the config as that run resolved it, so it imports only the toolkit's name and leaves the judging to
- * a process of the toolkit's own.
+ * and calls it with the config as that run resolved it, so it imports nothing of the toolkit and leaves the judging to a
+ * process of the toolkit's own. It is CommonJS because Playwright 1.52 on Node 24 hangs on a reporter that is an ES
+ * module, and it has every method because Playwright 1.36 to 1.42 calls each without checking that it is there.
  */
 
 interface Project {
@@ -32,6 +33,7 @@ interface Step {
   location?: { file: string; line: number };
 }
 
+const RUN_FOLDER_ENV = 'AGENTLANE_RUN';
 const STOPPED_EXIT = 3;
 const JUDGE_TIMEOUT_MS = 30_000;
 
@@ -39,8 +41,8 @@ function text(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null;
 }
 
-export default class LaneReporter {
-  private readonly dir: string | undefined = process.env[envName('RUN')];
+class LaneReporter {
+  private readonly dir: string | undefined = process.env[RUN_FOLDER_ENV];
   private facts: LaneFacts | null = null;
   private config: Config = {};
   private report: PlaywrightReport | null = null;
@@ -90,6 +92,34 @@ export default class LaneReporter {
     this.write(this.report);
   }
 
+  onTestBegin(): void {
+    return;
+  }
+
+  onStepEnd(): void {
+    return;
+  }
+
+  onTestEnd(): void {
+    return;
+  }
+
+  onStdOut(): void {
+    return;
+  }
+
+  onStdErr(): void {
+    return;
+  }
+
+  onError(): void {
+    return;
+  }
+
+  onExit(): Promise<void> {
+    return Promise.resolve();
+  }
+
   private write(report: PlaywrightReport): string | null {
     try {
       const file = path.join(this.dir ?? '', `${String(process.pid)}.report.json`);
@@ -128,7 +158,7 @@ export default class LaneReporter {
     );
     if (file === null || (phase === 'config' && onLane)) return;
     const [command = '', ...args] = facts.judge;
-    const judged = spawnSync(command, [...args, file], {
+    const judged = childProcess.spawnSync(command, [...args, file], {
       encoding: 'utf8',
       timeout: JUDGE_TIMEOUT_MS,
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -143,3 +173,5 @@ export default class LaneReporter {
     if (judgement.stop) process.exit(STOPPED_EXIT);
   }
 }
+
+module.exports = LaneReporter;

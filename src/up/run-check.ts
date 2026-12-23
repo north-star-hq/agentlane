@@ -49,13 +49,14 @@ const KNOWN_KEPT = 20;
 /** Runners that drive the lane's device, whose app `doctor` checks. */
 const ON_DEVICE = ['Maestro', 'Detox', 'xcodebuild', 'Gradle', 'Flutter'];
 
-function besideThis(name: string): string {
+/** A file of this folder, by the extension it has here: TypeScript in the source, JavaScript once built. */
+function besideThis(name: string, extension: 'ts' | 'cts'): string {
   const here = fileURLToPath(import.meta.url);
-  return path.join(path.dirname(here), `${name}${path.extname(here)}`);
+  return path.join(path.dirname(here), `${name}.${here.endsWith('.ts') ? extension : extension.replace('ts', 'js')}`);
 }
 
 function reporterFile(): string {
-  return besideThis('playwright-reporter');
+  return besideThis('playwright-reporter', 'cts');
 }
 
 /** The variable a test can read the lane's web address from: Playwright's own where `exec` sets it, else the lane's. */
@@ -253,7 +254,7 @@ export class RunCheck {
       worktree: this.lane.worktree,
       services: ownServices(this.before),
       urlVariable,
-      judge: [process.execPath, besideThis('playwright-judge')],
+      judge: [process.execPath, besideThis('playwright-judge', 'ts')],
     };
     openWith(this.open, facts);
     const theirs = env[REPORTER_ENV];
