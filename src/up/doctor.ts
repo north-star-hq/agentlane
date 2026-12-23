@@ -423,7 +423,7 @@ async function serviceChecks(deps: EnvDeps, config: ProjectConfig, lane: LaneInf
     const code =
       elsewhere.length === 0
         ? ''
-        : `; ${elsewhere.map(l => `the listener pid ${String(l.pid)} runs in ${l.cwd ?? '(unknown)'}`).join(', ')}, outside this worktree ${lane.worktree}, so ${String(port)} serves that folder's code`;
+        : `; ${elsewhere.map(l => `the listener pid ${String(l.pid)} runs in ${l.cwd}`).join(', ')}, outside this worktree ${lane.worktree}, so ${String(port)} serves that folder's code`;
     checks.push({
       name: `service ${service.name}`,
       ok: seen.healthy && elsewhere.length === 0,
@@ -564,6 +564,10 @@ function parkCheck(lane: LaneInfo, park: ParkStatus): DoctorCheck {
     detail,
     fix: `any call on the lane (${CLI} look, ${CLI} exec, ${CLI} restart) brings it back first, and so does ${UP}`,
   };
+}
+
+export function withChecks(report: DoctorReport, more: readonly DoctorCheck[]): DoctorReport {
+  return { ...report, ok: report.ok && more.every(c => c.ok), checks: [...report.checks, ...more] };
 }
 
 function finish(lane: LaneInfo | null, checks: DoctorCheck[]): DoctorReport {

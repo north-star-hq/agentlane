@@ -21,7 +21,8 @@ import { resolveFolder } from './registry-cli.ts';
 import { ServiceFailed } from './services/services.ts';
 import { configPlatform, laneDir, readUpRecord } from './up/lane-files.ts';
 import type { EnvDeps } from './up/deps.ts';
-import { diagnose, renderDoctor } from './up/doctor.ts';
+import { diagnose, renderDoctor, withChecks } from './up/doctor.ts';
+import { testChecks } from './up/doctor-tests.ts';
 import { execInLane } from './up/exec.ts';
 import { EXEC_OPTIONS, splitExecArgs } from './up/exec-args.ts';
 import { parseDevices } from './up/exec-devices.ts';
@@ -98,6 +99,11 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
                                      borrowed ones, and says on stderr how many it got and why not
                                      more. When the command ends, however it ends, exec shuts
                                      them down and puts them back in the pool
+             When another worktree's code answers on one of the lane's ports, exec runs nothing and
+             exits 3, and exits 3 too when that happens while the command runs. It stops Playwright
+             before its first test when the config points at another worktree's server, and names the
+             line to change. Tests it can't follow, such as Cypress or a shell script, keep their exit
+             code and get one stderr line that starts with 'unverified:'.
              With a driver block, 'maestro' there is the toolkit's build on this lane's device,
              with JDK 17 and the lane's runner token: ${TOOL} exec -- maestro test <flow.yaml>
              Without one, or with an invalid config or no running device, 'maestro' says why and
@@ -106,7 +112,8 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
              exits 129. Under Codex, its shared daemon and the processes above it don't count.
 `,
     doctor: `  doctor     Is this worktree's instance worth driving? Checks the lane, toolchain, device,
-             app, launch, services and hygiene, read-only; exit 1 names each fix. A lane up --no-app
+             app, launch, services and hygiene, read-only, and that the project's Playwright
+             configs send their tests to this lane; exit 1 names each fix. A lane up --no-app
              made gets the lane, its resources and its shared services checked.
                --platform <name>     check the config for ios, android or web, as up --platform builds it;
                                      a lane holding the other platform's device fails the lane check
@@ -313,7 +320,9 @@ async function runDoctor(args: string[], deps: EnvDeps, stdout: (text: string) =
       configProblem = (error as Error).message;
     }
   }
-  const result = await diagnose(deps, {
+  const tests = config && lane && !lane.park ? testChecks(deps, config, lane) : Promise.resolve([]);
+  tests.catch(() => undefined);
+  const lanes = await diagnose(deps, {
     config,
     configProblem,
     lane,
@@ -323,6 +332,7 @@ async function runDoctor(args: string[], deps: EnvDeps, stdout: (text: string) =
     installed: record?.installed,
     park: lane?.park ?? null,
   });
+  const result = withChecks(lanes, await tests);
   stdout(values.json ? `${JSON.stringify(result, null, 2)}\n` : renderDoctor(result));
   return result.ok ? 0 : EXIT_FAILED;
 }

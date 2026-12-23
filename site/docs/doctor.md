@@ -8,7 +8,7 @@ summary: "A server can return HTTP 200 while running another worktree's code. `a
 npx agentlane doctor
 ```
 
-`up` ends by running `doctor`, and agents run it again before they trust a running app and whenever something looks off. It changes nothing in the lane: its checks read, and the only commands it runs are each needed shared service's `ready`, and an agent's guard hook on a harmless command when that hook has left no recent mark. It counts as a call on the lane, so it puts off parking, but it doesn't bring a parked lane back.
+`up` ends by running `doctor`, and agents run it again before they trust a running app and whenever something looks off. It changes nothing in the lane: its checks read, and the only commands it runs are each needed shared service's `ready`, an agent's guard hook on a harmless command when that hook has left no recent mark, and the project's own Playwright, which loads each Playwright config and stops before any test. It counts as a call on the lane, so it puts off parking, but it doesn't bring a parked lane back.
 
 ## What it checks
 
@@ -30,6 +30,7 @@ npx agentlane doctor
 | `hygiene`                        | Location, appearance, keyboard and status bar read back as set.                                       |
 | `browser driver`, `browser libraries`, `browser` | The pinned driver is installed, Chrome finds its system libraries, and the browser on the lane's port is on this lane's profile. |
 | `web app`                        | The web app's URL answers without a server error.                                                     |
+| `tests <config>`                 | The Playwright config sends its tests to this lane. It fails when another worktree's copy of the app answers where they point, which is when [`exec`](up.md#whose-code-a-command-ran-against) refuses to run them, and warns when they point anywhere else. `up` skips this check. |
 
 ## Reading the output
 
@@ -82,6 +83,7 @@ A `warn` line doesn't fail `doctor`. It flags something to fix soon:
 - an MCP server entry whose time limit on one call is missing or too short, with the key and value to set;
 - Claude Code's skills or MCP server wired twice, by the plugin and by the project's own files;
 - a project that enables the Claude Code plugin when Claude Code hasn't installed it on this machine;
+- a Playwright config whose tests open an address other than the lane's, with the line to change;
 - `parked`: the lane is parked, with what its next call brings back. `doctor` skips the device and service checks then, and any call on the lane, such as `look`, `exec` or `up`, brings it back first.
 
 ## JSON output
