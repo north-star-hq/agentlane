@@ -183,6 +183,6 @@ export async function tearDownLane(deps: TeardownDeps, stateDir: string, lane: L
       }
     }
   }
-  result.problems.push(...(await leftServers(deps, stateDir, lane)));
+  await leftServers(deps, stateDir, lane, result);
   return result;
 }

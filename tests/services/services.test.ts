@@ -17,6 +17,7 @@ import {
   listenersAfterExit,
   listenersOn,
   probeReady,
+  runsInWorktree,
   ServiceFailed,
   startService,
   stopService,
@@ -1092,6 +1093,27 @@ for (const [status, finds] of [
     );
   });
 }
+
+test('only a listener in the worktree itself runs in it: not one in a worktree inside it, beside it, or a container engine', t => {
+  const { dir } = project(t);
+  const worktree = path.join(dir, 'app');
+  const nested = path.join(worktree, '.claude', 'worktrees', 'other');
+  for (const folder of [path.join(worktree, 'data'), nested, path.join(dir, 'app-2')]) fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(nested, '.git'), 'gitdir: elsewhere');
+  const runs = (cwd: string | undefined, command = 'node site.mjs') =>
+    runsInWorktree(
+      { ...system, processes: { ...system.processes, cwd: () => cwd } },
+      { pid: 4711, ours: false, command },
+      worktree,
+    );
+  assert.deepEqual([runs(worktree), runs(path.join(worktree, 'data'))], [true, true]);
+  assert.deepEqual([runs(nested), runs(path.join(dir, 'app-2')), runs(undefined)], [false, false, false]);
+  for (const engine of [
+    '/Applications/Docker.app/Contents/MacOS/com.docker.backend services',
+    'ssh: /Users/dev/.colima/_lima/colima/ssh.sock [mux]',
+  ])
+    assert.equal(runs(worktree, engine), false, engine);
+});
 
 test('a service that never becomes ready fails after its timeout, naming the last check', async t => {
   const p = project(t);

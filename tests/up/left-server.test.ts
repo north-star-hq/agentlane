@@ -8,11 +8,12 @@ import { systemProcesses } from '../../src/processes.ts';
 import { tcpProbe } from '../../src/registry/ports.ts';
 import { runRegistryCommand } from '../../src/registry-cli.ts';
 import { ServiceFailed } from '../../src/services/services.ts';
-import { realServiceSystem as system } from '../../src/services/system.ts';
+import { realServiceSystem as system, type ServiceSystem } from '../../src/services/system.ts';
+import { tearDownLane } from '../../src/up/release.ts';
 import { restart } from '../../src/up/restart.ts';
 import { runSweep } from '../../src/up/sweep.ts';
 import { up } from '../../src/up/up.ts';
-import { alive, failures, OPTIONS, until, WEB, world, type World } from '../support/up-world.ts';
+import { alive, failures, listener, OPTIONS, sleeper, until, WEB, world, type World } from '../support/up-world.ts';
 
 const SITE = `import { writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -64,11 +65,11 @@ function pastTheLauncher(w: World): Clock {
   };
 }
 
-async function release(w: World): Promise<{ code: number; out: string }> {
+async function registry(w: World, args: string[], on: ServiceSystem = system): Promise<{ code: number; out: string }> {
   const { env, devices } = w.deps();
   const out: string[] = [];
   const write = (text: string) => out.push(text);
-  const code = await runRegistryCommand('release', [], {
+  const code = await runRegistryCommand(args[0] ?? '', args.slice(1), {
     env,
     cwd: w.project,
     stdout: write,
@@ -76,10 +77,43 @@ async function release(w: World): Promise<{ code: number; out: string }> {
     processes: systemProcesses,
     ports: tcpProbe,
     devices,
-    system,
+    system: on,
     browser: w.browser,
   });
   return { code, out: out.join('') };
+}
+
+const release = (w: World, on?: ServiceSystem) => registry(w, ['release'], on);
+
+/** The problems of a sweep that parks the world's lane as idle. */
+async function park(w: World, on: ServiceSystem = system): Promise<string> {
+  const { env, devices } = w.deps();
+  const report = await runSweep({
+    dir: w.state,
+    env,
+    processes: systemProcesses,
+    system: on,
+    clock: { now: () => Date.now() + 31 * 60_000, sleep: ms => systemClock.sleep(ms) },
+    devices,
+    ports: tcpProbe,
+    browser: w.browser,
+  });
+  assert.deepEqual(
+    report.outcomes.map(o => o.kind),
+    ['parked'],
+  );
+  return report.problems.join('\n');
+}
+
+/** Says who listens on the port, that it was left alone, and nothing about stopping it. */
+function namedOnly(said: string, pid: number | undefined, port: number, service: string): void {
+  assert.match(
+    said,
+    new RegExp(
+      `pid ${String(pid)} \\(.*still listens on ${String(port)}, the port of ${service}, and agentlane did not stop it, since nothing shows that it is this lane's`,
+    ),
+  );
+  assert.doesNotMatch(said, /PROBLEM|\bkill\b|stop it with|Stop it/);
 }
 
 const named = (w: World, pid: number) =>
@@ -100,22 +134,7 @@ test('a server that outlives its start command is never signalled: the up, the p
   );
   const server = serverOf(w);
 
-  const { env, devices } = w.deps();
-  const report = await runSweep({
-    dir: w.state,
-    env,
-    processes: systemProcesses,
-    system,
-    clock: { now: () => Date.now() + 31 * 60_000, sleep: ms => systemClock.sleep(ms) },
-    devices,
-    ports: tcpProbe,
-    browser: w.browser,
-  });
-  assert.deepEqual(
-    report.outcomes.map(o => o.kind),
-    ['parked'],
-  );
-  assert.match(report.problems.join('\n'), named(w, server));
+  assert.match(await park(w), named(w, server));
 
   const ended = await release(w);
   assert.equal(ended.code, 1, ended.out);
@@ -151,4 +170,74 @@ test('a restart whose new start command leaves its server behind fails and names
   assert.equal(alive(serverOf(w)), false);
   const ended = await release(w);
   assert.equal(ended.code, 0, ended.out);
+});
+
+test("a container's published port: up fails and points at shared, nothing says to stop the engine that holds it, and park and release succeed", async t => {
+  const w = site(t, 'echo container-id');
+  const engine = sleeper();
+  t.after(() => engine.kill('SIGKILL'));
+  const pid = engine.pid ?? 0;
+  let started = false;
+  const docker: ServiceSystem = {
+    ...system,
+    processes: {
+      ...systemProcesses,
+      info: asked => {
+        const seen = systemProcesses.info(asked);
+        return seen && asked === pid
+          ? { ...seen, command: '/Applications/Docker.app/Contents/MacOS/com.docker.backend services' }
+          : seen;
+      },
+    },
+    spawnGroup: (command, options) => {
+      started = true;
+      return system.spawnGroup(command, options);
+    },
+    listeners: port => (started && port === WEB ? [pid] : system.listeners(port)),
+  };
+  await assert.rejects(up(w.deps({ system: docker }), OPTIONS), (error: unknown) => {
+    assert.ok(error instanceof ServiceFailed, String(error));
+    namedOnly(error.message, pid, WEB, 'site');
+    assert.match(error.message, /declare the container under "shared" in agentlane\.json/);
+    return true;
+  });
+  assert.equal(await park(w, docker), '');
+  const ended = await release(w, docker);
+  assert.equal(ended.code, 0, ended.out);
+  namedOnly(ended.out, pid, WEB, 'site');
+  assert.equal(alive(pid), true);
+});
+
+test("release succeeds beside a stranger on a stopped service's port and the agent's own server on a port it claimed, and the next up is ready", async t => {
+  const w = site(t, FOREGROUND);
+  await up(w.deps(), OPTIONS);
+  system.signalGroup(w.processes()[0]?.pid ?? 0, 'SIGKILL');
+  await until(() => (system.listeners(WEB) ?? []).length === 0);
+  const stranger = await listener(WEB);
+  t.after(() => stranger.kill('SIGKILL'));
+  await assert.rejects(up(w.deps(), OPTIONS), failed(/\. Run \S+agentlane release and \S+agentlane up for a fresh port/));
+
+  const claimed = await registry(w, ['claim', '--no-device', '--services', 'docs:api']);
+  const docs = Number(/AGENTLANE_DOCS_PORT=(\d+)/.exec(claimed.out)?.[1]);
+  const own = await listener(docs, w.project);
+  t.after(() => own.kill('SIGKILL'));
+
+  const ended = await release(w);
+  assert.equal(ended.code, 0, ended.out);
+  namedOnly(ended.out, stranger.pid, WEB, 'site');
+  namedOnly(ended.out, own.pid, docs, 'docs');
+  assert.doesNotMatch(ended.out, /services\.docs/);
+  const again = await up(w.deps(), OPTIONS);
+  assert.equal(again.doctor.ok, true, failures(again));
+});
+
+test("a release that outlasts its lane doesn't say to stop the server of the lane that has its port now", async t => {
+  const w = site(t, FOREGROUND);
+  const { lane } = await up(w.deps(), OPTIONS);
+  assert.equal((await release(w)).code, 0);
+  const next = await listener(WEB, w.project);
+  t.after(() => next.kill('SIGKILL'));
+  const late = await tearDownLane(w.deps(), w.state, lane);
+  assert.deepEqual(late.problems, []);
+  namedOnly(late.notes.join('\n'), next.pid, WEB, 'site');
 });
