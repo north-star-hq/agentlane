@@ -14,7 +14,7 @@ summary: "Start with the failed step in `up` or the failing check in `doctor`. B
 | 2         | The command line or `agentlane.json` is wrong, such as a field the schema doesn't allow. |
 | 3         | Refused: another session holds what you asked for, or this folder has no lane. |
 
-In a web project with no `agentlane.json`, `up` [works one out](up.md#in-a-project-with-no-config-yet). When it can't, or no agent is wired, `up` and `doctor` say so and name the `setup` skill. Ask your agent to set the project up with agentlane.
+In a web or Expo project with no `agentlane.json`, `up` [works one out](up.md#in-a-project-with-no-config-yet). When it can't, or no agent is wired, `up` and `doctor` say so and name the `setup` skill. Ask your agent to set the project up with agentlane.
 
 ## Doctor cannot confirm the owner
 

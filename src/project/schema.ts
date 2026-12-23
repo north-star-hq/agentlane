@@ -393,7 +393,7 @@ export const projectSchema = {
       type: 'object',
       additionalProperties: false,
       description:
-        "What is left to set up. `up` writes it when it works out a web project's config by itself. A project without it has nothing left to do.",
+        "What is left to set up. `up` writes it when it works out a project's config by itself. A project without it has nothing left to do.",
       properties: {
         database: setupPart(
           'open: the lanes may share one development database, and `up` and `doctor` warn about it until each lane has its own under `resources`.',

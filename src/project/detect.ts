@@ -6,11 +6,15 @@ import { setupFix } from '../agents/skills.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { shellQuote } from '../registry/format.ts';
 import { UsageError } from '../registry/refusal.ts';
-import { saysProduction, scriptsOf } from './commands.ts';
+import { saysProduction, scriptsOf, shellLine } from './commands.ts';
 import { configElsewhere, unseenDefaultBranch } from './other-configs.ts';
+import { expoFolderSeen, iosLack, iosParts, readExpoApp, webLack } from './expo.ts';
 import { installHook, unknownInInstall, type PlacedPackage } from './install.ts';
+import { WEB_PLATFORM } from './schema.ts';
 import {
+  METRO_SERVICE,
   otherServerScript,
+  portFlag,
   readScript,
   startScript,
   WEB_SERVICE,
@@ -40,23 +44,36 @@ export interface Answered {
   again: boolean;
 }
 
-export interface WorkedOut {
+interface Plan {
   file: string;
-  /** The config, with a ready check that fits what the server answered. */
-  config: (answered: Answered) => Record<string, unknown>;
   guesses: Guess[];
   notes: string[];
   /** The script that starts the server, as a person runs it. */
   runs: string;
-  /** Whether the server is the project's own code, which may ignore the port in its environment. */
-  mayIgnorePort: boolean;
-  /** The file such a server runs, relative to `file`'s folder. */
-  entry: string | null;
   missingEnv: MissingEnvFile[];
   /** What installs the project's packages, and the folder it does that in; the command is null when there are none. */
   installs: { command: string | null; dir: string };
   /** `text` without what the project's scripts have that may be a credential, for output that repeats a script. */
   scrub: (text: string) => string;
+}
+
+/** How `up` starts a project's web app. */
+export interface WorkedOut extends Plan {
+  platform: typeof WEB_PLATFORM;
+  /** The config, with a ready check that fits what the server answered. */
+  config: (answered: Answered) => Record<string, unknown>;
+  /** Whether the server is the project's own code, which may ignore the port in its environment. */
+  mayIgnorePort: boolean;
+  /** The file such a server runs, relative to `file`'s folder. */
+  entry: string | null;
+}
+
+/** How `up` builds and starts an Expo project's iOS app. */
+export interface WorkedOutIos extends Plan {
+  platform: 'ios';
+  /** The id the app is built with, where the project's files say. */
+  bundleId: string | null;
+  config: (bundleId: string) => Record<string, unknown>;
 }
 
 /** `up` found no config and can't tell how to start this project. */
@@ -260,7 +277,8 @@ function chooseServer(
   if (own && own.kind !== 'elsewhere') {
     const next = {
       several: `write ${CONFIG_FILE} with a service for each server it starts and anything it prepares in the setup hook`,
-      mobile: `write ${CONFIG_FILE} with an app block for it`,
+      mobile: `write ${CONFIG_FILE} with an app block for it. up starts only Expo's dev server by itself`,
+      expo: `write ${CONFIG_FILE} with an app block for it, or add a dev or start script that runs \`expo start\` and nothing else, and run up again`,
       production: `add a dev script that starts the app for development, or write ${CONFIG_FILE} with the command that does`,
       unknown: `write ${CONFIG_FILE} with the command that starts the app on the lane's port, or add a dev script that runs its server`,
     }[own.kind];
@@ -486,9 +504,9 @@ function installing(
   return { manager: choice.manager, dir: root, source: choice.source, hook: { command: install, setup } };
 }
 
-function startCommand(manager: PackageManager, start: ServerScript, env: string): string {
-  const extra = start.args === '' ? '' : `${manager === 'npm' ? ' --' : ''} ${start.args}`;
-  return `${env === '' ? '' : `${env} `}exec ${manager} run ${start.script}${extra}`;
+function startCommand(manager: PackageManager, script: string, args: string, env: string): string {
+  const extra = args === '' ? '' : `${manager === 'npm' ? ' --' : ''} ${args}`;
+  return `${env === '' ? '' : `${env} `}exec ${manager} run ${script}${extra}`;
 }
 
 /** What to say about env files the app may read that this worktree lacks. */
@@ -508,11 +526,25 @@ function repositoryAbove(start: string): string | null {
   }
 }
 
+/** A project that has no config, read from its files. */
+export interface Project {
+  start: string;
+  top: string;
+  files: readonly string[];
+  packages: readonly PlacedPackage[];
+  home: PlacedPackage | null;
+  server: Server;
+  env: NodeJS.ProcessEnv;
+}
+
+/** Whether a project's app is Expo's, which may run on iOS and in the browser. */
+export const isExpo = (project: Project) => project.server.start.expo !== null;
+
 /**
- * Works out the config of a web project that has none, from its package.json scripts and lockfile. Throws CantWorkOut,
- * saying what it found and what to do, when the project has a config elsewhere or more than one reading fits.
+ * Reads what starts a project that has no config, from its package.json scripts. Throws CantWorkOut, saying what it found
+ * and what to do, when the project has a config elsewhere or more than one reading fits.
  */
-export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: string): WorkedOut {
+export function readProject(from: string, env: NodeJS.ProcessEnv, stateDir: string): Project {
   const start = fs.realpathSync(from);
   const listed = git(start, ['rev-parse', '--show-toplevel'])?.trim();
   const unread = listed === undefined ? repositoryAbove(start) : null;
@@ -545,11 +577,121 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
 
   const nearest = nearestPackage(start, top);
   const home = nearest === null ? null : (packages.find(p => path.join(top, p.folder) === nearest) ?? null);
-  const server = chooseServer(top, files, packages, home, start);
+  return { start, top, files, packages, home, server: chooseServer(top, files, packages, home, start), env };
+}
+
+/** The config of a project that has none, for its web app, from its package.json scripts and lockfile. */
+export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: string): WorkedOut {
+  return workOutWeb(readProject(from, env, stateDir));
+}
+
+export function workOutWeb(project: Project): WorkedOut {
+  const { server, top, start } = project;
+  if (isExpo(project)) {
+    const lack = expoFolderSeen(top, server.pkg.folder) ?? webLack(server.pkg);
+    if (lack) throw new CantWorkOut(start, lack.found, lack.fix);
+  }
+  const { plan, command, cwd, hooks, setup } = common(project, WEB_SERVICE, ownServerEnv(top, server, start));
+  return {
+    ...plan,
+    platform: WEB_PLATFORM,
+    config: ({ path: opens, status, host, again }) => ({
+      web: { service: WEB_SERVICE, ...(opens === '/' ? {} : { path: opens }) },
+      services: {
+        [WEB_SERVICE]: {
+          type: 'web',
+          start: command,
+          ...(cwd === '' ? {} : { cwd }),
+          ready: {
+            ...(again ? { kind: 'http', path: opens, ...(status === 200 ? {} : { status }) } : { kind: 'tcp' }),
+            ...(host === null ? {} : { host }),
+          },
+          timeoutSeconds: READY_SECONDS,
+        },
+      },
+      ...(hooks === null ? {} : { hooks }),
+      setup,
+    }),
+    mayIgnorePort: server.start.entry !== null,
+    entry: server.start.entry,
+  };
+}
+
+/** The config of an Expo project that has none, for its iOS app. */
+export function workOutIos(project: Project): WorkedOutIos {
+  const { server, top, start, files } = project;
+  const { pkg } = server;
+  if (!isExpo(project)) {
+    throw new CantWorkOut(
+      start,
+      `the ${server.start.script} script in ${path.posix.join(pkg.folder, 'package.json')} is \`${server.start.command}\`, and up works out a mobile app only from Expo's dev server`,
+      byHand(`write ${CONFIG_FILE} with an app block for the mobile app`),
+    );
+  }
+  const own = byHand(`write ${CONFIG_FILE} with an app block and the project's own build in its build hook`);
+  const lack = expoFolderSeen(top, pkg.folder) ?? iosLack(pkg, server.start, files, own);
+  if (lack) throw new CantWorkOut(start, lack.found, lack.fix);
+  const app = readExpoApp(pkg);
+  const web = webLack(pkg) === null;
+  const { plan, command, cwd, hooks, setup } = common(project, METRO_SERVICE, server.start.env);
+  const sets = shellLine(server.start.expo?.sets ?? []);
+  const parts = (bundleId: string) => iosParts(app, { bundleId, start: command, sets, cwd, readySeconds: READY_SECONDS });
+  const appJson = path.posix.join(pkg.folder, 'app.json');
+  const [first, ...rest] = plan.guesses;
+  return {
+    ...plan,
+    guesses: [
+      {
+        what: 'app',
+        value: `iOS${app.devClient ? ', with its development client' : ''}`,
+        from: 'an Expo project with no ios folder of its own',
+      },
+      ...(first ? [first] : []),
+      {
+        what: 'bundle id',
+        value: app.bundleId ?? 'read from the build',
+        from: app.bundleId === null ? `${appJson} names none` : appJson,
+      },
+      ...rest,
+    ],
+    notes: [
+      'the first run installs the packages and builds the iOS app, which takes minutes. If this command is cut off, run it again: it goes on from where it stopped',
+      'the build runs on a copy in .expo/agentlane, so the project keeps its files as they are',
+      ...(web ? [`the project has a web app too: ${CLI} up --platform web opens it once this one runs`] : []),
+      ...plan.notes,
+    ],
+    platform: 'ios',
+    bundleId: app.bundleId,
+    config: bundleId => {
+      const { build, ...rest } = parts(bundleId);
+      return {
+        app: rest.app,
+        ...(web ? { web: { service: METRO_SERVICE } } : {}),
+        services: rest.services,
+        hooks: { ...hooks, build },
+        preconditions: rest.preconditions,
+        buildCache: rest.buildCache,
+        setup,
+      };
+    },
+  };
+}
+
+/** What a config needs whichever app it is for: the server on the port of `service`, the install, and what the project shows of its data. */
+function common(
+  { start, top, files, packages, home, server, env }: Project,
+  service: string,
+  serverEnv: string,
+): {
+  plan: Plan;
+  command: string;
+  cwd: string;
+  hooks: { setup: string } | null;
+  setup: Record<string, string>;
+} {
   const { pkg } = server;
   const appDir = path.join(top, pkg.folder);
   const configDir = pkg === home ? appDir : top;
-  const serverEnv = ownServerEnv(top, server, start);
   const install = installing(top, packages, configDir, appDir, start, env);
   const others = otherWorktrees(top);
   const envFolders = [...new Set([pkg.folder, ''])];
@@ -560,7 +702,8 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
     envDirs: [top, ...others].flatMap(root => envFolders.map(folder => path.join(root, folder))),
   });
 
-  const command = startCommand(install.manager, server.start, serverEnv);
+  const args = server.start.expo === null ? server.start.args : portFlag(service);
+  const command = startCommand(install.manager, server.start.script, args, serverEnv);
   const cwd = path.relative(configDir, appDir);
   const manifest = path.posix.join(pkg.folder, 'package.json');
   const setup = {
@@ -595,25 +738,8 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
   const above = pkg === home && pkg.folder !== '' ? packages.find(p => p.folder === '') : undefined;
   const around = above && startOf(above);
   const unseen = unseenDefaultBranch(top);
-  return {
+  const plan: Plan = {
     file: path.join(configDir, CONFIG_FILE),
-    config: ({ path: opens, status, host, again }) => ({
-      web: { service: WEB_SERVICE, ...(opens === '/' ? {} : { path: opens }) },
-      services: {
-        [WEB_SERVICE]: {
-          type: 'web',
-          start: command,
-          ...(cwd === '' ? {} : { cwd }),
-          ready: {
-            ...(again ? { kind: 'http', path: opens, ...(status === 200 ? {} : { status }) } : { kind: 'tcp' }),
-            ...(host === null ? {} : { host }),
-          },
-          timeoutSeconds: READY_SECONDS,
-        },
-      },
-      ...(install.hook === null ? {} : { hooks: { setup: install.hook.setup } }),
-      setup,
-    }),
     guesses,
     notes: [
       ...(unseen === null ? [] : [unseen]),
@@ -633,10 +759,9 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
       ...envNotes(missingEnv),
     ],
     runs: `${install.manager} run ${server.start.script}`,
-    mayIgnorePort: server.start.entry !== null,
-    entry: server.start.entry,
     missingEnv,
     installs: { command: install.hook?.command ?? null, dir: install.dir },
     scrub: text => scrubbed(text, commands),
   };
+  return { plan, command, cwd, hooks: install.hook === null ? null : { setup: install.hook.setup }, setup };
 }

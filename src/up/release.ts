@@ -105,7 +105,8 @@ export async function clearDeviceState(
         result.notes.push(
           cleared.changed ? `cleared the bundler pin of ${record.bundleId}` : `${record.bundleId} had no bundler pin`,
         );
-        const keys = dialDefaults(dialArguments(loadProjectConfig(record.config), lane)).map(d => d.key);
+        const dialled = record.unwritten ? [] : dialArguments(loadProjectConfig(record.config), lane);
+        const keys = dialDefaults(dialled).map(d => d.key);
         const dials = await clearDialDefaults(deps.sim, udid, record.bundleId, keys);
         if (dials.length > 0) result.notes.push(`cleared ${dials.join(', ')} from the defaults of ${record.bundleId}`);
       } else {

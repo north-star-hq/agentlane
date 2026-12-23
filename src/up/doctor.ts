@@ -293,7 +293,7 @@ export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<Docto
           detail: input.configProblem ?? 'no config',
           fix: setupFix(
             input.configMissing
-              ? `${UP} (in a web project, it works one out), or write it by hand ('${CLI} schema' prints its JSON Schema)`
+              ? `${UP} (in a web or Expo project, it works one out), or write it by hand ('${CLI} schema' prints its JSON Schema)`
               : `fix it by hand ('${CLI} schema' prints its JSON Schema)`,
           ),
         },

@@ -60,7 +60,7 @@ agentlane up: the web app is at http://localhost:41300/
 
 ## In a project with no config yet
 
-In a web project that has no `agentlane.json`, `up` works one out. It reads the start script in `package.json`, the lockfile, the env files' variable names and the code, and prints each thing it settled on with the file that says so:
+In a web or [Expo](#an-expo-app) project that has no `agentlane.json`, `up` works one out. It reads the start script in `package.json`, the lockfile, the env files' variable names and the code, and prints each thing it settled on with the file that says so:
 
 ```text
 agentlane up: no agentlane.json here, so up worked out how to start this project:
@@ -87,6 +87,34 @@ Nobody has approved these commands yet, so `up` runs one only when it knows that
 | A config on the default branch, or one somebody wrote in another worktree | Bring that one here with the command `up` prints. |
 
 A clone made for one branch, as cloud agents often get, may not have the default branch. `up` then starts the app, says that it couldn't look for a config there, and prints the command that does.
+
+### An Expo app
+
+In an Expo project, `up` builds the iOS app and opens it on the lane's own simulator:
+
+```text
+agentlane up:   app: iOS   (an Expo project with no ios folder of its own)
+agentlane up:   start: EXPO_NO_TYPESCRIPT_SETUP=1 exec npm run start -- --port "$AGENTLANE_METRO_PORT"   (the start script in package.json: expo start)
+agentlane up:   bundle id: read from the build   (app.json names none)
+```
+
+It builds the app itself and doesn't use Expo Go, so a project with config plugins or native packages starts the same way as a new one. Expo's prebuild changes `package.json` and `app.json`, so it runs on a copy in `.expo/agentlane`, which `up` deletes after the build. `up` writes `agentlane.json` once Metro has bundled the app's JavaScript and the app keeps running on the simulator.
+
+The first build takes minutes. If your agent's time limit cuts `up` off, run it again: it goes on from the packages, pods and compiled files it already has, and says so. The build then goes into the [build cache](build-cache.md), under a key from Expo's own fingerprint of the native code, so the next worktree installs it in seconds.
+
+If the project has a web app too, `npx agentlane up --platform web` opens it from the same Metro server. `up` starts the web app by itself on a machine that can't build for iOS, such as one with no Xcode, no simulator runtime or no CocoaPods, and on Linux. It then says what iOS needs.
+
+`up` leaves these to you, and says so before it starts anything:
+
+| What it finds | What to do |
+| --- | --- |
+| An `ios` folder in git | Write `agentlane.json` with your own build in the `build` hook, since `up` can't tell which scheme to build. |
+| A start script that loads its variables with a tool such as `dotenv` | The same, with those variables in the build. |
+| `expo start --ios`, `--android` or `--web` as the only start script | Add a script that runs `expo start` alone. Those flags open a simulator or browser that no lane owns. |
+| A `.expo` folder that git doesn't ignore | Add `.expo/` to `.gitignore`. |
+| An app that needs Android, or a React Native app without Expo | Write `agentlane.json` with an `app` block, or [ask your agent to](getting-started.md). |
+
+### Files and data
 
 An env file that git ignores isn't in a fresh worktree. When another worktree has one, `up` names it and leaves the copying to you, since it may hold secrets. It leaves out what may be a credential when it prints a script.
 

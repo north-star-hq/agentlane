@@ -730,7 +730,7 @@
     "setup": {
       "type": "object",
       "additionalProperties": false,
-      "description": "What is left to set up. `up` writes it when it works out a web project's config by itself. A project without it has nothing left to do.",
+      "description": "What is left to set up. `up` writes it when it works out a project's config by itself. A project without it has nothing left to do.",
       "properties": {
         "database": {
           "enum": [

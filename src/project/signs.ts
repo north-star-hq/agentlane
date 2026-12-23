@@ -22,7 +22,7 @@ export interface SignSource {
 const DATA_WORDS =
   'DATABASE|DATABASES|DB|SQL|POSTGRES|POSTGRESQL|TIMESCALE|COCKROACH|COCKROACHDB|MYSQL|MARIADB|MSSQL|SQLSERVER|ORACLE|ORACLEDB|JDBC|SQLITE|DUCKDB|MONGO|MONGODB|REDIS|VALKEY|KV|MEMCACHED|SUPABASE|TURSO|LIBSQL|NEON|PLANETSCALE|UPSTASH|XATA|FAUNA|FAUNADB|CONVEX|FIREBASE|FIRESTORE|DATASTORE|SPANNER|BIGQUERY|SNOWFLAKE|DYNAMODB|DYNAMO|COSMOS|COSMOSDB|CLICKHOUSE|INFLUX|INFLUXDB|ELASTIC|ELASTICSEARCH|OPENSEARCH|MEILI|MEILISEARCH|TYPESENSE|ALGOLIA|PINECONE|QDRANT|WEAVIATE|CASSANDRA|SCYLLA|COUCHDB|COUCHBASE|NEO4J|SURREAL|SURREALDB|RABBITMQ|AMQP|KAFKA|NATS|S3|BUCKET|MINIO|APPWRITE|POCKETBASE';
 const API_NAME =
-  '(NEXT_PUBLIC_|VITE_|PUBLIC_|NUXT_PUBLIC_|NUXT_|REACT_APP_|GATSBY_|VUE_APP_)?(API|BACKEND|GRAPHQL)_(BASE_)?(URL|URI|HOST|ORIGIN|ENDPOINT)';
+  '(NEXT_PUBLIC_|VITE_|PUBLIC_|NUXT_PUBLIC_|NUXT_|REACT_APP_|GATSBY_|VUE_APP_|EXPO_PUBLIC_)?(API|BACKEND|GRAPHQL)_(BASE_)?(URL|URI|HOST|ORIGIN|ENDPOINT)';
 const SIGNIN_WORDS = 'AUTH|AUTH0|NEXTAUTH|CLERK|SESSION|JWT|OAUTH|COGNITO|KEYCLOAK|OKTA|WORKOS|KINDE|LOGTO';
 const DATA_NAME = `([A-Z0-9]+_)*(${DATA_WORDS})(_[A-Z0-9]+)*|([A-Z0-9]+_)*CONN(ECTION)?(_)?(STRING|STR|URL|URI)|DSN|PG(HOST|DATABASE|USER|PORT)|${API_NAME}`;
 const SIGNIN_NAME = `([A-Z0-9]+_)*(${SIGNIN_WORDS})(_[A-Z0-9]+)+`;
@@ -36,7 +36,7 @@ const NAMED_AFTER_DATA =
   /(?:^|[-/@._])(?:prisma|drizzle|knex|mikro-orm|orm|db|database|databases|sql|nosql|pg|pgvector|postgres|postgresql|mysql2?|mariadb|mssql|oracledb|sqlite3?|libsql|duckdb|mongo|mongodb|i?o?redis|valkey|memcached|dynamo|dynamodb|dynamoose|firestore|cassandra|scylla|couchdb|couchbase|pouchdb|lowdb|nedb|leveldb|lmdb|rocksdb|neo4j|arangojs|arangodb|surrealdb|rethinkdb|faunadb|influxdb|influx|clickhouse|elasticsearch|opensearch)(?:$|[-/._])/;
 /** Packages those names also fit that hold no data the lanes could share. */
 const HOLDS_NONE =
-  /^(?:mime-db|caniuse-db|@types\/.+|(?:@[^/]+\/)?(?:eslint|prettier|babel|vite|rollup|postcss)[-/].+|node-sql-parser|sql-formatter|sql-template-strings)$/;
+  /^(?:mime-db|caniuse-db|@types\/.+|(?:@[^/]+\/)?(?:eslint|prettier|babel|vite|rollup|postcss)[-/].+|node-sql-parser|sql-formatter|sql-template-strings|expo-sqlite|@op-engineering\/op-sqlite|react-native-.*sqlite.*)$/;
 const DATA_COMMAND =
   /(?:^|[\s"'/])(?:prisma|drizzle-kit|knex|typeorm|sequelize(?:-cli)?|mikro-orm|supabase|convex|firebase|turso|psql|mysql|mongosh?|redis-(?:server|cli)|migrate|db-migrate|node-pg-migrate)(?=$|[\s"':])/;
 /** How code or a script names a database it opens. */

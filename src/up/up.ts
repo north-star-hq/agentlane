@@ -51,7 +51,8 @@ import { runHook } from '../hooks/run.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { identityOf, type ProcessIdentity } from '../processes.ts';
 import type { HookName, MobileConfig, PlatformConfig, ProjectConfig, ProjectPlatform, ServiceConfig } from '../project/config.ts';
-import { envNotes, type Guess } from '../project/detect.ts';
+import { envNotes, type Guess, type WorkedOut, type WorkedOutIos } from '../project/detect.ts';
+import { EXPO_IOS_ENV, EXPO_IOS_SCRIPT, isExpoBuild } from '../project/expo.ts';
 import { asMobile, findProjectConfig, forPlatform, loadProjectConfig, withoutApp } from '../project/config.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
 import { installHookFolder } from '../project/install.ts';
@@ -97,9 +98,11 @@ import type { EnvDeps } from './deps.ts';
 import type { DoctorReport } from './doctor.ts';
 import { bringUpMark } from './exec-up.ts';
 import { bundlerPort, diagnose, dialArguments, reversePorts, SHARED_DATABASE } from './doctor.ts';
-import { beginFirstUp, firstUpFailure, proveFirstUp, type FirstUp } from './first-up.ts';
+import { beginFirstUp, firstUpFailure, isIosStart, isWebStart, proveFirstUp, type FirstUp } from './first-up.ts';
+import { bundleCode, expoBuildNote, proveApp, takeBundleId } from './first-ios.ts';
 import { driverVariables } from './maestro-env.ts';
 import { androidBuildEnvironment, projectFindings, toolchainFindings, Unmet } from './preflight.ts';
+import { clearDeviceState, type Teardown } from './release.ts';
 import { createResources, tearDownEndedResources } from './resources.ts';
 import { startSharedForLane, type SharedStarted } from './shared.ts';
 import { settleWake, takeLane, type LaneEntry, type WakeHandle } from './wake.ts';
@@ -145,7 +148,7 @@ export interface UpResult {
   env: Record<string, string>;
   /** Null for the web app, which `up` does not build. */
   build: BuildSummary | null;
-  /** What `up` worked out for a web project that had no config, and the notes on it; null when it had one. */
+  /** What `up` worked out for a project that had no config, and the notes on it; null when it had one. */
   workedOut: { guesses: Guess[]; notes: string[] } | null;
   steps: StepTime[];
   totalMs: number;
@@ -209,6 +212,8 @@ interface Ctx {
 interface DeviceCtx extends Ctx {
   target: Target;
   config: MobileConfig;
+  /** Set for a first up, whose config takes the app's bundle id from its build. */
+  first?: FirstUp<WorkedOutIos>;
 }
 
 async function hook(
@@ -319,11 +324,23 @@ function recordApp(ctx: DeviceCtx, installed: { file: string; stamp: FileStamp }
   writeUpRecord(ctx.dir, next);
 }
 
+/** Puts the bundle id of a first up's build in its config and its lane's record. */
+function settleBundleId(ctx: DeviceCtx, first: FirstUp<WorkedOutIos>, file: string): void {
+  takeBundleId(first, file);
+  const config = asMobile(first.config);
+  if (!config) throw new Error('a first up for iOS has an app');
+  ctx.config = config;
+  const record = readUpRecord(ctx.dir);
+  if (record) writeUpRecord(ctx.dir, { ...record, bundleId: config.app.bundleId, updatedAt: ctx.deps.clock.now() });
+}
+
 async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> {
   const { config, target } = ctx;
-  const { bundleId, output } = config.app;
+  const { output } = config.app;
   const install = async (file: string): Promise<void> => {
     const stamp = fileStamp(file);
+    if (ctx.first) settleBundleId(ctx, ctx.first, file);
+    const { bundleId } = ctx.config.app;
     await installer(target)(file);
     if (stamp === null) recordApp(ctx, null);
     else if (await appOnDevice(target, bundleId)) recordApp(ctx, { file, stamp });
@@ -331,19 +348,22 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
   };
   if (!config.hooks.build) {
     recordApp(ctx, null);
-    await requireAppOnDevice(target, bundleId);
+    await requireAppOnDevice(target, config.app.bundleId);
     return { source: 'installed', reason: 'no-build-hook' };
   }
-  const env = config.app.platform === 'android' ? await androidBuildEnvironment(ctx.env, ctx.deps.toolchain) : ctx.env;
+  const expo = isExpoBuild(config.hooks.build);
+  const laneEnv = expo ? { ...ctx.env, [EXPO_IOS_ENV]: EXPO_IOS_SCRIPT } : ctx.env;
+  const env = config.app.platform === 'android' ? await androidBuildEnvironment(laneEnv, ctx.deps.toolchain) : laneEnv;
   const build = async (): Promise<string> => {
     if (output === null) recordApp(ctx, null);
+    if (expo) ctx.deps.log(`${TOOL} up: ${expoBuildNote(ctx.dir)}`);
     await hook({ ...ctx, env }, 'build');
     if (output !== null) {
       const app = path.resolve(config.dir, output);
       await install(app);
       return app;
     }
-    return installedApp(ctx, bundleId);
+    return installedApp(ctx, config.app.bundleId);
   };
   const cacheConfig = config.buildCache;
   if (!cacheConfig) {
@@ -369,7 +389,7 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
             ? await ctx.deps.toolchain.xcodeVersion()
             : await ctx.deps.toolchain.androidToolchain(config.dir, env),
         ...(cacheConfig.envFile !== undefined ? { envFile: cacheConfig.envFile } : {}),
-        env: ctx.env,
+        env: laneEnv,
         digests,
       }),
     install,
@@ -595,16 +615,17 @@ async function deviceSteps(
   approval: { changed: boolean } | null,
   setup: boolean,
 ): Promise<BuildSummary> {
-  const { deps, target, config, registry, lane, dir } = ctx;
+  const { deps, target, registry, lane, dir, first } = ctx;
   const udid = target.platform === 'ios' ? target.udid : target.serial;
   const booted = await booting;
   if (!booted.ok) throw booted.error;
   run.steps.push({ step: 'boot', ms: booted.ms, detail: booted.detail });
   deps.log(
-    `${TOOL} up: boot: ${lane.device?.name ?? udid} ${booted.detail}${approval?.changed ? `, ${config.app.scheme ?? ''}:// approved before boot` : ''} (${seconds(booted.ms)}${setup ? ', alongside setup' : ''})`,
+    `${TOOL} up: boot: ${lane.device?.name ?? udid} ${booted.detail}${approval?.changed ? `, ${ctx.config.app.scheme ?? ''}:// approved before boot` : ''} (${seconds(booted.ms)}${setup ? ', alongside setup' : ''})`,
   );
 
   const build = await run.step('build', () => buildApp(ctx, options.cacheMode), describeBuild);
+  const { config } = ctx;
   if (target.platform === 'ios' && build.source !== 'installed') {
     const container = await target.sim.appContainer(udid, config.app.bundleId);
     const sha256 = container === undefined ? undefined : readIosBundle(container).sha256;
@@ -614,7 +635,15 @@ async function deviceSteps(
     }
   }
 
+  if (!first) sayUnfinished(ctx);
   await serviceSteps(ctx, run);
+  if (first) {
+    await run.step(
+      'JavaScript',
+      () => bundleCode(first, bundlerPort(config, lane) ?? 0),
+      detail => detail,
+    );
+  }
 
   const wanted = deviceNetwork(ctx);
   if (target.platform === 'android') {
@@ -669,6 +698,15 @@ async function deviceSteps(
   };
   await relaunchIfDropped('launch');
 
+  if (first && target.platform === 'ios') {
+    await run.step(
+      'app',
+      () => proveApp(deps, first, target.sim, udid),
+      detail => detail,
+    );
+    noteWritten(ctx);
+  }
+
   if (config.hooks.signin) {
     await run.step(
       'signin',
@@ -708,8 +746,16 @@ function sayUnfinished(ctx: Ctx): void {
     deps.log(`${TOOL} up: ${note}`);
 }
 
+/** Notes on the lane that its config is a file now. */
+function noteWritten(ctx: Ctx): void {
+  const record = readUpRecord(ctx.dir);
+  if (!record) return;
+  delete record.unwritten;
+  writeUpRecord(ctx.dir, { ...record, updatedAt: ctx.deps.clock.now() });
+}
+
 /** A first up's one service: started as `up` worked it out, and its config written once it answers. */
-async function firstServiceStep(ctx: Ctx, run: Run, first: FirstUp): Promise<void> {
+async function firstServiceStep(ctx: Ctx, run: Run, first: FirstUp<WorkedOut>): Promise<void> {
   const [service] = first.config.services;
   const port = service && claimedPort(ctx.lane, service.name);
   if (port === undefined) throw new Error(`lane ${ctx.lane.id} has no port for the web app`);
@@ -725,10 +771,7 @@ async function firstServiceStep(ctx: Ctx, run: Run, first: FirstUp): Promise<voi
     detail => detail,
   );
   ctx.config = first.config;
-  const record = readUpRecord(ctx.dir);
-  if (!record) return;
-  delete record.unwritten;
-  writeUpRecord(ctx.dir, { ...record, updatedAt: ctx.deps.clock.now() });
+  noteWritten(ctx);
 }
 
 /** Ends what a first up that failed left: its server, and its lane unless another up runs in it or `own` is false. */
@@ -738,7 +781,7 @@ async function dropFirstUp(ctx: Ctx, first: FirstUp, owner: Owner, own: boolean)
     deps.log(`${TOOL} up: ${line}`);
   };
   say(`wrote no ${CONFIG_FILE}, because the app didn't start with what up worked out`);
-  const by = readUpRecord(ctx.dir)?.unready?.find(u => u.platform === WEB_PLATFORM)?.by;
+  const by = readUpRecord(ctx.dir)?.unready?.find(u => u.platform === first.plan.platform)?.by;
   const another = by !== undefined && by.pid !== process.pid && identityOf(deps.processes, by.pid)?.start === by.start;
   const release = own && !another;
   for (const recorded of registry.find(owner, ctx.lane.worktree)?.processes ?? []) {
@@ -750,13 +793,17 @@ async function dropFirstUp(ctx: Ctx, first: FirstUp, owner: Owner, own: boolean)
       return;
     }
   }
-  if (release) registry.release(ref, owner);
+  if (release) {
+    const cleared: Teardown = { lane: ref.id, notes: [], problems: [] };
+    await clearDeviceState(deps, ctx.lane, readUpRecord(ctx.dir), cleared);
+    for (const line of cleared.problems) say(line);
+    registry.release(ref, owner);
+  }
   const kept = another ? `another up (pid ${String(by.pid)}) runs in it` : 'this folder had it before this run';
   say(release ? `released lane ${ref.id}, which this run made` : `kept lane ${ref.id}: ${kept}`);
 }
 
 async function serviceSteps(ctx: Ctx, run: Run): Promise<void> {
-  sayUnfinished(ctx);
   for (const service of ctx.config.services) {
     await run.step(
       `service ${service.name}`,
@@ -950,8 +997,8 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
   const run = new Run(deps);
   const start = options.worktree ?? deps.cwd;
   const withApp = options.app !== false;
-  const wantsWeb = withApp && !options.waking && (options.platform ?? WEB_PLATFORM) === WEB_PLATFORM;
-  const first = wantsWeb && findProjectConfig(start) === null ? beginFirstUp(deps, start) : null;
+  const mayWorkOut = withApp && !options.waking && options.platform !== 'android';
+  const first = mayWorkOut && findProjectConfig(start) === null ? await beginFirstUp(deps, start, options.platform) : null;
   const located = first?.config ?? locateConfig(start);
   if (!withApp && !options.waking && located.resources.length === 0) {
     throw new UsageError(
@@ -1097,9 +1144,10 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       dir,
       env: laneEnvironment(runEnv, lane, config, dir),
     };
-    const leftover = previous?.unwritten === true && lastUpFailed(previous, WEB_PLATFORM, deps.processes);
+    const leftover = previous?.unwritten === true && lastUpFailed(previous, config.platform ?? WEB_PLATFORM, deps.processes);
     if (first) firstLane = { ctx, own: outcome.created || leftover };
-    const device: DeviceCtx | null = mobile && target ? { ...ctx, config: mobile, target } : null;
+    const firstApp = first && isIosStart(first) ? { first } : {};
+    const device: DeviceCtx | null = mobile && target ? { ...ctx, config: mobile, target, ...firstApp } : null;
     const beforeResources: Ctx = { ...ctx, env: laneEnvironment(runEnv, { ...lane, resources: [] }, config, dir) };
 
     const approval =
@@ -1168,10 +1216,15 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     }
 
     let build: BuildSummary | null = null;
-    if (device && booting) build = await deviceSteps(device, run, options, booting, approval, setup);
-    else {
-      if (first) await firstServiceStep(ctx, run, first);
-      else await serviceSteps(ctx, run);
+    if (device && booting) {
+      build = await deviceSteps(device, run, options, booting, approval, setup);
+      ctx.config = device.config;
+    } else {
+      if (first && isWebStart(first)) await firstServiceStep(ctx, run, first);
+      else {
+        sayUnfinished(ctx);
+        await serviceSteps(ctx, run);
+      }
       if (config.platform === WEB_PLATFORM) await browserSteps(ctx, run, browsers, outcome.replacedDriver !== null);
     }
 

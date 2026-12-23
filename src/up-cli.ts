@@ -10,7 +10,7 @@ import { HookFailed } from './hooks/run.ts';
 import { CLI, CONFIG_FILE, envName, TOOL } from './name.ts';
 import type { ProjectConfig, ProjectPlatform } from './project/config.ts';
 import { findProjectConfig, forPlatform, loadProjectConfig, ProjectConfigError, withoutApp } from './project/config.ts';
-import { CantWorkOut, workOutConfig } from './project/detect.ts';
+import { CantWorkOut, isExpo, readProject, workOutIos, workOutWeb } from './project/detect.ts';
 import { PROJECT_PLATFORMS, schemaText, WEB_PLATFORM } from './project/schema.ts';
 import { shellQuote } from './registry/format.ts';
 import { ownerKey, resolveOwner } from './registry/owner.ts';
@@ -46,8 +46,9 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
              services, resources, build (through the build cache), services, hygiene, launch,
              signin, doctor; a web app skips the device steps. Prints shell exports on stdout:
              eval "$(${TOOL} up)".
-             In a web project with no ${CONFIG_FILE}, up works out how to start it from package.json
-             and writes the file once the app answers. When it can't tell, it says what it found
+             In a web or Expo project with no ${CONFIG_FILE}, up works out how to start it from
+             package.json and writes the file once the app answers. An Expo app runs on iOS, or in
+             the browser where this machine can't build that or --platform web asks for it. When it can't tell, it says what it found
              and what to do, and leaves no lane and no file.
                --platform <name>     ios, android or web (default: the config's app.platform, or
                                      web when it declares only a web app)
@@ -275,14 +276,16 @@ async function runExec(args: string[], deps: EnvDeps): Promise<number> {
     return result.doctor.ok ? { code: null, said: [] } : { code: EXIT_FAILED, said: summary };
   };
   const cantWorkOut = () => {
-    if (!app || (platform ?? WEB_PLATFORM) !== WEB_PLATFORM) {
+    if (!app || platform === 'android') {
       return {
-        found: `up works a config out only for a web app`,
+        found: `up works a config out only for a web app or an Expo app on iOS`,
         fix: setupFix(`write ${CONFIG_FILE} ('${CLI} schema' prints its JSON Schema) and run exec again`),
       };
     }
     try {
-      workOutConfig(deps.cwd, deps.env, stateDir(deps.env));
+      const project = readProject(deps.cwd, deps.env, stateDir(deps.env));
+      if (platform === 'ios') workOutIos(project);
+      else if (platform === WEB_PLATFORM || !isExpo(project)) workOutWeb(project);
       return null;
     } catch (error) {
       if (error instanceof CantWorkOut) return { found: error.found, fix: error.fix };

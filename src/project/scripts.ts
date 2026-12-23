@@ -2,6 +2,7 @@ import path from 'node:path';
 import { portVariable } from '../hooks/env.ts';
 import {
   assignmentProblem,
+  ENV_LOADERS,
   environmentProblem,
   flagsOf,
   NODE_VALUES,
@@ -29,8 +30,13 @@ const START_SCRIPTS = ['dev', 'develop', 'start:dev', 'start', 'serve'] as const
 
 /** The name of the service a worked-out config declares, which its port variable comes from. */
 export const WEB_SERVICE = 'web';
+/** Its name in the config of an Expo app for iOS, where one server serves the app's code and the web app. */
+export const METRO_SERVICE = 'metro';
 
-const PORT = `"$${portVariable(WEB_SERVICE)}"`;
+const portOf = (service: string) => `"$${portVariable(service)}"`;
+const PORT = portOf(WEB_SERVICE);
+/** The flag that puts most dev servers on the lane's port for `service`. */
+export const portFlag = (service: string) => `--port ${portOf(service)}`;
 
 interface Named {
   script: string;
@@ -51,11 +57,13 @@ interface Server {
   loads: string[];
   /** Whether it may serve only the scripts and styles of another server's pages. */
   assets: boolean;
+  /** For Expo's dev server, what its script sets for it; null for any other server. */
+  expo: { sets: string[]; loader: string | null } | null;
 }
 
 /** A script `up` doesn't start a server from. */
 interface NotServer {
-  kind: 'fixed-port' | 'several' | 'elsewhere' | 'mobile' | 'production' | 'unknown';
+  kind: 'fixed-port' | 'several' | 'elsewhere' | 'mobile' | 'expo' | 'production' | 'unknown';
   /** What was found, as a clause about the script. */
   found: string;
   /** The one script of another package it runs, when that is all it does. */
@@ -88,7 +96,7 @@ interface Tool {
   assets?: boolean;
 }
 
-const PORT_FLAG = `--port ${PORT}`;
+const PORT_FLAG = portFlag(WEB_SERVICE);
 const HOST_FLAG = '--host 127.0.0.1';
 
 const TOOLS: readonly Tool[] = [
@@ -126,6 +134,10 @@ const TOOL_ENVIRONMENT =
 
 const NODE_RUNNERS = ['node', 'tsx', 'ts-node', 'ts-node-esm', 'ts-node-dev', 'tsnd', 'babel-node', 'bun'];
 const MOBILE = ['expo', 'react-native', 'eas'];
+const EXPO_FLAG =
+  /^(?:-c|--clear|-d|--dev-client|-g|--go|--max-workers|-m|--host|--lan|--localhost|--offline|--scheme|-p|--port)$/;
+const EXPO_VALUED = /^(?:--max-workers|-m|--host|--scheme|-p|--port)$/;
+const EXPO_OPENS = /^(?:-i|--ios|-a|--android|-w|--web)$/;
 const RUNS_SEVERAL = [
   'concurrently',
   'conc',
@@ -233,6 +245,7 @@ function readRunner(words: readonly string[], port: string | null, pkg: Package)
     entry: file === '.' ? main : file,
     loads: read.loads,
     assets: false,
+    expo: null,
   };
 }
 
@@ -249,7 +262,7 @@ function readNest(words: readonly string[], port: string | null): Server | NotSe
   if (rest.length > 1) return unknown(`which gives it ${shown(rest.slice(1))}, and up doesn't know what that does`);
   if (port !== null) return fixedPort(port);
   const entry = rest[0] === undefined ? 'src/main.ts' : `apps/${rest[0]}/src/main.ts`;
-  return { kind: 'server', args: '', env: `PORT=${PORT}`, entry, loads: [], assets: false };
+  return { kind: 'server', args: '', env: `PORT=${PORT}`, entry, loads: [], assets: false, expo: null };
 }
 
 interface NodemonConfig {
@@ -372,6 +385,31 @@ function delegateOf(words: readonly string[]): Delegate | null {
   return task === undefined || tasks.length > 1 || targets.length > 1 ? null : { runner, task, target: targets[0] ?? null };
 }
 
+/** `expo start`. Of two port flags it takes the last. */
+function readExpo(words: readonly string[]): Server | NotServer {
+  const [, sub = ''] = words;
+  if (sub !== 'start' && sub !== '' && !sub.startsWith('-')) return { kind: 'mobile', found: 'which starts a mobile app' };
+  const { flags, rest } = flagsOf(words.slice(sub === 'start' ? 2 : 1), EXPO_VALUED);
+  for (const { name, value } of flags) {
+    if (EXPO_OPENS.test(name))
+      return { kind: 'expo', found: `whose ${name} opens the app on a device or in a browser that no lane owns` };
+    if (name === '--no-dev')
+      return { kind: 'production', found: 'which serves a production bundle, and up never starts production' };
+    if (!EXPO_FLAG.test(name) || value === 'tunnel')
+      return unknown(`with ${name}${value === null ? '' : ` ${value}`}, which up doesn't start`);
+  }
+  if (rest.length > 0) return unknown(`which gives it ${shown(rest)}, and up doesn't know what that does`);
+  return {
+    kind: 'server',
+    args: PORT_FLAG,
+    env: 'EXPO_NO_TYPESCRIPT_SETUP=1',
+    entry: null,
+    loads: [],
+    assets: false,
+    expo: { sets: [], loader: null },
+  };
+}
+
 const elsewhere = (delegate: Delegate | null): NotServer => ({
   kind: 'elsewhere',
   found: delegate
@@ -383,11 +421,12 @@ const elsewhere = (delegate: Delegate | null): NotServer => ({
 function readProgram(words: readonly string[], port: string | null, pkg: Package, nesting = 0): Server | NotServer {
   const [bin = ''] = words;
   if (RUNS_SEVERAL.includes(bin)) return { kind: 'several', found: 'which starts several things' };
-  if (MOBILE.includes(bin)) return { kind: 'mobile', found: 'which starts a mobile app' };
+  if (MOBILE.includes(bin) && bin !== 'expo') return { kind: 'mobile', found: 'which starts a mobile app' };
   if (words.some(saysProduction)) {
     const what = words.find(saysProduction) ?? '';
     return { kind: 'production', found: `which runs with ${shown(what)}, and up never starts production` };
   }
+  if (bin === 'expo') return readExpo(words);
   if (bin === 'nodemon') return readNodemon(words, port, pkg, nesting);
   if (NODE_RUNNERS.includes(bin)) return readRunner(words, port, pkg);
   if (bin === 'nest' && words[1] === 'start') return readNest(words, port);
@@ -407,6 +446,7 @@ function readProgram(words: readonly string[], port: string | null, pkg: Package
     entry: null,
     loads: [],
     assets: tool.assets ?? false,
+    expo: null,
   };
 }
 
@@ -433,7 +473,13 @@ function readCommand(text: string, pkg: Package, nesting: number, port: string |
   if (run.kind === 'elsewhere' || (run.kind === 'command' && RUNS_ELSEWHERE.includes(run.words[0] ?? '')))
     return elsewhere(run.plain && early.length === 0 ? delegateOf(run.kind === 'command' ? run.words : last) : null);
   if (run.kind === 'unknown') return unknown("which isn't a dev server up knows");
-  if (run.kind === 'command') return readProgram(run.words, run.port ?? port, pkg, nesting);
+  if (run.kind === 'command') {
+    const read = readProgram(run.words, run.port ?? port, pkg, nesting);
+    if (read.kind !== 'server' || !read.expo) return read;
+    const around = last.slice(0, last.length - run.words.length);
+    const loader = around.find(word => ENV_LOADERS.includes(word)) ?? null;
+    return { ...read, expo: { sets: around.filter(word => /^[A-Za-z_]\w*=/.test(word)), loader } };
+  }
   if (saysProduction(run.name))
     return { kind: 'production', found: `which runs the ${run.name} script, and up never starts production` };
   const around = readAround(run.name, pkg);
@@ -476,8 +522,11 @@ export function readScript(pkg: Package, script: string, nesting = 0): StartScri
 /** What starts the app a package.json describes; null when it has none of the scripts that would. */
 export function startScript(manifest: Manifest, read: Package['read'] = () => ''): StartScript | null {
   const scripts = scriptsOf(manifest);
-  const name = START_SCRIPTS.find(n => scripts.has(n));
-  return name === undefined ? null : readScript({ manifest, read }, name);
+  const names = START_SCRIPTS.filter(n => scripts.has(n));
+  const reads = (name: string) => readScript({ manifest, read }, name);
+  const first = names[0] === undefined ? null : reads(names[0]);
+  if (first?.kind !== 'expo') return first;
+  return names.map(reads).find(other => other?.kind === 'server' && other.expo !== null) ?? first;
 }
 
 /** Another script of the package that starts a server of its own, such as the API beside the web app `dev` starts. */

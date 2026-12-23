@@ -18,7 +18,7 @@ export interface Problem {
 
 const MAX_NESTING = 5;
 const MANAGERS = ['npm', 'pnpm', 'yarn', 'bun'];
-const ENV_LOADERS = ['dotenv', 'dotenvx', 'doppler', 'infisical', 'op', 'varlock', 'env-cmd'];
+export const ENV_LOADERS = ['dotenv', 'dotenvx', 'doppler', 'infisical', 'op', 'varlock', 'env-cmd'];
 export const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
 
 export const unknown = (found: string): Problem => ({ kind: 'unknown', found });

@@ -109,7 +109,7 @@ Lets `up` skip the native build when its inputs haven't changed. [The build cach
 
 ## setup
 
-What is left to set up. `up` writes it when it [works out a config](up.md#in-a-project-with-no-config-yet) for a web project that has none. Take a part out once it's done, or set it to `"none"` when the project has none. While `database` is `"open"`, `up` and `doctor` warn that the lanes may share one.
+What is left to set up. `up` writes it when it [works out a config](up.md#in-a-project-with-no-config-yet) for a project that has none. Take a part out once it's done, or set it to `"none"` when the project has none. While `database` is `"open"`, `up` and `doctor` warn that the lanes may share one.
 
 <!-- generated: config setup -->
 

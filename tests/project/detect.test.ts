@@ -3,7 +3,14 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { CantWorkOut, workOutConfig, type WorkedOut } from '../../src/project/detect.ts';
+import {
+  CantWorkOut,
+  readProject,
+  workOutConfig,
+  workOutIos,
+  type WorkedOut,
+  type WorkedOutIos,
+} from '../../src/project/detect.ts';
 import { rememberWorkedOut } from '../../src/project/other-configs.ts';
 import { tempDir } from '../support/fakes.ts';
 
@@ -396,4 +403,70 @@ test('up works out a project in no repository, its database included', t => {
   const p = project(t, { 'package.json': VITE, 'src/db.ts': 'connect(process.env.DATABASE_URL)' });
   fs.rmSync(path.join(p.dir, '.git'), { recursive: true });
   assert.equal(configOf(p.workOut()).open.database, 'open');
+});
+
+const EXPO = {
+  scripts: { start: 'cross-env APP_VARIANT=development expo start' },
+  dependencies: { expo: '~58.1.5', 'expo-dev-client': '~58.0.1', 'expo-sqlite': '~58.0.1' },
+};
+
+const iosOf = (p: Project): WorkedOutIos => workOutIos(readProject(p.dir, p.env, p.state));
+
+test("an Expo app in a workspace builds and starts in its own folder, with its start script's variables, id, scheme and development client", t => {
+  const p = project(t, {
+    'package.json': { private: true, scripts: { dev: 'turbo run start' }, devDependencies: { turbo: '2' } },
+    'pnpm-lock.yaml': '',
+    'apps/mobile/package.json': EXPO,
+    'apps/mobile/app.json': { expo: { scheme: ['shop', 'shop2'], ios: { bundleIdentifier: 'com.example.shop' } } },
+  });
+  p.write({ '.gitignore': 'node_modules\n.expo\n' });
+  const plan = iosOf(p);
+  assert.equal(plan.bundleId, 'com.example.shop');
+  const config = plan.config('com.example.built') as Record<string, Record<string, unknown>>;
+  assert.deepEqual(config.app, {
+    platform: 'ios',
+    bundleId: 'com.example.built',
+    scheme: 'shop',
+    launch: 'dev-client',
+    output: 'apps/mobile/.expo/agentlane/App.app',
+  });
+  assert.equal(config.web, undefined);
+  assert.equal(config.hooks?.build, 'cd apps/mobile && APP_VARIANT=development sh "$AGENTLANE_EXPO_IOS" build "$AGENTLANE_LOGS"');
+  const { metro } = config.services as { metro: { start: string; cwd: string } };
+  assert.equal(metro.cwd, 'apps/mobile');
+  assert.equal(metro.start, 'EXPO_NO_TYPESCRIPT_SETUP=1 exec pnpm run start --port "$AGENTLANE_METRO_PORT"');
+  assert.deepEqual(config.setup, { database: 'none', signin: 'none', guide: 'open' });
+});
+
+const NOT_ON_IOS: [string, Record<string, unknown>, RegExp][] = [
+  [
+    'has an ios folder of its own',
+    { 'package.json': EXPO, 'ios/Podfile': '' },
+    /ios is the project's own native code, and up builds only an iOS app that Expo generates/,
+  ],
+  [
+    'loads variables the build may need',
+    { 'package.json': { ...EXPO, scripts: { start: 'dotenv -e .env.development -- expo start' } } },
+    /the start script gets its variables through dotenv, and the iOS build may need them too/,
+  ],
+  ["isn't Expo's", { 'package.json': VITE }, /up works out a mobile app only from Expo's dev server/],
+];
+
+for (const [what, files, says] of NOT_ON_IOS) {
+  test(`up doesn't build a project for iOS that ${what}`, t => {
+    const p = project(t, files);
+    p.write({ '.gitignore': 'node_modules\n.expo\n' });
+    assert.throws(() => iosOf(p), says);
+  });
+}
+
+test("up doesn't start an Expo project whose .expo folder git would show as new, on iOS or in the browser", t => {
+  const web = { 'react-dom': '19', 'react-native-web': '0.21' };
+  const p = project(t, { 'package.json': { ...EXPO, dependencies: { ...EXPO.dependencies, ...web } } });
+  const says =
+    /Expo keeps its working files in \.expo, and git here doesn't ignore that folder\nto fix: add \.expo\/ to \.gitignore/;
+  assert.throws(() => iosOf(p), says);
+  assert.match(p.refusal().message, says);
+  p.write({ '.gitignore': '.expo\n' });
+  p.workOut();
 });

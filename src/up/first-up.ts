@@ -3,11 +3,30 @@ import path from 'node:path';
 import tls from 'node:tls';
 import { setupFix } from '../agents/skills.ts';
 import type { Clock } from '../clock.ts';
+import { DeviceBackendError } from '../devices/backend.ts';
+import { DeviceStateError } from '../devices/common.ts';
+import { DeviceCommandError } from '../devices/xcrun.ts';
 import { WEB_URL_ENV } from '../hooks/env.ts';
 import { HookFailed } from '../hooks/run.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
-import { forPlatform, parseProjectConfig, type PlatformConfig, type ServiceConfig } from '../project/config.ts';
-import { workOutConfig, type Answered, type WorkedOut } from '../project/detect.ts';
+import {
+  forPlatform,
+  parseProjectConfig,
+  type PlatformConfig,
+  type ProjectPlatform,
+  type ServiceConfig,
+} from '../project/config.ts';
+import {
+  CantWorkOut,
+  isExpo,
+  readProject,
+  workOutIos,
+  workOutWeb,
+  type Answered,
+  type Project,
+  type WorkedOut,
+  type WorkedOutIos,
+} from '../project/detect.ts';
 import { rememberWorkedOut } from '../project/other-configs.ts';
 import { DEFAULT_READY_HOST, WEB_PLATFORM } from '../project/schema.ts';
 import { stateDir } from '../registry/paths.ts';
@@ -17,6 +36,7 @@ import { readText } from '../project/worktree.ts';
 import { wholeInstall } from './cut-install.ts';
 import type { EnvDeps } from './deps.ts';
 import { serviceLog } from './lane-files.ts';
+import { projectFindings, toolchainFindings } from './preflight.ts';
 
 const ANSWER_POLL_MS = 250;
 const PORT_POLL_MS = 1000;
@@ -29,9 +49,9 @@ const CLOSED_MS = 3000;
 const STARTING_MS = 15_000;
 const UPGRADE_REQUIRED = 426;
 
-/** A first `up`: one in a web project with no config, on the config it worked out and hasn't written yet. */
-export interface FirstUp {
-  plan: WorkedOut;
+/** A first `up`: one in a project with no config, on the config it worked out and hasn't written yet. */
+export interface FirstUp<P extends WorkedOut | WorkedOutIos = WorkedOut | WorkedOutIos> {
+  plan: P;
   config: PlatformConfig;
   written: boolean;
   /** The server this up started, by the pid that leads its process group. */
@@ -50,15 +70,74 @@ function webConfig(plan: WorkedOut, answered: Answered): PlatformConfig {
   return forPlatform(parseProjectConfig(plan.config(answered), plan.file), WEB_PLATFORM);
 }
 
-export function beginFirstUp(deps: EnvDeps, start: string): FirstUp {
-  const plan = workOutConfig(start, deps.env, stateDir(deps.env));
+/** Stands for the bundle id until the build says it. */
+const UNKNOWN_ID = 'not-built.yet';
+
+export function iosConfig(plan: WorkedOutIos, bundleId: string): PlatformConfig {
+  return forPlatform(parseProjectConfig(plan.config(bundleId), plan.file), 'ios');
+}
+
+export const isWebStart = (first: FirstUp): first is FirstUp<WorkedOut> => first.plan.platform === WEB_PLATFORM;
+export const isIosStart = (first: FirstUp): first is FirstUp<WorkedOutIos> => first.plan.platform === 'ios';
+
+/**
+ * How to start an Expo project whose platform nobody named: on iOS, or in the browser where the project or this machine
+ * can't do that. A platform somebody named is worked out as it is, and up's preflight says what the machine lacks for it.
+ */
+async function chooseExpoApp(deps: EnvDeps, project: Project): Promise<WorkedOut | WorkedOutIos> {
+  let lack: { found: string; fix: string };
+  let later = (file: string) => `; then delete ${file} and run ${CLI} up again`;
+  try {
+    const plan = workOutIos(project);
+    const config = iosConfig(plan, UNKNOWN_ID);
+    const toolchain = await toolchainFindings(
+      config,
+      { env: deps.env, toolchain: deps.toolchain, backend: deps.devices.ios },
+      true,
+    );
+    const own = await projectFindings(config, 'claim', deps.env, true);
+    const unmet = [...toolchain.findings, ...own].find(finding => !finding.ok);
+    if (unmet === undefined) return plan;
+    lack = { found: `${unmet.name}: ${unmet.detail}`, fix: unmet.fix };
+  } catch (error) {
+    if (!(error instanceof CantWorkOut)) throw error;
+    lack = error;
+    later = () => '';
+  }
+  let web: WorkedOut;
+  try {
+    web = workOutWeb(project);
+  } catch (error) {
+    if (!(error instanceof CantWorkOut) || error.found === lack.found) throw error;
+    throw new CantWorkOut(
+      project.start,
+      `it can't build this Expo app for iOS here (${lack.found}), and it can't open it in a browser either: ${error.found}`,
+      `for iOS: ${lack.fix}; or for the browser: ${error.fix}. Then run ${CLI} up again`,
+    );
+  }
+  const instead = `up starts this Expo app in the browser, since it can't build it for iOS here (${lack.found}). For iOS: ${lack.fix}${later(web.file)}`;
+  return { ...web, notes: [instead, ...web.notes] };
+}
+
+export async function beginFirstUp(deps: EnvDeps, start: string, platform: ProjectPlatform | undefined): Promise<FirstUp> {
+  const project = readProject(start, deps.env, stateDir(deps.env));
+  const plan =
+    platform === 'ios'
+      ? workOutIos(project)
+      : platform === undefined && isExpo(project)
+        ? await chooseExpoApp(deps, project)
+        : workOutWeb(project);
   const say = (line: string) => {
     deps.log(`${TOOL} up: ${line}`);
   };
   say(`no ${CONFIG_FILE} here, so up worked out how to start this project:`);
   for (const guess of plan.guesses) say(`  ${guess.what}: ${guess.value}   (${guess.from})`);
   for (const note of plan.notes) say(note);
-  return { plan, config: webConfig(plan, { path: '/', status: 200, host: null, again: true }), written: false, leader: null };
+  const config =
+    plan.platform === 'ios'
+      ? iosConfig(plan, plan.bundleId ?? UNKNOWN_ID)
+      : webConfig(plan, { path: '/', status: 200, host: null, again: true });
+  return { plan, config, written: false, leader: null };
 }
 
 async function get(url: string, timeoutMs: number): Promise<Response | null> {
@@ -249,7 +328,7 @@ export interface Starting {
  * Starts the server with what `up` worked out, and writes the config once the server has answered on the lane's port,
  * with the ready check its answer fits.
  */
-export async function proveFirstUp(first: FirstUp, starting: Starting): Promise<string> {
+export async function proveFirstUp(first: FirstUp<WorkedOut>, starting: Starting): Promise<string> {
   const { deps, port, dir } = starting;
   const { plan } = first;
   const [declared] = first.config.services;
@@ -312,10 +391,7 @@ export async function proveFirstUp(first: FirstUp, starting: Starting): Promise<
   }
   const { answered, leads } = answer;
   first.config = webConfig(plan, answered);
-  const wrote = write(deps, plan, plan.config(answered))
-    ? `so up wrote ${plan.file} with the guesses above. Change a wrong one there`
-    : `and ${plan.file} appeared meanwhile, so up left that file as it is`;
-  first.written = true;
+  const wrote = writeFirst(deps, first, plan.config(answered));
   return `${detail}; it answers, ${wrote}${describePage(answered, leads)}`;
 }
 
@@ -333,7 +409,7 @@ function describePage({ path: opens, status }: Answered, leads: string | null): 
 }
 
 /** Writes the config unless a file is there by now, and says whether it did. */
-function write(deps: EnvDeps, plan: WorkedOut, config: Record<string, unknown>): boolean {
+function write(deps: EnvDeps, plan: WorkedOut | WorkedOutIos, config: Record<string, unknown>): boolean {
   try {
     fs.writeFileSync(plan.file, `${JSON.stringify(config, null, 2)}\n`, { flag: 'wx' });
   } catch (error) {
@@ -342,6 +418,16 @@ function write(deps: EnvDeps, plan: WorkedOut, config: Record<string, unknown>):
   }
   rememberWorkedOut(stateDir(deps.env), plan.file, config);
   return true;
+}
+
+/** Writes the config of a first `up` whose app answered, and says so as a clause. */
+export function writeFirst(deps: EnvDeps, first: FirstUp, config: Record<string, unknown>): string {
+  const { plan } = first;
+  const wrote = write(deps, plan, config);
+  first.written = true;
+  return wrote
+    ? `so up wrote ${plan.file} with the guesses above. Change a wrong one there`
+    : `and ${plan.file} appeared meanwhile, so up left that file as it is`;
 }
 
 function ignoresPort(plan: WorkedOut, other: number, port: number): FirstUpFailed {
@@ -355,8 +441,16 @@ function ignoresPort(plan: WorkedOut, other: number, port: number): FirstUpFaile
 /** Whether an error says the worked-out start failed, as opposed to the machine or the lane. */
 export function firstUpFailure(first: FirstUp, error: unknown): FirstUpFailed | null {
   if (error instanceof FirstUpFailed) return error;
-  if (!(error instanceof ServiceFailed) && !(error instanceof HookFailed)) return null;
   const { plan } = first;
+  if (error instanceof DeviceStateError || error instanceof DeviceCommandError || error instanceof DeviceBackendError)
+    return new FirstUpFailed(plan.scrub(error.message), `run ${CLI} up again once that is right`);
+  if (!(error instanceof ServiceFailed) && !(error instanceof HookFailed)) return null;
+  if (error instanceof HookFailed && error.run.hook === 'build') {
+    return new FirstUpFailed(
+      plan.scrub(error.message),
+      `make the iOS build work, starting from the first error in that log, and run ${CLI} up again. If the project builds another way, ${setupFix(`write ${CONFIG_FILE} with that command as its build hook ('${CLI} schema' prints its JSON Schema)`)}`,
+    );
+  }
   const missing = plan.missingEnv.map(m => m.file);
   const { command, dir } = plan.installs;
   const unsure = command !== null && error instanceof ServiceFailed && !wholeInstall(dir);

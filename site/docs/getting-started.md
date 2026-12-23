@@ -16,7 +16,7 @@ summary: "Set up a project once. The next time you ask for a change, a fresh age
 
 If you'd like to try agentlane before changing your own project, [run the Places example](verify.md). It already has a config, a feature map and tests.
 
-To see a web project of yours running first, start it in its folder. `up` works out the start command from `package.json` and saves it in `agentlane.json`. [Run the app in a lane](up.md#in-a-project-with-no-config-yet) says what it does when it can't tell.
+To see a web or Expo project of yours running first, start it in its folder. `up` works out the start command from `package.json` and saves it in `agentlane.json`. [Run the app in a lane](up.md#in-a-project-with-no-config-yet) says what it does when it can't tell.
 
 ```sh
 npx agentlane up
