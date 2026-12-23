@@ -329,6 +329,7 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
       encoding: 'utf8',
       env: { PATH: '/bin:/usr/bin', LC_ALL: 'C' },
       timeout: 10_000,
+      maxBuffer: 64 * 1024 * 1024,
     });
     if (ps.error || ps.status !== 0) throw new DeviceBackendError(`ps could not list the running emulators: ${ps.stderr}`);
     return parseRunningEmulators(ps.stdout.split('\n'));
