@@ -253,11 +253,9 @@ export function firstUpFailure(first: FirstUp, error: unknown): FirstUpFailed | 
       : []),
     `make ${error instanceof HookFailed ? 'the install' : `\`${plan.runs}\``} work in ${path.dirname(plan.file)}`,
   ];
-  const otherwise = `write ${CONFIG_FILE} with the command that does ('${CLI} schema' prints its JSON Schema)`;
-  return new FirstUpFailed(
-    error.message,
-    `${before.join('; ')}; then run ${CLI} up again. If that isn't what starts the app, ${setupFix(otherwise)}`,
-  );
+  const another = error instanceof HookFailed ? 'the project installs another way' : 'another command starts the app';
+  const byHand = `write ${CONFIG_FILE} with that command ('${CLI} schema' prints its JSON Schema)`;
+  return new FirstUpFailed(error.message, `${before.join('; ')}; then run ${CLI} up again. If ${another}, ${setupFix(byHand)}`);
 }
 
 /** Whether node_modules lacks the file its package manager writes last. */
