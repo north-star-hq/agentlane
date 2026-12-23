@@ -38,8 +38,9 @@ export const APP_ENV = envName('APP');
  */
 export const BRINGING_UP_ENV = envName('BRINGING_UP');
 /**
- * Set for what runs as a lane ends, its teardown hook and the ready checks of the shared services its teardown needs:
- * that lane's variables, which an `agentlane exec` in one gives its command without looking for a lane.
+ * Set for what runs as a lane ends, which is its teardown hook, its resources' teardowns and the ready checks of the
+ * shared services those need: that lane's variables, which an `agentlane exec` in one gives its command without looking
+ * for a lane.
  */
 export const ENDING_ENV = envName('ENDING');
 

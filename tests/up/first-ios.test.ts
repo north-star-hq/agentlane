@@ -797,8 +797,10 @@ const FROM_THE_SHELL: [string, string][] = [
 
 const HANDED_ON = [
   'export const env = process.env;',
+  'export const env: any = process.env;',
   'export const { env } = process;',
-  'const all = process.env; export const env = all;',
+  'export class Config { static env = process.env; }',
+  'export = process.env;',
 ];
 
 for (const helper of HANDED_ON) {
@@ -815,6 +817,17 @@ for (const helper of HANDED_ON) {
     assert.notEqual(of('http://localhost:4002'), one);
   });
 }
+
+test("a plugin that only writes the word process gets one app for every value of the shell's variables", LIMIT, t => {
+  const expo = bare(t);
+  expo.put(
+    PLUGIN,
+    "const { cwd } = process; module.exports = c => ({ ...c, step: 'post-process', swift: `// process it's ${cwd()}` });",
+  );
+  const [one, other] = ['http://localhost:4001', 'http://localhost:4002'].map(url => key(expo, { API_URL: url }).key);
+  assert.match(one ?? '', /^[0-9a-f]{32}$/);
+  assert.equal(other, one);
+});
 
 for (const [how, code] of FROM_THE_SHELL) {
   test(`a variable of the shell that a plugin reads ${how} gets an app of its own`, LIMIT, t => {
