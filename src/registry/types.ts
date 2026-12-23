@@ -254,7 +254,7 @@ export interface PoolDeviceStatus {
   runtimeName: string;
   laneId: string | null;
   state: DeviceState | 'creating';
-  /** The template the device is there to make; null for any other. */
+  /** The template the device was created to make, for as long as it holds a place; null for any other. */
   template: string | null;
   /** Null unless the device is lent to a run. */
   borrow: PoolBorrow | null;

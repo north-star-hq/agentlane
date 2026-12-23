@@ -194,7 +194,7 @@ export function listPrunable(
     : { rows: [], leases: [], templates: [] };
   const standIns = new Set([
     ...leases.map(lease => lease.reservation),
-    ...templates.flatMap(t => (t.state === 'making' && t.name !== null ? [templatePlaceName(t.name)] : [])),
+    ...templates.flatMap(t => (t.name === null ? [] : [templatePlaceName(t.name)])),
   ]);
   for (const row of rows) {
     const name = text(row, 'name');
@@ -247,6 +247,8 @@ export function listPrunable(
     const leftBy = state === 'making' && interrupted.has(name) ? (maker?.pid ?? null) : null;
     if (state === 'making' && leftBy === null) {
       keep(`a process is making it, to copy new ${NOUN[platform]}s from (pid ${String(maker?.pid ?? 'unknown')})`);
+    } else if (state === 'wanted' && rows.some(row => text(row, 'name') === templatePlaceName(name))) {
+      keep('it was not made, and the sweep deletes what is left of it');
     } else if (devices === undefined) keep(noTool(platform));
     else if (devices instanceof Error) keep(`could not list the ${NOUN[platform]}s: ${devices.message}`);
     else {

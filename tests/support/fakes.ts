@@ -189,6 +189,7 @@ export class FakeDevices implements DeviceBackend {
   failCreate = false;
   failBoot = false;
   failShutdown = false;
+  failDelete = false;
   failList = false;
   readonly unnamedSerials = new Set<string>();
   readonly calls: string[] = [];
@@ -307,6 +308,7 @@ export class FakeDevices implements DeviceBackend {
 
   delete(id: string, whenRunning?: WhenRunning): void {
     if (whenRunning === 'refuse' && this.read(id)?.booted) throw new DeviceRunningError(id);
+    if (this.failDelete) throw new DeviceBackendError('delete failed (fake)');
     this.record(`delete ${id}`);
     this.during?.('delete', id);
     fs.rmSync(this.file(id), { force: true });

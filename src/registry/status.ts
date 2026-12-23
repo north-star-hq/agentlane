@@ -92,9 +92,7 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
   );
   const measured = !lacking.some(a => MEMORY_ADDITIONS.includes(a));
   const templates = lacking.some(a => TEMPLATE_ADDITIONS.includes(a)) ? [] : allTemplates(db);
-  const places = new Map(
-    templates.flatMap(t => (t.state === 'making' && t.name !== null ? [[templatePlaceName(t.name), t.name] as const] : [])),
-  );
+  const places = new Map(templates.flatMap(t => (t.name === null ? [] : [[templatePlaceName(t.name), t.name] as const])));
   const table = sources.processes.startTimes([
     ...lanes.flatMap(c => [...(c.owner.process ? [c.owner.process.pid] : []), ...c.processes.map(p => p.pid)]),
     ...[...borrows.values()].map(l => l.holder.pid),
@@ -181,20 +179,26 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
           memoryMb: countOf(row),
         };
       }
-      const id = optText(row, 'device_id');
       const template = places.get(text(row, 'name')) ?? null;
-      return {
-        name: template === null ? text(row, 'name') : templateSetupName(template),
+      const id = optText(row, 'device_id');
+      const device = {
         platform,
-        id,
         deviceTypeName: text(row, 'device_type_name'),
         runtimeName: text(row, 'runtime_name'),
         laneId: optText(row, 'claim_id'),
-        state: id === null ? 'creating' : stateOf(platform, id),
         template,
         borrow: null,
         memoryMb: countOf(row),
       };
+      if (template === null) {
+        return { ...device, name: text(row, 'name'), id, state: id === null ? 'creating' : stateOf(platform, id) };
+      }
+      const name = templateSetupName(template);
+      const devices = listed.get(platform);
+      const setup = [...(devices?.values() ?? [])].find(d => d.name === name);
+      const running = setup && setup.stopped !== true;
+      const state = !devices ? 'unknown' : !setup ? 'creating' : running ? 'booted' : 'shutdown';
+      return { ...device, name, id: setup?.id ?? null, state };
     });
   report.queue = db
     .prepare('SELECT * FROM queue ORDER BY ticket')

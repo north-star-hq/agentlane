@@ -72,7 +72,7 @@ function clearStale(devices: Partial<Record<Platform, DeviceBackend>>, registry:
         say(`deleted template ${name} (${described(spec)}), which no lane here can use and nothing has used for a week`);
       }
     } catch (error) {
-      registry.putOffLeftovers(template, TEMPLATE_PAUSE_MS);
+      if (name !== null) registry.putOffLeftovers(name);
       say(`PROBLEM: could not delete template ${name ?? ''}: ${messageOf(error)}`);
     }
   }

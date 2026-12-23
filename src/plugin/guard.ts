@@ -27,7 +27,7 @@ interface LentTo {
   since: number;
 }
 
-/** A device a lane holds: its own, or a pool device lent to a run on the lane. */
+/** A device a lane holds, its own or a pool device lent to a run on the lane, or one agentlane makes a template on. */
 interface HeldDevice {
   platform: DevicePlatform;
   id: string;
@@ -36,11 +36,14 @@ interface HeldDevice {
   state: DeviceState | 'creating' | null;
   /** The run the pool lent it to; null for the lane's own device. */
   lentTo: LentTo | null;
+  /** The template it was created to make, for new devices to be copied from; null for a lane's or run's. */
+  template: string | null;
 }
 
 /**
  * A lane a command aims at, with the device it aims at; null for a browser. A device lent to a run whose lane no live
- * session holds, released or with its owner gone, has no lane: the run holds it until it ends.
+ * session holds, released or with its owner gone, has no lane: the run holds it until it ends. Neither has one a template
+ * is made on, which would pass on to every later device what a command left there.
  */
 interface Holder {
   lane: LaneStatus | null;
@@ -76,15 +79,16 @@ function heldDevices(lanes: readonly LaneStatus[], pool: readonly PoolDeviceStat
     const device = lane.device;
     if (!device) return [];
     const { platform, id, name, serial } = device;
-    return [{ lane, device: { platform, id, name, serial, state: lane.deviceState, lentTo: null } }];
+    return [{ lane, device: { platform, id, name, serial, state: lane.deviceState, lentTo: null, template: null } }];
   });
   const lent = pool.flatMap((device): DeviceHolder[] => {
-    const { borrow, id } = device;
+    const { platform, id, name, state, borrow, template } = device;
+    if (template !== null)
+      return [{ lane: null, device: { platform, id: id ?? name, name, serial: null, state, lentTo: null, template } }];
     if (!borrow || borrow.holder === 'gone' || id === null) return [];
     const lane = lanes.find(c => c.id === borrow.lane) ?? null;
-    const { platform, name, state } = device;
     const lentTo = { pid: borrow.pid, lane: borrow.lane, since: borrow.since };
-    return [{ lane, device: { platform, id, name, serial: borrow.serial, state, lentTo } }];
+    return [{ lane, device: { platform, id, name, serial: borrow.serial, state, lentTo, template: null } }];
   });
   return [...own, ...lent];
 }
@@ -174,6 +178,9 @@ class Judge {
 
   holder({ lane, device }: Holder, aim: Aim): string {
     const lentTo = device?.lentTo ?? null;
+    if (device && device.template !== null) {
+      return `  held by ${TOOL} itself; ${deviceLabel(device)}, on which it makes ${device.template}, the template new ${KIND[device.platform]}s are copied from`;
+    }
     if (lane === null) {
       const run = lentTo ? `a run (pid ${String(lentTo.pid)}) on lane ${lentTo.lane}, which no live session holds` : 'a run';
       const since = lentTo ? `, since ${formatTime(lentTo.since)}` : '';
@@ -197,7 +204,7 @@ function summary(aimed: AimedCommand, holders: readonly Holder[]): string {
     case 'booted':
       return `\`${quoted}\` aims at "booted", and a simulator this session doesn't hold here is booted`;
     case 'every':
-      return `\`${quoted}\` acts on every ${KIND[aimed.aim.platform]}, and other lanes hold some`;
+      return `\`${quoted}\` acts on every ${KIND[aimed.aim.platform]}, and ${holders.some(h => h.lane ?? h.device?.lentTo) ? 'other lanes hold' : `${TOOL} uses`} some`;
     case 'unselected':
       return `\`${quoted}\` names no device, so adb picks the only one running, and other lanes hold emulators`;
     case 'browser-session':
@@ -216,6 +223,8 @@ function holderRecovery(holders: readonly Holder[], self: string | null): string
   const lines = holders.flatMap(({ lane, device }) => {
     if (lane && self !== null && lane.ownerKey === self)
       return [`cd ${lane.worktree}   (that lane is this session's, for that folder)`];
+    if (device && device.template !== null)
+      return [`wait a minute or two   (${TOOL} deletes ${device.name} once its template is made)`];
     const lentTo = device?.lentTo ?? null;
     if (device && lentTo !== null)
       return [

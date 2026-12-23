@@ -5,6 +5,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import type { DeviceBackend } from '../../src/devices/backend.ts';
 import { DeviceBackendError, TemplateUnfit } from '../../src/devices/backend.ts';
+import { guard } from '../../src/plugin/guard.ts';
+import { ownerKey } from '../../src/registry/owner.ts';
 import { configPath, databasePath } from '../../src/registry/paths.ts';
 import { reportPrunable } from '../../src/registry/prune.ts';
 import type { Registry } from '../../src/registry/registry.ts';
@@ -76,17 +78,18 @@ function onlyTemplate(w: World) {
 
 /** Runs `then` while a sweep's template is booting, beside the simulator it is made on, and returns how that sweep ended. */
 async function whileMaking(w: World, then: () => Promise<void>): Promise<string[]> {
-  let ran = false;
+  const meanwhile: Promise<void>[] = [];
   w.devices.onBoot = async id => {
     const booting = w.devices.all().find(d => d.id === id);
-    if (ran || !booting?.name.endsWith('-setup')) return;
-    ran = true;
+    if (meanwhile.length > 0 || !booting?.name.endsWith('-setup')) return;
     w.devices.setBooted(id, true);
-    await then();
+    meanwhile.push(Promise.resolve().then(then));
+    await meanwhile[0];
   };
   const outcome = await sweep(w);
   w.devices.onBoot = null;
-  assert.ok(ran, 'the sweep made no template');
+  assert.ok(meanwhile.length > 0, 'the sweep made no template');
+  await Promise.all(meanwhile);
   return outcome;
 }
 
@@ -203,6 +206,10 @@ test('what a process that died while it brought a lane up left puts the template
 
 test('a claim asks for a template only once its own simulator has booted, and never for a lane it does not boot', async t => {
   const w = mac(t);
+  w.devices.onBoot = async () => {
+    assert.equal(due(w), false, 'a sweep is started for a template beside a simulator that is booting');
+    assert.deepEqual(await sweep(w), [], 'a template is made beside a simulator that is booting');
+  };
   const asked: string[][] = [];
   const claim = (folder: string, boot: boolean) =>
     w
@@ -216,6 +223,29 @@ test('a claim asks for a template only once its own simulator has booted, and ne
   assert.deepEqual(asked, []);
   const { lane } = await claim('b', true);
   assert.deepEqual(asked, [[lane.device?.name]]);
+});
+
+test("a template's running simulator is not for a command of any lane, by its UDID, its name or as the booted one", async t => {
+  const w = mac(t);
+  const { lane, device } = await take(w, 'a', { boot: true });
+  const verdict = (command: string) => {
+    const { lanes, pool, now } = w.registry().status();
+    const ctx = { self: ownerKey(lane.owner), cwd: lane.worktree, lanes, pool, now, worktreeOf: () => lane.worktree };
+    const judged = guard(command, {}, { ...ctx, sessionName: () => null });
+    return judged.allow ? 'allowed' : judged.reason;
+  };
+  const open = (target: string) => `xcrun simctl openurl ${target} https://example.com`;
+  await whileMaking(w, () => {
+    const setup = onlyTemplate(w);
+    for (const command of [open('booted'), open(setup.id), open(setup.name), 'xcrun simctl shutdown all']) {
+      const said = verdict(command);
+      assert.match(said, new RegExp(`held by agentlane itself; simulator ${setup.name} \\(${setup.id}\\)`), command);
+      assert.match(said, new RegExp(`aim at your own simulator: ${device.id}`), command);
+    }
+    assert.equal(verdict(open(device.id)), 'allowed');
+    return Promise.resolve();
+  });
+  assert.equal(verdict(open('booted')), 'allowed', 'its simulator is gone');
 });
 
 test('a lane or run that needs the place or the memory of a template being made gets it, and the half-made template goes before the lane has its device', async t => {
@@ -276,6 +306,64 @@ test('a lane or run that needs the place or the memory of a template being made 
     });
     assert.deepEqual(outcome, [ended], `beside a lane whose simulator ${runs ? 'counts 2 GB' : 'was restarted and counts 4 GB'}`);
   }
+});
+
+test('a template that gives way keeps its place and its memory until its simulator is gone: the lane or run that wanted them waits or is refused', async t => {
+  const cases: { why: string; config: Parameters<typeof world>[0]; next: (w: World, first: Lane) => Promise<unknown> }[] = [
+    {
+      why: 'the pool',
+      config: { poolSize: 2 },
+      next: w => assert.rejects(take(w, 'b', { boot: true }), /still to delete .*-setup/),
+    },
+    {
+      why: 'the memory budget, for an emulator',
+      config: { memoryBudgetMb: 8000 },
+      next: w => assert.rejects(take(w, 'b', { device: { platform: 'android' } }), /no pool emulator is free/),
+    },
+    {
+      why: 'the pool, for a run',
+      config: { poolSize: 2 },
+      next: (w, first) => {
+        const { devices, short } = w.registry().borrow(first, 1);
+        assert.deepEqual([devices, short?.limit], [[], 'pool-full']);
+        return Promise.resolve();
+      },
+    },
+  ];
+  for (const { why, config, next } of cases) {
+    const w = mac(t, config);
+    const { lane, device } = await take(w, 'a', { boot: true });
+    const outcome = await whileMaking(w, async () => {
+      w.devices.failDelete = true;
+      await next(w, lane);
+      const [setup] = templates(w.devices);
+      assert.deepEqual(running(w).sort(), [device.name, setup?.name].sort(), why);
+      assert.equal(w.registry().status().pool.length, 2, why);
+    });
+    assert.deepEqual(outcome, ['given-up'], why);
+    assert.equal(due(w), true, `${why}: no sweep is started to delete it`);
+    await sweep(w);
+    assert.equal(due(w), false, `${why}: a sweep is started again at once`);
+
+    const owner = w.procs.owner();
+    const waiting = w.registry().claim(w.request(owner, w.folder('c'), { services: [], boot: true, waitMs: 600_000 }));
+    while (w.clock.sleeping === 0) await new Promise(resolve => setImmediate(resolve));
+    w.devices.failDelete = false;
+    await w.clock.advance(3 * 60_000);
+    assert.equal(due(w), true, `${why}: the sweep does not try again while a lane waits`);
+    await sweep(w);
+    assert.deepEqual(templates(w.devices), [], why);
+    await w.clock.advance(60_000);
+    const { lane: got } = await waiting;
+    assert.deepEqual(running(w).sort(), [device.name, got.device?.name].sort(), why);
+  }
+
+  const failing = mac(t, { poolSize: 2 });
+  await take(failing, 'a');
+  failing.devices.failBoot = true;
+  failing.devices.failDelete = true;
+  assert.deepEqual(await sweep(failing), ['failed']);
+  await assert.rejects(take(failing, 'b'), /no pool simulator is free/);
 });
 
 test('what a maker that died left is deleted by its pid, with the pool full and where CI is set, and one that lives keeps its own', async t => {

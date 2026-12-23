@@ -445,7 +445,11 @@ function poolLine(report: StatusReport): string {
 
 function poolHolder(d: PoolDeviceStatus, report: StatusReport): string {
   if (d.laneId) return `lane ${d.laneId}`;
-  if (d.template !== null) return `used to make template ${d.template}, until a lane needs its place`;
+  if (d.template !== null) {
+    return report.templates.some(t => t.name === d.template && t.state === 'making')
+      ? `used to make template ${d.template}, until a lane needs its place`
+      : `left from making template ${d.template}; the sweep deletes it`;
+  }
   if (!d.borrow) return 'free';
   const lane = report.lanes.some(c => c.id === d.borrow?.lane) ? d.borrow.lane : `${d.borrow.lane} (ended)`;
   const gone =

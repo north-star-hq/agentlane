@@ -19,7 +19,10 @@ export const TEMPLATE_PAUSE_MS = HOUR_MS;
 /** How long a template no claim has found and no simulator was copied from is left to the version that made it. */
 export const TEMPLATE_UNUSED_MS = 7 * 24 * HOUR_MS;
 
-/** How long the process that ended the making of a template has to delete its devices before the sweep does. */
+/**
+ * How long the process that ended the making of a template has to delete its devices before the sweep does, and how long
+ * the sweep then waits between tries while one that can't be deleted holds a place in the pool.
+ */
 const CLEAR_MS = 3 * MINUTE_MS;
 
 export type TemplateState = 'wanted' | 'making' | 'ready';
@@ -141,8 +144,15 @@ function isUnused(t: TemplateRow, now: number): boolean {
   return t.state === 'wanted' && t.kind !== TEMPLATE_KIND && t.clearAt === null && t.dueAt <= now - TEMPLATE_UNUSED_MS;
 }
 
-/** The names of the pool's rows that stand for the templates being made, each holding a device's place, as SQL. */
-export const TEMPLATE_PLACES = `SELECT name || '${templatePlaceName('')}' FROM device_templates WHERE state = 'making'`;
+/**
+ * The names of the pool's rows that hold a device's place for a template, as SQL: one being made, or one whose making
+ * ended, until the device it was being made on is gone.
+ */
+export const TEMPLATE_PLACES = `SELECT name || '${templatePlaceName('')}' FROM device_templates WHERE name IS NOT NULL`;
+
+function holdsPlace(db: DatabaseSync, name: string): boolean {
+  return db.prepare('SELECT 1 FROM devices WHERE name = ? AND device_id IS NULL').get(templatePlaceName(name)) !== undefined;
+}
 
 function freePlace(db: DatabaseSync, name: string): void {
   db.prepare('DELETE FROM devices WHERE name = ? AND device_id IS NULL').run(templatePlaceName(name));
@@ -217,7 +227,7 @@ export function finishTemplate(db: DatabaseSync, made: DeviceTemplate, now: numb
   return true;
 }
 
-/** Ends the making of a template, whose place is free from here on. Its name stays until `forgetLeftovers`. */
+/** Ends the making of a template. Its name stays, with the place it holds in the pool, until `forgetLeftovers`. */
 export function endMaking(db: DatabaseSync, name: string, problem: string, retryMs: number, now: number): boolean {
   const ended = db
     .prepare(
@@ -225,18 +235,25 @@ export function endMaking(db: DatabaseSync, name: string, problem: string, retry
          WHERE name = ? AND state = 'making'`,
     )
     .run(now, now + retryMs, now + CLEAR_MS, problem, name);
-  if (ended.changes === 0) return false;
-  freePlace(db, name);
-  return true;
+  return ended.changes > 0;
 }
 
-/** Records that no device named after the template `name`, which is not to be copied any more, is left. */
+/** Records that no device named after the template `name`, which is not to be copied any more, is left; its place is free. */
 export function forgetLeftovers(db: DatabaseSync, name: string): void {
-  db.prepare("UPDATE device_templates SET name = NULL, clear_at = NULL WHERE name = ? AND state = 'wanted'").run(name);
+  const forgotten = db
+    .prepare("UPDATE device_templates SET name = NULL, clear_at = NULL WHERE name = ? AND state = 'wanted'")
+    .run(name);
+  if (forgotten.changes > 0) freePlace(db, name);
 }
 
-export function putOffLeftovers(db: DatabaseSync, template: TemplateRow, clearAt: number): void {
-  db.prepare('UPDATE device_templates SET clear_at = ? WHERE seq = ? AND clear_at IS NOT NULL').run(clearAt, template.seq);
+/** Has the sweep try at once to delete the devices left under the template's name `name`. */
+export function clearSoon(db: DatabaseSync, name: string, now: number): void {
+  db.prepare('UPDATE device_templates SET clear_at = ? WHERE name = ? AND clear_at IS NOT NULL').run(now, name);
+}
+
+/** Puts off deleting the devices left under the template's name `name`, which could not be deleted now. */
+export function putOffLeftovers(db: DatabaseSync, name: string, now: number): void {
+  clearSoon(db, name, now + (holdsPlace(db, name) ? CLEAR_MS : TEMPLATE_PAUSE_MS));
 }
 
 /** Forgets a template that is about to be deleted, so nothing copies it meanwhile; false when it is being made or is gone. */
