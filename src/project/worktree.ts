@@ -50,14 +50,19 @@ export function repositoryFiles(top: string): string[] | null {
   return [...new Set(own)].filter(file => fs.existsSync(path.join(top, file)));
 }
 
-/** The files of `top`'s submodules, which git lists only by folder; null when git can't say. */
-export function submoduleFiles(top: string): string[] | null {
+/**
+ * The files of the repositories inside `top`'s, its submodules and clones among its `files`, which git lists only by
+ * folder; null when git can't say. Worktrees aren't among them.
+ */
+export function nestedRepositoryFiles(top: string, files: readonly string[]): string[] | null {
+  const submodules = [...readText(path.join(top, '.gitmodules')).matchAll(/^\s*path\s*=\s*(.+?)\s*$/gm)].map(m => m[1] ?? '');
+  const clones = files.filter(file => file.endsWith('/') && fs.existsSync(path.join(top, file, '.git', 'HEAD')));
   const found: string[] = [];
-  for (const [, folder = ''] of readText(path.join(top, '.gitmodules')).matchAll(/^\s*path\s*=\s*(.+?)\s*$/gm)) {
+  for (const folder of new Set([...submodules, ...clones])) {
     const inside = path.join(top, folder);
     if (!fs.existsSync(path.join(inside, '.git'))) continue;
     const own = repositoryFiles(inside);
-    const below = submoduleFiles(inside);
+    const below = own && nestedRepositoryFiles(inside, own);
     if (own === null || below === null) return null;
     found.push(...[...own, ...below].map(file => path.posix.join(folder, file)));
   }

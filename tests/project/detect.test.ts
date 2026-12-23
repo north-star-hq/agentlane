@@ -151,7 +151,7 @@ test("up doesn't ask for a change to the start script alone where it would then 
   assert.doesNotMatch(refused.fix, /run up again/);
 });
 
-test("up refuses a script that an install would run in a submodule, whose files git doesn't list", t => {
+test("up refuses a script that an install would run in a repository inside this one, whose files git doesn't list", t => {
   const p = project(t, { 'package.json': { ...VITE, workspaces: ['packages/*'] } });
   const db = path.join(path.dirname(p.dir), 'db');
   p.write({ 'package.json': { scripts: { postinstall: 'prisma migrate deploy' } } }, db);
@@ -159,8 +159,11 @@ test("up refuses a script that an install would run in a submodule, whose files 
   p.git('-C', db, 'add', '-A');
   p.git('-C', db, 'commit', '-qm', 'db');
   p.workOut();
+  const unsafe = /`prisma migrate deploy` \(the postinstall script\) in packages\/db\/package\.json/;
+  p.git('clone', '-q', db, path.join(p.dir, 'packages/db'));
+  assert.match(p.refusal().found, unsafe);
   p.git('-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', db, 'packages/db');
-  assert.match(p.refusal().found, /`prisma migrate deploy` \(the postinstall script\) in packages\/db\/package\.json/);
+  assert.match(p.refusal().found, unsafe);
 });
 
 const OWN_SERVERS: [string, Record<string, unknown>, RegExp][] = [

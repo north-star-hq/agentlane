@@ -20,7 +20,7 @@ import {
 } from './scripts.ts';
 import { scrubbed } from './shell.ts';
 import { missingEnvFiles, projectSigns, type MissingEnvFile } from './signs.ts';
-import { git, otherWorktrees, readText, repositoryFiles, submoduleFiles, walkedFiles, WALK_LIMIT } from './worktree.ts';
+import { git, otherWorktrees, readText, repositoryFiles, nestedRepositoryFiles, walkedFiles, WALK_LIMIT } from './worktree.ts';
 
 /** One thing `up` worked out, and the file that says so. */
 export interface Guess {
@@ -666,8 +666,8 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
   }
   const top = listed === undefined ? start : fs.realpathSync(listed);
   const files = listed === undefined ? walkedFiles(top) : repositoryFiles(top);
-  const submodules = submoduleFiles(top);
-  if (files === null || submodules === null) {
+  const nested = files && nestedRepositoryFiles(top, files);
+  if (files === null || nested === null) {
     throw new CantWorkOut(
       start,
       listed === undefined
@@ -698,7 +698,7 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
 
   const nearest = nearestPackage(start, top);
   const home = nearest === null ? null : (packages.find(p => path.join(top, p.folder) === nearest) ?? null);
-  const unsafeInstall = unknownInInstalls([...packages, ...packagesOf(top, submodules)], [...files, ...submodules]);
+  const unsafeInstall = unknownInInstalls([...packages, ...packagesOf(top, nested)], [...files, ...nested]);
   const project: Project = { top, files, packages, start, env, unsafeInstall };
   const server = chooseServer(project, home);
   const { pkg } = server;
