@@ -194,8 +194,8 @@ esac
 });
 
 /**
- * An xcrun over the device set in `set`, where each simulator's first boot leaves iOS's record that it is set up, and
- * `boots` gets a line for every boot: the simulator's name and how many services it was told to leave off.
+ * An xcrun over the device set in `set`, where `boots` gets a line for every boot: the simulator's name and how many
+ * services it was told to leave off. A simulator that has booted has a file `booted` beside its data.
  */
 function xcrunOver(set: string, boots: string): string {
   return `#!${process.execPath}
@@ -206,8 +206,10 @@ const launchd = udid => '/var/tmp/com.apple.CoreSimulator.SimDevice.' + udid;
 const nameOf = udid => fs.readFileSync(inSet(udid, 'name'), 'utf8');
 if (command === 'create') {
   const udid = require('node:crypto').randomUUID().toUpperCase();
-  fs.mkdirSync(inSet(udid, 'data/Library/Preferences'), { recursive: true });
-  for (const [file, text] of [['name', id], ['device.plist', '']]) fs.writeFileSync(inSet(udid, file), text);
+  for (const folder of ['Library/Preferences', 'Media/DCIM']) fs.mkdirSync(inSet(udid, 'data', folder), { recursive: true });
+  fs.writeFileSync(inSet(udid, 'data/Media/DCIM/IMG_0001.JPG'), 'a sample');
+  const record = '<plist version="1.0"><dict><key>UDID</key><string>' + udid + '</string></dict></plist>';
+  for (const [file, text] of [['name', id], ['device.plist', record]]) fs.writeFileSync(inSet(udid, file), text);
   console.log(udid);
 } else if (command === 'list') {
   const devices = fs.readdirSync(inSet('')).map(udid => ({ udid, name: nameOf(udid), dataPath: inSet(udid, 'data') }));
@@ -216,7 +218,8 @@ if (command === 'create') {
   const list = path.join(launchd(id), 'disabled.plist');
   const off = fs.existsSync(list) && fs.statSync(list).isFile() ? fs.readFileSync(list, 'utf8').split('<true/>').length - 1 : 0;
   fs.appendFileSync(${JSON.stringify(boots)}, nameOf(id) + ' ' + off + '\\n');
-  fs.writeFileSync(inSet(id, 'data/Library/Preferences/com.apple.migration.plist'), 'LastSystemVersion');
+} else if (command === 'bootstatus') {
+  fs.writeFileSync(inSet(id, 'booted'), '');
 } else if (command === 'delete') {
   for (const folder of [inSet(id), launchd(id)]) fs.rmSync(folder, { recursive: true, force: true });
 }
@@ -241,7 +244,21 @@ test(
     const { templates } = simctlBackend;
     assert.ok(templates);
     await withProcessEnv({ ...isolatedEnv(root), PATH: root }, async () => {
-      const template = await templates.make('agentlane-template-aaaaaa', spec, { goesOn: () => true, shutDown: () => undefined });
+      const setups = () => fs.readdirSync(set).filter(udid => fs.existsSync(path.join(set, udid, 'booted')));
+      const migrated = 'data/Library/Preferences/com.apple.migration.plist';
+      const template = await templates.make('agentlane-template-aaaaaa', spec, {
+        goesOn: () => {
+          for (const udid of setups()) fs.writeFileSync(path.join(set, udid, migrated), 'LastSystemVersion');
+          return true;
+        },
+        shutDown: () => {
+          assert.deepEqual(fs.readdirSync(set), setups(), 'the place is kept while the template is filled');
+        },
+      });
+      await assert.rejects(
+        templates.make('agentlane-template-bbbbbb', spec, { goesOn: () => false, shutDown: () => undefined }),
+        /no longer wanted/,
+      );
       const copy = (name: string) => {
         const id = simctlBackend.create(name, spec);
         templates.copy(template, id, () => true);
@@ -249,8 +266,7 @@ test(
       };
       await simctlBackend.boot(copy('by-hand'));
       const slim = copy('slim');
-      const setUp = path.join(set, slim, 'data/Library/Preferences/com.apple.migration.plist');
-      assert.equal(fs.existsSync(setUp), true, 'the copy goes through a whole first boot');
+      assert.equal(fs.existsSync(path.join(set, slim, migrated)), true, 'the copy goes through a whole first boot');
       writeServicesOff(slim, new Set(['com.apple.healthd']), SLIMMABLE);
       await simctlBackend.boot(slim);
     });

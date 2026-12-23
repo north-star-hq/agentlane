@@ -8,7 +8,7 @@ import type { BackendDevice, DeviceBackend, DeviceSpec, SpecRequest, TemplateMak
 import { DeviceBackendError, DeviceRunningError } from './backend.ts';
 import { takeServicesOffBack, writeServicesOff } from './services-off.ts';
 import { planSlim, SLIMMABLE } from './slim.ts';
-import { copyTemplate, fillTemplate, hostSettings, isSetUp, type TemplateRecord } from './template.ts';
+import { copyTemplate, fillTemplate, hostSettings, isSetUp, photosIn, type TemplateRecord } from './template.ts';
 
 export interface SimDeviceType {
   identifier: string;
@@ -274,7 +274,7 @@ const simctlTemplates: TemplateMaker = {
   async make(name, spec, turn) {
     const setup = simulators.create(templateSetupName(name), spec);
     const made = dataFolder(setup);
-    const settings = hostSettings(made);
+    const asCreated = { settings: hostSettings(made), photos: photosIn(made) };
     writeServicesOff(setup, planSlim(spec.runtime, [], []).off, SLIMMABLE);
     requireTurn(turn);
     await whileWanted(simulators.boot(setup), turn);
@@ -287,7 +287,7 @@ const simctlTemplates: TemplateMaker = {
     simulators.shutdown(setup);
     turn.shutDown();
     const id = simulators.create(name, spec);
-    const record = fillTemplate({ udid: setup, data: made, settings }, dataFolder(id));
+    const record = fillTemplate({ udid: setup, data: made, ...asCreated }, dataFolder(id));
     simulators.delete(setup);
     return { name, id, record: JSON.stringify(record) };
   },

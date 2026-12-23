@@ -152,12 +152,26 @@ function foldLogs(data: string): void {
   }
 }
 
-/** Refuses a simulator that something else used while it was up, as a command aimed at "booted" can. */
-function requireNoApps(data: string): void {
+/** The photos and videos of `data`'s simulator. Apple's samples are there from its creation, and each one added is a file. */
+export function photosIn(data: string): string[] {
+  const folder = path.join(data, 'Media', 'DCIM');
+  if (!fs.existsSync(folder)) return [];
+  return [...filesIn(folder)].map(f => path.relative(folder, path.join(f.parentPath, f.name))).sort();
+}
+
+/**
+ * Refuses the data of a simulator that something else used while it was up, as a command aimed at "booted" can, by what
+ * iOS itself never leaves there. `photos` are those it was created with.
+ */
+function requireUnused(data: string, photos: readonly string[]): void {
   const apps = path.join(data, 'Containers', 'Bundle', 'Application');
-  if (fs.existsSync(apps) && fs.readdirSync(apps).length > 0) {
-    throw new DeviceBackendError('something installed an app on the simulator it was being made on');
-  }
+  const signs: [string, boolean][] = [
+    ['installed an app', fs.existsSync(apps) && fs.readdirSync(apps).length > 0],
+    ['changed the photos', photosIn(data).join('\n') !== photos.join('\n')],
+    ['opened a web page', fs.existsSync(path.join(data, 'Library', 'Safari', 'History.db'))],
+  ];
+  const used = signs.find(([, found]) => found);
+  if (used) throw new DeviceBackendError(`something ${used[0]} on the simulator it was being made on`);
 }
 
 /** Puts a clone of `from`, once `adapt` has changed it, in place of the folder `to`; when anything fails, `to` is as it was. */
@@ -196,29 +210,37 @@ export function isSetUp(data: string): boolean {
 
 /** Gives a template, which has never booted, what one boot left in the simulator it is made on, which is shut down. */
 export function fillTemplate(
-  madeOn: { udid: string; data: string; settings: string },
+  madeOn: { udid: string; data: string; settings: string; photos: readonly string[] },
   data: string,
   calls: FolderCalls = macFolderCalls,
 ): TemplateRecord {
-  requireNoApps(madeOn.data);
   let naming: string[] = [];
   replaceFolder(calls, madeOn.data, data, clone => {
+    requireUnused(clone, madeOn.photos);
     for (const left of fs.globSync(NOT_COPIED, { cwd: clone })) {
       fs.rmSync(path.join(clone, left), { recursive: true, force: true });
     }
     foldLogs(clone);
     naming = namingFiles(clone, madeOn.udid);
   });
-  return { madeOn: madeOn.udid, data, naming, settings: madeOn.settings };
+  const template = { madeOn: madeOn.udid, data, naming, settings: madeOn.settings };
+  requireUnbooted(template);
+  return template;
 }
 
+/** Refuses a template unless CoreSimulator's whole record of its simulator, under its own UDID, has no date it was booted on. */
 function requireUnbooted(template: TemplateRecord): void {
-  let device: Buffer;
+  const folder = path.dirname(template.data);
+  let device: string;
   try {
-    device = fs.readFileSync(path.join(path.dirname(template.data), 'device.plist'));
+    device = fs.readFileSync(path.join(folder, 'device.plist'), 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     throw new TemplateUnfit('it has been deleted');
+  }
+  const whole = /<plist\b.*<\/plist>\s*$/s.test(device);
+  if (!whole || /<key>UDID<\/key>\s*<string>([^<]*)<\/string>/.exec(device)?.[1] !== path.basename(folder)) {
+    throw new TemplateUnfit("the record Xcode keeps of it can't be read");
   }
   if (device.includes('lastBootedAt')) throw new TemplateUnfit('it has been booted');
 }

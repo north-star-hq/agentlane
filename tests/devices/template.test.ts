@@ -4,7 +4,14 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { TemplateUnfit } from '../../src/devices/backend.ts';
-import { copyTemplate, fillTemplate, hostSettings, type FolderCalls, type TemplateRecord } from '../../src/devices/template.ts';
+import {
+  copyTemplate,
+  fillTemplate,
+  hostSettings,
+  photosIn,
+  type FolderCalls,
+  type TemplateRecord,
+} from '../../src/devices/template.ts';
 import { tempDir } from '../support/fakes.ts';
 
 const MADE_ON = 'ABCDEF01-2222-4333-8444-ABCDEF555555';
@@ -34,6 +41,10 @@ const calls: FolderCalls = {
   },
 };
 
+/** CoreSimulator's record of a simulator, which gains a date when it is first booted. */
+const deviceRecord = (udid: string, booted = false) =>
+  `<plist version="1.0"><dict><key>UDID</key><string>${udid}</string>${booted ? '<key>lastBootedAt</key><date>2026-12-23T05:01:00Z</date>' : ''}</dict></plist>\n`;
+
 interface Mac {
   data: (udid: string) => string;
   write: (udid: string, file: string, bytes: string | Buffer) => void;
@@ -54,7 +65,7 @@ function mac(t: TestContext): Mac {
   };
   for (const udid of [MADE_ON, TEMPLATE, COPY]) {
     write(udid, SETTINGS, 'en_US');
-    fs.writeFileSync(path.join(root, udid, 'device.plist'), `<key>UDID</key><string>${udid}</string>`);
+    fs.writeFileSync(path.join(root, udid, 'device.plist'), deviceRecord(udid));
   }
   const settings = hostSettings(data(MADE_ON));
   write(MADE_ON, SETTINGS, 'en_US, booted');
@@ -64,7 +75,7 @@ function mac(t: TestContext): Mac {
   fs.symlinkSync(`/Logs/${MADE_ON}`, path.join(data(MADE_ON), 'Logs'));
   const db = new DatabaseSync(path.join(data(MADE_ON), 'paths.db'));
   db.exec(`PRAGMA journal_mode = WAL; CREATE TABLE paths (p TEXT); INSERT INTO paths VALUES ('/Devices/${MADE_ON}/data')`);
-  const template = fillTemplate({ udid: MADE_ON, data: data(MADE_ON), settings }, data(TEMPLATE), calls);
+  const template = fillTemplate({ udid: MADE_ON, data: data(MADE_ON), settings, photos: [] }, data(TEMPLATE), calls);
   db.close();
   return { data, write, template };
 }
@@ -108,7 +119,7 @@ test('a template that was booted, erased or deleted, or predates a change of the
   refused('booted while it is copied', TemplateUnfit, {
     clone: (from, to) => {
       calls.clone(from, to);
-      fs.writeFileSync(device, '<key>lastBootedAt</key>');
+      fs.writeFileSync(device, deviceRecord(TEMPLATE, true));
     },
   });
   refused('booted before', TemplateUnfit);
@@ -117,17 +128,42 @@ test('a template that was booted, erased or deleted, or predates a change of the
   fs.mkdirSync(device);
   refused('its record could not be read', { code: 'EISDIR' });
   fs.rmdirSync(device);
+  const whole = deviceRecord(TEMPLATE);
+  for (const [why, record] of [
+    ['its record is empty', ''],
+    ['its record stops partway', whole.slice(0, whole.indexOf('</dict>'))],
+    ["its record is another simulator's", deviceRecord(COPY)],
+  ] as const) {
+    fs.writeFileSync(device, record);
+    refused(why, TemplateUnfit);
+  }
 
-  fs.writeFileSync(device, '');
-  fs.rmSync(path.join(data(TEMPLATE), 'plain'));
-  refused('erased', TemplateUnfit);
+  fs.writeFileSync(device, whole);
   write(COPY, SETTINGS, 'fr_FR');
   refused('the language changed', TemplateUnfit);
+  write(COPY, SETTINGS, 'en_US');
+  fs.rmSync(path.join(data(TEMPLATE), 'plain'));
+  refused('erased', TemplateUnfit);
 });
 
-test('no template is made of a simulator that something installed an app on', t => {
+test('no template is made of a simulator that something was installed, imported or browsed on, nor of one whose record of the template it could not read', t => {
   const { data, write } = mac(t);
-  write(MADE_ON, 'Containers/Bundle/Application/0A1B/Fake.app/Fake', 'app');
-  assert.throws(() => fillTemplate({ udid: MADE_ON, data: data(MADE_ON), settings: '' }, data(COPY), calls), /installed an app/);
-  assert.deepEqual(fs.readdirSync(data(COPY)), ['Library']);
+  const sample = 'Media/DCIM/100APPLE/IMG_0001.JPG';
+  write(MADE_ON, sample, "Apple's");
+  const photos = photosIn(data(MADE_ON));
+  const fill = () => fillTemplate({ udid: MADE_ON, data: data(MADE_ON), settings: '', photos }, data(COPY), calls);
+  for (const [file, why] of [
+    ['Containers/Bundle/Application/0A1B/Fake.app/Fake', /installed an app/],
+    ['Media/DCIM/100APPLE/IMG_0002.JPG', /changed the photos/],
+    ['Library/Safari/History.db', /opened a web page/],
+  ] as const) {
+    write(MADE_ON, file, 'left by a person');
+    assert.throws(fill, why);
+    assert.deepEqual(fs.readdirSync(data(COPY)), ['Library'], file);
+    fs.rmSync(path.join(data(MADE_ON), file.startsWith('Containers') ? 'Containers/Bundle' : file), { recursive: true });
+  }
+  fill();
+  assert.equal(fs.existsSync(path.join(data(COPY), sample)), true);
+  fs.writeFileSync(path.join(path.dirname(data(COPY)), 'device.plist'), '');
+  assert.throws(fill, TemplateUnfit);
 });
