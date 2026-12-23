@@ -317,6 +317,29 @@ test('a lane released while its emulator boots gets no more of the boot, and lea
   }
 });
 
+test('a lane parked while its emulator boots keeps the lane, says what became of the emulator, and leaves none running', async () => {
+  const w = world();
+  try {
+    const owner = w.procs.owner();
+    w.emulators.onBoot = () => {
+      const [lane] = w.registry().status().lanes;
+      const found = lane && w.registry().find(owner, lane.worktree);
+      assert.ok(found && parkNow(w.registry(), found));
+    };
+    await assert.rejects(
+      w.registry().claim(android(w, owner, 'a')),
+      /^Refusal: lane \w+ lost agentlane-emu-\w+ while a claim was starting it, because the lane was parked/,
+    );
+    assert.equal(w.registry().status().lanes.length, 1);
+    assert.deepEqual(
+      w.emulators.all().map(d => d.booted),
+      [false],
+    );
+  } finally {
+    w.close();
+  }
+});
+
 test("the 'emulator' service name is reserved, and port blocks may not overlap the emulator ports", async () => {
   const w = world();
   try {

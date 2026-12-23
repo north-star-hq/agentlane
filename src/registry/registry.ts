@@ -1135,15 +1135,13 @@ export class Registry {
         slow: slowBoot => {
           this.onWait({ slowBoot });
         },
-        held: () =>
-          this.store.db.prepare('SELECT 1 FROM devices WHERE device_id = ? AND claim_id = ?').get(id, lane.id) !== undefined,
+        held: () => this.holds(lane, id),
       });
       this.step('claim:booted');
       if (measure) this.countDevice(id, await measure(id));
     } catch (error) {
-      const ended =
-        this.store.db.prepare('SELECT 1 FROM claims WHERE id = ? AND token = ?').get(lane.id, lane.token) === undefined;
-      if (ended) throw this.laneGone(lane.id);
+      const lost = this.lostDevice(lane, lane.device);
+      if (lost) throw lost;
       if (created) {
         const work = this.store.write(() => {
           const row = this.store.db.prepare('SELECT * FROM claims WHERE id = ? AND token = ?').get(lane.id, lane.token);
@@ -1157,6 +1155,31 @@ export class Registry {
       if (start !== null) this.endLaneStart(start);
     }
     if (this.templatesDue().length > 0) this.sweepSoon();
+  }
+
+  private holds(lane: Lane, device: string): boolean {
+    return this.store.db.prepare('SELECT 1 FROM devices WHERE device_id = ? AND claim_id = ?').get(device, lane.id) !== undefined;
+  }
+
+  /** Why a claim can't go on with the device it was preparing for `lane`: the lane ended, or lost it to a park or another claim. */
+  private lostDevice(lane: Lane, device: NonNullable<Lane['device']>): Refusal | null {
+    const row = this.store.db.prepare('SELECT * FROM claims WHERE id = ? AND token = ?').get(lane.id, lane.token);
+    if (!row) return this.laneGone(lane.id);
+    if (this.holds(lane, device.id)) return null;
+    const park = readPark(this.store.db, lane.id);
+    return new Refusal(
+      'lane-busy',
+      `lane ${lane.id} lost ${device.name} while a claim was starting it${park ? ', because the lane was parked' : ''}`,
+      [
+        {
+          who: describeOwner(ownerFromRow(row)),
+          folder: text(row, 'worktree'),
+          since: formatTime(park?.since ?? int(row, 'last_used_at')),
+          detail: `last used the lane for: ${text(row, 'last_action')}`,
+        },
+      ],
+      [`${CLI} up   (gives the lane a device again)`, `${CLI} status   (the lane, and the device it holds)`],
+    );
   }
 
   cancelPending(): Error | null {

@@ -314,7 +314,7 @@ test(
             waitMs,
           });
           await registry.claim(request('second', 0));
-          void registry.claim(request('third', 4000)).catch(() => undefined);
+          void registry.claim(request('third', LIMIT.timeout)).catch(() => undefined);
           await until(() => readRegistryStatus({ dir: s.w.state, processes: systemProcesses }).queue.length === 1);
           return {};
         },
