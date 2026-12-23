@@ -42,7 +42,11 @@ interface Note {
   running: ProcessIdentity[];
   /** Empty until the `up` saw it, at one of its looks. */
   made: Made[];
+  /** Why an `up` kept what is there, which none after it takes away; unset while it is only an install's. */
+  kept?: WhyKept;
 }
+
+type WhyKept = 'changed' | 'unseen';
 
 interface Kept {
   note: Note;
@@ -118,10 +122,17 @@ function untouched(dir: string, made: readonly Made[], ended: number): boolean {
   }
 }
 
+/** Why what an install left stays; null while it is as an `up` saw that install leave it, and no `up` has kept it yet. */
+function whyKept(dir: string, made: readonly Made[], { note, beat }: Kept, unseen: boolean, seenRunning: number): WhyKept | null {
+  if (note.kept !== undefined) return note.kept;
+  if (unseen) return 'unseen';
+  return untouched(dir, made, Math.max(beat, seenRunning)) ? null : 'changed';
+}
+
 /**
  * What the next step is for `dir`: to wait for an install that runs, to leave what is installed there alone, or to
  * install, on nothing or on what an `up` that was cut off left. That is taken away first while it's as the `up` left it,
- * and installed over once somebody has changed it, or where it may be somebody's.
+ * and installed over once somebody has changed it, or where it may be somebody's, by every `up` until one succeeds.
  */
 type Turn =
   | { kind: 'wait'; running: boolean }
@@ -144,10 +155,11 @@ function takeTurn({ stateDir, system, me }: InstallDeps, dir: string, seenRunnin
       fs.rmSync(file, { force: true });
       return { kind: 'leave', cutOff: kept !== null };
     }
-    const asItWas = kept !== null && untouched(dir, made, Math.max(kept.beat, seenRunning)) ? 'as it was' : 'changed';
-    const note: Note = { dir, started: Date.now(), running: [me], made };
+    const base: Note = { dir, started: Date.now(), running: [me], made };
+    const why = made.length === 0 || kept === null ? null : whyKept(dir, made, kept, by === 'perhaps', seenRunning);
+    const note: Note = why === null ? base : { ...base, kept: why };
     writeNote(file, note);
-    return { kind: 'install', note, file, left: made.length === 0 ? 'nothing' : by === 'perhaps' ? 'unseen' : asItWas };
+    return { kind: 'install', note, file, left: made.length === 0 ? 'nothing' : (why ?? 'as it was') };
   } finally {
     unlock(lock, me);
   }

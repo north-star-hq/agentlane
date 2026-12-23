@@ -37,6 +37,8 @@ interface Folder {
   up: number;
   /** Runs an install as the next up does, and returns what up said and whether it installed over what was there. */
   next: () => Promise<{ said: string; over: boolean }>;
+  /** The same for an install that fails before it writes anything; returns what up said. */
+  nextFails: () => Promise<string>;
 }
 
 const readNote = (file: string) => JSON.parse(fs.readFileSync(file, 'utf8')) as Note;
@@ -63,16 +65,24 @@ async function installing(t: TestContext, command: string): Promise<Folder> {
 
   const me = identityOf(systemProcesses, process.pid);
   assert.ok(me);
+  const depsOf = (said: string[]) => ({ stateDir, system: realServiceSystem, me, log: (line: string) => said.push(line) });
   const next = async () => {
     const said: string[] = [];
-    const deps = { stateDir, system: realServiceSystem, me, log: (line: string) => said.push(line) };
-    const over = await installPackages(deps, dir, (_onStart, over) => {
+    const over = await installPackages(depsOf(said), dir, (_onStart, over) => {
       if (over || !fs.existsSync(modules)) fs.mkdirSync(path.join(modules, 'whole'), { recursive: true });
       return Promise.resolve(over);
     });
     return { said: said.join('\n'), over };
   };
-  return { dir, modules, note, up, next };
+  const nextFails = async () => {
+    const said: string[] = [];
+    await assert.rejects(
+      installPackages(depsOf(said), dir, () => Promise.reject(new Error('offline'))),
+      /offline/,
+    );
+    return said.join('\n');
+  };
+  return { dir, modules, note, up, next, nextFails };
 }
 
 /** The same, once that up was killed with everything it ran. */
@@ -117,29 +127,41 @@ test(
   },
 );
 
-test('an install that was cut off runs again over a node_modules somebody has changed since', { timeout: 60_000 }, async t => {
-  const { modules, note, next } = await cutOff(t);
-  const before = new Date(Date.now() - 60_000);
-  fs.utimesSync(note, before, before);
-  fs.mkdirSync(path.join(modules, 'theirs'));
-  const { said, over } = await next();
-  assert.match(said, /has changed since, so up keeps it and installs again over it/);
-  assert.equal(over, true);
-  assert.deepEqual(fs.readdirSync(modules), ['half', 'theirs', 'whole']);
-  assert.deepEqual(await next(), { said: '', over: false });
-});
-
 test(
-  'after an up was killed before it saw its install make a node_modules, the next one installs over it',
+  'an install that was cut off runs again over a node_modules somebody has changed since, however often that fails',
   { timeout: 60_000 },
   async t => {
-    const { modules, note, next } = await cutOff(t);
+    const { modules, note, next, nextFails } = await cutOff(t);
+    const before = new Date(Date.now() - 60_000);
+    fs.utimesSync(note, before, before);
+    fs.mkdirSync(path.join(modules, 'theirs'));
+    const keeps = /has changed since, so up keeps it and installs again over it/;
+    for (let i = 0; i < 2; i++) {
+      assert.match(await nextFails(), keeps);
+      assert.deepEqual(fs.readdirSync(modules), ['half', 'theirs']);
+    }
+    const { said, over } = await next();
+    assert.match(said, keeps);
+    assert.equal(over, true);
+    assert.deepEqual(fs.readdirSync(modules), ['half', 'theirs', 'whole']);
+    assert.deepEqual(await next(), { said: '', over: false });
+  },
+);
+
+test(
+  'after an up was killed before it saw its install make a node_modules, the next ones install over it',
+  { timeout: 60_000 },
+  async t => {
+    const { modules, note, next, nextFails } = await cutOff(t);
     const kept = readNote(note);
     const { mtime } = fs.statSync(note);
     fs.writeFileSync(note, JSON.stringify({ ...kept, made: [] }));
     fs.utimesSync(note, mtime, mtime);
+    const keeps = /can't tell whether that install made the node_modules there, so up keeps it and installs again over it/;
+    assert.match(await nextFails(), keeps);
+    assert.deepEqual(fs.readdirSync(modules), ['half']);
     const { said, over } = await next();
-    assert.match(said, /can't tell whether that install made the node_modules there, so up keeps it and installs again over it/);
+    assert.match(said, keeps);
     assert.equal(over, true);
     assert.deepEqual(fs.readdirSync(modules), ['half', 'whole']);
   },
