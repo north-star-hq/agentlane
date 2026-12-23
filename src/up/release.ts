@@ -10,11 +10,12 @@ import { stopRecordings } from '../evidence/evidence.ts';
 import { endingVariables, laneEnvironment, laneVariables, resourceVariables } from '../hooks/env.ts';
 import { runHook } from '../hooks/run.ts';
 import { loadLaneConfig, loadProjectConfig } from '../project/config.ts';
+import { identityOf } from '../processes.ts';
 import { ownerPin } from '../registry/owner.ts';
 import { readLane } from '../registry/registry.ts';
 import type { ClaimedBrowser, LaneInfo } from '../registry/types.ts';
 import { describeStop, stopService } from '../services/services.ts';
-import { laneDir, hookLog, readUpRecord, type UpRecord } from './lane-files.ts';
+import { laneDir, hookLog, noteEnding, readUpRecord, type UpRecord } from './lane-files.ts';
 import { leftServers } from './lane-services.ts';
 import type { EnvDeps } from './deps.ts';
 import { stopExpoBuild } from './expo-build.ts';
@@ -149,8 +150,9 @@ export async function clearDeviceState(
 
 export async function tearDownLane(deps: TeardownDeps, stateDir: string, lane: LaneInfo & { token?: string }): Promise<Teardown> {
   const result: Teardown = { lane: lane.id, notes: [], problems: [] };
-  await stopDriver(deps, stateDir, lane.id, result);
   const dir = laneDir(stateDir, lane.id);
+  noteEnding(dir, identityOf(deps.processes, process.pid));
+  await stopDriver(deps, stateDir, lane.id, result);
   const record = readUpRecord(dir);
   const control = hasBrowser(lane) ? await browserControl(deps, stateDir, lane, result) : null;
   const recordings = await stopRecordings(

@@ -10,6 +10,7 @@ import { systemProcesses } from '../../src/processes.ts';
 import { resolveOwner } from '../../src/registry/owner.ts';
 import { readRegistryStatus, Registry } from '../../src/registry/registry.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
+import { tearDownLane } from '../../src/up/release.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import { alive, until, WEB, world, type World } from '../support/up-world.ts';
 
@@ -587,6 +588,34 @@ test(
     assert.deepEqual(lanes(w), held);
     assert.equal(await (await fetch(`http://127.0.0.1:${String(WEB)}/`)).text(), 'open');
     assert.equal((await run(w, 'doctor')).code, 0);
+  },
+);
+
+test(
+  "a first up whose server a release has just stopped says that its lane ended, and doesn't blame its start command",
+  LIMIT,
+  async t => {
+    const w = bare(t, SILENT);
+    let looks = 0;
+    let stopped = false;
+    const sleep = (ms: number) => {
+      if (!stopped) return systemClock.sleep(ms);
+      looks += 1;
+      return systemClock.sleep(5);
+    };
+    let over = false;
+    const first = run(w, 'up', [], { clock: { now: () => systemClock.now(), sleep } }).finally(() => (over = true));
+    await until(() => w.processes().length === 1, 30_000);
+    const [lane] = readRegistryStatus({ dir: w.state, processes: systemProcesses }).lanes;
+    assert.ok(lane);
+    await tearDownLane(w.deps(), w.state, lane);
+    stopped = true;
+    await until(() => over || looks > 40, 30_000);
+    endLane(w);
+    const { code, text } = await first;
+    assert.equal(code, 3, text);
+    assert.match(text, new RegExp(`lane ${lane.id} has ended`));
+    assert.doesNotMatch(text, /didn't start with what up worked out|to fix: make/);
   },
 );
 

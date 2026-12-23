@@ -74,6 +74,7 @@ import {
   fileStamp,
   LANE_FILES_KEEP_MS,
   laneDir,
+  isEnding,
   lastUpFailed,
   hookLog,
   pruneEndedLaneFiles,
@@ -926,6 +927,15 @@ async function dropFirstUp(ctx: Ctx, first: FirstUp, lane: Lane, owner: Owner, o
   say(release ? `released lane ${ref.id}, which this run made` : `kept lane ${ref.id}: ${kept}`);
 }
 
+/** How often an up whose step failed looks whether a release has ended its lane yet. */
+const ENDING_POLL_MS = 100;
+
+/** The lane as a step that failed finds it, once a release that has begun to end it is through; null when it has ended. */
+async function laneAfterFailure({ registry, deps, ref, dir }: Ctx): Promise<Lane | null> {
+  while (readLane(registry.dir, ref) !== null && isEnding(dir, deps.system)) await deps.clock.sleep(ENDING_POLL_MS);
+  return readLane(registry.dir, ref);
+}
+
 /** Ends what a first up left whose lane ended under it, as by a release, and returns the refusal that says who ended it. */
 async function leaveEndedLane({ registry, deps, ref, dir }: Ctx): Promise<Refusal | null> {
   deps.log(`${TOOL} up: wrote no ${CONFIG_FILE}, because lane ${ref.id} ended while up was starting the app in it`);
@@ -1463,7 +1473,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
   } catch (error) {
     if (!first || first.written || firstLane === null) throw error;
     const { ctx, own } = firstLane;
-    const held = readLane(state, ctx.ref);
+    const held = await laneAfterFailure(ctx);
     if (held === null) throw (await leaveEndedLane(ctx)) ?? error;
     await dropFirstUp(ctx, first, held, owner, own);
     throw firstUpFailure(first, error) ?? error;

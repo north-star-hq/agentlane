@@ -115,6 +115,26 @@ export function stillRuns(system: Pick<ServiceSystem, 'running'>, { pid, start }
   return system.running([pid])?.get(pid) === start;
 }
 
+const endingFile = (dir: string) => path.join(dir, 'ending.json');
+
+/** Notes that `by` has begun to end the lane of this folder, whose processes it stops before the lane itself goes. */
+export function noteEnding(dir: string, by: ProcessIdentity | undefined): void {
+  try {
+    if (by) fs.writeFileSync(endingFile(dir), JSON.stringify(by), { mode: 0o600 });
+  } catch {
+    return;
+  }
+}
+
+/** Whether a process that began to end the lane of this folder is still at it. */
+export function isEnding(dir: string, system: Pick<ServiceSystem, 'running'>): boolean {
+  try {
+    return stillRuns(system, JSON.parse(fs.readFileSync(endingFile(dir), 'utf8')) as ProcessIdentity);
+  } catch {
+    return false;
+  }
+}
+
 /** What tells a build apart from another written to the same path: its size and latest change. */
 export interface FileStamp {
   size: number;
