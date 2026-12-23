@@ -244,8 +244,8 @@ async function hook(
 async function setupHook(ctx: Ctx, me: ProcessIdentity | undefined): Promise<HookRun | null> {
   const folder = installHookFolder(ctx.config.hooks.setup);
   if (folder === null || me === undefined) return hook(ctx, 'setup');
-  const { processes, log, env } = ctx.deps;
-  return installPackages({ stateDir: stateDir(env), processes, me, log }, path.resolve(ctx.config.dir, folder), onStart =>
+  const { system, log, env } = ctx.deps;
+  return installPackages({ stateDir: stateDir(env), system, me, log }, path.resolve(ctx.config.dir, folder), onStart =>
     hook(ctx, 'setup', {}, onStart),
   );
 }

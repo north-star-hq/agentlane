@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { identityOf, systemProcesses } from '../../src/processes.ts';
+import { realServiceSystem } from '../../src/services/system.ts';
 import { installPackages } from '../../src/up/cut-install.ts';
 import { tempDir } from '../support/fakes.ts';
 import { alive, until } from '../support/up-world.ts';
@@ -12,9 +13,10 @@ const CUT = `
 import { spawn } from 'node:child_process';
 import { identityOf, systemProcesses } from ${JSON.stringify(path.resolve(import.meta.dirname, '../../src/processes.ts'))};
 import { installPackages } from ${JSON.stringify(path.resolve(import.meta.dirname, '../../src/up/cut-install.ts'))};
+import { realServiceSystem } from ${JSON.stringify(path.resolve(import.meta.dirname, '../../src/services/system.ts'))};
 const [stateDir, dir] = process.argv.slice(1);
 const me = identityOf(systemProcesses, process.pid);
-await installPackages({ stateDir, processes: systemProcesses, me, log: () => {} }, dir, onStart => new Promise(done => {
+await installPackages({ stateDir, system: realServiceSystem, me, log: () => {} }, dir, onStart => new Promise(done => {
   const shell = spawn('sh', ['-c', 'mkdir node_modules node_modules/half && sleep 60'], { cwd: dir });
   onStart(shell.pid);
   shell.once('close', done);
@@ -48,13 +50,14 @@ async function cutOff(t: TestContext): Promise<Folder> {
   const note = path.join(notes, fs.readdirSync(notes).find(name => name.endsWith('.json')) ?? '');
   await until(() => fs.statSync(note).mtimeMs > fs.statSync(modules).ctimeMs, 30_000);
   process.kill(-pid, 'SIGKILL');
-  await until(() => !alive(pid), 30_000);
+  await until(() => !alive(pid) && realServiceSystem.groupMembers(pid)?.length === 0, 30_000);
 
   const me = identityOf(systemProcesses, process.pid);
   assert.ok(me);
   const next = async () => {
     const said: string[] = [];
-    await installPackages({ stateDir, processes: systemProcesses, me, log: line => said.push(line) }, dir, () => {
+    const deps = { stateDir, system: realServiceSystem, me, log: (line: string) => said.push(line) };
+    await installPackages(deps, dir, () => {
       if (!fs.existsSync(modules)) fs.mkdirSync(path.join(modules, 'whole'), { recursive: true });
       return Promise.resolve();
     });
@@ -105,3 +108,33 @@ for (const [what, change] of KEPT) {
     assert.equal(await folder.next(), '');
   });
 }
+
+test("an up that finds another's install running waits for it instead of installing over it", { timeout: 60_000 }, async t => {
+  const root = fs.realpathSync(tempDir('both'));
+  t.after(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const me = identityOf(systemProcesses, process.pid);
+  assert.ok(me);
+  const said: string[] = [];
+  const deps = { stateDir: path.join(root, 'state'), system: realServiceSystem, me, log: (line: string) => said.push(line) };
+  const order: string[] = [];
+  let finish = () => {
+    assert.fail('the first install has not started');
+  };
+  const first = installPackages(deps, root, async () => {
+    fs.mkdirSync(path.join(root, 'node_modules'));
+    await new Promise<void>(resolve => {
+      finish = resolve;
+    });
+    order.push('first');
+  });
+  const second = installPackages(deps, root, () => {
+    order.push('second');
+    return Promise.resolve();
+  });
+  await until(() => said.some(line => /still runs in .* so this one waits for it/.test(line)), 30_000);
+  finish();
+  await Promise.all([first, second]);
+  assert.deepEqual(order, ['first', 'second']);
+});

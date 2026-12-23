@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { TOOL } from '../name.ts';
-import { identityOf, type ProcessIdentity, type ProcessTable } from '../processes.ts';
+import type { ProcessIdentity } from '../processes.ts';
+import type { ServiceSystem } from '../services/system.ts';
 
 const BEAT_MS = 500;
 const WAIT_MS = 500;
@@ -22,8 +23,8 @@ interface Note {
   dir: string;
   started: number;
   by: ProcessIdentity;
-  /** The shell the install runs in, which outlives an `up` that is killed alone. */
-  shell: ProcessIdentity | null;
+  /** The shell the install runs in and what it runs, any of which may outlive the `up`. */
+  running: ProcessIdentity[];
 }
 
 interface Kept {
@@ -33,7 +34,7 @@ interface Kept {
 
 export interface InstallDeps {
   stateDir: string;
-  processes: ProcessTable;
+  system: Pick<ServiceSystem, 'running' | 'descendants'>;
   me: ProcessIdentity;
   log: (line: string) => void;
 }
@@ -74,24 +75,28 @@ function replaceNote(file: string, note: Note): void {
   fs.renameSync(temp, file);
 }
 
+function identities(system: InstallDeps['system'], those: readonly { pid: number }[]): ProcessIdentity[] {
+  return [...(system.running(those.map(p => p.pid)) ?? [])].map(([pid, start]) => ({ pid, start }));
+}
+
 /** Whether the install a note is about still runs; undefined when the process table can't be read. */
-function runs(processes: ProcessTable, { by, shell }: Note): boolean | undefined {
-  const those = [by, ...(shell ? [shell] : [])];
-  const starts = processes.startTimes(those.map(p => p.pid));
+function runs(system: InstallDeps['system'], { by, running }: Note): boolean | undefined {
+  const those = [by, ...running];
+  const starts = system.running(those.map(p => p.pid));
   return starts && those.some(p => starts.get(p.pid) === p.start);
 }
 
 /**
- * Whether `dir`'s node_modules is what the install in `kept` left when it was cut off: a folder made while it ran, that it
- * didn't finish and nothing has changed since. Any other is somebody else's, however unfinished it looks.
+ * Whether the node_modules an install was cut off in is as it left it: a folder made while it ran, that it didn't finish
+ * and nothing has changed since `ended`. Any other is somebody else's, however unfinished it looks.
  */
-function leftHalfWritten({ note, beat }: Kept): boolean {
+function leftHalfWritten(note: Note, ended: number): boolean {
   const modules = path.join(note.dir, 'node_modules');
   try {
     const made = fs.lstatSync(modules);
     if (!made.isDirectory() || made.birthtimeMs < note.started - STAMP_MS || wholeInstall(note.dir)) return false;
     const entries = fs.readdirSync(modules).map(name => fs.lstatSync(path.join(modules, name)).ctimeMs);
-    return Math.max(made.ctimeMs, ...entries) <= beat + LATE_MS;
+    return Math.max(made.ctimeMs, ...entries) <= ended + LATE_MS;
   } catch {
     return false;
   }
@@ -112,17 +117,17 @@ export async function installPackages<T>(
     deps.log(`${TOOL} up: ${line}`);
   };
   const nothing = () => undefined;
-  for (let waiting = false; ;) {
+  for (let seenRunning = 0; ;) {
     const kept = readNote(file);
-    const running = kept ? runs(deps.processes, kept.note) : false;
+    const running = kept ? runs(deps.system, kept.note) : false;
     if (running === undefined) return install(nothing);
     if (running) {
-      if (!waiting) say(`another up is installing packages in ${dir}, so this one waits for it`);
-      waiting = true;
+      if (seenRunning === 0) say(`an install that another up started still runs in ${dir}, so this one waits for it`);
+      seenRunning = Date.now();
       await new Promise(resolve => setTimeout(resolve, WAIT_MS));
       continue;
     }
-    const cut = kept !== null && leftHalfWritten(kept);
+    const cut = kept !== null && leftHalfWritten(kept.note, Math.max(kept.beat, seenRunning));
     if (kept) fs.rmSync(file, { force: true });
     if (fs.existsSync(modules) && !cut) {
       if (kept)
@@ -131,9 +136,16 @@ export async function installPackages<T>(
         );
       return install(nothing);
     }
-    const note: Note = { dir, started: cut ? kept.note.started : Date.now(), by: deps.me, shell: null };
+    const note: Note = { dir, started: cut ? kept.note.started : Date.now(), by: deps.me, running: [] };
     if (!addNote(file, note)) continue;
+    let shell: ProcessIdentity | undefined;
     const beat = setInterval(() => {
+      const below = shell && note.running.length < 2 ? (deps.system.descendants(shell.pid) ?? []) : [];
+      if (shell && below.length > 0) {
+        note.running = [shell, ...identities(deps.system, below)];
+        replaceNote(file, note);
+        return;
+      }
       const now = new Date();
       fs.utimes(file, now, now, nothing);
     }, BEAT_MS);
@@ -145,7 +157,9 @@ export async function installPackages<T>(
         await fs.promises.rm(modules, { recursive: true, force: true, maxRetries: 3 });
       }
       return await install(pid => {
-        replaceNote(file, { ...note, shell: identityOf(deps.processes, pid) ?? null });
+        [shell] = identities(deps.system, [{ pid }]);
+        note.running = shell ? [shell] : [];
+        replaceNote(file, note);
       });
     } finally {
       clearInterval(beat);
