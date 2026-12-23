@@ -78,13 +78,15 @@ export async function testChecks(deps: EnvDeps, config: ProjectConfig, lane: Lan
   const env = { ...laneEnvironment(deps.env, lane, config, dir), ...browser };
   const configs = await playwrightConfigs(lane.worktree);
   if (configs.length === 0) return [];
-  const seen = await seeServices(deps.system, lane.worktree, servicePorts(config, lane));
+  const services = servicePorts(config, lane);
+  const seen = await seeServices(deps.system, lane.worktree, services);
   const facts: LaneFacts = {
     lane: lane.id,
     pid: process.pid,
     worktree: lane.worktree,
     services: ownServices(seen),
     unsure: seen.unsure,
+    ports: services.map(s => s.port),
     urlVariable: webUrlVariable(config, lane, env),
     judge: null,
   };

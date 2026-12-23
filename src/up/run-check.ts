@@ -252,6 +252,7 @@ export class RunCheck {
       worktree: this.lane.worktree,
       services: ownServices(this.before),
       unsure: this.before.unsure,
+      ports: this.services.map(s => s.port),
       urlVariable,
       judge: [process.execPath, besideThis('playwright-judge', 'ts')],
     };

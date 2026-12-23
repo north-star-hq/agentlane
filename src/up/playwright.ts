@@ -26,6 +26,8 @@ export interface LaneFacts {
   /** The lane's services whose listeners were found to run this worktree's code. */
   services: ServicePort[];
   unsure: UnsureService[];
+  /** The ports of all the lane's services. */
+  ports: number[];
   /** The variable that holds the lane's web address for a test, or null when the lane has none. */
   urlVariable: string | null;
   /** The command that judges a report; without it, the reporter reports the config and ends Playwright. */
@@ -176,7 +178,11 @@ export async function judgeTargets(
     const says = `${setting.where} sets ${setting.name} to ${target.url}${target.project === null ? '' : ` for project ${target.project}`}`;
     const change = fixFor(setting, report, facts);
     const mayBeMeant = code.kind === 'cant-tell' && code.of === 'server';
-    const fix = mayBeMeant ? `point them at this lane if that is what they are for: ${change}` : change;
+    const fix = facts.ports.some(port => target.url.includes(`:${String(port)}`))
+      ? `get this lane's own server back on that port; ${CLI} doctor says how`
+      : mayBeMeant
+        ? `point them at this lane if that is what they are for: ${change}`
+        : change;
     return [{ ...target, code, says, fix: reachesLane && code.kind !== 'elsewhere' ? null : fix }];
   });
   return { targets: judged, without };
