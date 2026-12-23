@@ -41,10 +41,12 @@ function walk(top: string): string[] {
   return found;
 }
 
-/** The files under `top` that git tracks or would, relative to it; outside a repository, those a walk finds. */
+/** The files under `top` that git tracks or would, without installed packages; outside a repository, those a walk finds. */
 export function projectFiles(top: string): string[] {
   const listed = git(top, ['ls-files', '-z', '--cached', '--others', '--exclude-standard']);
-  return listed === null ? walk(top) : [...new Set(lines(listed, '\0'))].filter(file => fs.existsSync(path.join(top, file)));
+  if (listed === null) return walk(top);
+  const own = lines(listed, '\0').filter(file => !/(?:^|\/)node_modules\//.test(file));
+  return [...new Set(own)].filter(file => fs.existsSync(path.join(top, file)));
 }
 
 /** The other worktrees of `top`'s repository that have files on disk, its main checkout first. */

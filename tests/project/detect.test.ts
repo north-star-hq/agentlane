@@ -59,7 +59,7 @@ function project(t: TestContext, files: Record<string, unknown>): Project {
 }
 
 function configOf(plan: WorkedOut): { start: string; cwd?: string; setup?: string; open: Record<string, string> } {
-  const raw = plan.config({ status: 200, host: null }) as {
+  const raw = plan.config({ status: 200, host: null, again: true }) as {
     services: { web: { start: string; cwd?: string } };
     hooks?: { setup: string };
     setup: Record<string, string>;
@@ -191,7 +191,7 @@ test('an env file is read for its names and never its values, also the one only 
     { file: path.join(branch, '.env.local'), from: path.join(p.dir, '.env.local'), example: false },
   ]);
   assert.match(plan.notes.join('\n'), /branch\/\.env\.local is missing here[\s\S]*cp /);
-  assert.doesNotMatch(JSON.stringify([plan, plan.config({ status: 200, host: null })]), /hidden-value/);
+  assert.doesNotMatch(JSON.stringify([plan, plan.config({ status: 200, host: null, again: true })]), /hidden-value/);
   assert.equal(fs.existsSync(path.join(branch, '.env.local')), false);
   fs.copyFileSync(path.join(p.dir, '.env.local'), path.join(branch, '.env.local'));
   assert.deepEqual(p.workOut(branch).missingEnv, []);

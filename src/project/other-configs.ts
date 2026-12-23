@@ -37,14 +37,14 @@ export function rememberWorkedOut(stateDir: string, file: string, config: unknow
   const folder = path.dirname(record);
   fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
   for (const name of fs.readdirSync(folder)) {
-    const written = readJson(path.join(folder, name)) as Written | undefined;
-    if (written === undefined || !fs.existsSync(written.file)) fs.rmSync(path.join(folder, name), { force: true });
+    const written = readJson(path.join(folder, name)) as Partial<Written> | null | undefined;
+    if (!fs.existsSync(written?.file ?? '')) fs.rmSync(path.join(folder, name), { force: true });
   }
   fs.writeFileSync(record, `${JSON.stringify({ file, config } satisfies Written, null, 2)}\n`);
 }
 
 function asWorkedOut(stateDir: string, file: string): boolean {
-  const written = readJson(recordOf(stateDir, file)) as Written | undefined;
+  const written = readJson(recordOf(stateDir, file)) as Partial<Written> | null | undefined;
   return written?.file === file && isDeepStrictEqual(written.config, readJson(file));
 }
 

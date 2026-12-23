@@ -268,8 +268,9 @@ function readScript(manifest: Manifest, script: string, nesting = 0): StartScrip
       return but('fixed-port', `which sets port ${(tool.port === undefined ? run.port : given) ?? ''} itself`);
     }
     const hostGiven = words.some(w => /^(?:--host|--hostname|-H|--ip)(?:=|$)/.test(w));
+    const opens = words.some(w => /^--open(?:=|$)/.test(w)) ? 'BROWSER=none' : '';
     const args = [tool.port, hostGiven ? undefined : tool.host].filter(a => a !== undefined).join(' ');
-    return { kind: 'server', script, command, args, env: tool.env ?? '', entry: null };
+    return { kind: 'server', script, command, args, env: tool.env ?? opens, entry: null };
   }
   const nest = bin === 'nest' && words[1] === 'start';
   if (!nest && !NODE_RUNNERS.includes(bin)) return unknown();

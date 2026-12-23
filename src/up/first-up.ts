@@ -54,7 +54,7 @@ export function beginFirstUp(deps: EnvDeps, start: string): FirstUp {
   say(`no ${CONFIG_FILE} here, so up worked out how to start this project:`);
   for (const guess of plan.guesses) say(`  ${guess.what}: ${guess.value}   (${guess.from})`);
   for (const note of plan.notes) say(note);
-  return { plan, config: webConfig(plan, { status: 200, host: null }), written: false, leader: null };
+  return { plan, config: webConfig(plan, { status: 200, host: null, again: true }), written: false, leader: null };
 }
 
 async function answerOf(url: string, timeoutMs: number): Promise<number | null> {
@@ -78,7 +78,9 @@ async function firstAnswer(port: number, timeoutMs: number, clock: Clock): Promi
     const settled = failingSince !== null && clock.now() - failingSince >= STARTING_MS;
     if (status !== null && (status < 500 || settled)) {
       const usual = await probeReady({ kind: 'tcp', host: DEFAULT_READY_HOST }, port);
-      return { status, host: usual.ready ? null : 'localhost' };
+      const host = usual.ready ? DEFAULT_READY_HOST : 'localhost';
+      const page = await probeReady({ kind: 'http', host, path: '/', status, body: null }, port);
+      return { status, host: usual.ready ? null : host, again: page.ready && status < 500 };
     }
     const now = clock.now();
     const open = await probeReady({ kind: 'tcp', host: 'localhost' }, port);

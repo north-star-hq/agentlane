@@ -18,10 +18,13 @@ export interface Guess {
   from: string;
 }
 
-/** What an answer of the web app's server shows about how to check it: any status but a server error is its first page's. */
+/** What the web app's server first answered, for a ready check that fits it. */
 export interface Answered {
   status: number;
+  /** The host to check it on; null for the usual one. */
   host: string | null;
+  /** Whether its first page answers so again at once; false for a page that fails or is slow, whose port is checked instead. */
+  again: boolean;
 }
 
 export interface WorkedOut {
@@ -95,7 +98,7 @@ function some(all: readonly string[], shown: number): string {
 
 function packagesOf(top: string, files: readonly string[]): Package[] {
   return files
-    .filter(file => path.posix.basename(file) === 'package.json' && !file.includes('node_modules/'))
+    .filter(file => path.posix.basename(file) === 'package.json')
     .flatMap(file => {
       const manifest = jsonObjectAt(path.join(top, file));
       const folder = path.posix.dirname(file);
@@ -407,7 +410,7 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
   const missingEnv = missingEnvFiles(top, envFolders, others);
   return {
     file: path.join(configDir, CONFIG_FILE),
-    config: ({ status, host }) => ({
+    config: ({ status, host, again }) => ({
       web: { service: WEB_SERVICE },
       services: {
         [WEB_SERVICE]: {
@@ -415,7 +418,7 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
           start: command,
           ...(cwd === '' ? {} : { cwd }),
           ready: {
-            ...(status >= 500 ? { kind: 'tcp' } : { kind: 'http', path: '/', ...(status === 200 ? {} : { status }) }),
+            ...(again ? { kind: 'http', path: '/', ...(status === 200 ? {} : { status }) } : { kind: 'tcp' }),
             ...(host === null ? {} : { host }),
           },
           timeoutSeconds: READY_SECONDS,
