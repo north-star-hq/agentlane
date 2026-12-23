@@ -226,7 +226,10 @@ test('exec without a lane in a folder with no config refuses with exit 3, naming
   const env = { ...registryEnv(), AGENTLANE_OWNER_PID: String(process.pid) };
   const none = 'holds no lane in .*, and there is no agentlane\\.json in .* or the folders above it to bring one up from';
   for (const [options, says] of [
-    [[], `there is no package\\.json .*\nto recover: run ${RUN} up in the folder of a web or Expo app; .* write agentlane\\.json`],
+    [
+      [],
+      `there is no package\\.json .*\nto recover: run ${RUN} up in the folder of a web or Expo app; .* write agentlane\\.json`,
+    ],
     [
       ['--no-app'],
       `up works a config out only for a web app or an Expo app on iOS\nto recover: write agentlane\\.json .*; then run ${RUN} up --no-app\n$`,
