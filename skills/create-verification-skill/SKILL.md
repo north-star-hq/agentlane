@@ -1,7 +1,7 @@
 ---
 name: create-verification-skill
-description: Build or extend a project's run skill so any agent can bring the real app up on its own lane (a simulator or emulator, a browser, its own servers and data), drive it the way a user does and prove what it does - the project's agentlane.json with its services, per-lane resources and sign-in, launch, doctor, drive, evidence and cleanup, the project's Maestro flows and Playwright tests adapted to run in a lane, plus a feature map with one page per user-facing feature - and run it once end to end before calling it done. Any surface - iOS or Android app, web app, CLI, service.
-when_to_use: A project has no agentlane.json or no scripted way to drive its app and prove behavior; its run skill lacks drive or evidence sections or a feature map; the setup skill hands over to it; or dev-loop's bootstrap offer was accepted. Not for keeping an existing map current, which maintain-verification-skill does.
+description: Build or extend a project's run skill so any agent can bring the real app up on its own lane (a simulator or emulator, a browser, its own servers and data), drive it the way a user does and prove what it does - the project's agentlane.json with its services, per-lane resources and sign-in, launch, doctor, drive, evidence and cleanup, the project's Maestro flows and Playwright tests adapted to run in a lane, plus a feature map of the exact commands, test accounts, control names and traps an agent can't find out quickly - and run it once end to end before calling it done. Any surface - iOS or Android app, web app, CLI, service.
+when_to_use: A project has no agentlane.json or no scripted way to drive its app and prove behavior; its run skill lacks drive or evidence sections or a feature map; `doctor` lists the verification skill as open; the setup skill hands over to it; or dev-loop's bootstrap offer was accepted. Not for keeping an existing map current, which maintain-verification-skill does.
 license: Parts adapted from cursor/plugins (pstack) under the MIT License, Copyright (c) 2026 Lauren Tan; the full notice is in LICENSE beside this skill in the toolkit package
 ---
 
@@ -13,7 +13,7 @@ The output is the project's `agentlane.json`, its committed flows and tests adap
 
 Done when step 5 has passed: the run skill's own instructions, followed from a fresh lane, brought each app up to `doctor` ready, drove one mapped feature per app, and left evidence that still exists after `release`.
 
-When the `setup` skill sent you here, its survey answers step 1 and its decisions (which apps, which data each lane gets and the server it lives in, how sign-in gets a session) settle what step 2 writes; take them as given and do the rest.
+When the `setup` skill sent you here, its survey answers step 1 and its decisions settle what step 2 writes; take them as given and do the rest.
 
 ## 1. Interview the repo, not the user
 
@@ -22,7 +22,7 @@ Answer these from the codebase, and ask the user only what you can't observe:
 - **Surface:** what does a user actually touch: a mobile app, a web app, both? When there are several, note each; the run skill covers every one the project ships.
 - **Run:** how does each app start locally? Prefer the repo's own scripts. Note the long-running servers (Metro, an API, a web dev server, workers), the ports they bind by default, devices, env files, seed data and auth.
 - **Drive:** what can act on it programmatically? For a mobile app, the device tools (load the `drive` skill) on the claimed simulator, plus the project's committed Maestro flows. For a web app, the lane's browser through its driver, plus the project's Playwright suites. Otherwise existing harnesses first (curl-able endpoints, a debug port), then a generic recipe: a PTY for a CLI, HTTP for a service.
-- **Observe:** what evidence can be captured: screenshots, recordings, traces, logs, response bodies, exit codes, database state.
+- **Observe:** what evidence can be captured: screenshots, traces, logs, response bodies, database state.
 - **Data:** where the app's data lives, the server it lives in and what starts that server today, and how the project's tests create and reset it (migrations, a seed script, a Docker database, a SQLite file, fixtures), test-only databases included. That decides what each lane gets its own copy of (a resource, step 2) and which server the lanes share.
 - **Sign-in:** how a user signs in, which test accounts exist and where their credentials come from, and whether the project already has a seam (a token endpoint, a deep link, a Playwright setup project that saves a login).
 - **Isolate:** can two instances run side by side? Every port the app or its servers hard-code is a collision between agents. The toolkit claims a port per service and passes it in, so each server has to take its port from the environment, and the mobile app has to take its API address at launch (a launch argument in debug builds) instead of a baked-in one. Shared outside state, such as a hosted dev database or test accounts, stays shared: say so in the skill and name what must be cleaned up after a write.
@@ -32,8 +32,9 @@ When a run skill already exists, read it and its scripts first. Keep what works 
 
 ## 2. Write the project config
 
-`agentlane.json` at the repo root (`node_modules/.bin/agentlane schema` prints its JSON Schema; point `$schema` at `node_modules/agentlane/schema/agentlane.schema.json` so editors check it) declares what the project has. `node_modules/.bin/agentlane doctor` validates it: its `config` line names any field that breaks the schema, and the bar is `node_modules/.bin/agentlane up` from a clean worktree followed by `doctor` reporting ready on each platform.
+`agentlane.json` at the repo root (`node_modules/.bin/agentlane schema` prints its JSON Schema; point `$schema` at `node_modules/agentlane/schema/agentlane.schema.json` so editors check it) declares what the project has. `node_modules/.bin/agentlane doctor` names any field that breaks the schema, and the bar is `node_modules/.bin/agentlane up` from a clean worktree followed by `doctor` reporting ready on each platform.
 
+- **`setup`,** in every config: `database`, `signin` and `guide` (the run skill), each `"open"` until finished, then taken out, `"none"` when not needed, or `"later"` when the person puts it off; where the lanes share some data on purpose, `database` lists its variables, as in `["KV_REST_API_URL"]`, or is `"shared"` when that is all of it. When `doctor` names a variable or a file that isn't the app's data, list it there too; when it can't tell and each lane has its own, `"none"` says so. Keep `setup`, even empty, so `doctor` checks the work.
 - **Apps:** `app` for the mobile app, `web` for the web app (`service`, the service that serves it, and `path`, the page to open), or both. `web.browser.driver` picks the browser driver: `playwright` (the default) or `agent-browser` when the project already uses it. `web.browser.headed: true` shows the window for a person to watch, with Playwright only; agent-browser runs headless.
 - **Device:** when committed flows tap by point, or the repo says which device they were measured on, pin that model in `app.device` with `strict: true` (`{"type": "iPhone 17", "strict": true}`, or under `app.ios` or `app.android` when only one platform's flows depend on it). Without `strict`, a full pool hands the lane another model, and the points land elsewhere on its screen.
 - **Services:** each long-running server with its start command, reading its port from `AGENTLANE_<SERVICE>_PORT`, and a readiness check. `platforms` limits a service to the apps that need it, so a web `up` doesn't start Metro. When a server's CLI sends usage telemetry, switch it off in the start command with the variable the CLI documents (`EXPO_NO_TELEMETRY=1`, `NEXT_TELEMETRY_DISABLED=1`), since every lane starts its own copy of the server.
@@ -64,7 +65,7 @@ The project's committed flows and tests are its proof, and they keep passing whe
   - Keep traces on failure (`trace: 'retain-on-failure'`) and, when `AGENTLANE_EVIDENCE` is set, write `outputDir` to a folder of its own per run under it, such as `` `${process.env.AGENTLANE_EVIDENCE}/${stamp}-playwright-test` ``. Playwright empties `outputDir` at the start of every run, and each worker loads the config again, so compute the stamp once and keep it in `process.env` (`process.env.RUN_STAMP ??= new Date().toISOString().replace(/[-:.]/g, '')`). The trace of a failed run then survives the next run and `release`.
   - Run them as `node_modules/.bin/agentlane exec -- npx playwright test` or the project's script.
 
-`.agents/skills/run/SKILL.md` needs frontmatter (`name: run`, and a description naming the app, its surfaces and when to reach for it) and the sections `dev-loop` lists, for each app, each grounded in what the interview found, with no placeholders left. Write every toolkit command in it as `node_modules/.bin/agentlane …`, run from the project root: Codex, Cursor, Copilot and Gemini run the skill's commands in a plain shell, where a bare `agentlane` isn't found, and only Claude Code with the toolkit's plugin has one on the PATH. Any helper ships as an executable script whose invocation the skill shows; a helper the reader has to reverse-engineer is not a helper.
+`.agents/skills/run/SKILL.md` needs frontmatter (`name: run`, and a description naming the app, its surfaces and when to reach for it) and the sections `dev-loop` lists, for each app, each grounded in what the interview found, with no placeholders left. Write every toolkit command in it as `node_modules/.bin/agentlane …`, run from the project root: a bare `agentlane` is on the PATH only in Claude Code with the toolkit's plugin. Any helper ships as an executable script whose invocation the skill shows.
 
 In the run skill, work that needs the project's data and no app, such as its unit and integration tests, goes through a data-only lane: `node_modules/.bin/agentlane up --no-app`, then `node_modules/.bin/agentlane exec -- <test command>`. The lane starts the shared server and creates the resources, and `exec` hands the tests their values, so no agent starts a database of its own.
 
@@ -72,17 +73,16 @@ When agents keep writing throwaway scripts to click through the app, add a comma
 
 ## 4. Seed the feature map
 
-Create `.agents/skills/run/features/README.md` and one page per user-facing feature. When the repo lists its features itself (a `docs/INDEX.md` per app, a features folder, the docs site's navigation), seed a page for every feature it lists, so `maintain-verification-skill` has every page to fill in; otherwise find them from routes, deep links, tabs, menus, pages, commands and docs. Write the three to five that matter most in full. Each other page may be thin: what the feature is, where the repo documents it, how a user reaches it, and a first line saying it hasn't been driven yet. The README holds the baseline every page starts from (launch state, seed data, signed in or not, on which platform) and the index of every page.
+The map holds what an agent can't find out quickly, and nothing else: what a feature is and how it is built stay in the app and the code.
 
-A full page answers, from the user's side:
+Create `.agents/skills/run/features/README.md` with the baseline every page starts from (the test account, the seed data, signed in or not, on which platform) and an index with a row per user-facing feature and its platforms. When the repo lists its features itself (a `docs/INDEX.md` per app, a features folder, the docs site's navigation), index every feature it lists; otherwise find them from routes, deep links, tabs, menus, commands and docs.
 
-- what the feature is, and its sub-features;
-- every way a user reaches it, on each platform it ships on;
-- how to drive each way with the harness, pairing each action with its exact command and the result to look for;
-- the end state that proves it works;
-- the traps that can waste or falsify a run.
+Drive the three to five that matter most and write a page for each. Mark every other row "not driven yet", for `maintain-verification-skill` to fill in. A page holds:
 
-Leave implementation details out. Name user paths, stable handles, required state, commands and visible proof.
+- **Commands:** the exact command that runs the test or flow that proves the feature, or, where none does, the commands and the result that proves it.
+- **Account and data:** what it needs beyond the baseline, and where a credential comes from, never its value.
+- **Controls:** the testIDs, labels, routes and deep links for every way a user reaches it, on each platform.
+- **Traps:** what can waste or falsify a run.
 
 ## 5. Prove it before handing it over
 
@@ -90,4 +90,4 @@ Run the skill's own instructions once, end to end, for each app: `up` (with `--p
 
 ## 6. Hand over
 
-Report what the skill covers, the feature you drove per app and its evidence, the flows and tests you adapted, the pages still thin, and anything the interview couldn't answer. Point at `maintain-verification-skill` for keeping the map true as the app changes.
+Report what the skill covers, the feature you drove per app and its evidence, the flows and tests you adapted, the features not driven yet, and anything the interview couldn't answer. Point at `maintain-verification-skill` for keeping the map true as the app changes.

@@ -47,7 +47,7 @@ test('each skill says when it is done', () => {
 });
 
 function bareCommands(text: string): string[] {
-  return [...text.matchAll(/`[^`\n]+`/g)].map(m => m[0]).filter(span => /(?<![\w/.-]|npx )agentlane /.test(span));
+  return [...text.matchAll(/`[^`\n]+`/g)].map(m => m[0]).filter(span => /(?<![\w/.-]|npx (?:-y )?)agentlane /.test(span));
 }
 
 function toolkitCommands(text: string): string[] {
@@ -195,16 +195,16 @@ test('create-verification-skill checks each tool a hook calls, and the variable 
   assert.match(create, /the project's dependencies are installed \(`test -d node_modules`, `before: build`/);
 });
 
-test('create-verification-skill seeds a page for every feature the repo lists, and maintain-verification-skill fills the thin ones', () => {
+test('create-verification-skill indexes every feature the repo lists, and maintain-verification-skill drives the ones it left', () => {
   const body = (name: string) => listSkills().find(s => s.name === name)?.body ?? '';
   const create = body('create-verification-skill');
   assert.match(create, /When the repo lists its features itself \(a `docs\/INDEX\.md` per app/);
-  assert.match(create, /seed a page for every feature it lists, so `maintain-verification-skill` has every page to fill in/);
-  assert.match(create, /a first line saying it hasn't been driven yet/);
-  assert.match(create, /the pages still thin/);
+  assert.match(create, /index every feature it lists/);
+  assert.match(create, /Mark every other row "not driven yet", for `maintain-verification-skill` to fill in/);
+  assert.match(create, /the features not driven yet/);
   assert.match(
     body('maintain-verification-skill'),
-    /A thin page, one that says it hasn't been driven yet, gets its full sections from this pass/,
+    /A feature marked "not driven yet", in the index or on its page, gets its page from this pass/,
   );
 });
 

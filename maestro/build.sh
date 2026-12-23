@@ -18,13 +18,13 @@ Usage: maestro/build.sh [--out DIR] [--release]
 Clones the Maestro tag pinned in maestro/upstream.env, applies maestro/patches/,
 rebuilds the iOS runner from source, runs the unit tests (the runner's Swift
 library, the iOS driver and client, the Android quick tap, launchApp's
-permissions and device lookup, flow env vars, the MCP server and the CLI
-session's runner port), checks the distribution carries no telemetry, and writes
-DIR/maestro-<version>.zip and DIR/maestro-<version>.zip.sha256.
+permissions and device lookup, a device that goes away, flow env vars, the MCP
+server and the CLI session's runner port), checks the distribution carries no
+telemetry, and writes DIR/maestro-<version>.zip and DIR/maestro-<version>.zip.sha256.
 DIR defaults to maestro/out.
 
 A local build's version is BUILD_VERSION with build metadata naming this
-checkout, for example 2.11.0-agentlane.1+local.abc1234 (.dirty when the
+checkout, for example 2.14.0-agentlane.1+local.abc1234 (.dirty when the
 checkout has uncommitted changes), so it can never pass as the release.
 --release builds the plain BUILD_VERSION, and only the release workflow may
 pass it: it needs GITHUB_ACTIONS=true and GITHUB_REF=refs/tags/maestro-v<BUILD_VERSION>.
@@ -99,7 +99,7 @@ read_pin() {
   [[ $maestro_commit =~ ^[0-9a-f]{40}$ ]] ||
     die "MAESTRO_COMMIT in maestro/upstream.env must be a full 40-character commit SHA."
   [[ $build_version =~ ^([0-9]+\.[0-9]+\.[0-9]+)-[a-z]+\.[1-9][0-9]*$ ]] ||
-    die "BUILD_VERSION '$build_version' in maestro/upstream.env must look like 2.11.0-agentlane.1."
+    die "BUILD_VERSION '$build_version' in maestro/upstream.env must look like 2.14.0-agentlane.1."
   upstream_version=${BASH_REMATCH[1]}
   [ "$maestro_tag" = "cli-$upstream_version" ] ||
     die "BUILD_VERSION $build_version doesn't match MAESTRO_TAG '$maestro_tag'. When you move to a new tag, set BUILD_VERSION to <tag version>-agentlane.1."
@@ -305,6 +305,7 @@ build_distribution() {
     :maestro-client:test --rerun --tests 'maestro.xctestdriver.*' --tests 'maestro.drivers.IOSDriverTest' \
     --tests 'maestro.drivers.AndroidDriverWindowSettleTest' --tests 'maestro.TapRetryTest' \
     --tests 'maestro.drivers.AndroidDriverPermissionsTest' --tests 'maestro.android.AndroidDeviceConnectionByIdTest' \
+    --tests 'maestro.DeviceGoneTest' \
     :maestro-orchestra-models:test --rerun --tests 'maestro.orchestra.util.EnvTest' \
     :maestro-cli:test --rerun --tests 'maestro.cli.mcp.*' --tests 'maestro.cli.session.MaestroSessionManagerTest' \
     :maestro-cli:distZip) >"$logs/gradle.log" 2>&1; then
@@ -318,6 +319,7 @@ build_distribution() {
     "$driver"/TEST-*.xml "$client"/TEST-maestro.xctestdriver.*.xml "$client"/TEST-maestro.drivers.IOSDriverTest.xml \
     "$client"/TEST-maestro.drivers.AndroidDriverWindowSettleTest.xml "$client"/TEST-maestro.TapRetryTest.xml \
     "$client"/TEST-maestro.drivers.AndroidDriverPermissionsTest.xml "$client"/TEST-maestro.android.AndroidDeviceConnectionByIdTest.xml \
+    "$client"/TEST-maestro.DeviceGoneTest.xml \
     "$env"/TEST-maestro.orchestra.util.EnvTest.xml \
     "$cli"/TEST-maestro.cli.mcp.*.xml "$cli"/TEST-maestro.cli.session.MaestroSessionManagerTest.xml)
   printf '%s\n' "$report" | sed 's/^/    /'
@@ -346,6 +348,12 @@ build_distribution() {
   require_test "$cli/TEST-maestro.cli.mcp.tools.RunToolTest.xml" \
     "inline run echoes only the env the caller passed, and the flow still gets the shell's MAESTRO_ variables" \
     "the run tool's env test" 0009
+  require_test "$cli/TEST-maestro.cli.mcp.tools.RunToolTest.xml" \
+    "a passed run doesn't ask the device whether the app crashed, and a failed one names the crash without waiting for its report" \
+    "the run tool's crash check test" 0041
+  require_test "$client/TEST-maestro.drivers.IOSDriverTest.xml" \
+    'the app crashed and nobody saves the report - the crash is returned without waiting for one' \
+    "the crash report's wait test" 0041
   require_test "$driver/TEST-xcuitest.RunnerTokenTest.xml" 'a random token carries 256 bits and differs on every launch' \
     "the runner token test" 0020
   require_test "$installer" 'a runner that refuses the token holds the port, so start fails without launching a runner' \
@@ -383,6 +391,18 @@ build_distribution() {
   require_test "$cli/TEST-maestro.cli.session.MaestroSessionManagerTest.xml" \
     'an Android session for a serial the adb server no longer lists fails, naming it, and reaches no other device' \
     "the CLI session's missing device test" 0031
+  require_test "$client/TEST-maestro.DeviceGoneTest.xml" \
+    'waitForAnimationToEnd goes on until the screen is still after an Android device was unreachable for a moment' \
+    "the briefly lost device's wait test" 0040
+  require_test "$client/TEST-maestro.DeviceGoneTest.xml" \
+    'a wait on a device that stays gone fails after a few paced tries, long before its timeout' \
+    "the lost device's wait test" 0040
+  require_test "$client/TEST-maestro.DeviceGoneTest.xml" \
+    'waitForAnimationToEnd fails when the device is still gone at its timeout' "the lost device's timeout test" 0040
+  require_test "$client/TEST-maestro.DeviceGoneTest.xml" \
+    'waitForAnimationToEnd fails at once when the iOS runner is gone' "the lost runner's wait test" 0040
+  require_test "$client/TEST-maestro.DeviceGoneTest.xml" \
+    'waitUntilScreenIsStatic on iOS asks no more once the runner is gone' "the lost runner's settle test" 0040
 }
 
 verify_distribution() {

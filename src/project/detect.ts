@@ -4,12 +4,12 @@ import { jsonObjectAt } from '../agents/claude-plugin.ts';
 import { lockfilesIn, nearestPackage, packageManagerOf, type PackageManager } from '../agents/package.ts';
 import { setupFix } from '../agents/skills.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
-import { shellQuote } from '../registry/format.ts';
+import { shellQuote, some } from '../registry/format.ts';
 import { UsageError } from '../registry/refusal.ts';
-import { saysProduction, scriptsOf } from './commands.ts';
+import { saysProduction, scriptsOf, type Manifest } from './commands.ts';
 import { configElsewhere, unseenDefaultBranch } from './other-configs.ts';
-import { expoFolderSeen, iosLack, iosParts, readExpoApp, webLack } from './expo.ts';
-import { installHook, unknownInInstall, type PlacedPackage } from './install.ts';
+import { expoFolderSeen, iosLack, iosParts, readExpoApp, webLack, type Lack } from './expo.ts';
+import { installHook, NPM_KEEPING_LOCK, unknownInInstalls, type PlacedPackage } from './install.ts';
 import { WEB_PLATFORM } from './schema.ts';
 import {
   METRO_SERVICE,
@@ -23,8 +23,18 @@ import {
   type StartScript,
 } from './scripts.ts';
 import { scrubbed } from './shell.ts';
-import { missingEnvFiles, projectSigns, type MissingEnvFile } from './signs.ts';
-import { git, otherWorktrees, projectFiles, readText } from './worktree.ts';
+import { type AppFiles, guessData, signsOf } from './lane-data.ts';
+import { missingEnvFiles, type MissingEnvFile, type Running } from './signs.ts';
+import {
+  git,
+  nestedRepositoryFiles,
+  otherWorktrees,
+  readText,
+  repositoryFiles,
+  WALK_LIMIT,
+  walkedFiles,
+  withoutComments,
+} from './worktree.ts';
 
 /** One thing `up` worked out, and the file that says so. */
 export interface Guess {
@@ -47,12 +57,14 @@ export interface Answered {
 interface Plan {
   file: string;
   guesses: Guess[];
+  /** What to do if the lanes share data that wasn't found; null where some was. */
+  advice: string | null;
   notes: string[];
   /** The script that starts the server, as a person runs it. */
   runs: string;
   missingEnv: MissingEnvFile[];
   /** What installs the project's packages, and the folder it does that in; the command is null when there are none. */
-  installs: { command: string | null; dir: string };
+  installs: { manager: PackageManager; command: string | null; dir: string };
   /** `text` without what the project's scripts have that may be a credential, for output that repeats a script. */
   scrub: (text: string) => string;
 }
@@ -66,6 +78,8 @@ export interface WorkedOut extends Plan {
   mayIgnorePort: boolean;
   /** The file such a server runs, relative to `file`'s folder. */
   entry: string | null;
+  /** Whether the server may start again when `file` appears. */
+  restarts: boolean;
 }
 
 /** How `up` builds and starts an Expo project's iOS app. */
@@ -79,18 +93,21 @@ export interface WorkedOutIos extends Plan {
 /** `up` found no config and can't tell how to start this project. */
 export class CantWorkOut extends UsageError {
   readonly found: string;
+  /** What stops `up`, without the script it's about. */
+  readonly why: string;
 
-  constructor(start: string, found: string, fix: string) {
+  constructor(start: string, why: string, fix: string, script?: string) {
+    const found = script === undefined ? why : `${script}, ${why}`;
     super(`no ${CONFIG_FILE} in ${start} or the folders above it in this repository, and up can't work one out: ${found}`, fix);
     this.name = 'CantWorkOut';
     this.found = found;
+    this.why = why;
   }
 }
 
 const READY_SECONDS = 120;
 const SHOWN = 3;
 const LISTED = 6;
-const LOOKED_IN = 'the dependencies, scripts, env files, compose files and code';
 
 /** The files that start or make up a web app in another language. */
 const OTHER_APPS: readonly [RegExp, string][] = [
@@ -139,25 +156,25 @@ const RUNS_PROGRAMS =
 const SERVES =
   /\.listen\(|createServer\(|\bserve\(|NestFactory|\b(?:express|fastify|koa|hono|polka|restify|elysia|hapi|h3|feathers|ApolloServer|startStandaloneServer)\b|export default\s*\{[^}]*\bfetch\b/i;
 const byHand = (what: string) => setupFix(`${what} ('${CLI} schema' prints its JSON Schema)`);
+const SAFE_INSTALL = 'an install in its setup hook that you know is safe to run in every lane';
 
 function label(folder: string): string {
   return folder === '' ? 'the top folder' : folder;
 }
 
-function describe(p: PlacedPackage, start: StartScript): string {
-  return `${label(p.folder)} (${start.script}: \`${start.command}\`)`;
+function describe(p: PlacedPackage, start: StartScript, why: string | null = null): string {
+  return `${label(p.folder)} (${start.script}: \`${start.command}\`${why === null ? '' : `, ${why}`})`;
 }
 
-function some(all: readonly string[], shown: number): string {
-  const rest = all.length - shown;
-  return `${all.slice(0, shown).join(', ')}${rest > 0 ? ` and ${String(rest)} more` : ''}`;
+function saysOf(p: PlacedPackage, start: StartScript): string {
+  return `the ${start.script} script in ${path.posix.join(p.folder, 'package.json')} is \`${start.command}\``;
 }
 
 function packagesOf(top: string, files: readonly string[]): PlacedPackage[] {
   return files
     .filter(file => path.posix.basename(file) === 'package.json')
     .flatMap(file => {
-      const manifest = jsonObjectAt(path.join(top, file));
+      const manifest = jsonObjectAt(path.join(top, file)) ?? readJsonc(readText(path.join(top, file)));
       const folder = path.posix.dirname(file).replace(/^\.$/, '');
       const read = (beside: string) => readText(path.join(top, folder, beside));
       return manifest === null ? [] : [{ folder, manifest, read }];
@@ -171,19 +188,35 @@ interface Server {
   start: ServerScript;
 }
 
+interface Project {
+  /** The top folder of the worktree. */
+  top: string;
+  files: readonly string[];
+  packages: readonly PlacedPackage[];
+  /** The folder `up` runs in. */
+  start: string;
+  env: NodeJS.ProcessEnv;
+  /** What installing the packages may run that `up` doesn't know to be harmless, as a clause; null for nothing. */
+  unsafeInstall: string | null;
+}
+
 type Tasks = Record<string, { dependsOn?: unknown; with?: unknown } | undefined>;
 
-function readTasks(text: string, ...fields: string[]): Tasks | null {
-  if (text.trim() === '') return {};
+/** JSON that may have comments and trailing commas; null when it can't be read. */
+function readJsonc(text: string): Record<string, unknown> | null {
   const bare = text
     .replace(/("(?:[^"\\]|\\.)*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (_whole, kept?: string) => kept ?? '')
     .replace(/("(?:[^"\\]|\\.)*")|,(?=\s*[}\]])/g, (_whole, kept?: string) => kept ?? '');
   try {
-    const config = JSON.parse(bare) as Record<string, Tasks | undefined> | null;
-    return Object.assign({}, ...fields.map(field => config?.[field] ?? {})) as Tasks;
+    return (JSON.parse(bare) ?? {}) as Record<string, unknown>;
   } catch {
     return null;
   }
+}
+
+function readTasks(text: string, ...fields: string[]): Tasks | null {
+  const config = text.trim() === '' ? {} : readJsonc(text);
+  return config && (Object.assign({}, ...fields.map(field => config[field] ?? {})) as Tasks);
 }
 
 /** What a task runner does around the one script it runs in `pkg`, which starting that script alone would leave out. */
@@ -233,56 +266,129 @@ function delegated(delegate: Delegate, home: PlacedPackage, pkg: PlacedPackage):
   return around === null ? script : `and ${around}, which starting ${label(pkg.folder)} by itself would leave out`;
 }
 
-function chooseServer(
-  top: string,
+/** The app in another language that `pkg`'s folder holds, when its script may serve only that app's styles; `why` is a clause. */
+function inOtherLanguage(
   files: readonly string[],
-  packages: readonly PlacedPackage[],
-  home: PlacedPackage | null,
-  start: string,
-): Server {
-  const refuse = (found: string, fix: string): never => {
-    throw new CantWorkOut(start, found, fix);
+  pkg: PlacedPackage,
+  mayServeAssets: boolean,
+): { language: string; why: string } | null {
+  const beside = otherLanguageIn(files, pkg.folder);
+  if (!beside || !(beside.app || mayServeAssets)) return null;
+  const marker = path.posix.join(pkg.folder, beside.marker);
+  return {
+    language: beside.language,
+    why: `${marker} says this folder's app is in ${beside.language}, and up works out only Node web apps and Expo apps`,
   };
+}
+
+function refusalOf(attempt: () => unknown): CantWorkOut | null {
+  try {
+    attempt();
+    return null;
+  } catch (error) {
+    if (error instanceof CantWorkOut) return error;
+    throw error;
+  }
+}
+
+/** An app of the repository, and what stops `up` from starting it by itself. */
+interface Candidate {
+  pkg: PlacedPackage;
+  script: StartScript;
+  /** What about the app stops it, as a clause about its script; null when nothing does. */
+  why: string | null;
+  /** The refusal to install its packages. */
+  install: CantWorkOut | null;
+}
+
+const starts = ({ why, install }: Candidate) => why === null && install === null;
+
+const OWN_IOS_BUILD = `write ${CONFIG_FILE} with an app block and the project's own build in its build hook`;
+
+/** What stops an Expo project from starting on iOS and in the browser both. */
+function expoLack(top: string, pkg: PlacedPackage, start: ServerScript): Lack | null {
+  return expoFolderSeen(top, pkg.folder) ?? (webLack(pkg) && iosLack(top, pkg, start, byHand(OWN_IOS_BUILD)));
+}
+
+function tryStarting(project: Project, pkg: PlacedPackage, script: StartScript): Candidate {
+  const install = refusalOf(() => installing(project, pkg));
+  if (script.kind !== 'server') return { pkg, script, why: script.found, install };
+  const language = inOtherLanguage(project.files, pkg, script.assets);
+  const lack = script.expo && expoLack(project.top, pkg, script);
+  const why = language?.why ?? lack?.found ?? refusalOf(() => ownServerEnv(project, { pkg, start: script }))?.why ?? null;
+  return { pkg, script, why, install };
+}
+
+function chooseServer(project: Project, home: PlacedPackage | null): Server {
+  const { top, files, packages } = project;
   const read = home && startOf(home);
   const own = read?.kind === 'server' ? null : read;
-  const says =
-    home && read ? `the ${read.script} script in ${path.posix.join(home.folder, 'package.json')} is \`${read.command}\`` : '';
-
+  const says = home && read ? saysOf(home, read) : undefined;
   const others = packages
     .filter(p => p !== home)
     .flatMap(pkg => {
       const script = startOf(pkg);
       return script ? [{ pkg, script }] : [];
     });
-  const servers = others.flatMap(({ pkg, script }) => (script.kind === 'server' ? [{ pkg, start: script }] : []));
-  const up = servers.slice(0, LISTED).map(s => `${CLI} up --worktree ${shellQuote(path.join(top, s.pkg.folder))}`);
-  const alone = up.length > 0 ? `; or start one app alone: ${up.join(', or ')}` : '';
+  const tried = (): Candidate[] => {
+    const candidates: Candidate[] = [];
+    for (const { pkg, script } of others) {
+      candidates.push(tryStarting(project, pkg, script));
+      if (candidates.filter(starts).length === LISTED) break;
+    }
+    return candidates;
+  };
+  const stepsTo = (candidates: readonly Candidate[]): string =>
+    candidates
+      .filter(starts)
+      .map(c => `${CLI} up --worktree ${shellQuote(path.join(top, c.pkg.folder))}`)
+      .join(', or ');
+  const refuse = (why: string, fix: string, orElse = '', script?: string): never => {
+    throw new CantWorkOut(project.start, why, `${fix}${orElse === '' ? '' : `; or start one app alone: ${orElse}`}`, script);
+  };
 
-  const beside = home && otherLanguageIn(files, home.folder);
   const mayServeAssets = read ? own?.kind === 'unknown' || (read.kind === 'server' && read.assets) : others.length === 0;
-  if (home && beside && (beside.app || mayServeAssets)) {
+  const beside = home && inOtherLanguage(files, home, mayServeAssets);
+  if (beside) {
     return refuse(
-      `${path.posix.join(home.folder, beside.marker)} says this folder's app is in ${beside.language}, and up works out only Node web apps and Expo apps${says === '' ? '' : `; ${says}, which may serve only that app's scripts and styles`}`,
-      `${byHand(`write ${CONFIG_FILE} with a service that starts the ${beside.language} app, and one for each other server it needs`)}${alone}`,
+      `${beside.why}${says === undefined ? '' : `; ${says}, which may serve only that app's scripts and styles`}`,
+      byHand(
+        `write ${CONFIG_FILE} with a service that starts the ${beside.language} app, and one for each other server it needs`,
+      ),
+      stepsTo(tried()),
     );
   }
   if (home && read?.kind === 'server') return { pkg: home, start: read };
 
-  if (own?.kind === 'fixed-port') {
-    return refuse(
-      `${says}, ${own.found}, and each lane needs its own port`,
-      `take the port out of that script, so the server takes the port ${TOOL} gives it, and run up again`,
-    );
-  }
+  const safely = project.unsafeInstall === null ? '' : `, and with ${SAFE_INSTALL}`;
+  const unsafe = home && installs(project, home) ? project.unsafeInstall : null;
+  const alsoUnsafe = unsafe === null ? '' : `; and ${unsafe}`;
+  const config = (what: string) => byHand(`write ${CONFIG_FILE} with ${what}${unsafe === null ? '' : safely}`);
+  const change = (what: string, orElse: string) =>
+    unsafe === null ? byHand(`${what}, or write ${CONFIG_FILE} with ${orElse}`) : config(orElse);
   if (own && own.kind !== 'elsewhere') {
-    const next = {
-      several: `write ${CONFIG_FILE} with a service for each server it starts and anything it prepares in the setup hook`,
-      mobile: `write ${CONFIG_FILE} with an app block for it`,
-      expo: `write ${CONFIG_FILE} with an app block for it, or add a dev or start script that runs \`expo start\` and nothing else, and run up again`,
-      production: `add a dev script that starts the app for development, or write ${CONFIG_FILE} with the command that does`,
-      unknown: `write ${CONFIG_FILE} with the command that starts the app on the lane's port, or add a dev script that runs its server`,
-    }[own.kind];
-    return refuse(`${says}, ${own.found}`, `${byHand(next)}${alone}`);
+    const fixes = {
+      'fixed-port':
+        unsafe === null
+          ? `take the port out of that script, so the server takes the port ${TOOL} gives it, and run ${CLI} up again`
+          : config("a start command that puts the server on the lane's port"),
+      https: change(`take it out of that script and run ${CLI} up again`, 'a start command that leaves it out'),
+      several: config('a service for each server it starts and anything it prepares in the setup hook'),
+      mobile: config('an app block for it'),
+      expo: change('add a dev or start script that runs `expo start` and nothing else', 'an app block for it'),
+      production: change(
+        'add a dev script that starts the app for development',
+        'the command that starts the app for development',
+      ),
+      unknown: change('add a dev script that runs its server', "the command that starts the app on the lane's port"),
+    };
+    const port = own.kind === 'fixed-port' ? ', and each lane needs its own port' : '';
+    return refuse(
+      `${own.found}${port}${alsoUnsafe}`,
+      fixes[own.kind],
+      own.kind === 'fixed-port' || own.kind === 'https' ? '' : stepsTo(tried()),
+      says,
+    );
   }
 
   const languages = [...OTHER_APPS, ...OTHER_PACKAGES].flatMap(([file, language]) => {
@@ -290,51 +396,56 @@ function chooseServer(
     return marker === undefined ? [] : [`${marker} (${language})`];
   });
   const [only] = others;
-  if (home && own && only && others.length === 1 && languages.length === 0) {
+  if (only && others.length === 1 && languages.length === 0) {
+    if (!home || !own) return chooseServer(project, only.pkg);
     const alike = own.delegate ? delegated(own.delegate, home, only.pkg) : own.found;
     if (typeof alike !== 'string') return { pkg: only.pkg, start: alike };
     return refuse(
-      `${says}, ${alike}`,
-      `${byHand(`write ${CONFIG_FILE} at ${top} with the app's service, and what that script does around it in the setup hook or the service's start`)}${alone}`,
+      alike,
+      byHand(
+        `write ${CONFIG_FILE} at ${top} with the app's service, and what that script does around it in the setup hook or the service's start${safely}`,
+      ),
+      stepsTo(tried()),
+      says,
     );
   }
-  if (!own && only?.script.kind === 'server' && others.length === 1 && languages.length === 0)
-    return { pkg: only.pkg, start: only.script };
 
   const where = own
-    ? `${says}, ${own.found}`
+    ? `${says ?? ''}, ${own.found}`
     : home
       ? `${path.posix.join(home.folder, 'package.json')} has no dev, develop, start or serve script`
       : null;
-  const oneApp = up.length > 0 ? `start the app you're working on: ${up.join(', or ')}; to run several in one lane, ` : '';
   if (others.length > 0) {
-    const listed = some([...others.map(o => describe(o.pkg, o.script)), ...languages], LISTED);
+    const candidates = tried();
+    const steps = stepsTo(candidates);
+    const stops = new Set(candidates.flatMap(c => c.install?.why ?? []));
+    const untried = others.slice(candidates.length).map(({ pkg, script }) => describe(pkg, script));
+    const listed = some([...candidates.map(c => describe(c.pkg, c.script, c.why)), ...untried, ...languages], LISTED);
+    const things = others.length + languages.length === 1 ? 'one other thing to start' : 'several things to start';
+    const each = byHand(`write ${CONFIG_FILE} at ${top} with a service for each${safely}`);
+    const blocked = candidates.find(c => c.why === null)?.install;
+    const wayOut = blocked && blocked.why !== project.unsafeInstall ? blocked.fix : each;
     return refuse(
-      `${where === null ? '' : `${where}, and `}this repository has ${others.length + languages.length === 1 ? 'one other thing to start' : 'several things to start'}: ${listed}`,
-      `${oneApp}${byHand(`write ${CONFIG_FILE} at ${top} with a service for each`)}`,
+      `${where === null ? '' : `${where}, and `}this repository has ${things}: ${[listed, ...stops].join('; and ')}`,
+      steps === '' ? wayOut : `start the app you're working on: ${steps}; to run several in one lane, ${each}`,
     );
   }
   if (home) {
     return refuse(
-      `${where ?? ''}, so nothing here says how to start it`,
-      byHand(`add a dev script that starts the app, or write ${CONFIG_FILE} with the command that does`),
+      `${where ?? ''}, so nothing here says how to start it${alsoUnsafe}`,
+      change('add a dev script that starts the app', 'the command that starts the app'),
     );
   }
   return refuse(
     `there is no package.json in this folder, above it or below it${languages.length > 0 ? `, only ${languages.join(', ')}` : ''}, and up works out only Node web apps and Expo apps`,
-    byHand(`run up in the folder of a web or Expo app; for a project of another kind, write ${CONFIG_FILE} at its root`),
+    byHand(`run ${CLI} up in the folder of a web or Expo app; for a project of another kind, write ${CONFIG_FILE} at its root`),
   );
 }
 
-function resolveEntry(dir: string, entry: string): string | null {
-  const base = path.join(dir, entry);
+function resolveEntry(base: string): string | null {
   const exts = ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.tsx', '.jsx'];
   const tries = [base, ...exts.map(e => base + e), ...exts.map(e => path.join(base, `index${e}`))];
   return tries.find(file => fs.statSync(file, { throwIfNoEntry: false })?.isFile()) ?? null;
-}
-
-function withoutComments(text: string): string {
-  return text.replace(/^\s*\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
 }
 
 /** The port a server's file listens on when it's a number in its code and not one from the environment. */
@@ -362,56 +473,104 @@ export function portVariableIn(text: string): string | null {
   return names.includes('PORT') || names.length !== 1 ? null : (names[0] ?? null);
 }
 
-const LOADS = /(?:\bfrom\s*|\brequire\(\s*|\bimport\s*\(?\s*)["'](\.{1,2}\/[^"']*)["']/g;
+const LOADS = /(?:\bfrom\s*|\brequire\(\s*|\bimport\s*\(?\s*)["']([^"']+)["']/g;
 const FOLLOWED = 200;
+const EXTENDED = 5;
+
+/** The files a name in an import may stand for, by the project's path aliases. */
+type Aliases = (name: string) => string[];
+
+function aliasesOf(dir: string, manifest: Manifest): Aliases {
+  const maps: [string, Record<string, unknown>][] = [[dir, { ...(manifest.imports as object | undefined) }]];
+  for (const file of ['tsconfig.json', 'jsconfig.json']) {
+    let at = path.join(dir, file);
+    for (let hops = 0; hops < EXTENDED; hops++) {
+      const config = readJsonc(readText(at));
+      const { paths, baseUrl } = { ...(config?.compilerOptions as { paths?: object; baseUrl?: unknown } | undefined) };
+      const base = path.resolve(path.dirname(at), typeof baseUrl === 'string' ? baseUrl : '.');
+      if (typeof baseUrl === 'string') maps.push([base, { '*': ['*'] }]);
+      if (paths) maps.push([base, { ...paths }]);
+      const parent = config?.extends;
+      if (paths || typeof parent !== 'string' || !parent.startsWith('.')) break;
+      at = path.resolve(path.dirname(at), parent);
+    }
+  }
+  return name =>
+    maps.flatMap(([base, map]) =>
+      Object.entries(map).flatMap(([alias, target]) => {
+        const [before = '', after] = alias.split('*');
+        if (after === undefined ? name !== alias : !(name.startsWith(before) && name.endsWith(after))) return [];
+        const rest = after === undefined ? '' : name.slice(before.length, name.length - after.length);
+        const targets = typeof target === 'object' && target !== null ? Object.values(target) : [target];
+        return targets.filter(to => typeof to === 'string').map(to => path.resolve(base, to.replace('*', rest)));
+      }),
+    );
+}
 
 /** Whether a file, or one it loads from the project, serves something. */
-function serves(file: string): boolean {
+function serves(file: string, aliases: Aliases): boolean {
   const found = new Set([file]);
   for (const one of found) {
     const code = withoutComments(readText(one));
     if (SERVES.test(code)) return true;
-    for (const [, at = ''] of code.matchAll(LOADS)) {
-      const next = found.size < FOLLOWED ? resolveEntry(path.dirname(one), at.replace(/\.[cm]?js$/, '')) : null;
-      if (next !== null) found.add(next);
+    for (const [, name = ''] of code.matchAll(LOADS)) {
+      if (found.size >= FOLLOWED) break;
+      const named = name.startsWith('.') ? [path.resolve(path.dirname(one), name)] : aliases(name);
+      const next = named.map(at => resolveEntry(at.replace(/\.[cm]?js$/, ''))).find(at => at !== null);
+      if (next !== undefined) found.add(next);
     }
   }
   return false;
 }
 
 /** Refuses a server of the project's own that can't take the lane's port or does more than serve, and returns the variables that give it a port. */
-function ownServerEnv(top: string, server: Server, start: string): string {
-  const { pkg } = server;
-  const { entry, loads, script, command, env } = server.start;
-  if (entry === null) return env;
+function ownServerEnv({ top, start }: Project, { pkg, start: script }: Server): string {
+  const { entry, loads, env } = script;
   const dir = path.join(top, pkg.folder);
-  const file = resolveEntry(dir, entry);
-  const says = `the ${script} script in ${path.posix.join(pkg.folder, 'package.json')} is \`${command}\``;
+  const file = entry === null ? null : resolveEntry(path.join(dir, entry));
+  const refuse = (why: string, fix: string): never => {
+    throw new CantWorkOut(start, `and ${why}`, fix, saysOf(pkg, script));
+  };
+  const aliases = aliasesOf(dir, pkg.manifest);
+  const preloads = loads.map(load => {
+    const named = load.startsWith('#') ? aliases(load) : [path.resolve(dir, load)];
+    return { load, files: named.map(resolveEntry).filter(at => at !== null) };
+  });
+  const unfound = preloads.find(({ files }) => files.length === 0);
+  if (unfound) {
+    return refuse(
+      `up can't find ${unfound.load}, which it runs before the server`,
+      byHand(`write ${CONFIG_FILE} with the command that starts the app, once you know what that file runs`),
+    );
+  }
+  const launcher = [file, ...preloads.flatMap(({ files }) => files)].find(
+    one => one !== null && RUNS_PROGRAMS.test(withoutComments(readText(one))),
+  );
+  if (typeof launcher === 'string') {
+    return refuse(
+      `${path.relative(top, launcher)} can run other programs, which up can't read from its code`,
+      byHand(`write ${CONFIG_FILE} with the command that starts the app, once you know what that file runs`),
+    );
+  }
+  if (entry === null) return env;
   if (file === null) {
-    throw new CantWorkOut(
-      start,
-      `${says}, and ${path.posix.join(pkg.folder, entry)} isn't here, so it may be a build's output`,
+    return refuse(
+      `${path.posix.join(pkg.folder, entry)} isn't here, so it may be a build's output`,
       byHand(`add a dev script that runs the source, or write ${CONFIG_FILE} with the build in its setup hook`),
     );
   }
   const text = readText(file);
   const shown = path.relative(top, file);
-  const launcher = [file, ...loads.map(load => resolveEntry(dir, load))].find(
-    one => one !== null && RUNS_PROGRAMS.test(withoutComments(readText(one))),
-  );
-  if (typeof launcher === 'string') {
-    throw new CantWorkOut(
-      start,
-      `${says}, and ${path.relative(top, launcher)} can run other programs, which up can't read from its code`,
-      byHand(`write ${CONFIG_FILE} with the command that starts the app, once you know what that file runs`),
+  const port = portInCode(text);
+  if (port !== null) {
+    return refuse(
+      `${shown} listens on port ${port}, a number in its code, and each lane needs its own port`,
+      `make the server take its port from the environment, such as process.env.PORT ?? ${port}, and run ${CLI} up again`,
     );
   }
-  const port = portInCode(text);
-  if (port !== null) throw fixedPort(start, `${says}, and ${shown} listens on port ${port}, a number in its code`, port);
-  if (!serves(file)) {
-    throw new CantWorkOut(
-      start,
-      `${says}, and nothing in ${shown} or the files it loads shows that it serves a web app`,
+  if (!serves(file, aliases)) {
+    return refuse(
+      `nothing in ${shown} or the files it loads shows that it serves a web app`,
       byHand(`write ${CONFIG_FILE} with the command that serves the app, if it has one`),
     );
   }
@@ -419,20 +578,14 @@ function ownServerEnv(top: string, server: Server, start: string): string {
   return variable === null ? env : env.replace(/^PORT=/, `${variable}=`);
 }
 
-function fixedPort(start: string, found: string, port: string): CantWorkOut {
-  return new CantWorkOut(
-    start,
-    `${found}, and each lane needs its own port`,
-    `make the server take its port from the environment, such as process.env.PORT ?? ${port}, and run up again`,
-  );
-}
-
 interface Installing {
   manager: PackageManager;
+  /** The folder it installs in: the nearest with a lockfile, or the app's own. */
   dir: string;
   source: string;
-  /** The install command and the setup hook that runs it, or null when there's nothing to install. */
-  hook: { command: string; setup: string } | null;
+  /** Null when there's nothing to install. */
+  command: string | null;
+  plugAndPlay: boolean;
 }
 
 function onPath(program: string, env: NodeJS.ProcessEnv): boolean {
@@ -446,67 +599,77 @@ function onPath(program: string, env: NodeJS.ProcessEnv): boolean {
   });
 }
 
-function installing(
-  top: string,
-  packages: readonly PlacedPackage[],
-  configDir: string,
-  appDir: string,
-  start: string,
-  env: NodeJS.ProcessEnv,
-): Installing {
-  const choice = packageManagerOf(appDir, top, {});
-  let dir = appDir;
+function installFolder({ top }: Project, pkg: PlacedPackage): string {
+  const app = path.join(top, pkg.folder);
+  let dir = app;
   while (dir !== top && lockfilesIn(dir).length === 0) dir = path.dirname(dir);
+  return lockfilesIn(dir).length > 0 ? dir : app;
+}
+
+const INSTALLED = ['dependencies', 'devDependencies', 'optionalDependencies', 'workspaces'];
+
+const listsPackages = ({ manifest }: PlacedPackage) => INSTALLED.some(field => Object.keys(manifest[field] ?? {}).length > 0);
+
+/** Whether the app in `pkg` has packages to install. */
+function installs(project: Project, pkg: PlacedPackage): boolean {
+  if (listsPackages(pkg)) return true;
+  const folder = path.relative(project.top, installFolder(project, pkg));
+  return project.packages.some(p => p.folder === folder && listsPackages(p));
+}
+
+function installing(project: Project, pkg: PlacedPackage): Installing {
+  const { top, start, env, unsafeInstall } = project;
+  const needed = installs(project, pkg);
+  if (needed && unsafeInstall !== null) {
+    throw new CantWorkOut(
+      start,
+      unsafeInstall,
+      byHand(`write ${CONFIG_FILE} with the command that starts the app on the lane's port, and with ${SAFE_INSTALL}`),
+    );
+  }
+  const choice = packageManagerOf(path.join(top, pkg.folder), top, {});
+  const dir = installFolder(project, pkg);
   const locks = lockfilesIn(dir);
-  const root = locks.length > 0 ? dir : appDir;
   const named = choice.source.includes('packageManager');
   if (new Set(locks.map(([, manager]) => manager)).size > 1 && !named) {
     throw new CantWorkOut(
       start,
-      `${label(path.relative(top, root))} has ${locks.map(([file]) => file).join(' and ')}, which belong to different package managers`,
-      `delete the lockfile the project doesn't use, or set packageManager in package.json, and run up again`,
+      `${label(path.relative(top, dir))} has ${locks.map(([file]) => file).join(' and ')}, which belong to different package managers`,
+      `delete the lockfile the project doesn't use, or set packageManager in package.json, and run ${CLI} up again`,
     );
   }
   if (!onPath(choice.manager, env)) {
     throw new CantWorkOut(
       start,
       `the project uses ${choice.manager} (${choice.source}), and there is no ${choice.manager} on the PATH`,
-      `install ${choice.manager}, and run up again`,
+      `install ${choice.manager}, and run ${CLI} up again`,
     );
   }
-  const involved = [appDir, root].flatMap(d => packages.find(p => path.join(top, p.folder) === d) ?? []);
-  const lists = ['dependencies', 'devDependencies', 'optionalDependencies', 'workspaces'];
-  const needed = involved.some(p => lists.some(field => Object.keys(p.manifest[field] ?? {}).length > 0));
-  if (!needed) return { manager: choice.manager, dir: root, source: choice.source, hook: null };
-
-  const at = involved.at(-1);
-  const unread = at === undefined ? null : unknownInInstall(at, packages, choice);
-  if (unread !== null) {
-    throw new CantWorkOut(
-      start,
-      `installing the packages runs ${unread.ran} in ${unread.file}, and up can't tell what that changes`,
-      byHand(`write ${CONFIG_FILE} with an install in its setup hook that you know is safe to run in every lane`),
-    );
-  }
+  const found = {
+    manager: choice.manager,
+    dir,
+    source: choice.source,
+    plugAndPlay: choice.manager === 'yarn' && !choice.classicYarn,
+  };
+  if (!needed) return { ...found, command: null };
 
   const locked = locks.some(([, manager]) => manager === choice.manager);
-  const install = {
-    npm: locked ? 'npm ci --no-audit --no-fund' : 'npm install --no-package-lock --no-audit --no-fund',
+  const hasWorkspaces = jsonObjectAt(path.join(dir, 'package.json'))?.workspaces !== undefined;
+  const npm = !locked ? 'npm install --no-package-lock' : hasWorkspaces ? NPM_KEEPING_LOCK : 'npm ci';
+  const command = {
+    npm: `${npm} --no-audit --no-fund`,
     pnpm: locked ? 'pnpm install --frozen-lockfile' : 'pnpm install --no-lockfile',
-    yarn: !locked
-      ? 'yarn install --no-lockfile'
-      : choice.classicYarn
-        ? 'yarn install --frozen-lockfile'
-        : 'yarn install --immutable',
+    yarn: choice.classicYarn
+      ? `yarn install ${locked ? '--frozen-lockfile' : '--no-lockfile'}`
+      : `yarn install ${locked ? '--immutable' : '--no-immutable'}`,
     bun: locked ? 'bun install --frozen-lockfile' : 'bun install --no-save',
   }[choice.manager];
-  const setup = installHook(install, path.relative(configDir, root), choice.manager === 'yarn' && !choice.classicYarn);
-  return { manager: choice.manager, dir: root, source: choice.source, hook: { command: install, setup } };
+  return { ...found, command };
 }
 
 function startCommand(manager: PackageManager, script: string, args: string, env: string): string {
   const extra = args === '' ? '' : `${manager === 'npm' ? ' --' : ''} ${args}`;
-  return `${env === '' ? '' : `${env} `}exec ${manager} run ${script}${extra}`;
+  return `${env === '' ? '' : `${env} `}exec ${manager} run ${shellQuote(script)}${extra}`;
 }
 
 /** What to say about env files the app may read that this worktree lacks. */
@@ -526,25 +689,62 @@ function repositoryAbove(start: string): string | null {
   }
 }
 
-/** A project that has no config, read from its files. */
-export interface Project {
-  start: string;
-  top: string;
-  files: readonly string[];
-  packages: readonly PlacedPackage[];
+/** A project that has no config, and the app of it to start. */
+export interface AppToStart extends Project {
   home: PlacedPackage | null;
   server: Server;
-  env: NodeJS.ProcessEnv;
 }
 
-/** Whether a project's app is Expo's, which may run on iOS and in the browser. */
-export const isExpo = (project: Project) => project.server.start.expo !== null;
+/** Whether the app is Expo's, which may run on iOS and in the browser. */
+export const isExpo = (app: AppToStart) => app.server.start.expo !== null;
+
+/** The folders of apps with a server of their own that `runs` don't start; none unless each of `runs` is such an app. */
+function otherApps(packages: readonly PlacedPackage[], runs: readonly Running[]): string[] {
+  const apps = packages.filter(p => startOf(p)?.kind === 'server');
+  if (runs.length === 0 || !runs.every(({ folder }) => apps.some(p => p.folder === folder))) return [];
+  const isRun = ({ folder, manifest: { name } }: PlacedPackage) =>
+    runs.some(
+      run => run.folder === folder || run.start.includes(folder) || (typeof name === 'string' && run.start.includes(name)),
+    );
+  return apps.filter(p => !isRun(p)).map(p => p.folder);
+}
+
+/** The app that a config in the folder `home` runs, among the files and packages of its repository. */
+function appIn(
+  { top, files, packages }: Pick<Project, 'top' | 'files' | 'packages'>,
+  home: string,
+  runs: readonly Running[],
+  whole = true,
+): AppFiles {
+  const without = otherApps(packages, runs);
+  const isApp = (file: string) => !without.some(folder => file.startsWith(`${folder}/`));
+  const envFolders = [...new Set(['', home, ...runs.map(({ folder }) => folder)])];
+  return {
+    top,
+    home,
+    files: files.filter(isApp),
+    whole,
+    packages: packages.filter(p => isApp(`${p.folder}/`)),
+    runs,
+    without,
+    envDirs: [top, ...otherWorktrees(top)].flatMap(root => envFolders.map(folder => path.join(root, folder))),
+  };
+}
+
+/** The app that `services` run from the config in `dir`. */
+export function appFiles(dir: string, services: readonly { cwd: string; start: string }[]): AppFiles {
+  const top = repositoryAbove(dir) ?? dir;
+  const listed = repositoryFiles(top) ?? walkedFiles(top);
+  const files = listed ?? [];
+  const runs = services.map(({ cwd, start }) => ({ folder: path.relative(top, cwd), start }));
+  return appIn({ top, files, packages: packagesOf(top, files) }, path.relative(top, dir), runs, listed !== null);
+}
 
 /**
  * Reads what starts a project that has no config, from its package.json scripts. Throws CantWorkOut, saying what it found
  * and what to do, when the project has a config elsewhere or more than one reading fits.
  */
-export function readProject(from: string, env: NodeJS.ProcessEnv, stateDir: string): Project {
+export function readProject(from: string, env: NodeJS.ProcessEnv, stateDir: string): AppToStart {
   const start = fs.realpathSync(from);
   const listed = git(start, ['rev-parse', '--show-toplevel'])?.trim();
   const unread = listed === undefined ? repositoryAbove(start) : null;
@@ -552,11 +752,23 @@ export function readProject(from: string, env: NodeJS.ProcessEnv, stateDir: stri
     throw new CantWorkOut(
       start,
       `git can't read the repository at ${unread}, so up can't tell whether the project has a config elsewhere`,
-      `make git status work in ${start}, and run up again`,
+      `make git status work in ${start}, and run ${CLI} up again`,
     );
   }
   const top = listed === undefined ? start : fs.realpathSync(listed);
-  const files = projectFiles(top);
+  const files = listed === undefined ? walkedFiles(top) : repositoryFiles(top);
+  const nested = files && nestedRepositoryFiles(top, files);
+  if (files === null || nested === null) {
+    throw new CantWorkOut(
+      start,
+      listed === undefined
+        ? `${top} is in no git repository and has more than ${String(WALK_LIMIT)} files, so up can't read them all`
+        : `git can't list the files of the repository at ${top}, so up can't read what an install would run`,
+      listed === undefined
+        ? `run ${CLI} up in the app's own folder, or make ${top} a git repository first`
+        : `make git ls-files work in ${top}, and run ${CLI} up again`,
+    );
+  }
   const packages = packagesOf(top, files);
   const elsewhere = configElsewhere(
     top,
@@ -577,7 +789,9 @@ export function readProject(from: string, env: NodeJS.ProcessEnv, stateDir: stri
 
   const nearest = nearestPackage(start, top);
   const home = nearest === null ? null : (packages.find(p => path.join(top, p.folder) === nearest) ?? null);
-  return { start, top, files, packages, home, server: chooseServer(top, files, packages, home, start), env };
+  const unsafeInstall = unknownInInstalls([...packages, ...packagesOf(top, nested)], [...files, ...nested]);
+  const project: Project = { top, files, packages, start, env, unsafeInstall };
+  return { ...project, home, server: chooseServer(project, home) };
 }
 
 /** The config of a project that has none, for its web app, from its package.json scripts and lockfile. */
@@ -585,9 +799,9 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
   return workOutWeb(readProject(from, env, stateDir));
 }
 
-export function workOutWeb(project: Project): WorkedOut {
-  const { server, top, start } = project;
-  const { plan, command, cwd, hooks, setup } = common(project, WEB_SERVICE, ownServerEnv(top, server, start));
+export function workOutWeb(project: AppToStart): WorkedOut {
+  const { server, start } = project;
+  const { plan, command, cwd, hooks, setup } = common(project, WEB_SERVICE, ownServerEnv(project, server));
   const lack = isExpo(project) ? webLack(server.pkg) : null;
   if (lack) throw new CantWorkOut(start, lack.found, lack.fix);
   return {
@@ -612,11 +826,12 @@ export function workOutWeb(project: Project): WorkedOut {
     }),
     mayIgnorePort: server.start.entry !== null,
     entry: server.start.entry,
+    restarts: server.start.restarts,
   };
 }
 
 /** The config of an Expo project that has none, for its iOS app. */
-export function workOutIos(project: Project): WorkedOutIos {
+export function workOutIos(project: AppToStart): WorkedOutIos {
   const { server, start, top } = project;
   const { pkg } = server;
   if (!isExpo(project)) {
@@ -627,8 +842,7 @@ export function workOutIos(project: Project): WorkedOutIos {
     );
   }
   const { plan, command, cwd, hooks, setup } = common(project, METRO_SERVICE, server.start.env);
-  const own = byHand(`write ${CONFIG_FILE} with an app block and the project's own build in its build hook`);
-  const lack = iosLack(top, pkg, server.start, own);
+  const lack = iosLack(top, pkg, server.start, byHand(OWN_IOS_BUILD));
   if (lack) throw new CantWorkOut(start, lack.found, lack.fix);
   const app = readExpoApp(pkg);
   const web = webLack(pkg) === null;
@@ -679,7 +893,7 @@ export function workOutIos(project: Project): WorkedOutIos {
  * shows of its data. Throws CantWorkOut for what stops any of its apps.
  */
 function common(
-  { start, top, files, packages, home, server, env }: Project,
+  project: AppToStart,
   service: string,
   serverEnv: string,
 ): {
@@ -689,38 +903,35 @@ function common(
   hooks: { setup: string } | null;
   setup: Record<string, string>;
 } {
+  const { start, top, packages, home, server } = project;
   const { pkg } = server;
   const appDir = path.join(top, pkg.folder);
   const configDir = pkg === home ? appDir : top;
   const lack = server.start.expo && expoFolderSeen(top, pkg.folder);
   if (lack) throw new CantWorkOut(start, lack.found, lack.fix);
-  const install = installing(top, packages, configDir, appDir, start, env);
+  const install = installing(project, pkg);
+  const installFrom = path.relative(configDir, install.dir);
   const others = otherWorktrees(top);
   const envFolders = [...new Set([pkg.folder, ''])];
-  const signs = projectSigns({
-    top,
-    files,
-    manifests: new Map(packages.map(p => [path.posix.join(p.folder, 'package.json'), p.manifest])),
-    envDirs: [top, ...others].flatMap(root => envFolders.map(folder => path.join(root, folder))),
-  });
-
   const args = server.start.expo === null ? server.start.args : portFlag(service);
   const command = startCommand(install.manager, server.start.script, args, serverEnv);
+  const app = appIn(project, path.relative(top, configDir), [{ folder: pkg.folder, start: command }]);
+  const signs = signsOf(app, true);
+  const data = guessData(app, signs);
   const cwd = path.relative(configDir, appDir);
   const manifest = path.posix.join(pkg.folder, 'package.json');
   const setup = {
-    database: signs.database.length > 0 ? 'open' : 'none',
+    ...(data.mark === undefined ? {} : { database: data.mark }),
     signin: signs.signin.length > 0 ? 'open' : 'none',
     guide: 'open',
   };
+  const missing = install.plugAndPlay ? 'node_modules and .pnp.cjs are' : 'node_modules is';
   const guesses: Guess[] = [
     { what: 'start', value: command, from: `the ${server.start.script} script in ${manifest}: ${server.start.command}` },
-    ...(install.hook === null
+    ...(install.command === null
       ? []
-      : [{ what: 'install', value: `${install.hook.command}, only when node_modules is missing`, from: install.source }]),
-    signs.database.length > 0
-      ? { what: 'database', value: 'lanes may share one', from: some(signs.database, SHOWN) }
-      : { what: 'database', value: 'none', from: `no sign of one in ${LOOKED_IN}` },
+      : [{ what: 'install', value: `${install.command}, only when ${missing} missing`, from: install.source }]),
+    { what: 'database', value: data.value, from: data.from },
     signs.signin.length > 0
       ? { what: 'sign-in', value: 'the app has one', from: some(signs.signin, SHOWN) }
       : { what: 'sign-in', value: 'none', from: 'no sign of one in the dependencies, env files or code' },
@@ -743,13 +954,12 @@ function common(
   const plan: Plan = {
     file: path.join(configDir, CONFIG_FILE),
     guesses,
+    advice:
+      data.mark === undefined
+        ? `if the lanes do share data, set setup.database to "shared" in ${CONFIG_FILE}, so up and doctor say so every time`
+        : null,
     notes: [
       ...(unseen === null ? [] : [unseen]),
-      ...(signs.database.length > 0
-        ? []
-        : [
-            `up looked for a database in ${LOOKED_IN}, and found none. If the project has one, set setup.database to "open" in ${CONFIG_FILE}, so up and doctor say that lanes may share it`,
-          ]),
       ...(around && around.kind !== 'server' && !('delegate' in around)
         ? [
             `up starts only this app. The ${around.script} script in the top folder's package.json is \`${around.command}\`, and up doesn't run it`,
@@ -760,10 +970,11 @@ function common(
         : []),
       ...envNotes(missingEnv),
     ],
-    runs: `${install.manager} run ${server.start.script}`,
+    runs: `${install.manager} run ${shellQuote(server.start.script)}`,
     missingEnv,
-    installs: { command: install.hook?.command ?? null, dir: install.dir },
+    installs: { manager: install.manager, command: install.command, dir: install.dir },
     scrub: text => scrubbed(text, commands),
   };
-  return { plan, command, cwd, hooks: install.hook === null ? null : { setup: install.hook.setup }, setup };
+  const hooks = install.command === null ? null : { setup: installHook(install.command, installFrom, install.plugAndPlay) };
+  return { plan, command, cwd, hooks, setup };
 }

@@ -566,7 +566,7 @@ test('the MCP server each agent’s config names starts the project’s toolkit 
     for (const [agents, file] of files) {
       const answer = await mcpAnswers(serverIn(dir, file), sub, state);
       assert.deepEqual(answer.tools, ['look', 'run', 'screenshot'], `${agents}: ${file}`);
-      assert.match(answer.look, /holds no lane .*node_modules\/\.bin\/agentlane claim --boot/, `${agents}: ${file}`);
+      assert.match(answer.look, /holds no lane .* claim --boot/, `${agents}: ${file}`);
     }
   } finally {
     cleanup();

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { CLI, CONFIG_FILE, FORMER } from '../name.ts';
+import { upAgain } from '../printed.ts';
 import { shellQuote } from '../registry/format.ts';
 import { git, lines, otherWorktrees } from './worktree.ts';
 
@@ -41,6 +42,12 @@ export function rememberWorkedOut(stateDir: string, file: string, config: unknow
     if (!fs.existsSync(written?.file ?? '')) fs.rmSync(path.join(folder, name), { force: true });
   }
   fs.writeFileSync(record, `${JSON.stringify({ file, config } satisfies Written, null, 2)}\n`);
+}
+
+/** The config an `up` on this machine wrote to `file`, whether or not someone has changed it since. */
+export function workedOutHere(stateDir: string, file: string): unknown {
+  const written = readJson(recordOf(stateDir, file)) as Partial<Written> | null | undefined;
+  return written?.file === file ? written.config : undefined;
 }
 
 function asWorkedOut(stateDir: string, file: string): boolean {
@@ -138,10 +145,13 @@ export function configElsewhere(
     if (file === undefined) continue;
     const at = `git -C ${shellQuote(top)} checkout ${shellQuote(commit)} -- ${shellQuote(file)}`;
     return commit === 'HEAD'
-      ? { found: `this branch's last commit has ${file}, which is gone from the folder`, fix: `${at}   (then run up again)` }
+      ? {
+          found: `this branch's last commit has ${file}, which is gone from the folder`,
+          fix: `${at}   (then run ${upAgain()} again)`,
+        }
       : {
           found: `the ${commit} branch has ${file}`,
-          fix: `${at}   (then run up again; if it runs scripts this branch lacks, merge ${commit} into it)`,
+          fix: `${at}   (then run ${upAgain()} again; if it runs scripts this branch lacks, merge ${commit} into it)`,
         };
   }
   const places = [...new Set(['', ...folders])];
@@ -152,7 +162,7 @@ export function configElsewhere(
         if (!fs.existsSync(file) || asWorkedOut(stateDir, fs.realpathSync(file))) continue;
         return {
           found: `another worktree of this repository has ${file}, which isn't in its default branch yet`,
-          fix: `cp ${shellQuote(file)} ${shellQuote(path.join(top, folder, name))}   (then run up again)`,
+          fix: `cp ${shellQuote(file)} ${shellQuote(path.join(top, folder, name))}   (then run ${upAgain()} again)`,
         };
       }
     }

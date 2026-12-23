@@ -33,10 +33,15 @@ export const LOAN_ENV = envName('LOAN');
  */
 export const APP_ENV = envName('APP');
 /**
- * Set for what `up` runs: the process running it and the owner and folder of the lane it brings up, so an
- * `agentlane exec` that a hook, resource or service of that `up` runs goes straight into the lane.
+ * Set for what `up` runs, and for the shared services' ready checks `doctor` and `restart` run: the process running it
+ * and the owner and folder of its lane, so an `agentlane exec` in one goes straight into the lane.
  */
 export const BRINGING_UP_ENV = envName('BRINGING_UP');
+/**
+ * Set for a shared service's ready check run for the teardown of a lane that has ended: that lane's variables, which an
+ * `agentlane exec` in the check gives its command without looking for a lane.
+ */
+export const ENDING_ENV = envName('ENDING');
 
 /** Where a lane keeps recordings, traces, screenshots and logs taken on demand or on failure; it outlives the lane. */
 export function evidenceDir(logsDir: string): string {
@@ -107,6 +112,25 @@ export function hookEnvironment(
     env[key] = value;
   }
   return { ...env, ...vars, LANG: HOOK_LOCALE, LC_ALL: HOOK_LOCALE };
+}
+
+interface EndingLane {
+  lane: string;
+  vars: Record<string, string>;
+  /** The variables the lane's resources export, never taken from the caller. */
+  cleared: readonly string[];
+}
+
+export function endingVariables(ending: EndingLane): Record<string, string> {
+  return { [ENDING_ENV]: JSON.stringify(ending) };
+}
+
+/** The ended lane a ready check run for its teardown passes on, with the environment of a command run for it; null elsewhere. */
+export function endingLane(base: NodeJS.ProcessEnv): { lane: string; env: NodeJS.ProcessEnv } | null {
+  const raw = base[ENDING_ENV];
+  if (raw === undefined) return null;
+  const { lane, vars, cleared } = JSON.parse(raw) as EndingLane;
+  return { lane, env: hookEnvironment(base, { ...vars, [ENDING_ENV]: raw }, cleared) };
 }
 
 /**

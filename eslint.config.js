@@ -26,4 +26,5 @@ export default defineConfig(
       ],
     },
   },
+  { files: ['**/*.cts'], rules: { '@typescript-eslint/no-require-imports': 'off' } },
 );

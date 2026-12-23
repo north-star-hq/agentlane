@@ -4,6 +4,8 @@ import { promisify } from 'node:util';
 import { UsageError } from '../registry/refusal.ts';
 import type { BackendDevice, DeviceBackend, DeviceSpec, SpecRequest } from './backend.ts';
 import { DeviceBackendError, DeviceRunningError } from './backend.ts';
+import { takeServicesOffBack, writeServicesOff } from './services-off.ts';
+import { SLIMMABLE } from './slim.ts';
 
 export interface SimDeviceType {
   identifier: string;
@@ -151,6 +153,24 @@ export function parseDeviceList(json: string): BackendDevice[] {
   return devices;
 }
 
+/** Clears a list of services to leave off that a claim, up or exec wrote and ended before the boot it was for. */
+function turnServicesOn(id: string): void {
+  try {
+    writeServicesOff(id, new Set(), SLIMMABLE);
+  } catch {
+    return;
+  }
+}
+
+async function bootStep(args: string[]): Promise<void> {
+  const timeoutMs = 300_000;
+  try {
+    await execFileAsync('xcrun', ['simctl', ...args], { timeout: timeoutMs });
+  } catch (error) {
+    throw failure(args, error, timeoutMs, (error as { killed?: boolean }).killed === true);
+  }
+}
+
 export const simctlBackend: DeviceBackend = {
   platform: 'ios',
 
@@ -180,18 +200,19 @@ export const simctlBackend: DeviceBackend = {
     try {
       simctl(['shutdown', id], 120_000);
     } catch (error) {
-      if (error instanceof DeviceBackendError && error.message.includes('current state: Shutdown')) return;
-      throw error;
+      if (!(error instanceof DeviceBackendError && error.message.includes('current state: Shutdown'))) throw error;
     }
+    turnServicesOn(id);
   },
 
   async boot(id) {
-    const args = ['bootstatus', id, '-b'];
-    const timeoutMs = 300_000;
     try {
-      await execFileAsync('xcrun', ['simctl', ...args], { timeout: timeoutMs });
+      await bootStep(['boot', id]);
     } catch (error) {
-      throw failure(args, error, timeoutMs, (error as { killed?: boolean }).killed === true);
+      if (!(error instanceof DeviceBackendError && /current state: Boot(?:ed|ing)/.test(error.message))) throw error;
+    } finally {
+      takeServicesOffBack(id);
     }
+    await bootStep(['bootstatus', id, '-b']);
   },
 };

@@ -57,22 +57,22 @@ async function run(
   command: string,
   args: string[] = [],
   over: Parameters<World['deps']>[0] = {},
-): Promise<{ code: number; text: string; out: string }> {
+): Promise<{ code: number; text: string; said: string; out: string }> {
   const lines: string[] = [];
   const out: string[] = [];
   const deps = { ...w.deps(over), log: (line: string) => lines.push(line) };
   const code = await runUpCommand(command, args, deps, text => out.push(text));
-  return { code, text: [...lines, ...out].join('\n'), out: out.join('') };
+  return { code, text: [...lines, ...out].join('\n'), said: lines.join('\n'), out: out.join('') };
 }
 
 function lanes(w: World): string[] {
   return readRegistryStatus({ dir: w.state, processes: systemProcesses }).lanes.map(l => l.id);
 }
 
-const WARNING = /warn {2}database: this project's lanes may use one development database together/;
+const WARNING = /warn {2}database: open; this project's lanes may use one development database together/;
 
 test(
-  'up in a web project with no config starts it, writes only agentlane.json, keeps node_modules, and warns about the shared database every time, as doctor does',
+  'up in a web project with no config starts it, writes only agentlane.json, keeps node_modules, ends on what is left to set up until nothing is, and warns about the shared database every time, as doctor does, also once its mark is deleted',
   LIMIT,
   async t => {
     const w = bare(t);
@@ -86,6 +86,7 @@ test(
       /start: PORT="\$AGENTLANE_WEB_PORT" exec npm run dev {3}\(the dev script in package\.json: node web\.mjs\)/,
     );
     assert.match(first.text, /database: lanes may share one {3}\(DATABASE_URL in web\.mjs\)/);
+    assert.match(first.text, /this does what `npm install` and `npm run dev` would do here, and nothing worse\n/);
     assert.match(first.text, WARNING);
     assert.deepEqual(JSON.parse(w.read('agentlane.json')), {
       web: { service: 'web' },
@@ -109,8 +110,72 @@ test(
     assert.equal(w.read('agentlane.json'), written);
     assert.match((await run(w, 'doctor')).text, WARNING);
 
-    w.write({ ...(JSON.parse(written) as object), setup: { database: 'none' } });
-    assert.doesNotMatch((await run(w, 'doctor')).text, WARNING);
+    const asks =
+      /\nagentlane up: database: this project's lanes may use one .*\nagentlane up: not set up yet: a database for each lane and a guide to checking this app\nagentlane up: ask the person you work for: "[^"]+"\nagentlane up: after a yes, run: node_modules\/\.bin\/agentlane init --all\nagentlane up: after a no, set "database" and "guide" to "later" .*carry on with your task\nagentlane up: when your task is done, end this lane: node_modules\/\.bin\/agentlane release {3}\(agentlane also ends it once your session ends\)$/;
+    for (const { said } of [first, second]) assert.match(said, asks);
+    const { next } = JSON.parse((await run(w, 'up', ['--json'])).out) as { next: { open: string[]; afterYes: string } };
+    assert.deepEqual([next.open, next.afterYes], [['database', 'guide'], 'node_modules/.bin/agentlane init --all']);
+    assert.match(
+      second.text,
+      /warn {2}wiring: no agent's .*\n {8}fix: ask the person you work for first\. After a yes, run node_modules\/\.bin\/agentlane init --all,/,
+    );
+
+    const { setup, ...unmarked } = JSON.parse(written) as Record<string, unknown>;
+    assert.ok(setup);
+    w.write(unmarked);
+    const claimed = await run(w, 'doctor');
+    assert.equal(claimed.code, 0, claimed.text);
+    assert.match(
+      claimed.text,
+      /warn {2}database: open; agentlane\.json has no setup\.database, .* the lanes still share DATABASE_URL \(in web\.mjs\)/,
+    );
+    assert.match(claimed.text, /ok {4}sign-in: not needed; setup\.signin is "none"/);
+    assert.match(claimed.text, /warn {2}verification skill: open; agentlane\.json has no setup\.guide, .* no run skill/);
+
+    w.write({ ...unmarked, setup: { database: 'none', signin: 'none', guide: 'none' } });
+    const finished = await run(w, 'up');
+    assert.match(
+      finished.said,
+      /\nagentlane up: the web app is at http:\S+\nagentlane up: when your task is done, .* release .*$/,
+    );
+    assert.match(
+      finished.text,
+      /warn {2}database: in doubt; setup\.database is "none", though the lanes still share DATABASE_URL \(in web\.mjs\)/,
+    );
+
+    for (const [mark, status, says] of [
+      [['DATABASE_URL'], 'shared', "this project's lanes use DATABASE_URL together"],
+      ['shared', 'shared', "this project's lanes use one database together"],
+      ['later', 'put off', "this project's lanes may use one development database together"],
+    ] as const) {
+      w.write({ ...unmarked, setup: { database: mark } });
+      const announced = await run(w, 'up');
+      assert.equal(announced.code, 0, announced.text);
+      assert.match(announced.text, new RegExp(`ok {4}database: ${status}; ${says}[\\s\\S]*\nagentlane up: database: ${says}`));
+    }
+  },
+);
+
+test(
+  "a first up that finds no shared data says once how to say the lanes share some, doctor and the next up go by that, and neither asks again after the person's no",
+  LIMIT,
+  async t => {
+    const w = bare(t, SERVER.replace('process.env.DATABASE_URL', 'false'));
+    const first = await run(w, 'up');
+    assert.equal(first.code, 0, first.text);
+    const [advice, ...more] = first.said.match(/if the lanes do share data, .*/g) ?? [];
+    assert.deepEqual(more, []);
+    const mark = /set setup\.database to "(\w+)" in agentlane\.json/.exec(advice ?? '')?.[1];
+    const config = JSON.parse(w.read('agentlane.json')) as { setup: object };
+    w.write({ ...config, setup: { ...config.setup, database: mark, guide: 'later' } });
+
+    const second = await run(w, 'up');
+    const says = "this project's lanes use one database together, as agentlane.json says";
+    assert.ok(second.said.includes(`\nagentlane up: database: ${says}`), second.said);
+    assert.doesNotMatch(second.said, /if the lanes do share data|ask the person/);
+    const { text } = await run(w, 'doctor');
+    assert.ok(text.includes(`ok    database: shared; ${says}`), text);
+    assert.match(text, /ok {4}wiring: put off; no agent's/);
   },
 );
 
@@ -123,6 +188,37 @@ test("up's config expects the status the first page answers with, so the next up
   assert.deepEqual(config.services.web.ready, { kind: 'http', path: '/', status: 404 });
   assert.match((await run(w, 'up', [], over)).text, /service web: already running/);
 });
+
+test(
+  'up --json that ends not ready prints the whole result with the error and asks nothing, and one that refuses prints only the error',
+  LIMIT,
+  async t => {
+    const w = bare(t);
+    w.write({
+      web: { service: 'web' },
+      services: { web: { type: 'web', start: 'PORT="$AGENTLANE_WEB_PORT" exec node web.mjs', ready: { kind: 'tcp' } } },
+      setup: { guide: 'open' },
+    });
+    const ready = await run(w, 'up', ['--json']);
+    assert.equal(ready.code, 0, ready.text);
+    const broken = await run(w, 'restart', ['web'], { env: { ...w.deps().env, STATUS: '500' } });
+    assert.equal(broken.code, 0, broken.text);
+    const failing = await run(w, 'up', ['--json']);
+    const unknown = await run(w, 'up', ['--json', '--nope']);
+    assert.deepEqual([failing.code, unknown.code], [1, 2], failing.text);
+    const [ended, refused, whole] = [failing, unknown, ready].map(({ out }) => JSON.parse(out) as Record<string, unknown>);
+    assert.deepEqual(Object.keys(ended ?? {}), [...Object.keys(whole ?? {}), 'error']);
+    assert.equal((ended?.doctor as { ok: boolean }).ok, false);
+    assert.equal((ended?.env as Record<string, string>).AGENTLANE_WEB_PORT, String(WEB));
+    assert.equal(ended?.next, null);
+    assert.ok(whole?.next, 'the guide is still open');
+    assert.match(String(ended.error), /web app: [\s\S]*NOT ready/);
+    assert.equal('token' in (ended.lane as object), false);
+    assert.deepEqual(Object.keys(refused ?? {}), ['error']);
+    assert.match(String(refused?.error), /--nope/);
+    assert.doesNotMatch(failing.text, /up: ask the person/);
+  },
+);
 
 test(
   "up opens the page an app's address of its own leads to on the lane's server, whatever that address has on it",
@@ -193,9 +289,52 @@ const waiting = setInterval(() => {
   assert.equal(await (await fetch(`http://127.0.0.1:${String(WEB)}/`)).text(), 'slow');
 });
 
+/** A nodemon whose server is down from when the config appears in its folder until `up` has waited for it a while. */
+const NODEMON = `#!/usr/bin/env node
+const { existsSync } = require('node:fs');
+const { createServer } = require('node:http');
+const listen = () => createServer((req, res) => res.end('watched')).listen(process.env.PORT);
+let server = listen();
+let closed = false;
+setInterval(() => {
+  if (!closed && existsSync('agentlane.json')) {
+    closed = true;
+    server.closeAllConnections();
+    server.close(() => require('node:fs').writeFileSync('closed.log', ''));
+  }
+  if (closed && existsSync('open.log') && !server.listening) server = listen();
+}, 10);
+`;
+
+test('up waits for a server that starts again because its folder got the config', LIMIT, async t => {
+  const w = bare(t);
+  fs.writeFileSync(path.join(w.project, 'package.json'), JSON.stringify({ type: 'module', scripts: { dev: 'nodemon web.mjs' } }));
+  fs.mkdirSync(path.join(w.project, 'node_modules/.bin'));
+  fs.writeFileSync(path.join(w.project, 'node_modules/.bin/nodemon'), NODEMON, { mode: 0o755 });
+  const has = (file: string) => fs.existsSync(path.join(w.project, file));
+  let now = systemClock.now();
+  let waits = 0;
+  const clock: Clock = {
+    now: () => now,
+    sleep: async ms => {
+      await systemClock.sleep(20);
+      if (!has('agentlane.json') || has('closed.log')) now += ms;
+      if (has('closed.log') && ++waits === 3) fs.writeFileSync(path.join(w.project, 'open.log'), '');
+    },
+  };
+  const ran = await run(w, 'up', [], { clock });
+  assert.equal(ran.code, 0, ran.text);
+  assert.equal(await (await fetch(`http://127.0.0.1:${String(WEB)}/`)).text(), 'watched');
+});
+
 const PORT_OF_ITS_OWN = `http://localhost:${String(WEB + 42)}`;
 
 const FAILS: [string, string, RegExp][] = [
+  [
+    'sends the browser to a page of an address of its own that a token opens',
+    `import { createServer } from 'node:http';\ncreateServer((q, r) => { if (q.url === '/') r.writeHead(307, { location: '${PORT_OF_ITS_OWN}/login/8f3kQzT1' }); r.end('page'); }).listen(process.env.PORT);\n`,
+    new RegExp(`the app sends the browser to ${PORT_OF_ITS_OWN}/… and not to port \\d+(?![\\s\\S]*8f3kQzT1)`),
+  ],
   [
     'sends every page to an address of its own',
     `import { createServer } from 'node:http';\ncreateServer((q, r) => { r.writeHead(308, { location: '${PORT_OF_ITS_OWN}' + q.url }); r.end(); }).listen(process.env.PORT);\n`,
@@ -219,7 +358,7 @@ const FAILS: [string, string, RegExp][] = [
   [
     'finds another dev server in its folder',
     `console.error('Another dev server is already running.\\n  URL: http://localhost:5199'); process.exit(1); // createServer(`,
-    /another dev server already runs in .*, at http:\/\/localhost:5199[\s\S]*leave it running[\s\S]*git worktree/,
+    /another dev server already runs in .*, at http:\/\/localhost:5199[\s\S]*leave it running[\s\S]*git -C \S+ worktree add (\S+repo-2) && cd \1 && \S.* up\nor ask/,
   ],
 ];
 
@@ -250,7 +389,7 @@ for (const [what, server, says] of FAILS) {
 }
 
 test(
-  "a failed first up keeps the lane its folder had before, and never prints a credential from the script or the server's output",
+  "a first up that fails, once or twice, keeps the lane its folder had before, and never prints a credential from the script or the server's output",
   LIMIT,
   async t => {
     const w = bare(t);
@@ -270,6 +409,11 @@ test(
     assert.match(failed.text, /kept lane \w+: this folder had it before this run/);
     assert.deepEqual(lanes(w), held);
     assert.deepEqual(w.processes(), []);
+
+    const again = await run(w, 'up', [], { clock: fastClock() });
+    assert.equal(again.code, 1, again.text);
+    assert.match(again.text, /kept lane \w+: this folder had it before this run/);
+    assert.deepEqual(lanes(w), held);
   },
 );
 
@@ -301,7 +445,9 @@ test('an up killed while it installs packages is made good by the next one', LIM
   t.after(() => {
     if (alive(pid)) process.kill(-pid, 'SIGKILL');
   });
-  await until(() => fs.existsSync(path.join(modules, 'half')), 30_000);
+  const notes = path.join(w.state, 'installs');
+  const seen = () => fs.readdirSync(notes).some(note => fs.readFileSync(path.join(notes, note), 'utf8').includes('"made":[{'));
+  await until(() => fs.existsSync(path.join(modules, 'half')) && seen(), 30_000);
   process.kill(-pid, 'SIGKILL');
   await until(() => !alive(pid), 30_000);
 

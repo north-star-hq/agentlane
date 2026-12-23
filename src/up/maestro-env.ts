@@ -4,7 +4,8 @@ import { RUNNER_TOKEN_ENV } from '../driver/maestro-child.ts';
 import { ensureMaestro, MAESTRO_OVERRIDE_ENV } from '../driver/install.ts';
 import { maestroRunsDir } from '../driver/maestro-runs.ts';
 import { DEVICES_ENV, emulatorSerial, evidenceDir, LOAN_ENV } from '../hooks/env.ts';
-import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
+import { CONFIG_FILE, TOOL } from '../name.ts';
+import { commandAnywhere } from '../printed.ts';
 import type { Platform } from '../devices/backend.ts';
 import { findAndroidSdk } from '../devices/emulator.ts';
 import type { ProjectConfig } from '../project/config.ts';
@@ -116,7 +117,7 @@ if [ -n "$named" ] && [ -z "$mine" ]; then
   exit 2
 fi
 if [ "$sub" = mcp ]; then
-  echo "${TOOL}: maestro mcp takes its device from each tool call, so it can't be held to lane ${laneId}'s device $device. The lane's own MCP server is ${CLI} mcp; look, run and screenshot drive the same device from a shell." >&2
+  printf '%s\\n' "${TOOL}: maestro mcp takes its device from each tool call, so it can't be held to lane ${laneId}'s device $device. The look, run and screenshot commands drive the same device from a shell, and this is the lane's own MCP server: "${shellQuote(`${commandAnywhere()} mcp`)} >&2
   exit 2
 fi
 run=''
@@ -193,14 +194,14 @@ function maestroDevice(
   if (!held) {
     const fix =
       config.platform === null
-        ? `${CLI} up   (it brings the app up in this lane, which has the project's data only)`
-        : `${CLI} release, then ${CLI} up`;
+        ? `${commandAnywhere()} up   (it brings the app up in this lane, which has the project's data only)`
+        : `${commandAnywhere()} release, then ${commandAnywhere()} up`;
     return { refusal: `the lane holds no simulator or emulator\nto fix: ${fix}` };
   }
   if (held.platform !== 'android') return { device: held.id, platform: held.platform };
   if (held.serial === null) {
     return {
-      refusal: `its emulator ${held.name} isn't running (adb has no serial for it)\nto fix: ${CLI} release, then ${CLI} up`,
+      refusal: `its emulator ${held.name} isn't running (adb has no serial for it)\nto fix: ${commandAnywhere()} release, then ${commandAnywhere()} up`,
     };
   }
   return { device: held.serial, platform: held.platform };

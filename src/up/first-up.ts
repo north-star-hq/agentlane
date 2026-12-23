@@ -23,7 +23,7 @@ import {
   workOutIos,
   workOutWeb,
   type Answered,
-  type Project,
+  type AppToStart,
   type WorkedOut,
   type WorkedOutIos,
 } from '../project/detect.ts';
@@ -32,7 +32,9 @@ import { DEFAULT_READY_HOST, WEB_PLATFORM } from '../project/schema.ts';
 import { stateDir } from '../registry/paths.ts';
 import { probeReady, ServiceFailed } from '../services/services.ts';
 import { portsOf, type ServiceSystem } from '../services/system.ts';
-import { readText } from '../project/worktree.ts';
+import { commandIn } from '../printed.ts';
+import { git, readText } from '../project/worktree.ts';
+import { shellQuote } from '../registry/format.ts';
 import { wholeInstall } from './cut-install.ts';
 import type { EnvDeps } from './deps.ts';
 import { serviceLog } from './lane-files.ts';
@@ -48,6 +50,8 @@ const CLOSED_MS = 3000;
 /** How long a server may answer with a server error before that counts as its page's answer: Nuxt sends 503 as it starts. */
 const STARTING_MS = 15_000;
 const UPGRADE_REQUIRED = 426;
+/** How long a server that watches its folder may take to notice the config `up` wrote there. */
+const NOTICES_MS = 3000;
 
 /** A first `up`: one in a project with no config, on the config it worked out and hasn't written yet. */
 export interface FirstUp<P extends WorkedOut | WorkedOutIos = WorkedOut | WorkedOutIos> {
@@ -84,7 +88,7 @@ export const isIosStart = (first: FirstUp): first is FirstUp<WorkedOutIos> => fi
  * How to start an Expo project whose platform nobody named: on iOS, or in the browser where the project or this machine
  * can't do that. A platform somebody named is worked out as it is, and up's preflight says what the machine lacks for it.
  */
-async function chooseExpoApp(deps: EnvDeps, project: Project): Promise<WorkedOut | WorkedOutIos> {
+async function chooseExpoApp(deps: EnvDeps, project: AppToStart): Promise<WorkedOut | WorkedOutIos> {
   let lack: { found: string; fix: string };
   try {
     const plan = workOutIos(project);
@@ -118,6 +122,11 @@ async function chooseExpoApp(deps: EnvDeps, project: Project): Promise<WorkedOut
   return { ...web, notes: [`${instead}. For iOS: ${lack.fix}. ${then}`, ...web.notes] };
 }
 
+/** What a person would run in place of what `up` worked out. */
+function asByHand({ runs, installs: { manager, command } }: FirstUp['plan']): string {
+  return command === null ? `\`${runs}\`` : `\`${manager} install\` and \`${runs}\``;
+}
+
 export async function beginFirstUp(deps: EnvDeps, start: string, platform: ProjectPlatform | undefined): Promise<FirstUp> {
   const project = readProject(start, deps.env, stateDir(deps.env));
   const plan =
@@ -131,6 +140,9 @@ export async function beginFirstUp(deps: EnvDeps, start: string, platform: Proje
   };
   say(`no ${CONFIG_FILE} here, so up worked out how to start this project:`);
   for (const guess of plan.guesses) say(`  ${guess.what}: ${guess.value}   (${guess.from})`);
+  say(
+    `  this does what ${asByHand(plan)} would do here${plan.platform === 'ios' ? ', and builds the app' : ''}, and nothing worse`,
+  );
   for (const note of plan.notes) say(note);
   const config =
     plan.platform === 'ios'
@@ -158,6 +170,16 @@ interface Page {
 
 const LOOPBACK = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|.+\.localhost)$/;
 const REDIRECTS = 10;
+
+/** A path of ordinary words, such as /en-US/sign-in. Any other may hold a token, as a sign-in link does. */
+const WORD = '(?:[A-Z]?[a-z]{1,15}|[A-Z]{2})';
+const PLAIN_PATH = new RegExp(`^(?:/${WORD}(?:[-_.]${WORD})*)*/?$`);
+
+/** An address as `up` may print it. */
+function shownAddress(address: string): string {
+  const { origin, pathname } = new URL(address);
+  return `${origin}${PLAIN_PATH.test(pathname) ? pathname : '/…'}`;
+}
 
 const onThisMachine = (address: string) => LOOPBACK.test(new URL(address).hostname);
 
@@ -206,10 +228,13 @@ type FirstAnswer =
 
 /**
  * The page to open in the lane for an app whose `/` redirects to another server on this machine: an app that has its own
- * address written down names that and not the lane's, and the page it means is here too. Null when this server hasn't it.
+ * address written down names that and not the lane's, and the page it means is here too. Null when this server hasn't it,
+ * or when its path may hold a token, which has no place in the config.
  */
 async function pageMeantBy(leads: string, port: number, timeoutMs: number): Promise<Page | null> {
-  const here = await pageAt(port, new URL(leads).pathname, timeoutMs);
+  const { pathname } = new URL(leads);
+  if (!PLAIN_PATH.test(pathname)) return null;
+  const here = await pageAt(port, pathname, timeoutMs);
   return here !== null && here.leads === null && here.status < 400 ? here : null;
 }
 
@@ -245,6 +270,18 @@ async function firstAnswer(port: number, timeoutMs: number, clock: Clock): Promi
     if (now >= deadline) return { kind: 'silent' };
     await clock.sleep(ANSWER_POLL_MS);
   }
+}
+
+/** Waits for a server that starts again when its folder changes to have done so for the config, and to answer. */
+async function afterRestart(port: number, timeoutMs: number, clock: Clock): Promise<void> {
+  const noticed = clock.now() + NOTICES_MS;
+  while ((await probeReady({ kind: 'tcp', host: 'localhost' }, port)).ready) {
+    if (clock.now() >= noticed) return;
+    await clock.sleep(ANSWER_POLL_MS);
+  }
+  const deadline = clock.now() + timeoutMs;
+  while (clock.now() < deadline && (await get(`http://localhost:${String(port)}/`, timeoutMs)) === null)
+    await clock.sleep(ANSWER_POLL_MS);
 }
 
 /** Whether a port is Node's debugger, which `--inspect` opens before the program runs. */
@@ -301,6 +338,18 @@ function lastRun(log: string): string {
   return text.slice(text.lastIndexOf('\n--- ') + 1);
 }
 
+/** What makes a new git worktree beside this one and brings the app up there; nothing outside a repository. */
+function ownWorktree(folder: string): string[] {
+  const top = git(folder, ['rev-parse', '--show-toplevel'])?.trim();
+  if (top === undefined) return [];
+  let own = `${top}-2`;
+  for (let n = 3; fs.existsSync(own); n += 1) own = `${top}-${String(n)}`;
+  const app = path.join(own, path.relative(fs.realpathSync(top), fs.realpathSync(folder)));
+  return [
+    `work in a git worktree of your own: git -C ${shellQuote(top)} worktree add ${shellQuote(own)} && ${commandIn(app)} up`,
+  ];
+}
+
 /** Why a server failed to start, where its output says so: a port of its own is taken, or its folder has another one. */
 function explained(plan: WorkedOut, output: string, port: number): FirstUpFailed | null {
   const taken = Number(/EADDRINUSE[^\n]*?:(\d{2,5})\b/.exec(output)?.[1] ?? port);
@@ -310,7 +359,7 @@ function explained(plan: WorkedOut, output: string, port: number): FirstUpFailed
   const folder = path.dirname(plan.file);
   return new FirstUpFailed(
     `another dev server already runs in ${folder}, at ${rival}, and \`${plan.runs}\` allows one for each folder. It may be the person's own, so leave it running`,
-    `work in a git worktree of your own (git worktree add <folder>) and run ${CLI} up there, or ask the person to stop theirs`,
+    [...ownWorktree(folder), `ask the person to stop theirs, then run ${CLI} up again`].join('\nor '),
   );
 }
 
@@ -371,7 +420,7 @@ export async function proveFirstUp(first: FirstUp<WorkedOut>, starting: Starting
   const answer = await firstAnswer(port, service.timeoutMs, deps.clock);
   if (answer.kind === 'leaves') {
     throw new FirstUpFailed(
-      `the app sends the browser to ${answer.leads} and not to port ${String(port)}, the lane's, so two lanes can't each show their own`,
+      `the app sends the browser to ${shownAddress(answer.leads)} and not to port ${String(port)}, the lane's, so two lanes can't each show their own`,
       `make the app take its own address from a variable, and write ${CONFIG_FILE} with a start command that sets it to "$${WEB_URL_ENV}" ('${CLI} schema' prints its JSON Schema)`,
     );
   }
@@ -391,6 +440,7 @@ export async function proveFirstUp(first: FirstUp<WorkedOut>, starting: Starting
   const { answered, leads } = answer;
   first.config = webConfig(plan, answered);
   const wrote = writeFirst(deps, first, plan.config(answered));
+  if (plan.restarts) await afterRestart(port, service.timeoutMs, deps.clock);
   return `${detail}; it answers, ${wrote}${describePage(answered, leads)}`;
 }
 
@@ -399,7 +449,7 @@ function describePage({ path: opens, status }: Answered, leads: string | null): 
     const own = onThisMachine(leads)
       ? `, which isn't this lane's address, so up opens ${opens} here. If the app takes its own address from a variable, such as APP_URL, set it to "$${WEB_URL_ENV}" in that file's start command, or its links leave the lane`
       : '';
-    return `. Its first page sends the browser to ${leads}${own}`;
+    return `. Its first page sends the browser to ${shownAddress(leads)}${own}`;
   }
   if (status === 200) return '';
   return status >= 500

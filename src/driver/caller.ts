@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { systemClock, type Clock } from '../clock.ts';
 import { CLI } from '../name.ts';
+import { aimAt, commandIn } from '../printed.ts';
 import type { ProcessTable } from '../processes.ts';
 import { describeOwner, ownerKey, resolveOwner, type Owner } from '../registry/owner.ts';
 import type { LanePark, ParkRestarts } from '../registry/parks.ts';
@@ -37,7 +38,7 @@ export interface CallerLane {
 }
 
 function claimCommand(worktree: string): string {
-  return `${CLI} claim --boot   (run in ${worktree}; it claims a simulator for this session), then call again`;
+  return `${commandIn(worktree)} claim --boot   (it claims a simulator for this session), then call again`;
 }
 
 /**
@@ -79,6 +80,7 @@ export function resolveCallerLane(caller: Caller): CallerLane {
       }
     }
     if (!lane) throw new NotClaimed(`${describeOwner(owner)} holds no lane in ${folder.worktree}`, claimCommand(folder.worktree));
+    aimAt(lane.worktree);
     if (caller.counts) recordCall(dir, { id: lane.id, token: lane.token }, (caller.clock ?? systemClock).now());
     const park = registry.parkOf(lane.id);
     if (need === 'browser' && !lane.browser) {

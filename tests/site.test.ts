@@ -313,7 +313,7 @@ describe('the docs site', () => {
     test('rejects an install step with both a command and a prompt', () => {
       assert.throws(
         load(t => t.replace('    command: npx agentlane init\n', '    command: npx agentlane init\n    prompt: Set it up.\n')),
-        /index\.md: front matter needs install\[0\] to have a command or a prompt, not both/,
+        /index\.md: front matter needs install\[1\] to have a command or a prompt, not both/,
       );
     });
 

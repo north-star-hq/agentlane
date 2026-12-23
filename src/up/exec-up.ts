@@ -6,9 +6,10 @@ import { BRINGING_UP_ENV } from '../hooks/env.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { findProjectConfig } from '../project/config.ts';
 import type { ProjectPlatform } from '../project/config.ts';
-import { chainFrom, identityOf, type ProcessIdentity } from '../processes.ts';
+import { chainFrom, ownIdentity, type ProcessIdentity } from '../processes.ts';
+import { upAgain } from '../printed.ts';
 import { formatAge, formatTime } from '../registry/format.ts';
-import { describeOwner, ownerKey, type Owner } from '../registry/owner.ts';
+import { describeOwner, ownerKey, ownerPin, type Owner } from '../registry/owner.ts';
 import { NotClaimed, Refusal } from '../registry/refusal.ts';
 import { Registry } from '../registry/registry.ts';
 import type { Lane } from '../registry/types.ts';
@@ -40,8 +41,11 @@ export interface Door {
   cantWorkOut: (deps: EnvDeps) => { found: string; fix: string } | null;
 }
 
-/** Exit with `code`, the command unrun; or enter the lane, taking it again from the registry when it `changed`. */
-export type DoorResult = { kind: 'exit'; code: number } | { kind: 'enter'; changed: boolean };
+/**
+ * Exit with `code`, the command unrun; or enter the lane, taking it again from the registry when it `changed`. A call
+ * `inside` what a process runs for the lane doesn't wait for a wake of it, since that process may be the one waking it.
+ */
+export type DoorResult = { kind: 'exit'; code: number } | { kind: 'enter'; changed: boolean; inside?: true };
 
 /** The last bring-up a seat's turn holder ran, or is running while `end` is null. */
 interface Outcome {
@@ -144,8 +148,18 @@ interface BringUpMark extends ProcessIdentity {
 }
 
 /** What `up` puts in the environment of what it runs: the process running it, and the seat whose lane it brings up. */
-export function bringUpMark(seat: LaneSeat, me: ProcessIdentity): string {
-  return JSON.stringify({ pid: me.pid, start: me.start, seat: seatHash(seat) } satisfies BringUpMark);
+export function bringUpMark(seat: LaneSeat, me: ProcessIdentity | undefined): Record<string, string> {
+  if (!me) return {};
+  return { [BRINGING_UP_ENV]: JSON.stringify({ pid: me.pid, start: me.start, seat: seatHash(seat) } satisfies BringUpMark) };
+}
+
+/**
+ * What the checks `up`, `restart` and `doctor` run for a seat's lane get: the mark, and OWNER_PROCESS for an owner that is
+ * a process, so an `agentlane exec` in one goes straight into the lane. A shared service's start gets neither, since the
+ * server it starts outlives the call.
+ */
+export function checkVariables(seat: LaneSeat, me: ProcessIdentity | undefined): Readonly<Record<string, string>> {
+  return { ...ownerPin(seat.owner), ...bringUpMark(seat, me) };
 }
 
 function readMark(raw: string | undefined): BringUpMark | null {
@@ -159,10 +173,11 @@ function readMark(raw: string | undefined): BringUpMark | null {
 }
 
 /**
- * True for a call made by what an `up` of this seat's lane runs (its hooks, resources and services) while that up runs:
- * the process the mark names holds the seat's turn, or runs above this one.
+ * True for a call made by what an `up` of this seat's lane runs (its hooks, resources and services), or by a ready check
+ * `restart` or `doctor` runs for that lane, while that process runs: the one the mark names holds the seat's turn, or
+ * runs above this one.
  */
-function insideBringUp(deps: EnvDeps, seat: LaneSeat): boolean {
+export function insideBringUp(deps: EnvDeps, seat: LaneSeat): boolean {
   const mark = readMark(deps.env[BRINGING_UP_ENV]);
   if (mark?.seat !== seatHash(seat)) return false;
   const named = (p: ProcessIdentity | undefined) => p?.pid === mark.pid && p.start === mark.start;
@@ -203,8 +218,7 @@ interface Turn {
 /** Takes this seat's turn to bring up its lane, waiting while another live process has it. */
 async function takeTurn(deps: EnvDeps, seat: LaneSeat): Promise<Turn> {
   const file = seatFile(seat, 'lock');
-  const me = identityOf(deps.processes, process.pid);
-  if (!me) throw new Error(`ps could not read this process's start time (pid ${String(process.pid)})`);
+  const me = ownIdentity(deps.processes);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const started = deps.clock.now();
   let waited = false;
@@ -298,10 +312,10 @@ async function inTurn(deps: EnvDeps, seat: LaneSeat, door: Door, underway: boole
  * For `exec`: brings up the caller's lane when it has none, or has one not up for the platform asked for, as `up`
  * would, and holds the command back while another exec brings that lane up from nothing. Calls by one owner in one
  * folder take turns, so two at once bring a lane up once, and a call that waited on a bring-up meant for it ends as that
- * bring-up ended. What a bring-up runs (its hooks and resources) goes straight in.
+ * bring-up ended. What a bring-up runs (its hooks and resources), and a ready check run for the lane, goes straight in.
  */
 export async function throughDoor(deps: EnvDeps, seat: LaneSeat, held: Lane | null, door: Door): Promise<DoorResult> {
-  if (insideBringUp(deps, seat)) return { kind: 'enter', changed: false };
+  if (insideBringUp(deps, seat)) return { kind: 'enter', changed: false, inside: true };
   const key = seatKey(seat);
   const underway = bringing.has(key) || liveHolder(seatFile(seat, 'lock'), deps.processes) !== undefined;
   if (covers(deps, seat, held, door.platform)) {
@@ -311,7 +325,7 @@ export async function throughDoor(deps: EnvDeps, seat: LaneSeat, held: Lane | nu
     if (stopped) {
       throw new NotClaimed(
         `${describeOwner(seat.owner)} holds no lane in ${seat.worktree}, and there is no ${CONFIG_FILE} in ${deps.cwd} or the folders above it to bring one up from: ${stopped.found}`,
-        `${CLI} claim   (a lane with no config), or ${stopped.fix}`,
+        stopped.fix.includes(`${CLI} up`) ? stopped.fix : `${stopped.fix}; then run ${upAgain()}`,
       );
     }
   }

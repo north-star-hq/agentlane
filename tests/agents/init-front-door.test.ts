@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -19,7 +20,7 @@ const VERSION = toolVersion();
 const MARKERS: Record<Agent, string[]> = {
   claude: ['CLAUDE_PID'],
   codex: ['CODEX_THREAD_ID'],
-  cursor: ['CURSOR_AGENT', 'CURSOR_CONVERSATION_ID'],
+  cursor: ['CURSOR_AGENT', 'CURSOR_CONVERSATION_ID', 'GROK_SESSION_ID', 'GROK_AGENT'],
   copilot: ['COPILOT_CLI', 'COPILOT_AGENT_SESSION_ID', 'COPILOT_RUN_APP'],
   gemini: ['GEMINI_CLI'],
   antigravity: ['ANTIGRAVITY_AGENT', 'ANTIGRAVITY_TRAJECTORY_ID'],
@@ -142,7 +143,10 @@ test('a bare init with no terminal wires the agents it finds, says why, and adds
         `Added agentlane@${VERSION} to package\\.json as a dev dependency with npm, because package-lock\\.json is its lockfile: npm install`,
       ),
     );
-    assert.match(run.stdout, /Then ask your agent: "Set this project up with agentlane\."/);
+    assert.match(
+      run.stdout,
+      /Then set the project up\. Still to do: agentlane\.json\. Run `node_modules\/\.bin\/agentlane skills get setup` in .+app and follow what it prints\.\n$/,
+    );
 
     const again = await init(p, [], { installer });
     assert.equal(again.code, 0, again.stderr);
@@ -160,6 +164,19 @@ test('the agent running init is found by its variable, beside the files of other
     assert.equal(run.code, 0, run.stderr);
     assert.match(run.stdout, /codex {3}CODEX_THREAD_ID is set, so Codex runs this command\n {2}cursor {2}\.cursor\/\n/);
     assert.ok(p.has('.codex/config.toml') && p.has('.cursor/mcp.json'));
+  } finally {
+    p.cleanup();
+  }
+});
+
+test('--agents grok wires what --agents cursor wires, the files Grok Build and Cursor both read', async () => {
+  const p = project({ 'package.json': PACKAGE, '.grok/config.toml': '' });
+  try {
+    const run = await init(p, ['--agents', 'grok']);
+    assert.equal(run.code, 0, run.stderr);
+    assert.ok(p.has('.cursor/mcp.json') && p.has('.cursor/hooks.json') && p.has('.agents/skills/setup/SKILL.md'));
+    for (const args of [['--check'], ['--check', '--agents', 'cursor'], ['--check', '--agents', 'cursor,grok']])
+      assert.equal((await init(p, args)).code, 0, args.join(' '));
   } finally {
     p.cleanup();
   }
@@ -212,7 +229,7 @@ test('in a terminal, init offers every agent with the ones it found checked; Ent
     const accepted = await init(p, [], { terminal: accept.terminal });
     assert.equal(accepted.code, 0, accepted.stderr);
     const menu = accept.shown();
-    for (const name of ['Claude Code', 'Codex', 'Cursor', 'GitHub Copilot', 'Gemini CLI (GEMINI.md)', 'Antigravity'])
+    for (const name of ['Claude Code', 'Codex', 'Grok Build (Cursor)', 'GitHub Copilot', 'Gemini CLI (GEMINI.md)', 'Antigravity'])
       assert.ok(menu.includes(name), `${name} in ${menu}`);
     assert.match(menu, /Wrote the files for Gemini CLI/);
     assert.match(menu, /Added agentlane@[^ ]+ to package\.json with npm/);
@@ -223,11 +240,167 @@ test('in a terminal, init offers every agent with the ones it found checked; Ent
     const change = fakeTerminal(keys);
     const changed = await init(p, [], { terminal: change.terminal });
     assert.equal(changed.code, 0, changed.stderr);
-    assert.match(change.shown(), /the files for Codex, Cursor/);
+    assert.match(change.shown(), /the files for Codex, Grok Build \(Cursor\)/);
     assert.ok(fs.existsSync(path.join(p.dir, '.codex')));
     assert.ok(fs.existsSync(path.join(p.dir, '.cursor')));
   } finally {
     p.cleanup();
+  }
+});
+
+test('an agent or a CI job that runs init in a terminal is asked nothing, and gets the agent it is wired', async () => {
+  const cases: [string, NodeJS.ProcessEnv, string][] = [
+    ['CLAUDE.md', { CLAUDE_PID: '1' }, '.mcp.json'],
+    ['README.md', { CODEX_THREAD_ID: 'thread-1' }, '.codex/hooks.json'],
+    ['README.md', { GEMINI_CLI: '1' }, '.gemini/settings.json'],
+    ['README.md', { GROK_AGENT: '1' }, '.cursor/hooks.json'],
+    ['CLAUDE.md', { AI_AGENT: 'some-new-agent' }, '.mcp.json'],
+    ['CLAUDE.md', { AGENT: 'amp' }, '.mcp.json'],
+    ['CLAUDE.md', { CLINE_ACTIVE: 'true' }, '.mcp.json'],
+    ['CLAUDE.md', { QWEN_CODE: '1' }, '.mcp.json'],
+    ['CLAUDE.md', { ROO_ACTIVE: 'true' }, '.mcp.json'],
+    ['CLAUDE.md', { CI: 'true' }, '.mcp.json'],
+  ];
+  for (const [file, env, wired] of cases) {
+    const p = project({ 'package.json': PACKAGE, [file]: '# app\n' });
+    const what = Object.keys(env).join();
+    try {
+      const { terminal, shown } = fakeTerminal([KEY.enter]);
+      const run = await init(p, [], { env, terminal });
+      assert.equal(shown(), '', what);
+      assert.equal(run.code, 0, `${what}: ${run.stderr}`);
+      assert.ok(p.has(wired), what);
+      assert.match(run.stdout, /skills get setup` in .+ and follow what it prints\.\n$/, what);
+    } finally {
+      p.cleanup();
+    }
+  }
+});
+
+test('an agent init has never heard of gets the command to run after half a minute without a key, and a person who pressed one is left to choose', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const asked = (output: PassThrough) =>
+    new Promise<void>(resolve => {
+      let text = '';
+      output.on('data', (chunk: Buffer) => {
+        text += chunk.toString();
+        if (text.includes('Antigravity')) resolve();
+      });
+    });
+  const p = project({ 'package.json': PACKAGE, 'CLAUDE.md': '# app\n' });
+  try {
+    const nobody = { input: new PassThrough(), output: new PassThrough() };
+    const picker = asked(nobody.output);
+    const silent = init(p, [], { terminal: nobody });
+    await picker;
+    t.mock.timers.tick(31_000);
+    const gaveUp = await silent;
+    assert.equal(gaveUp.code, 2);
+    assert.match(gaveUp.stderr, /to run it without a question: node_modules\/\.bin\/agentlane init --agents claude\n$/);
+    assert.deepEqual(fs.readdirSync(p.dir).sort(), ['.git', 'CLAUDE.md', 'package.json']);
+
+    const person = { input: new PassThrough(), output: new PassThrough() };
+    const menu = asked(person.output);
+    const slow = init(p, [], { terminal: person });
+    await menu;
+    const pressed = once(person.input, 'keypress');
+    person.input.write(KEY.down);
+    await pressed;
+    t.mock.timers.tick(3_600_000);
+    t.mock.timers.reset();
+    person.input.write(KEY.enter);
+    assert.equal((await slow).code, 0);
+    assert.ok(p.has('.mcp.json'));
+  } finally {
+    p.cleanup();
+  }
+});
+
+function filesUnder(dir: string): string[] {
+  return fs
+    .readdirSync(dir, { recursive: true, encoding: 'utf8' })
+    .filter(file => !file.startsWith('.git/'))
+    .sort();
+}
+
+test('init that can’t write one of its files writes none, names it, and says what a sandboxed agent asks its person', async () => {
+  const locked: [string, (p: Project) => void, RegExp][] = [
+    [
+      'a read-only AGENTS.md',
+      p => {
+        fs.chmodSync(path.join(p.dir, 'AGENTS.md'), 0o444);
+      },
+      /can't write AGENTS\.md \(EACCES/,
+    ],
+    [
+      'a folder no file can be made in',
+      p => {
+        fs.mkdirSync(path.join(p.dir, '.codex'), { mode: 0o555 });
+      },
+      /can't write \.codex\/config\.toml, \.codex\/hooks\.json \(EACCES/,
+    ],
+    [
+      'a package.json the package manager can’t change',
+      p => {
+        fs.chmodSync(path.join(p.dir, 'package.json'), 0o444);
+      },
+      /can't write \S+\/package\.json \(EACCES/,
+    ],
+  ];
+  for (const [what, lock, says] of locked) {
+    const p = project({ 'package.json': PACKAGE, 'AGENTS.md': '# Mine\n' });
+    const installer = recordingInstaller();
+    try {
+      lock(p);
+      const before = filesUnder(p.dir);
+      const run = await init(p, ['--agents', 'codex'], { installer });
+      assert.equal(run.code, 1, what);
+      assert.match(run.stderr, says, what);
+      assert.match(
+        run.stderr,
+        /sandbox, ask the person .* outside it: node_modules\/\.bin\/agentlane init --agents codex\n/,
+        what,
+      );
+      assert.doesNotMatch(run.stdout, /created|updated/, what);
+      assert.deepEqual(filesUnder(p.dir), before, what);
+      assert.equal(fs.readFileSync(path.join(p.dir, 'AGENTS.md'), 'utf8'), '# Mine\n', what);
+      assert.equal(installer.calls.length, 0, what);
+      assert.equal(fs.existsSync(p.env.AGENTLANE_STATE_DIR ?? ''), false, what);
+    } finally {
+      p.cleanup();
+    }
+  }
+});
+
+test('init names the parts of setup that are open, and nothing for a project that is set up or keeps no such list', async () => {
+  const config = (setup?: object) =>
+    JSON.stringify({
+      web: { service: 'web' },
+      services: { web: { type: 'web', start: 'node web.mjs', ready: { kind: 'tcp' } } },
+      ...(setup === undefined ? {} : { setup }),
+    });
+  const cases: [string, RegExp | null][] = [
+    [config({ database: 'open', signin: 'none', guide: 'open' }), /Still to do: database, verification skill\. Run `/],
+    [
+      config({ database: 'none', signin: 'later', guide: 'open' }),
+      /Still to do: verification skill\. Run `.*\nPut off by the person you work for: sign-in\. Leave that until they ask for it; `node_modules\/\.bin\/agentlane skills get setup`/,
+    ],
+    [config({ database: 'none', signin: 'none', guide: 'none' }), null],
+    [config(), null],
+  ];
+  for (const [text, expected] of cases) {
+    const p = project({ 'package.json': PACKAGE, 'agentlane.json': text });
+    try {
+      const run = await init(p, ['--agents', 'codex']);
+      if (expected) assert.match(run.stdout, expected);
+      else assert.doesNotMatch(run.stdout, /set the project up|skills get setup/, text);
+      const person = fakeTerminal([]);
+      await init(p, ['--agents', 'codex'], { terminal: person.terminal });
+      if (expected) assert.match(person.shown(), /ask your agent: "Set this project up with agentlane\."/);
+      else assert.doesNotMatch(person.shown(), /Set this project up/, text);
+    } finally {
+      p.cleanup();
+    }
   }
 });
 
@@ -261,7 +434,7 @@ test('each package manager gets its own add command, from the packageManager fie
     { files: { 'bun.lock': '{}' }, expected: 'bun add --dev agentlane@1.2.3' },
     { files: { 'bun.lockb': '' }, expected: 'bun add --dev agentlane@1.2.3' },
     { files: { 'package-lock.json': '{}' }, expected: 'npm install --save-dev agentlane@1.2.3' },
-    { files: {}, expected: 'npm install --save-dev agentlane@1.2.3' },
+    { files: {}, expected: 'npm install --save-dev --no-package-lock agentlane@1.2.3' },
     { files: {}, env: { npm_config_user_agent: 'pnpm/10.0.0 npm/? node/v24' }, expected: 'pnpm add --save-dev agentlane@1.2.3' },
     {
       files: { 'package.json': '{"packageManager": "pnpm@12.11.2"}', 'package-lock.json': '{}' },

@@ -13,6 +13,7 @@ import { loadLaneConfig, loadProjectConfig } from '../project/config.ts';
 import type { ClaimedBrowser, LaneInfo } from '../registry/types.ts';
 import { describeStop, stopService } from '../services/services.ts';
 import { laneDir, hookLog, readUpRecord, type UpRecord } from './lane-files.ts';
+import { leftServers } from './lane-services.ts';
 import type { EnvDeps } from './deps.ts';
 import { stopExpoBuild } from './expo-build.ts';
 import { dialArguments } from './doctor.ts';
@@ -185,5 +186,6 @@ export async function tearDownLane(deps: TeardownDeps, stateDir: string, lane: L
       }
     }
   }
+  await leftServers(deps, stateDir, lane, result);
   return result;
 }

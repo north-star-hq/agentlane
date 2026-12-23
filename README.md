@@ -13,7 +13,7 @@
 
 <h3 align="center">Stop your coding agents fighting over ports, simulators and databases.</h3>
 
-<p align="center">Every agent gets its own running copy of your app. Your agents keep a test guide in the repo, so a fresh session knows where to click and what to check.</p>
+<p align="center">Every agent gets its own running copy of your app, with tools to see it, drive it and test it.</p>
 
 <p align="center"><strong>50×</strong> faster iOS screen reads &nbsp;·&nbsp; <strong>14×</strong> faster iOS builds from cache &nbsp;·&nbsp; <strong>8×</strong> faster Android emulator starts with Quick Boot</p>
 
@@ -34,23 +34,19 @@ The browser saved _Neon Vale_. On Android, the same film still says _Add to watc
 
 A worktree gives an agent a copy of your code. **A lane gives it a running copy of your app.** agentlane picks free ports, starts the services the task needs and connects a browser, iOS simulator or Android emulator. You can give each lane its own test data. Use separate worktrees when agents also need to edit separate copies of the code.
 
-Works with **Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI and Antigravity**. Runs locally without an account.
+Works with **Claude Code, Codex, Grok Build (Cursor), GitHub Copilot, Gemini CLI and Antigravity**. Runs locally without an account.
 
 ## Get started
 
-**1. Run this in your project** with Node 24 or newer.
-
-```sh
-npx agentlane init
-```
-
-**2. Ask your coding agent**
+**1. Paste this to your coding agent** in your project. You need Node 24 or newer.
 
 ```text
-Set this project up with agentlane.
+Run `npx -y agentlane up`, outside your sandbox if you have one, and follow what it prints.
 ```
 
-Your agent maps the screens and flows, configures the services and tries the steps in a fresh lane. Review and commit [`agentlane.json`](examples/expo-app/agentlane.json) and [the guide](examples/expo-app/.agents/skills/run/). The next agent gets both with the code.
+Your app starts in a lane of its own, and your agent asks you before it sets up the rest.
+
+**2. Say yes.** `npx agentlane init` connects your agent, and setup gives each lane its own test data, a signed-in test account and a guide to checking the app. Review and commit [`agentlane.json`](examples/expo-app/agentlane.json) and [the guide](examples/expo-app/.agents/skills/run/). The next agent gets both with the code.
 
 [Getting started](https://north-star-hq.github.io/agentlane/docs/getting-started.html) · [Install for your agent](https://north-star-hq.github.io/agentlane/docs/install.html)
 
@@ -68,7 +64,7 @@ The [Playwright test](examples/expo-app/web/tests/signed-in.spec.ts) checks the 
 
 ## How the next agent knows your app
 
-During [setup](https://north-star-hq.github.io/agentlane/docs/setup.html), your agent follows routes, deep links and menus to build a [feature map](examples/expo-app/.agents/skills/run/features/). Each detailed page gives the starting state, the controls to use and the result to expect. The map flags paths the agent hasn't tried.
+During [setup](https://north-star-hq.github.io/agentlane/docs/setup.html), your agent follows routes, deep links and menus to build a [feature map](examples/expo-app/.agents/skills/run/features/). Each page gives the exact commands, the test account, the names of the controls and the traps that can fool a check. The map flags paths the agent hasn't tried.
 
 Move **Sign out** into **Settings** and the [development loop](https://north-star-hq.github.io/agentlane/docs/skills.html#dev-loop) tells the agent to update the path alongside the fix. If a feature has no page, it writes one from the steps it just verified.
 

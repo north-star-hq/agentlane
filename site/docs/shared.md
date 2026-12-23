@@ -54,7 +54,7 @@ The three are shell commands, run from the folder that holds `agentlane.json` un
 
 - **`start`** starts the server and exits, leaving it running. The one above starts the container when it exists and creates it when it doesn't.
 - **`stop`** stops the server and keeps its data. The one above stops the container, and counts a container that isn't there as stopped. The data lives in the named volume `shop-pg-data`, which outlives the container.
-- **`ready`** exits 0 when the server answers. agentlane runs it after `start` until it passes, and also to tell whether the server is already running.
+- **`ready`** exits 0 when the server answers. agentlane runs it after `start` until it passes, and also to tell whether the server is already running. An `agentlane exec` in it runs in the lane the check is for and never brings up another. When that lane has ended and its data is being removed, the command gets the variables its resource's teardown gets.
 
 > [!WARNING]
 > `start` and `stop` each have to cope with running twice, and with finding the server already in the state they set: `start` with a server that already runs, `stop` with one that is already stopped or only partly started. A failed stop is tried again a minute later, so a `stop` that exits non-zero on a missing container fails every minute for good.

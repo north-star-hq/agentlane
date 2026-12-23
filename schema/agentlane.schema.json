@@ -58,6 +58,9 @@
     "hygiene": {
       "$ref": "#/$defs/hygiene"
     },
+    "simulator": {
+      "$ref": "#/$defs/simulator"
+    },
     "buildCache": {
       "$id": "buildCache",
       "type": "object",
@@ -730,28 +733,101 @@
     "setup": {
       "type": "object",
       "additionalProperties": false,
-      "description": "What is left to set up. `up` writes it when it works out a project's config by itself. A project without it has nothing left to do.",
+      "description": "What is left to set up. `up` writes it when it works out a project's config by itself, and `doctor` lists where each part stands. Keep it, empty, once nothing is left. Without it, `doctor` lists no parts.",
       "properties": {
         "database": {
-          "enum": [
-            "open",
-            "none"
+          "oneOf": [
+            {
+              "type": "string",
+              "enum": [
+                "open",
+                "none",
+                "later",
+                "shared"
+              ]
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[^\\s/]+$"
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            }
           ],
-          "description": "open: the lanes may share one development database, and `up` and `doctor` warn about it until each lane has its own under `resources`. \"none\" when this project has none. Remove it once this part is done."
+          "description": "open: the lanes may share one development database, and `up` and `doctor` warn about it until each variable the app finds its data by is a lane's own. A list of variables, such as `[\"KV_REST_API_URL\"]`: the lanes share that data on purpose, or it isn't the app's data, and the rest is each lane's own. A file goes by its name and a server by its host, such as `[\"app.db\", \"api.example.com\"]`. shared: the lanes share all of it on purpose. `up` and `doctor` say what is shared every time. Set none too when each lane has its own already and `doctor` can't tell. later: the person was asked and said not now. none: this project needs none. Remove it once this part is finished; `doctor` then checks the work."
         },
         "signin": {
           "enum": [
             "open",
-            "none"
+            "none",
+            "later"
           ],
-          "description": "open: the app has a sign-in, and no `signin` hook signs a lane in yet. \"none\" when this project has none. Remove it once this part is done."
+          "description": "open: the app has a sign-in, and no `signin` hook signs a lane in yet. later: the person was asked and said not now. none: this project needs none. Remove it once this part is finished; `doctor` then checks the work."
         },
         "guide": {
           "enum": [
             "open",
-            "none"
+            "none",
+            "later"
           ],
-          "description": "open: no agent has written the project's run skill, which says how to check the app. \"none\" when this project has none. Remove it once this part is done."
+          "description": "open: no agent has written the project's run skill, which says how to check the app. later: the person was asked and said not now. none: this project needs none. Remove it once this part is finished; `doctor` then checks the work."
+        }
+      }
+    },
+    "features": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "push",
+          "icloud",
+          "sign-in-with-apple",
+          "purchases",
+          "on-demand-resources",
+          "contacts",
+          "calendar",
+          "health",
+          "homekit",
+          "calls",
+          "messages",
+          "siri",
+          "shortcuts",
+          "widgets",
+          "search",
+          "photo-analysis",
+          "music",
+          "weather",
+          "game-center",
+          "games",
+          "app-clips",
+          "screen-time",
+          "age-range",
+          "carplay",
+          "watch",
+          "system-downloads",
+          "apple-intelligence",
+          "ad-attribution"
+        ]
+      },
+      "uniqueItems": true
+    },
+    "simulator": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "How the lanes' iOS simulators run. agentlane turns off the background services an app being tested doesn't need, which cuts a simulator's memory to about a quarter. It keeps on what the built app shows it uses; `up` and `doctor` list what is off.",
+      "properties": {
+        "keep": {
+          "oneOf": [
+            {
+              "const": "all"
+            },
+            {
+              "$ref": "#/$defs/features"
+            }
+          ],
+          "default": [],
+          "description": "The features to keep on as well, such as [\"push\"], or \"all\" to run every service, as Apple ships the simulator. A change takes effect at the next `up`, which restarts the simulator when it needs to."
         }
       }
     },

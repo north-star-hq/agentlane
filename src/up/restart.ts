@@ -1,7 +1,9 @@
 import { hookEnvironment, laneEnvironment, resourceVariables } from '../hooks/env.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
+import { commandWith } from '../printed.ts';
 import type { ServiceConfig } from '../project/config.ts';
 import { findProjectConfig, loadLaneConfig } from '../project/config.ts';
+import { identityOf } from '../processes.ts';
 import { describeOwner, resolveOwner } from '../registry/owner.ts';
 import { stateDir } from '../registry/paths.ts';
 import { NotClaimed, UsageError } from '../registry/refusal.ts';
@@ -21,6 +23,7 @@ import {
   stopClaimedService,
 } from './lane-services.ts';
 import type { EnvDeps } from './deps.ts';
+import { checkVariables } from './exec-up.ts';
 import { startSharedForLane } from './shared.ts';
 import { enterLane } from './wake.ts';
 import { upWaker } from './waker.ts';
@@ -46,7 +49,10 @@ interface Target {
 
 export async function restart(deps: EnvDeps, names: readonly string[], worktree?: string): Promise<RestartResult> {
   if (names.length === 0) {
-    throw new UsageError('restart needs the name of a service', `${CLI} restart <service>, e.g. KEY=value ${CLI} restart api`);
+    throw new UsageError(
+      'restart needs the name of a service',
+      `${CLI} restart <service>, e.g. ${commandWith('KEY=value')} restart api`,
+    );
   }
   const folder = resolveFolder(worktree ?? deps.cwd);
   const owner = resolveOwner(deps.env, deps.processes, deps.selfPid);
@@ -136,6 +142,7 @@ export async function restart(deps: EnvDeps, names: readonly string[], worktree?
         log: line => {
           deps.log(`${TOOL} restart: shared: ${line}`);
         },
+        readyEnv: checkVariables({ state, owner, worktree: folder.worktree }, identityOf(deps.processes, process.pid)),
       },
       registry,
       ref,
@@ -159,7 +166,7 @@ export async function restart(deps: EnvDeps, names: readonly string[], worktree?
         done.push({ service: service.name, port, stopped, started: detail, ms: deps.clock.now() - started });
       } catch (error) {
         deps.log(
-          `${TOOL} restart: ${service.name} is stopped; lane ${lane.id} keeps port ${String(port)}, the device, the app and every other service. Fix the cause above, then run ${CLI} restart ${service.name} again (or ${CLI} up)`,
+          `${TOOL} restart: ${service.name} is not running under lane ${lane.id}, which keeps port ${String(port)}, the device, the app and every other service. Fix the cause above, then run ${CLI} restart ${service.name} again (or ${CLI} up)`,
         );
         throw error;
       }

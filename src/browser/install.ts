@@ -19,7 +19,7 @@ import {
   type OlderVersion,
 } from '../driver/superseded.ts';
 import { CLI, envName, TOOL } from '../name.ts';
-import { identityOf, systemProcesses, type ProcessTable } from '../processes.ts';
+import { ownIdentity, systemProcesses, type ProcessTable } from '../processes.ts';
 import { EXECUTABLE_PATH_ENV } from './env.ts';
 import type { BrowserDriverName } from './kinds.ts';
 import {
@@ -512,8 +512,7 @@ export async function ensureBrowserDriver(driver: BrowserDriverName, options: Br
   const root = dataDir(options.env);
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   const processes = options.processes ?? systemProcesses;
-  const me = identityOf(processes, process.pid);
-  if (!me) throw new Error(`ps could not read this process's start time (pid ${String(process.pid)})`);
+  const me = ownIdentity(processes);
   const lock = path.join(root, '.browsers.lock');
   const deadline = Date.now() + (options.lockWaitMs ?? LOCK_WAIT_MS);
   let announced = false;

@@ -5,8 +5,9 @@ import type { Clock } from '../clock.ts';
 import { systemClock } from '../clock.ts';
 import type { BackendDevice, DeviceBackend, DeviceSpec, Platform } from '../devices/backend.ts';
 import { CLI, TOOL } from '../name.ts';
+import { commandIn } from '../printed.ts';
 import type { ProcessIdentity, ProcessTable } from '../processes.ts';
-import { identityOf } from '../processes.ts';
+import { ownIdentity } from '../processes.ts';
 import type { RegistryConfig } from './config.ts';
 import {
   consolePortOf,
@@ -67,6 +68,8 @@ import {
   startResource,
   takeTeardowns,
 } from './resources.ts';
+import type { DeviceMemory } from './memory.ts';
+import { memoryOf, memoryPids, recordMemory } from './memory.ts';
 import { loadLane, ownerFromRow, processesOf } from './rows.ts';
 import type {
   SharedCommands,
@@ -108,6 +111,7 @@ import type {
   BorrowShort,
   ClaimedDevice,
   ClaimedPort,
+  DeviceRequest,
   LaneOutcome,
   LaneRef,
   LaneRequest,
@@ -454,8 +458,7 @@ export class Registry {
 
   private self(): ProcessIdentity {
     this.identities();
-    this.selfIdentity ??= identityOf(this.processes, process.pid);
-    if (!this.selfIdentity) throw new Error(`ps could not read this process's start time (pid ${String(process.pid)})`);
+    this.selfIdentity ??= ownIdentity(this.processes);
     return this.selfIdentity;
   }
 
@@ -496,7 +499,7 @@ export class Registry {
 
   private snapshotBeforeLock(): Verdicts {
     const db = this.store.db;
-    const pids: number[] = [];
+    const pids: number[] = memoryPids(db);
     const lanes = new Map<string, ProcessIdentity | null>();
     for (const row of db.prepare('SELECT * FROM claims').all()) {
       const owner = ownerFromRow(row).process;
@@ -726,8 +729,9 @@ export class Registry {
           this.step('claim:committed');
           const device = result.lane.device;
           const held = device ? this.backends[device.platform] : undefined;
-          if (request.device && held && (request.boot || device?.platform === 'android')) {
-            await this.boot(held, result.lane, result.created, caller, me, keeper, progress);
+          if (request.device && held) {
+            const boots = request.boot === true || device?.platform === 'android';
+            await this.ready(held, request.device, boots, result.lane, result.created, caller, me, keeper, progress);
           }
           return { lane: result.lane, created: result.created, ...progress };
         }
@@ -976,8 +980,11 @@ export class Registry {
     return next;
   }
 
-  private async boot(
+  /** Prepares the lane's device and boots it when `boots`; when either fails, a lane this claim created is released. */
+  private async ready(
     backend: DeviceBackend,
+    { prepare, measure }: DeviceRequest,
+    boots: boolean,
     lane: Lane,
     created: boolean,
     caller: Caller,
@@ -987,8 +994,11 @@ export class Registry {
   ): Promise<void> {
     if (!lane.device) return;
     try {
+      if (prepare) progress.notes.push(...(await prepare(lane)));
+      if (!boots) return;
       await backend.boot(lane.device.id, lane.ports.find(p => p.service === EMULATOR_SERVICE)?.port);
       this.step('claim:booted');
+      if (measure) this.countDevice(lane.device.id, await measure(lane.device.id));
     } catch (error) {
       if (created) {
         const work = this.store.write(() => {
@@ -1103,7 +1113,19 @@ export class Registry {
     let deviceName: string | null = null;
     if (needDevice && spec && backend && listed) {
       const strict = request.device?.strict === true;
-      const plan = this.planDevice(spec, strict, request.device?.prefer, backend, listed, me, keeper, now, caller, progress);
+      const plan = this.planDevice(
+        spec,
+        strict,
+        request.device?.prefer,
+        backend,
+        listed,
+        verdicts.table,
+        me,
+        keeper,
+        now,
+        caller,
+        progress,
+      );
       if (plan.kind !== 'assign') return plan;
       deviceName = plan.name;
     }
@@ -1604,18 +1626,18 @@ export class Registry {
     );
   }
 
-  private memoryInUse(pool: readonly Row[], isMine: (row: Row) => boolean): number {
+  private memoryInUse(pool: readonly Row[], running: Verdicts['table'], isMine: (row: Row) => boolean): number {
     const leased = leaseReservations(this.store.db);
     let used = 0;
     for (const row of pool) {
       const busy = optText(row, 'claim_id') !== null || optText(row, 'device_id') === null;
       const deleting = leased.get(text(row, 'name')) === 'delete';
-      if (busy && !deleting && !isMine(row)) used += DEVICE_MEMORY_MB[text(row, 'platform') as Platform];
+      if (busy && !deleting && !isMine(row)) used += memoryOf(this.store.db, row, running);
     }
     return used;
   }
 
-  private poolSummary(pool: readonly Row[]): string {
+  private poolSummary(pool: readonly Row[], running: Verdicts['table']): string {
     const leased = leaseReservations(this.store.db);
     const counts = (platform: Platform) => {
       const rows = pool.filter(r => text(r, 'platform') === platform);
@@ -1623,7 +1645,7 @@ export class Registry {
       const borrowed = rows.filter(r => leased.get(text(r, 'name')) === 'borrow').length;
       return `${String(claimed)} of ${String(rows.length)} ${NOUN[platform]}s claimed${borrowed > 0 ? `, ${String(borrowed)} borrowed` : ''} (at most ${String(poolCap(this.config, platform))})`;
     };
-    const used = this.memoryInUse(pool, () => false);
+    const used = this.memoryInUse(pool, running, () => false);
     return `${counts('ios')}, ${counts('android')}; ${gigabytes(used)} of the ${gigabytes(this.config.memoryBudgetMb)} memory budget in use`;
   }
 
@@ -1633,6 +1655,7 @@ export class Registry {
     prefer: string | undefined,
     backend: DeviceBackend,
     listed: Map<string, BackendDevice>,
+    running: Verdicts['table'],
     me: ProcessIdentity,
     keeper: ProcessIdentity | null,
     now: number,
@@ -1675,11 +1698,11 @@ export class Registry {
     });
     const others = rows.length - (mine ? 1 : 0);
     const room = Math.max(0, poolCap(this.config, platform) - others);
-    const spareMemory = this.config.memoryBudgetMb - this.memoryInUse(pool, isMine);
+    const spareMemory = this.config.memoryBudgetMb - this.memoryInUse(pool, running, isMine);
     const fits = Math.floor(spareMemory / DEVICE_MEMORY_MB[platform]);
     const wait = (queuedAhead: number): Wait => {
       this.dropReservation(me);
-      return { kind: 'wait', platform, queuedAhead, ...this.poolHolders(now, ticket), pool: this.poolSummary(pool) };
+      return { kind: 'wait', platform, queuedAhead, ...this.poolHolders(now, ticket), pool: this.poolSummary(pool, running) };
     };
     const obtainable = Math.min(free.length + room, fits);
     if (ahead > 0 && obtainable <= ahead) return wait(obtainable > 0 ? ahead : 0);
@@ -2538,7 +2561,7 @@ export class Registry {
     });
     const cap = poolCap(this.config, platform);
     const room = Math.max(0, cap - rows.length);
-    const used = this.memoryInUse(pool, () => false);
+    const used = this.memoryInUse(pool, verdicts.table, () => false);
     const fits = Math.max(0, Math.floor((this.config.memoryBudgetMb - used) / DEVICE_MEMORY_MB[platform]));
     const sight: PortSight | null = platform === 'android' ? { listed, listening } : null;
     const consolePorts = sight ? this.freeConsolePorts(sight.listed, sight.listening) : null;
@@ -2683,6 +2706,13 @@ export class Registry {
       const lane = loadLane(this.store.db, ref.id);
       if (!lane) throw new Error(`lane ${ref.id} vanished inside its own transaction`);
       return lane;
+    });
+  }
+
+  /** Records what a pool device counts for in the memory budget from now on; null for its platform's figure. */
+  countDevice(id: string, memory: DeviceMemory | null): void {
+    this.store.write(() => {
+      recordMemory(this.store.db, id, memory);
     });
   }
 
@@ -2932,8 +2962,7 @@ export class Registry {
   touchOwn(owner: Owner, worktree: string, action: string): Lane {
     this.caller(owner, worktree);
     const lane = this.takeBack(owner, worktree);
-    if (!lane)
-      throw new NotClaimed(`${describeOwner(owner)} holds no lane in ${worktree}`, `${CLI} claim   (run in ${worktree})`);
+    if (!lane) throw new NotClaimed(`${describeOwner(owner)} holds no lane in ${worktree}`, `${commandIn(worktree)} claim`);
     return this.touch({ id: lane.id, token: lane.token }, action);
   }
 
@@ -3278,12 +3307,12 @@ function browserServices(request: LaneRequest): ServiceRequest[] {
  * Lane `ref` as the registry has it, read without taking its write lock, so a writer holding the lock doesn't hold the
  * read back; null once the lane has ended, or when there is no registry of this format to read.
  */
-export function readLane(dir: string, ref: LaneRef, lockWaitMs = DEFAULT_LOCK_WAIT_MS): Lane | null {
+export function readLane(dir: string, ref: { id: string; token?: string }, lockWaitMs = DEFAULT_LOCK_WAIT_MS): Lane | null {
   const store = Store.openToRead(dir, lockWaitMs);
   if (!store) return null;
   try {
     const lane = loadLane(store.db, ref.id);
-    return lane?.token === ref.token ? lane : null;
+    return ref.token === undefined || lane?.token === ref.token ? lane : null;
   } finally {
     store.close();
   }

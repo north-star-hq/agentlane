@@ -1,7 +1,7 @@
 ---
 title: Getting started
-short: Connect your coding agent, then have it learn your app.
-summary: "Set up a project once. The next time you ask for a change, a fresh agent can start its own copy of the app and follow the project's instructions to test that change."
+short: Paste one sentence to your coding agent and your app runs in a lane of its own.
+summary: "Your agent starts the app from one sentence. After your yes, it sets up the rest once, and every later session starts from there."
 ---
 
 ## What you need
@@ -16,46 +16,50 @@ summary: "Set up a project once. The next time you ask for a change, a fresh age
 
 If you'd like to try agentlane before changing your own project, [run the Places example](verify.md). It already has a config, a feature map and tests.
 
-To see a web or Expo project of yours running first, start it in its folder. `up` works out the start command from `package.json` and saves it in `agentlane.json`. [Run the app in a lane](up.md#in-a-project-with-no-config-yet) says what it does when it can't tell.
+## 1. Start the app
+
+Start your coding agent in the project and paste this.
+
+```text
+Run `npx -y agentlane up`, outside your sandbox if you have one, and follow what it prints.
+```
+
+In a web or Expo project, `up` works out the start command from `package.json`, starts the app on a free port with a browser or simulator of its own, and saves what it worked out in `agentlane.json`. It ends by telling your agent how to run the tests, what isn't set up yet and what to ask you. When it can't tell how a project starts, it says what it found and what to do next. [Run the app in a lane](up.md#in-a-project-with-no-config-yet) has the details.
+
+You can run it yourself too, from the project's folder:
 
 ```sh
 npx agentlane up
 ```
 
-## 1. Run init in your project
+An agent's sandbox often blocks the ports and processes a running app needs. `up` then says [what to ask you](troubleshooting.md#an-agents-sandbox).
 
-From the root of your repository, run:
+## 2. Say yes to the setup
+
+Your agent asks whether to finish the setup. After your yes, it runs `npx -y agentlane init` and follows what that prints. `init` adds agentlane as a development dependency and connects the [skills, MCP server and hooks](parts.md). It also adds a [short note](install.md#the-note-in-your-instructions-file) to your agent's instructions file, so a new session runs the app through agentlane. It backs up files it changes and shows any trust prompts you need to accept.
+
+To connect every agent you use, run it yourself in the project and pick them from the list. Then ask one of them to do the rest.
 
 ```sh
 npx agentlane init
 ```
 
-Select the agents you use. `init` detects the ones it recognizes, adds agentlane as a development dependency and connects the [skills, MCP server and hooks](parts.md) for the agents you choose. It backs up files it changes and shows any trust prompts you need to accept.
-
-For a scripted install, name the agents explicitly. For example, this installs for Claude Code and Codex.
-
-```sh
-npx agentlane init --agents claude,codex
-```
-
-[Install for your agent](install.md) lists the files, options and plugin setup for all six agents.
-
-## 2. Ask your agent to set the project up
-
-Start your coding agent in the project and send this prompt.
-
 ```text
 Set this project up with agentlane.
 ```
 
+For a scripted install, name the agents, as in `npx agentlane init --agents claude,codex`. [Install for your agent](install.md) lists the files, options and plugin setup for all six agents.
+
 The agent reads your repository, builds on the `agentlane.json` that `up` may have written, checks which tests already pass and asks about anything it can't infer, such as where to get a test account. It starts the app on each configured platform, checks the running services and tries the instructions it wrote. The first native build can take several minutes.
+
+[`doctor`](doctor.md#what-is-left-to-set-up) says what is left of three parts: a database for each lane, sign-in and the guide for checking the app.
 
 Review the changes together. Two files are good places to start.
 
 | Open | What to look for |
 | --- | --- |
 | [`agentlane.json`](config.md) | How each service starts, how the app finds its API, which data each lane gets and how to sign in. |
-| [`.agents/skills/run/features/README.md`](skills.md) | The starting state and a map of the features your agent found, with a page for each one. |
+| [`.agents/skills/run/features/README.md`](skills.md) | The starting state and a list of the features your agent found, with a page for each one it has driven. |
 
 Read the setup report for the checks that passed, the paths the agent hasn't tried and anything it needs from you. Commit the config, hooks, guide and tests you want the team to share. A [fresh worktree](up.md) gets those instructions with the code.
 
@@ -66,7 +70,7 @@ Read the setup report for the checks that passed, the paths the agent hasn't tri
 | ----------------------- | ------------------------------------------------- |
 | Claude Code             | `/setup`, or `/agentlane:setup` with the plugin   |
 | Codex                   | `$setup`                                          |
-| Cursor                  | `/setup`                                          |
+| Grok Build (Cursor)     | `/setup`                                          |
 | GitHub Copilot CLI      | `/setup`                                          |
 | Gemini CLI, Antigravity | Ask for the setup skill by name                   |
 

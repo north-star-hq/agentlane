@@ -83,6 +83,12 @@ const MANAGERS: [string, Record<string, unknown>, string, string][] = [
   ['pnpm-lock.yaml', { 'pnpm-lock.yaml': '' }, `exec pnpm run dev ${FLAGS}`, 'pnpm install --frozen-lockfile'],
   ["Yarn 1's yarn.lock", { 'yarn.lock': '# yarn lockfile v1\n' }, `exec yarn run dev ${FLAGS}`, 'yarn install --frozen-lockfile'],
   [
+    'a package-lock.json whose workspaces may have a node_modules, which npm ci would delete',
+    { 'package.json': { ...VITE, workspaces: ['packages/*'] }, 'package-lock.json': '{}' },
+    `exec npm run dev -- ${FLAGS}`,
+    'npm install --no-save --no-audit --no-fund',
+  ],
+  [
     'no lockfile, which the install must not write',
     {},
     `exec npm run dev -- ${FLAGS}`,
@@ -97,6 +103,21 @@ for (const [what, lock, start, install] of MANAGERS) {
     assert.equal(found.setup, guarded(install));
   });
 }
+
+test('up installs a Yarn 4 project with no lockfile by a command it has, and takes back both things a failed one leaves', t => {
+  const p = project(t, { 'package.json': { ...VITE, packageManager: 'yarn@4.9.2' } });
+  assert.equal(
+    configOf(p.workOut()).setup,
+    '[ -d node_modules ] || [ -f .pnp.cjs ] || yarn install --no-immutable || { rm -rf node_modules .pnp.cjs; exit 1; }',
+  );
+});
+
+test('a script whose name has a space is the one that runs, and not the one its first word names', t => {
+  const scripts = { dev: 'npm run "web local"', 'web local': 'vite', web: 'prisma db push' };
+  const plan = project(t, { 'package.json': { ...VITE, scripts } }).workOut();
+  assert.equal(configOf(plan).start, `exec npm run 'web local' -- ${FLAGS}`);
+  assert.equal(plan.runs, "npm run 'web local'");
+});
 
 test("up refuses two managers' lockfiles, and a manager that isn't installed, before anything runs", t => {
   const both = project(t, { 'package.json': VITE, 'package-lock.json': '{}', 'yarn.lock': '' });
@@ -121,17 +142,56 @@ test("one app in a workspace starts from the root, and of several each is named 
   assert.match(p.refusal().found, /turbo run dev/, "turbo builds the app's packages first, which up would skip");
   fs.rmSync(path.join(p.dir, 'turbo.json'));
 
-  p.write({ 'apps/api/package.json': { scripts: { dev: 'tsx watch src/index.ts' } } });
+  p.write({
+    'apps/api/package.json': { scripts: { dev: 'tsx watch src/index.ts' } },
+    'apps/api/src/index.ts': 'app.listen(4000)',
+  });
   const refused = p.refusal();
   assert.match(
     refused.found,
-    /several things to start: apps\/api \(dev: `tsx watch src\/index\.ts`\), apps\/web \(dev: `vite`\)/,
+    /several things to start: apps\/api \(dev: `tsx watch src\/index\.ts`, and apps\/api\/src\/index\.ts listens on port 4000[^)]*\), apps\/web \(dev: `vite`\)/,
   );
   assert.ok(refused.fix.includes(`up --worktree ${p.dir}/apps/web`), refused.fix);
+  assert.doesNotMatch(refused.fix, /up --worktree \S+apps\/api/, 'up names no step that it refuses again');
   const web = p.workOut(path.join(p.dir, 'apps/web'));
   assert.equal(web.file, path.join(p.dir, 'apps/web/agentlane.json'));
   assert.equal(configOf(web).setup, `cd ../.. && { ${guarded('pnpm install --frozen-lockfile')}; }`);
   assert.match(web.notes.join('\n'), /up starts only this server\. The project also has apps\/api/);
+});
+
+test("where an install up can't vouch for stops every app, up names it once and no app to start", t => {
+  const p = project(t, {
+    'package.json': { private: true, workspaces: ['apps/*'], scripts: { dev: 'turbo run dev', postinstall: 'sh setup.sh' } },
+    'apps/admin/package.json': VITE,
+    'apps/web/package.json': VITE,
+  });
+  const refused = p.refusal();
+  assert.match(refused.found, /apps\/web \(dev: `vite`\); and installing the packages may run `sh setup\.sh`[^;]*$/);
+  assert.doesNotMatch(refused.fix, /up --worktree/);
+});
+
+test("up doesn't ask for a change to the start script alone where it would then refuse the install", t => {
+  const p = project(t, { 'package.json': { ...VITE, scripts: { dev: 'astro dev --port 3000' } } });
+  assert.match(p.refusal().fix, /take the port out of that script.* and run \S+ up again/);
+  p.write({ 'package.json': { ...VITE, scripts: { dev: 'astro dev --port 3000', postinstall: 'sh setup.sh' } } });
+  const refused = p.refusal();
+  assert.match(refused.found, /sets port 3000 itself.*; and installing the packages may run `sh setup\.sh`/);
+  assert.doesNotMatch(refused.fix, /run \S+ up again/);
+});
+
+test("up refuses a script that an install would run in a repository inside this one, whose files git doesn't list", t => {
+  const p = project(t, { 'package.json': { ...VITE, workspaces: ['packages/*'] } });
+  const db = path.join(path.dirname(p.dir), 'db');
+  p.write({ 'package.json': { scripts: { postinstall: 'prisma migrate deploy' } } }, db);
+  p.git('-C', db, 'init', '-q');
+  p.git('-C', db, 'add', '-A');
+  p.git('-C', db, 'commit', '-qm', 'db');
+  p.workOut();
+  const unsafe = /`prisma migrate deploy` \(the postinstall script\) in packages\/db\/package\.json/;
+  p.git('clone', '-q', db, path.join(p.dir, 'packages/db'));
+  assert.match(p.refusal().found, unsafe);
+  p.git('-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', db, 'packages/db');
+  assert.match(p.refusal().found, unsafe);
 });
 
 const OWN_SERVERS: [string, Record<string, unknown>, RegExp][] = [
@@ -164,9 +224,65 @@ const OWN_SERVERS: [string, Record<string, unknown>, RegExp][] = [
     /dev\.js can run other programs/,
   ],
   [
+    "a file loaded first by a name in package.json's imports, which runs other programs",
+    {
+      'package.json': {
+        ...VITE,
+        scripts: { dev: "node --import '#first' node_modules/vite/bin/vite.js" },
+        imports: { '#first': './migrate.mjs' },
+      },
+      'migrate.mjs': "import 'node:child_process'",
+    },
+    /migrate\.mjs can run other programs/,
+  ],
+  [
+    "a file loaded first that isn't there to read",
+    { 'package.json': { ...VITE, scripts: { dev: "node --import '#first' node_modules/vite/bin/vite.js" } } },
+    /up can't find #first, which it runs before the server/,
+  ],
+  [
+    'a file its dev server loads first that runs other programs',
+    {
+      'package.json': { ...VITE, scripts: { dev: 'node -r ./migrate.cjs node_modules/vite/bin/vite.js' } },
+      'migrate.cjs': "require('node:child_process').execSync('prisma db push')",
+    },
+    /migrate\.cjs can run other programs/,
+  ],
+  [
+    'a migration in the wrangler config its script names',
+    {
+      'package.json': { scripts: { dev: 'wrangler dev -c cloudflare/wrangler.toml' } },
+      'cloudflare/wrangler.toml': '[build]\ncommand = "echo \\"tables\\" && prisma db push"\n',
+    },
+    /whose cloudflare\/wrangler\.toml runs `prisma db push` first/,
+  ],
+  [
+    "a migration in the wrangler config above its app's folder",
+    {
+      'apps/api/package.json': { scripts: { dev: 'wrangler dev src/index.ts' } },
+      'wrangler.toml': 'command = "tsc"\n[env.dev.build]\ncommand = "prisma db push"\n',
+    },
+    /whose \.\.\/\.\.\/wrangler\.toml runs `prisma db push` first/,
+  ],
+  [
     'a migration in its install',
     { 'package.json': { ...VITE, scripts: { dev: 'vite', postinstall: 'prisma generate && prisma migrate deploy' } } },
-    /installing the packages runs `prisma migrate deploy` \(the postinstall script\) in package\.json/,
+    /installing the packages may run `prisma migrate deploy` \(the postinstall script\) in package\.json/,
+  ],
+  [
+    'a migration in a script that npm still runs on an install, though its name says publish',
+    { 'package.json': { ...VITE, scripts: { dev: 'vite', prepublish: 'prisma migrate deploy' } }, 'package-lock.json': '{}' },
+    /`prisma migrate deploy` \(the prepublish script\) in package\.json/,
+  ],
+  [
+    'a migration in a manifest that starts with a byte order mark, which npm reads past',
+    { 'package.json': `\uFEFF${JSON.stringify({ ...VITE, scripts: { dev: 'vite', postinstall: 'prisma migrate deploy' } })}` },
+    /`prisma migrate deploy` \(the postinstall script\) in package\.json/,
+  ],
+  [
+    'a migration in a manifest with a comment, which Bun reads',
+    { 'package.json': VITE, 'packages/db/package.json': '{ // tables\n"scripts": { "postinstall": "prisma migrate deploy" }, }' },
+    /`prisma migrate deploy` \(the postinstall script\) in packages\/db\/package\.json/,
   ],
   [
     "a migration in a workspace's install",
@@ -174,7 +290,32 @@ const OWN_SERVERS: [string, Record<string, unknown>, RegExp][] = [
       'package.json': { ...VITE, workspaces: ['packages/*'] },
       'packages/db/package.json': { scripts: { prepare: 'npm run push', push: 'prisma db push' } },
     },
-    /installing the packages runs `prisma db push` \(the push script\) in packages\/db\/package\.json/,
+    /installing the packages may run `prisma db push` \(the push script\) in packages\/db\/package\.json/,
+  ],
+  [
+    "a migration in a pnpm workspace's install",
+    {
+      'package.json': VITE,
+      'pnpm-lock.yaml': '',
+      'pnpm-workspace.yaml': "packages: ['packages/*']\n",
+      'packages/db/package.json': { scripts: { postinstall: 'prisma migrate deploy' } },
+    },
+    /`prisma migrate deploy` \(the postinstall script\) in packages\/db\/package\.json/,
+  ],
+  [
+    'a manifest that only pnpm reads',
+    {
+      'package.json': VITE,
+      'pnpm-lock.yaml': '',
+      'pnpm-workspace.yaml': 'packages:\n  - packages/*\n',
+      'packages/db/package.yaml': 'scripts:\n  postinstall: prisma migrate deploy\n',
+    },
+    /may run scripts in packages\/db\/package\.yaml, which up can't read/,
+  ],
+  [
+    'an install script in a package that may not be one of its workspaces',
+    { 'package.json': { ...VITE, workspaces: ['apps/*'] }, 'tools/x/package.json': { scripts: { postinstall: 'sh x.sh' } } },
+    /`sh x\.sh` \(the postinstall script\) in tools\/x\/package\.json/,
   ],
   ['a PHP app beside Vite', { 'package.json': VITE, artisan: '' }, /artisan says this folder's app is in PHP/],
   ['a Go app beside Vite', { 'package.json': VITE, 'go.mod': '' }, /go\.mod says this folder's app is in Go/],
@@ -190,6 +331,13 @@ for (const [what, files, found] of OWN_SERVERS) {
 
 const STARTS: [string, Record<string, unknown>][] = [
   [
+    'a wrangler config its script names, which only compiles',
+    {
+      'package.json': { scripts: { dev: 'wrangler dev --config cloudflare/wrangler.jsonc' } },
+      'cloudflare/wrangler.jsonc': '{ // "command": "prisma db push"\n "build": { "command": "tsc" } }',
+    },
+  ],
+  [
     'an install that generates code and wires up git hooks',
     {
       'package.json': {
@@ -199,8 +347,13 @@ const STARTS: [string, Record<string, unknown>][] = [
     },
   ],
   [
-    'an install script of a package outside its workspaces',
-    { 'package.json': { ...VITE, workspaces: ['apps/*'] }, 'templates/x/package.json': { scripts: { postinstall: 'sh x.sh' } } },
+    'an install that writes its types under a variable of its own',
+    {
+      'package.json': {
+        ...VITE,
+        scripts: { dev: 'vite', postinstall: 'WRANGLER_LOG=warn npm run --silent types', types: 'wrangler types' },
+      },
+    },
   ],
   [
     'a list of Python packages beside a server of its own',
@@ -212,6 +365,37 @@ const STARTS: [string, Record<string, unknown>][] = [
       'package.json': { scripts: { dev: 'node index.js' } },
       'index.js': "import './src/app.js'",
       'src/app.ts': 'app.listen(port)',
+    },
+  ],
+  [
+    'its server behind a path alias of a tsconfig its own extends',
+    {
+      'package.json': { scripts: { dev: 'tsx watch src/index.ts' } },
+      'tsconfig.json': '{\n  // shared\n  "extends": "./config/base.json",\n}',
+      'config/base.json': { compilerOptions: { baseUrl: '..', paths: { '@/*': ['./src/*'] } } },
+      'src/index.ts': "import { start } from '@/server';\nstart();",
+      'src/server.ts': 'export const start = () => app.listen(process.env.PORT);',
+    },
+  ],
+  [
+    "its server behind an alias in package.json's imports",
+    {
+      'package.json': { scripts: { dev: 'node index.js' }, imports: { '#app/*': './src/*.js' } },
+      'index.js': "import '#app/server'",
+      'src/server.js': 'app.listen(process.env.PORT)',
+    },
+  ],
+  [
+    'a nodemon that runs index.js when nothing names another file',
+    { 'package.json': { scripts: { dev: 'nodemon' } }, 'index.js': 'app.listen(process.env.PORT)' },
+  ],
+  [
+    "a file named to nodemon that its config's own command only gets as an argument",
+    {
+      'package.json': { scripts: { dev: 'nodemon index.js' } },
+      'nodemon.json': { exec: 'ts-node ./src/server.ts' },
+      'index.js': "require('./build/server')",
+      'src/server.ts': 'app.listen(process.env.PORT)',
     },
   ],
 ];
@@ -284,6 +468,35 @@ const USES_DATA: [string, Record<string, unknown>][] = [
   ['code that reads its URL', { 'package.json': VITE, 'src/db.ts': 'connect(process.env.DATABASE_URL)' }],
   ['a compose file', { 'package.json': VITE, 'compose.yaml': 'services:\n  db:\n    image: "postgres:17"\n' }],
   ['a server the app sends its requests to', { 'package.json': VITE, 'vite.config.ts': 'target: "http://localhost:8080"' }],
+  [
+    'a server on this machine that nothing in the lane replaces',
+    { 'package.json': VITE, 'vite.config.ts': 'proxy: { "/api": { target: process.env.API ?? "http://localhost:4000" } }' },
+  ],
+  ['a variable its env example writes with a colon', { 'package.json': VITE, '.env.example': 'DATABASE_URL: \n' }],
+  [
+    'an env file in a folder of the app that its script names',
+    { 'package.json': { ...VITE, scripts: { dev: 'dotenv -e config/.env -- vite' } }, 'config/.env': 'JOBS=redis://localhost' },
+  ],
+  [
+    'an env file of any name beside the app that its script names',
+    { 'package.json': { ...VITE, scripts: { dev: 'dotenv -e dev -- vite' } }, dev: 'JOBS=redis://localhost' },
+  ],
+  [
+    "an env file outside the app's folder that its script names",
+    { 'package.json': { ...VITE, scripts: { dev: 'dotenv -e ../shared/.env -- vite' } } },
+  ],
+  [
+    'a server on another machine that its proxy sends requests to',
+    { 'package.json': VITE, 'vite.config.ts': "export default { server: { proxy: { '/api': 'https://api.example.org' } } }" },
+  ],
+  [
+    'a server on another machine that its rewrites name by a constant',
+    {
+      'package.json': VITE,
+      'next.config.js':
+        "const API = 'https://api.example.org';\nconst rewrites = () => [{ source: '/api/:path*', destination: API }];",
+    },
+  ],
   ['an API whose address it reads', { 'package.json': VITE, 'src/api.ts': 'fetch(import.meta.env.VITE_API_URL)' }],
 ];
 
@@ -293,11 +506,33 @@ for (const [what, files] of USES_DATA) {
   });
 }
 
+test("a name in the code that is only a word, such as a type's, is no sign of a database", t => {
+  const p = project(t, { 'package.json': VITE, 'worker.d.ts': 'type SQL = string;\ninterface Env { DB: D1Database }' });
+  assert.equal(configOf(p.workOut()).open.database, undefined);
+});
+
+test('up reads the code of an app in a folder of examples, and not the examples beside an app', t => {
+  const p = project(t, { 'examples/web/package.json': VITE, 'examples/web/db.ts': 'connect(process.env.DATABASE_URL)' });
+  assert.equal(configOf(p.workOut(path.join(p.dir, 'examples/web'))).open.database, 'open');
+  p.write({ 'package.json': VITE });
+  assert.equal(configOf(p.workOut()).open.database, undefined);
+});
+
+test("an env file that can't be read counts as a database that lanes may share, and a redirect to the project's docs doesn't", t => {
+  const p = project(t, {
+    'package.json': VITE,
+    'next.config.js': "const redirects = () => [{ source: '/docs', destination: 'https://docs.example.org' }];",
+  });
+  assert.equal(configOf(p.workOut()).open.database, undefined);
+  fs.symlinkSync('not/mounted', path.join(p.dir, '.env'));
+  assert.equal(configOf(p.workOut()).open.database, 'open');
+});
+
 test('an env file is read for its names and never its values, also the one only the main checkout has, which up names and leaves there', t => {
   const p = project(t, { 'package.json': VITE });
   const bare = p.workOut();
-  assert.deepEqual(configOf(bare).open, { database: 'none', signin: 'none', guide: 'open' });
-  assert.match(bare.notes.join('\n'), /found none\. If the project has one, set setup\.database to "open" in agentlane\.json/);
+  assert.deepEqual(configOf(bare).open, { signin: 'none', guide: 'open' });
+  assert.equal(bare.guesses.find(({ what }) => what === 'database')?.value, 'agentlane found no data the lanes share');
   p.write({
     '.env.local': 'POSTGRES_URL=postgres://hidden-value\nexport AUTH_SECRET="hidden-value"\n',
     '.env.production': 'A=1',
@@ -399,9 +634,18 @@ test("up doesn't guess where git can't read the repository, since a config elsew
   assert.match(p.refusal().found, /git can't read the repository at .*repo/);
 });
 
-test('up works out a project in no repository, its database included', t => {
+test('up works out a project in no repository, its database and the install scripts far down in it included', t => {
   const p = project(t, { 'package.json': VITE, 'src/db.ts': 'connect(process.env.DATABASE_URL)' });
   fs.rmSync(path.join(p.dir, '.git'), { recursive: true });
+  assert.equal(configOf(p.workOut()).open.database, 'open');
+  p.write({ 'a/b/c/d/e/f/g/h/package.json': { scripts: { postinstall: 'prisma migrate deploy' } } });
+  assert.match(p.refusal().found, /`prisma migrate deploy` .* in a\/b\/c\/d\/e\/f\/g\/h\/package\.json/);
+});
+
+test("a search of the code that git doesn't finish counts as a database that lanes may share", t => {
+  const p = project(t, { 'package.json': VITE });
+  assert.equal(configOf(p.workOut()).open.database, undefined);
+  p.git('config', 'grep.threads', 'not a number');
   assert.equal(configOf(p.workOut()).open.database, 'open');
 });
 
@@ -434,7 +678,20 @@ test('an Expo app in a workspace builds and starts in its own folder, with its i
   const { metro } = config.services as { metro: { start: string; cwd: string } };
   assert.equal(metro.cwd, 'apps/mobile');
   assert.equal(metro.start, 'EXPO_NO_TYPESCRIPT_SETUP=1 exec pnpm run start --port "$AGENTLANE_METRO_PORT"');
-  assert.deepEqual(config.setup, { database: 'none', signin: 'none', guide: 'open' });
+  assert.deepEqual(config.setup, { signin: 'none', guide: 'open' });
+});
+
+test('of several Expo apps, up names a step for the one it starts and what stops the other', t => {
+  const p = project(t, {
+    'apps/phone/package.json': EXPO,
+    'apps/tablet/package.json': EXPO,
+    'apps/tablet/ios/Podfile': '',
+  });
+  p.write({ '.gitignore': 'node_modules\n.expo\n' });
+  const refused = p.refusal();
+  assert.ok(refused.fix.includes(`up --worktree ${p.dir}/apps/phone`), refused.fix);
+  assert.doesNotMatch(refused.fix, /up --worktree \S+apps\/tablet/, 'up names no step that it refuses again');
+  assert.match(refused.found, /apps\/tablet \(start: [^)]*ios is the project's own native code/);
 });
 
 const NOT_ON_IOS: [string, Record<string, unknown>, RegExp][] = [

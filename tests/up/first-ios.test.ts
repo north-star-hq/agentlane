@@ -243,7 +243,7 @@ test(
         inputs: [{ kind: 'command', run: 'sh "$AGENTLANE_EXPO_IOS" key', platforms: ['ios'] }],
         cacheableVariants: ['Debug'],
       },
-      setup: { database: 'none', signin: 'none', guide: 'open' },
+      setup: { signin: 'none', guide: 'open' },
     });
     const udid = lanes(w)[0]?.device?.id ?? '';
     assert.equal(await w.sim.appRunning(udid, ID), true);

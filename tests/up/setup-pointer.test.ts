@@ -65,7 +65,7 @@ test('up and doctor in a project no agent is wired to warn with the setup skill 
   assert.equal(up.code, 0, up.text);
   assert.match(
     up.text,
-    /warn {2}wiring: no agent's skills, MCP server or hooks are set up in this project\n {8}fix: run node_modules\/\.bin\/agentlane init --agents/,
+    /warn {2}wiring: no agent's skills, MCP server or hooks are set up in this project\n {8}fix: ask the person you work for first\. After a yes, run node_modules\/\.bin\/agentlane init (?:--all|--agents [a-z]+(?:,[a-z]+)*)[,;]/,
   );
   namesSetup(up.text, 'up');
   const doctor = await run(w, 'doctor');

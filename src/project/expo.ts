@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { jsonObjectAt } from '../agents/claude-plugin.ts';
-import { envName } from '../name.ts';
+import { CLI, envName } from '../name.ts';
 import { shellQuote } from '../registry/format.ts';
 import { shellLine, type Manifest } from './commands.ts';
 import type { ProjectConfig } from './config.ts';
@@ -72,7 +72,7 @@ export function expoFolderSeen(top: string, folder: string): Lack | null {
   if (!fs.existsSync(path.join(top, '.git')) || git(top, ['check-ignore', '-q', inside]) !== null) return null;
   return {
     found: `Expo keeps its working files in ${path.posix.join(folder, '.expo')}, and git here doesn't ignore that folder`,
-    fix: `add .expo/ to ${path.posix.join(folder, '.gitignore')}, and run up again`,
+    fix: `add .expo/ to ${path.posix.join(folder, '.gitignore')}, and run ${CLI} up again`,
   };
 }
 

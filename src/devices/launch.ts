@@ -105,8 +105,15 @@ export async function ensureSchemeApproval(tools: SimTools, options: SchemeAppro
   return { file, key, before, readBack, changed: true, needsReboot: device.state !== 'Shutdown' };
 }
 
-export async function rebootDevice(tools: SimTools, udid: string, settleMs = 3000): Promise<void> {
+/** Restarts the simulator, running `whileOff` between its shutdown and its boot. */
+export async function rebootDevice(
+  tools: SimTools,
+  udid: string,
+  whileOff: () => Promise<void> = () => Promise.resolve(),
+  settleMs = 3000,
+): Promise<void> {
   await tools.shutdown(udid);
+  await whileOff();
   await tools.boot(udid);
   await tools.sleep(settleMs);
   await requireBooted(tools, udid);

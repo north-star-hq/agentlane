@@ -63,10 +63,10 @@ index bf642ca..2724687 100644
      fun `unknown platform falls back to ios schema`() {
          val tree = TreeNode(attributes = mutableMapOf("bounds" to "[0,0][10,10]", "text" to "x"))
 diff --git a/maestro-client/src/main/java/maestro/drivers/IOSDriver.kt b/maestro-client/src/main/java/maestro/drivers/IOSDriver.kt
-index 8af50e6..8fa6c62 100644
+index 8615998..4a6dde0 100644
 --- a/maestro-client/src/main/java/maestro/drivers/IOSDriver.kt
 +++ b/maestro-client/src/main/java/maestro/drivers/IOSDriver.kt
-@@ -216,6 +216,7 @@ class IOSDriver(
+@@ -218,6 +218,7 @@ class IOSDriver(
          attributes["text"] = element.title?.ifEmpty { element.value } ?: ""
          attributes["hintText"] = element.placeholderValue ?: ""
          attributes["resource-id"] = element.identifier
@@ -75,7 +75,7 @@ index 8af50e6..8fa6c62 100644
          attributes["enabled"] = element.enabled.toString()
          attributes["focused"] = element.hasFocus.toString()
 diff --git a/maestro-client/src/test/java/maestro/drivers/IOSDriverTest.kt b/maestro-client/src/test/java/maestro/drivers/IOSDriverTest.kt
-index a8e332f..be659ab 100644
+index d6bad1e..a0af2b0 100644
 --- a/maestro-client/src/test/java/maestro/drivers/IOSDriverTest.kt
 +++ b/maestro-client/src/test/java/maestro/drivers/IOSDriverTest.kt
 @@ -3,6 +3,9 @@ package maestro.drivers
@@ -88,9 +88,9 @@ index a8e332f..be659ab 100644
  import io.mockk.every
  import io.mockk.mockk
  import io.mockk.verify
-@@ -93,4 +96,25 @@ class IOSDriverTest {
- 
-         verify(exactly = 3) { iosDevice.deviceInfo() }
+@@ -152,4 +155,25 @@ class IOSDriverTest {
+         assertThat(crash).isNull()
+         verify(exactly = 1) { reports.waitForCrashFile("SIM", "com.example.app", any(), 0, any()) }
      }
 +
 +    @Test

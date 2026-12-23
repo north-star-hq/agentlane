@@ -1,7 +1,7 @@
 {
   "name": "agentlane",
   "version": "0.7.2",
-  "description": "Give each AI coding agent its own running app and a shared map of how to test it. Run web, iOS and Android side by side with Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI and Antigravity.",
+  "description": "Give each AI coding agent its own running app and a shared map of how to test it. Run web, iOS and Android side by side with Claude Code, Codex, Grok Build (Cursor), GitHub Copilot, Gemini CLI and Antigravity.",
   "keywords": [
     "ai-agents",
     "coding-agents",
@@ -9,6 +9,7 @@
     "mcp",
     "claude-code",
     "codex",
+    "grok-build",
     "cursor",
     "github-copilot",
     "gemini-cli",
@@ -54,7 +55,6 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --import ./tests/support/isolate.ts --test 'tests/**/*.test.ts'",
     "schema": "node src/cli.ts schema > schema/agentlane.schema.json",
-    "hero": "node scripts/hero/generate.ts",
     "site": "node site/build/build.ts"
   },
   "devDependencies": {

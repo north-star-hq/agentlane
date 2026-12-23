@@ -39,7 +39,7 @@ summary: "A worktree gives your agent a copy of the code. A lane runs that code 
 
 ## agentlane and your agent's own worktrees
 
-Claude Code's `--worktree`, the Codex app's worktrees and Cursor's worktrees each give an agent its own checkout, so parallel edits don't collide. Codex and Cursor can also run setup scripts in every new one. A lane runs the app from that checkout, and [`doctor`](doctor.md) confirms that every server is running [that worktree's code](services.md).
+Claude Code's `--worktree`, the Codex app's worktrees and Grok Build's worktrees each give an agent its own checkout, so parallel edits don't collide. Codex and Grok Build can also run setup scripts in every new one. A lane runs the app from that checkout, and [`doctor`](doctor.md) confirms that every server is running [that worktree's code](services.md).
 
 ## More tools nearby
 
@@ -52,7 +52,7 @@ agentlane's job is the whole environment an agent needs to run your app, for eve
 
 - **A full lane per agent.** Each session gets its own ports, dev servers, data, and simulator, emulator or browser, so parallel agents never share a port, a device or a database.
 - **iOS, Android and web in one tool**, with one config, one set of commands and one lane that can hold a device and a browser together.
-- **Every major agent.** Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI and Antigravity reach it through the CLI, the MCP server and the same skills.
+- **Every major agent.** Claude Code, Codex, Grok Build (Cursor), GitHub Copilot, Gemini CLI and Antigravity reach it through the CLI, the MCP server and the same skills.
 - **Checks before trust.** `doctor` confirms that each server on a lane's ports runs that worktree's code, and that the app on the device is the build `up` installed.
 - **Cleanup on its own.** A lane's servers stop and its data is torn down when the session ends, and a crashed session's lane is parked within minutes and ended 30 minutes later. A lane nobody uses gives its device back after 30 minutes.
 - **Speed.** A warm driver per lane, a patched Maestro and a build cache shared by every worktree. [What makes it fast](speed.md) shows how.
