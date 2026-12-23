@@ -278,6 +278,8 @@ interface Candidate {
   install: CantWorkOut | null;
 }
 
+const starts = ({ why, install }: Candidate) => why === null && install === null;
+
 function tryStarting(project: Project, pkg: PlacedPackage, script: StartScript): Candidate {
   const install = refusalOf(() => installing(project, pkg));
   if (script.kind !== 'server') return { pkg, script, why: script.found, install };
@@ -297,14 +299,19 @@ function chooseServer(project: Project, home: PlacedPackage | null): Server {
       const script = startOf(pkg);
       return script ? [{ pkg, script }] : [];
     });
-  const tried = () => others.map(({ pkg, script }) => tryStarting(project, pkg, script));
-  const stepsTo = (candidates: readonly Candidate[]): string => {
-    const steps = candidates
-      .filter(c => c.why === null && c.install === null)
-      .map(c => `${CLI} up --worktree ${shellQuote(path.join(top, c.pkg.folder))}`);
-    const more = steps.length - LISTED;
-    return `${steps.slice(0, LISTED).join(', or ')}${more > 0 ? `, or one of the ${String(more)} others that start` : ''}`;
+  const tried = (): Candidate[] => {
+    const candidates: Candidate[] = [];
+    for (const { pkg, script } of others) {
+      candidates.push(tryStarting(project, pkg, script));
+      if (candidates.filter(starts).length === LISTED) break;
+    }
+    return candidates;
   };
+  const stepsTo = (candidates: readonly Candidate[]): string =>
+    candidates
+      .filter(starts)
+      .map(c => `${CLI} up --worktree ${shellQuote(path.join(top, c.pkg.folder))}`)
+      .join(', or ');
   const refuse = (why: string, fix: string, orElse = '', script?: string): never => {
     throw new CantWorkOut(project.start, why, `${fix}${orElse === '' ? '' : `; or start one app alone: ${orElse}`}`, script);
   };
@@ -380,7 +387,8 @@ function chooseServer(project: Project, home: PlacedPackage | null): Server {
     const candidates = tried();
     const steps = stepsTo(candidates);
     const stops = new Set(candidates.flatMap(c => c.install?.why ?? []));
-    const listed = some([...candidates.map(c => describe(c.pkg, c.script, c.why)), ...languages], LISTED);
+    const untried = others.slice(candidates.length).map(({ pkg, script }) => describe(pkg, script));
+    const listed = some([...candidates.map(c => describe(c.pkg, c.script, c.why)), ...untried, ...languages], LISTED);
     const things = others.length + languages.length === 1 ? 'one other thing to start' : 'several things to start';
     const each = byHand(`write ${CONFIG_FILE} at ${top} with a service for each${safely}`);
     const blocked = candidates.find(c => c.why === null)?.install;
@@ -560,22 +568,17 @@ function installFolder({ top }: Project, pkg: PlacedPackage): string {
 
 const INSTALLED = ['dependencies', 'devDependencies', 'optionalDependencies', 'workspaces'];
 
+const listsPackages = ({ manifest }: PlacedPackage) => INSTALLED.some(field => Object.keys(manifest[field] ?? {}).length > 0);
+
 /** Whether the app in `pkg` has packages to install. */
 function installs(project: Project, pkg: PlacedPackage): boolean {
-  const root = project.packages.find(p => path.join(project.top, p.folder) === installFolder(project, pkg));
-  return [pkg, root].some(p => INSTALLED.some(field => Object.keys(p?.manifest[field] ?? {}).length > 0));
+  if (listsPackages(pkg)) return true;
+  const folder = path.relative(project.top, installFolder(project, pkg));
+  return project.packages.some(p => p.folder === folder && listsPackages(p));
 }
 
 function installing(project: Project, pkg: PlacedPackage): Installing {
   const { top, start, env, unsafeInstall } = project;
-  const choice = packageManagerOf(path.join(top, pkg.folder), top, {});
-  const dir = installFolder(project, pkg);
-  const found = {
-    manager: choice.manager,
-    dir,
-    source: choice.source,
-    plugAndPlay: choice.manager === 'yarn' && !choice.classicYarn,
-  };
   const needed = installs(project, pkg);
   if (needed && unsafeInstall !== null) {
     throw new CantWorkOut(
@@ -584,6 +587,8 @@ function installing(project: Project, pkg: PlacedPackage): Installing {
       byHand(`write ${CONFIG_FILE} with the command that starts the app on the lane's port, and with ${SAFE_INSTALL}`),
     );
   }
+  const choice = packageManagerOf(path.join(top, pkg.folder), top, {});
+  const dir = installFolder(project, pkg);
   const locks = lockfilesIn(dir);
   const named = choice.source.includes('packageManager');
   if (new Set(locks.map(([, manager]) => manager)).size > 1 && !named) {
@@ -600,6 +605,12 @@ function installing(project: Project, pkg: PlacedPackage): Installing {
       `install ${choice.manager}, and run up again`,
     );
   }
+  const found = {
+    manager: choice.manager,
+    dir,
+    source: choice.source,
+    plugAndPlay: choice.manager === 'yarn' && !choice.classicYarn,
+  };
   if (!needed) return { ...found, command: null };
 
   const locked = locks.some(([, manager]) => manager === choice.manager);
