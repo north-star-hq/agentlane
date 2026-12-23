@@ -40,6 +40,8 @@ interface Device {
   locationSimulation: LocationSimulationEvent[];
   /** The apps running at each SpringBoard restart. */
   restarts: string[][];
+  /** The services its launchd was told to leave off, and those it left off when it last started. */
+  services: { recorded: Set<string>; off: Set<string> };
 }
 
 /** How long after SIGTERM a SpringBoard logs how the last one ended, as one did on iOS 26.5. */
@@ -78,6 +80,8 @@ export class FakeSim implements SimTools {
   springBoardExitSignal = 'SIGTERM';
   /** A folder to copy each installed bundle into, as simctl does; unset, an app's container is the path it came from. */
   installsInto: string | undefined;
+  /** A runtime whose launchd starts every service, whatever it was told to leave off. */
+  forgetsServices = false;
   private installs = 0;
   private clock = CLOCK.getTime();
 
@@ -92,6 +96,7 @@ export class FakeSim implements SimTools {
       springBoard: [],
       locationSimulation: [],
       restarts: [],
+      services: { recorded: new Set(), off: new Set() },
     };
     this.devices.set(udid, device);
     return device;
@@ -385,6 +390,21 @@ export class FakeSim implements SimTools {
     device.bootedAt = this.clock;
     delete device.location;
     device.statusBar = {};
+    device.services.off = this.forgetsServices ? new Set() : new Set(device.services.recorded);
+    return Promise.resolve();
+  }
+
+  readServicesOff(udid: string): Promise<string[]> {
+    this.call('readServicesOff', udid);
+    return Promise.resolve([...this.booted(udid).services.off]);
+  }
+
+  writeServicesOff(udid: string, off: ReadonlySet<string>, among: ReadonlySet<string>): Promise<void> {
+    this.call('writeServicesOff', udid);
+    const { info, services } = this.get(udid);
+    if (info.state !== 'Shutdown') throw new Error(`fake: ${udid} is ${info.state}, so its launchd would write the record back`);
+    for (const label of among) if (!off.has(label)) services.recorded.delete(label);
+    for (const label of off) services.recorded.add(label);
     return Promise.resolve();
   }
 

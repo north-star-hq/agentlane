@@ -212,6 +212,13 @@ test('an invalid config is refused with the path of the bad field and the schema
       /must be one of "ios", "android", not "web"/,
     ],
     [
+      'an unknown simulator feature',
+      config({ extra: { simulator: { keep: ['pus'] } } }),
+      '/simulator/keep/0',
+      '#/$defs/features/items/enum',
+      /must be one of "push", .*, not "pus"/,
+    ],
+    [
       'an unknown cache input kind',
       config({ extra: { buildCache: { inputs: [{ kind: 'glob', paths: ['x'] }], cacheableVariants: [] } } }),
       '/buildCache/inputs/0',

@@ -69,6 +69,14 @@ export interface SimTools {
   shutdown(udid: string): Promise<void>;
   boot(udid: string): Promise<void>;
 
+  /** The launchd services that are turned off in the booted simulator, by label. */
+  readServicesOff(udid: string): Promise<string[]>;
+  /**
+   * Turns off, of the services in `among`, exactly those in `off` from the simulator's next boot on. Only for one that is
+   * shut down: the launchd of a running one keeps its own copy and writes it back.
+   */
+  writeServicesOff(udid: string, off: ReadonlySet<string>, among: ReadonlySet<string>): Promise<void>;
+
   now(): Date;
   sleep(ms: number): Promise<void>;
 }

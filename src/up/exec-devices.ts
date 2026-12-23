@@ -18,7 +18,7 @@ import type { ClaimedDevice, Lane } from '../registry/types.ts';
 import type { EnvDeps } from './deps.ts';
 import { laneDir } from './lane-files.ts';
 import { endLoan, liveLoan, loansDir, newLoanId, writeLoan } from './loans.ts';
-import { bootDevice } from './up.ts';
+import { bootSimulator, slimPlan, type SlimSource } from './simulator.ts';
 
 const NOUN: Readonly<Record<Platform, string>> = { ios: 'simulator', android: 'emulator' };
 
@@ -108,6 +108,8 @@ export interface DeviceSetup {
   hygiene: HygieneOptions;
   /** On a simulator, the app's URL scheme to approve before boot, and the app it opens; null when there is none to approve. */
   approval: { scheme: string; bundleId: string } | null;
+  /** Where to read which background services a borrowed simulator goes without: those the lane's own does. */
+  slim: SlimSource;
   /** On an emulator, the adb reverse rules up sets on the lane's own, device port to Mac port; empty on a simulator. */
   reverse: ReadonlyMap<number, number>;
 }
@@ -189,7 +191,7 @@ async function prepareSimulators(
   devices: readonly ClaimedDevice[],
   setup: DeviceSetup,
 ): Promise<(string | null)[]> {
-  const { approval, hygiene } = setup;
+  const { approval, hygiene, slim } = setup;
   // The keyboard step's `defaults write ... DevicePreferences -dict-add` reads the Simulator app's whole DevicePreferences
   // from the host's defaults and writes it back with one device's entry added, so two at once can drop each other's.
   let hygieneTurn: Promise<unknown> = Promise.resolve();
@@ -202,7 +204,7 @@ async function prepareSimulators(
         throw new Error(`${device.name}: ${firstLine(error)}`, { cause: error });
       }
       try {
-        await bootDevice(sim, device.id, approved?.needsReboot ?? false);
+        await bootSimulator(sim, device.id, slimPlan(slim, device.runtime), approved?.needsReboot ?? false);
       } catch (error) {
         throw new Error(`${device.name} did not boot (${firstLine(error)})`, { cause: error });
       }

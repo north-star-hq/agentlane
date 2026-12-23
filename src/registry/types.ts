@@ -18,6 +18,13 @@ export interface DeviceRequest {
   strict?: boolean | undefined;
   /** The pool device to take when it is free and fits, such as the one a parked lane gave back. */
   prefer?: string | undefined;
+  /**
+   * What one on `runtime` counts for in the memory budget while `lane`, or a lane yet to be made, holds it;
+   * DEVICE_MEMORY_MB when absent.
+   */
+  memoryMb?: ((runtime: string, lane: string | null) => number) | undefined;
+  /** Readies the device once the lane holds it, before the claim boots it, and says what to tell the caller. */
+  prepare?: ((lane: Lane) => Promise<string[]>) | undefined;
 }
 
 export interface BrowserRequest {
@@ -250,6 +257,8 @@ export interface PoolDeviceStatus {
   state: DeviceState | 'creating';
   /** Null unless the device is lent to a run. */
   borrow: PoolBorrow | null;
+  /** What it counts for in the memory budget while a lane or a run holds it. */
+  memoryMb: number;
 }
 
 /** Why a borrow lent fewer devices than it was asked for. */

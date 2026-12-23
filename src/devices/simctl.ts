@@ -4,6 +4,8 @@ import { promisify } from 'node:util';
 import { UsageError } from '../registry/refusal.ts';
 import type { BackendDevice, DeviceBackend, DeviceSpec, SpecRequest } from './backend.ts';
 import { DeviceBackendError, DeviceRunningError } from './backend.ts';
+import { writeServicesOff } from './services-off.ts';
+import { SLIMMABLE } from './slim.ts';
 
 export interface SimDeviceType {
   identifier: string;
@@ -151,6 +153,18 @@ export function parseDeviceList(json: string): BackendDevice[] {
   return devices;
 }
 
+/**
+ * Has a simulator that goes back to the pool start with every service, as Apple ships it. The next lane may belong to a
+ * project whose agentlane is older than slim simulators and couldn't turn on what its app needs.
+ */
+function turnServicesOn(id: string): void {
+  try {
+    writeServicesOff(id, new Set(), SLIMMABLE);
+  } catch {
+    return;
+  }
+}
+
 export const simctlBackend: DeviceBackend = {
   platform: 'ios',
 
@@ -180,9 +194,9 @@ export const simctlBackend: DeviceBackend = {
     try {
       simctl(['shutdown', id], 120_000);
     } catch (error) {
-      if (error instanceof DeviceBackendError && error.message.includes('current state: Shutdown')) return;
-      throw error;
+      if (!(error instanceof DeviceBackendError && error.message.includes('current state: Shutdown'))) throw error;
     }
+    turnServicesOn(id);
   },
 
   async boot(id) {

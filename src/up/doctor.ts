@@ -31,10 +31,11 @@ import { formatTime } from '../registry/format.ts';
 import { readLaneNeeds } from '../registry/registry.ts';
 import { SHARED_READY_RUN_MAX_MS } from '../registry/shared.ts';
 import { describeRestarts } from '../registry/parks.ts';
-import type { LaneInfo, ParkStatus } from '../registry/types.ts';
+import type { ClaimedDevice, LaneInfo, ParkStatus } from '../registry/types.ts';
 import { explainInspection, inspectService, listenersElsewhere } from '../services/services.ts';
 import type { EnvDeps } from './deps.ts';
 import { toolchainFindings } from './preflight.ts';
+import { describeLacking, describeServices, readUses, slimPlan } from './simulator.ts';
 
 export interface DoctorCheck {
   name: string;
@@ -174,6 +175,29 @@ async function androidHygieneCheck(deps: EnvDeps, config: MobileConfig, serial: 
     };
   } catch (error) {
     return { name: 'hygiene', ok: false, detail: message(error), fix: UP };
+  }
+}
+
+async function backgroundServicesCheck(
+  deps: EnvDeps,
+  sim: SimTools,
+  config: MobileConfig,
+  lane: LaneInfo & { device: ClaimedDevice },
+): Promise<DoctorCheck> {
+  const name = 'background services';
+  const { device } = lane;
+  try {
+    const [bundle, off] = await Promise.all([sim.appContainer(device.id, config.app.bundleId), sim.readServicesOff(device.id)]);
+    const plan = slimPlan({ state: stateDir(deps.env), lane: lane.id, config }, device.runtime, readUses(bundle));
+    const lacking = describeLacking(plan, off);
+    return {
+      name,
+      ok: lacking === null,
+      detail: lacking ?? describeServices(plan, off, device.runtimeName),
+      fix: `${UP} (it restarts the simulator with what it lacks on)`,
+    };
+  } catch (error) {
+    return { name, ok: false, detail: message(error), fix: UP };
   }
 }
 
@@ -375,6 +399,7 @@ export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<Docto
   });
 
   if (booted) {
+    if (lane.device) checks.push(await backgroundServicesCheck(deps, sim, mobile, { ...lane, device: lane.device }));
     try {
       checks.push(...(await appChecks(sim, mobile, lane, udid, input.installed)));
     } catch (error) {

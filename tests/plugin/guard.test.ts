@@ -416,7 +416,17 @@ function poolSimulator(
   const borrow: PoolBorrow | null = lent
     ? { lane: lent.lane.id, pid: lent.pid, since: NOW - 60_000, holder: lent.holder ?? 'running', serial: null }
     : null;
-  return { name, platform: 'ios', id, deviceTypeName: 'iPhone 17', runtimeName: 'iOS 26.5', laneId: null, state, borrow };
+  return {
+    name,
+    platform: 'ios',
+    id,
+    deviceTypeName: 'iPhone 17',
+    runtimeName: 'iOS 26.5',
+    laneId: null,
+    state,
+    borrow,
+    memoryMb: 4000,
+  };
 }
 
 const lentToMine = poolSimulator(LENT_MINE_UDID, 'agentlane-pool-ffffff', { lane: mineIos, pid: MY_RUN });
@@ -584,6 +594,7 @@ function poolEmulator(
     laneId: null,
     state,
     borrow,
+    memoryMb: 3400,
   };
 }
 

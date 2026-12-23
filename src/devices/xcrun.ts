@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
+import { writeServicesOff } from './services-off.ts';
 import type {
   Appearance,
   Coordinate,
@@ -203,6 +204,11 @@ export function parseAppPid(launchctlList: string, bundleId: string): number | u
     if (label?.startsWith(`UIKitApplication:${bundleId}[`) && pid !== undefined && /^\d+$/.test(pid)) return Number(pid);
   }
   return undefined;
+}
+
+/** The labels `launchctl print-disabled` lists as off, in the wording of iOS 26 (disabled) or an earlier one (true). */
+export function parseServicesOff(printDisabled: string): string[] {
+  return [...printDisabled.matchAll(/^\s*"([^"]+)" => (?:disabled|true)\s*$/gm)].flatMap(([, label]) => label ?? []);
 }
 
 export function parsePlistBoolean(raw: string): boolean | undefined {
@@ -431,6 +437,15 @@ export function createXcrunTools(options: XcrunToolsOptions = {}): SimTools {
     async boot(udid) {
       await simctl(['boot', udid]);
       await simctl(['bootstatus', udid, '-b']);
+    },
+
+    async readServicesOff(udid) {
+      return parseServicesOff(await simctl(['spawn', udid, 'launchctl', 'print-disabled', 'system']));
+    },
+
+    writeServicesOff(udid, off, among) {
+      writeServicesOff(udid, off, among);
+      return Promise.resolve();
     },
 
     now: () => new Date(),

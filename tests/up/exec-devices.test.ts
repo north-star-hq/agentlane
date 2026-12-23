@@ -176,10 +176,11 @@ test(
       assert.equal(device.appearance, 'light');
       assert.equal(sim.hostKeyboard.get(id), false, 'the hardware keyboard is disconnected');
       assert.deepEqual(device.location?.coordinate, DEFAULT_FIXTURE_LOCATION);
+      assert.ok(device.services.off.has('com.apple.healthd'), 'it runs the services the app has no use for');
     }
     assert.equal(w.driverStarts.length, startsBefore, 'no driver was started');
     const hygieneTurns = sim.calls
-      .filter(c => !/^(device|boot) /.test(c))
+      .filter(c => !/^(device|writeServicesOff|boot) /.test(c))
       .map(c => c.split(' ')[1] ?? '')
       .filter(id => lent.includes(id))
       .filter((id, i, all) => i === 0 || all[i - 1] !== id);

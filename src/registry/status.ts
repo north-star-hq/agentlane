@@ -9,9 +9,10 @@ import { hostSession, isProven, judgeProcess, ownerState, worktreeState, type Pr
 import { readCheck, RETURN_WINDOW_MS } from './owner-checks.ts';
 import { readPark } from './parks.ts';
 import { pendingTeardowns } from './resources.ts';
+import { memoryOf, platformMemory } from './memory.ts';
 import { endedFromHistory, loadLaneInfo } from './rows.ts';
 import { readShared } from './shared.ts';
-import type { Store } from './store.ts';
+import type { Row, Store } from './store.ts';
 import { int, optText, text } from './store.ts';
 import type {
   LaneGone,
@@ -41,9 +42,14 @@ const SHARED_ADDITIONS = ['shared_services', 'shared_needs', 'resources.reposito
 /** What a registry only 0.6.4 or earlier has opened lacks of borrowed devices' records; status reads such a registry as having none. */
 const BORROW_ADDITIONS = ['device_leases.lane'];
 
+/** What a registry only 0.7.2 or earlier has opened lacks of each device's memory; status counts such a device by its platform. */
+const MEMORY_ADDITIONS = ['device_memory'];
+
+const READ_WITHOUT = [...SHARED_ADDITIONS, ...BORROW_ADDITIONS, ...MEMORY_ADDITIONS];
+
 /** Whether status can read a registry that lacks `lacking` without upgrading it first. */
 export function readsAsIs(lacking: readonly string[]): boolean {
-  return lacking.every(a => SHARED_ADDITIONS.includes(a) || BORROW_ADDITIONS.includes(a));
+  return lacking.every(a => READ_WITHOUT.includes(a));
 }
 
 function processState(verdict: ProcessVerdict): ProcessState {
@@ -135,6 +141,8 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
       ownerGone,
     };
   });
+  const countOf = (row: Row): number =>
+    lacking.some(a => MEMORY_ADDITIONS.includes(a)) ? platformMemory(row) : memoryOf(db, row);
   report.pool = db
     .prepare('SELECT * FROM devices ORDER BY created_at, name')
     .all()
@@ -157,6 +165,7 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
             holder: processState(judgeProcess(lent.holder, table)),
             serial: lent.consolePort === null ? null : emulatorSerial(lent.consolePort),
           },
+          memoryMb: countOf(row),
         };
       }
       const id = optText(row, 'device_id');
@@ -169,6 +178,7 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
         laneId: optText(row, 'claim_id'),
         state: id === null ? 'creating' : stateOf(platform, id),
         borrow: null,
+        memoryMb: countOf(row),
       };
     });
   report.queue = db
