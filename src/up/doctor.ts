@@ -72,6 +72,9 @@ function variantCheck(verdict: VariantVerdict, expected: string): DoctorCheck {
 
 const UP = `${CLI} up`;
 
+export const SHARED_DATABASE =
+  "this project's lanes may use one development database together, so what one lane writes can change what another sees";
+
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -289,6 +292,17 @@ export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<Docto
           fix: setupFix(`fix it by hand ('${CLI} schema' prints its JSON Schema)`),
         },
   );
+  if (config?.setup?.database === 'open') {
+    checks.push({
+      name: 'database',
+      ok: true,
+      warning: true,
+      detail: SHARED_DATABASE,
+      fix: setupFix(
+        `give each lane its own under resources in ${config.file} and remove setup.database there, or set it to "none" if the project has no database`,
+      ),
+    });
+  }
   checks.push(...wiringChecks(config, input.folder, deps.env));
   const asked = input.platform;
   const held = lane?.device;

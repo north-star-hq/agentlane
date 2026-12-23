@@ -10,7 +10,8 @@ import { HookFailed } from './hooks/run.ts';
 import { CLI, CONFIG_FILE, envName, TOOL } from './name.ts';
 import type { ProjectConfig, ProjectPlatform } from './project/config.ts';
 import { findProjectConfig, forPlatform, loadProjectConfig, ProjectConfigError, withoutApp } from './project/config.ts';
-import { PROJECT_PLATFORMS, schemaText } from './project/schema.ts';
+import { CantWorkOut, workOutConfig } from './project/detect.ts';
+import { PROJECT_PLATFORMS, schemaText, WEB_PLATFORM } from './project/schema.ts';
 import { shellQuote } from './registry/format.ts';
 import { ownerKey, resolveOwner } from './registry/owner.ts';
 import { stateDir } from './registry/paths.ts';
@@ -26,6 +27,7 @@ import { execInLane } from './up/exec.ts';
 import { EXEC_OPTIONS, splitExecArgs } from './up/exec-args.ts';
 import { parseDevices } from './up/exec-devices.ts';
 import type { BringUpEnd } from './up/exec-up.ts';
+import { FirstUpFailed } from './up/first-up.ts';
 import { Unmet } from './up/preflight.ts';
 import { ResourceFailed } from './up/resources.ts';
 import { restart } from './up/restart.ts';
@@ -168,6 +170,10 @@ function report(error: unknown, command: string, deps: EnvDeps): number {
     say(error.message);
     return EXIT_USAGE;
   }
+  if (error instanceof FirstUpFailed) {
+    say(error.message);
+    return EXIT_FAILED;
+  }
   if (
     error instanceof HookFailed ||
     error instanceof ResourceFailed ||
@@ -265,7 +271,22 @@ async function runExec(args: string[], deps: EnvDeps): Promise<number> {
     for (const line of summary) upDeps.log(line);
     return result.doctor.ok ? { code: null, said: [] } : { code: EXIT_FAILED, said: summary };
   };
-  return execInLane(deps, command, { door: { platform, bringUp }, ...(devices === undefined ? {} : { devices }) });
+  const cantWorkOut = () => {
+    if (!app || (platform ?? WEB_PLATFORM) !== WEB_PLATFORM) {
+      return {
+        found: `up works a config out only for a web app`,
+        fix: setupFix(`write ${CONFIG_FILE} ('${CLI} schema' prints its JSON Schema) and run exec again`),
+      };
+    }
+    try {
+      workOutConfig(deps.cwd, deps.env, stateDir(deps.env));
+      return null;
+    } catch (error) {
+      if (error instanceof CantWorkOut) return { found: error.found, fix: error.fix };
+      throw error;
+    }
+  };
+  return execInLane(deps, command, { door: { platform, bringUp, cantWorkOut }, ...(devices === undefined ? {} : { devices }) });
 }
 
 async function runRestart(args: string[], deps: EnvDeps, stdout: (text: string) => void): Promise<number> {
@@ -302,7 +323,7 @@ async function runDoctor(args: string[], deps: EnvDeps, stdout: (text: string) =
   let config: ProjectConfig | null = null;
   let configProblem: string | null = null;
   const record = lane ? readUpRecord(laneDir(state, lane.id)) : null;
-  const file = record?.config ?? findProjectConfig(deps.cwd);
+  const file = record && !record.unwritten ? record.config : findProjectConfig(deps.cwd);
   if (!file) configProblem = `no ${CONFIG_FILE} in ${deps.cwd} or above it`;
   else {
     try {
