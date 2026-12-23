@@ -377,9 +377,9 @@ export type ReapStart = { kind: 'taken'; lane: Lane; gone: OwnerGone } | { kind:
 
 const NOUN: Readonly<Record<Platform, string>> = { ios: 'simulator', android: 'emulator' };
 
-/** Whether a claim boots the lane's device itself; it always does an emulator, whose console port it holds. */
-function bootsDevice(request: LaneRequest): boolean {
-  return request.device !== null && (request.boot === true || request.device.platform === 'android');
+/** Whether a claim boots a lane's device of `platform` itself; it always does an emulator, whose console port it holds. */
+function bootsDevice(request: LaneRequest, platform: Platform | undefined = request.device?.platform): boolean {
+  return request.device !== null && (request.boot === true || platform === 'android');
 }
 
 function emulatorConsolePorts(): number[] {
@@ -693,11 +693,14 @@ export class Registry {
   async claim(request: LaneRequest): Promise<LaneOutcome> {
     if (this.claiming) throw new Error('a Registry claims one lane at a time');
     this.claiming = true;
-    let start: number | null = null;
+    let start = null as number | null;
+    const starting = () => {
+      start ??= this.beginLaneStart();
+    };
     let outcome: LaneOutcome;
     try {
-      if (bootsDevice(request)) start = this.beginLaneStart();
-      outcome = await this.claimOnce(request);
+      if (bootsDevice(request)) starting();
+      outcome = await this.claimOnce(request, starting);
     } finally {
       this.claiming = false;
       if (start !== null) this.endLaneStart(start);
@@ -706,7 +709,8 @@ export class Registry {
     return outcome;
   }
 
-  private async claimOnce(request: LaneRequest): Promise<LaneOutcome> {
+  /** Calls `starting` before it boots a device. */
+  private async claimOnce(request: LaneRequest, starting: () => void): Promise<LaneOutcome> {
     this.validate(request);
     const backend = request.device ? this.backend(request.device.platform) : null;
     const spec = backend && request.device ? backend.resolveSpec(request.device) : null;
@@ -773,8 +777,10 @@ export class Registry {
           const device = result.lane.device;
           const held = device ? this.backends[device.platform] : undefined;
           if (request.device && held) {
-            const boots = bootsDevice(request);
-            await this.ready(held, request.device, boots, result.lane, result.created, caller, me, keeper, progress);
+            const boots = bootsDevice(request, held.platform);
+            if (boots) starting();
+            const work = held.platform === request.device.platform ? request.device : {};
+            await this.ready(held, work, boots, result.lane, result.created, caller, me, keeper, progress);
           }
           const { notes, found, replacedDriver } = progress;
           const outcome = { lane: result.lane, created: result.created, notes, found, replacedDriver };
@@ -1098,7 +1104,7 @@ export class Registry {
   /** Prepares the lane's device and boots it when `boots`; when either fails, a lane this claim created is released. */
   private async ready(
     backend: DeviceBackend,
-    { prepare, measure }: DeviceRequest,
+    { prepare, measure }: Pick<DeviceRequest, 'prepare' | 'measure'>,
     boots: boolean,
     lane: Lane,
     created: boolean,
