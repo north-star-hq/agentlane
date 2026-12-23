@@ -31,6 +31,8 @@ const REDIRECTED = [
 ];
 
 const CLEARED = [
+  'INIT_CWD',
+  'PWD',
   'ANDROID_USER_HOME',
   'ANDROID_AVD_HOME',
   'ANDROID_SDK_HOME',

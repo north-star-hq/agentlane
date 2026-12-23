@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { CLI, FORMER, TOOL } from '../name.ts';
+import { BIN, CLI, FORMER, TOOL } from '../name.ts';
 
 export const SKILLS_DIR = fileURLToPath(new URL('../../skills/', import.meta.url));
 
@@ -58,14 +58,14 @@ export function stubOf(skill: Skill): string {
 ${skill.frontmatter}
 ---
 
-Run \`${fetchCommand(skill.name)}\` from the project root and follow what it prints. It prints this skill for the version of the toolkit installed in this project.
+Run \`${fetchCommand(skill.name, BIN)}\` from the project root and follow what it prints. It prints this skill for the version of the toolkit installed in this project.
 `;
 }
 
 export function isStubOf(text: string, name: string): boolean {
   try {
     const skill = parseSkill(text, name);
-    return skill.name === name && [CLI, FORMER.cli].some(cli => skill.body.includes(fetchCommand(name, cli)));
+    return skill.name === name && [BIN, FORMER.cli].some(cli => skill.body.includes(fetchCommand(name, cli)));
   } catch {
     return false;
   }

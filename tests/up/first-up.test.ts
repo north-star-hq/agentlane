@@ -102,7 +102,7 @@ test(
     assert.match((await run(w, 'doctor')).text, WARNING);
 
     const asks =
-      /\nagentlane up: not set up yet: a database for each lane and a guide to checking this app\nagentlane up: ask the person you work for: "[^"]+" After a yes, run: node_modules\/\.bin\/agentlane init$/;
+      /\nagentlane up: database: this project's lanes may use one .*\nagentlane up: not set up yet: a database for each lane and a guide to checking this app\nagentlane up: ask the person you work for: "[^"]+"\nagentlane up: after a yes, run: node_modules\/\.bin\/agentlane init\nagentlane up: after a no, set "database" and "guide" to "later" .*carry on with your task$/;
     for (const { said } of [first, second]) assert.match(said, asks);
     const { next } = JSON.parse((await run(w, 'up', ['--json'])).out) as { next: { open: string[]; afterYes: string } };
     assert.deepEqual([next.open, next.afterYes], [['database', 'guide'], 'node_modules/.bin/agentlane init']);
@@ -124,6 +124,23 @@ test("up's config expects the status the first page answers with, so the next up
   assert.match((await run(w, 'up', [], over)).text, /service web: already running/);
 });
 
+test('up --json that ends not ready, or is given a bad option, prints only the error, and asks nothing', LIMIT, async t => {
+  const w = bare(t);
+  w.write({
+    web: { service: 'web' },
+    services: { web: { type: 'web', start: 'PORT="$AGENTLANE_WEB_PORT" exec node web.mjs', ready: { kind: 'tcp' } } },
+    setup: { guide: 'open' },
+  });
+  const failing = await run(w, 'up', ['--json'], { env: { ...w.deps().env, STATUS: '500' } });
+  const unknown = await run(w, 'up', ['--json', '--nope']);
+  assert.deepEqual([failing.code, unknown.code], [1, 2], failing.text);
+  const errors = [failing, unknown].map(({ out }) => JSON.parse(out) as { error: string });
+  assert.deepEqual(errors.map(Object.keys), [['error'], ['error']]);
+  assert.match(errors[0]?.error ?? '', /web app: [\s\S]*NOT ready/);
+  assert.match(errors[1]?.error ?? '', /--nope/);
+  assert.doesNotMatch(failing.text, /ask the person/);
+});
+
 const FAILS: [string, string, RegExp][] = [
   [
     'exits',
@@ -138,7 +155,7 @@ const FAILS: [string, string, RegExp][] = [
   [
     'finds another dev server in its folder',
     `console.error('Another dev server is already running.\\n  URL: http://localhost:5199'); process.exit(1); // createServer(`,
-    /another dev server already runs in .*, at http:\/\/localhost:5199[\s\S]*leave it running[\s\S]*git worktree/,
+    /another dev server already runs in .*, at http:\/\/localhost:5199[\s\S]*leave it running[\s\S]*git -C \S+ worktree add (\S+repo-2) && cd \1 && \S.* up\nor ask/,
   ],
 ];
 

@@ -1,4 +1,5 @@
 import { CLI, envName, TOOL } from './name.ts';
+import { withoutFolder } from './printed.ts';
 import { ProjectConfigError } from './project/config.ts';
 import { shellQuote } from './registry/format.ts';
 import { stateDir } from './registry/paths.ts';
@@ -68,7 +69,7 @@ function blockedBy(fence: Fence, state: string): string {
 }
 
 function sameCommand({ command, args }: Attempt): string {
-  return [CLI, command, ...args.map(shellQuote)].join(' ');
+  return [CLI, command, ...withoutFolder(args).map(shellQuote)].join(' ');
 }
 
 function line(fence: Fence, attempt: Attempt, so: string): string {

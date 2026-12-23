@@ -24,6 +24,30 @@ const CASES: [string, Record<string, unknown>, string, string, string | null][] 
     '.',
     'npm --prefix apps/web test',
   ],
+  [
+    'a database reset, a watcher and an install before the tests',
+    {
+      'package.json': {
+        scripts: {
+          'test:db:reset': 'prisma migrate reset --force',
+          'test:watch': 'vitest',
+          'e2e:install': 'x',
+          'test:unit': 'x',
+        },
+      },
+    },
+    '.',
+    '.',
+    'npm run test:unit',
+  ],
+  ['no script known to run the tests once', { 'package.json': { scripts: { 'test:db:reset': 'x' } } }, '.', '.', null],
+  [
+    'tests that watch',
+    { 'package.json': { scripts: { test: 'jest --watch', 'test:ci': 'jest --ci' } } },
+    '.',
+    '.',
+    'npm run test:ci',
+  ],
   ['only end-to-end tests', { 'package.json': { scripts: { 'test:e2e': 'playwright test' } } }, '.', '.', 'npm run test:e2e'],
   [
     "npm init's placeholder",
@@ -44,9 +68,35 @@ test('up names the command that runs the tests of the app it started, from the f
     fs.mkdirSync(path.join(top, cwd), { recursive: true });
     const service = { type: 'web', start: 'x', cwd: app, ready: { kind: 'tcp' } };
     const config = { web: { service: 'web' }, services: { web: service }, setup: { guide: 'open' } };
-    const next = whatsNext(parseProjectConfig(config, path.join(top, 'agentlane.json')), top, path.join(top, cwd), ['a note']);
+    const next = whatsNext(
+      parseProjectConfig(config, path.join(top, 'agentlane.json')),
+      top,
+      path.join(top, cwd),
+      'lanes share it',
+      ['a note'],
+    );
     assert.ok(next, name);
     assert.equal(next.tests, expected === null ? null : `${RUN}${expected}`, name);
-    assert.ok(describeNext(next).includes('a note'), name);
+    assert.deepEqual(
+      describeNext(next).slice(0, 3 - (expected === null ? 1 : 0)),
+      [
+        ...(expected === null ? [] : [`run the project's tests in this lane: ${RUN}${expected}`]),
+        'database: lanes share it',
+        'a note',
+      ],
+      name,
+    );
   }
+});
+
+test('with nothing left to ask, up still warns about a database lanes share, beside the tests that may write to it', () => {
+  const top = fs.realpathSync(tempDir('next'));
+  fs.writeFileSync(path.join(top, 'package.json'), JSON.stringify({ scripts: { test: 'x' } }));
+  const service = { type: 'web', start: 'x', ready: { kind: 'tcp' } };
+  const raw = { web: { service: 'web' }, services: { web: service }, setup: { guide: 'none' } };
+  const config = parseProjectConfig(raw, path.join(top, 'agentlane.json'));
+  const next = whatsNext(config, top, top, 'lanes share it', []);
+  assert.ok(next);
+  assert.deepEqual(describeNext(next), [`run the project's tests in this lane: ${RUN}npm test`, 'database: lanes share it']);
+  assert.equal(whatsNext(config, top, top, null, []), null);
 });

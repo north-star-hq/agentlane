@@ -384,7 +384,7 @@ test('guard: the block names the holder’s session name and offers my own devic
 test('guard: a session with no simulator of its own is told to claim one', () => {
   const verdict = guard(`xcrun simctl install ${OTHER_UDID} App.app`, {}, context([otherIos]));
   assert.equal(verdict.allow, false);
-  assert.match(verdict.reason, /agentlane up {3}\(or agentlane claim: get a simulator of your own/);
+  assert.match(verdict.reason, /agentlane up {3}\(or \S+\/agentlane claim: get a simulator of your own/);
 });
 
 test("guard: adb naming no device under exec is told to name the lane's emulator", () => {

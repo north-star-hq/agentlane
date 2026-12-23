@@ -1,4 +1,4 @@
-import { CLI, FORMER, TOOL } from '../name.ts';
+import { BIN, FORMER, TOOL } from '../name.ts';
 import type { Agent } from '../registry/owner.ts';
 
 export type HookEvent = 'pre-tool-use' | 'session-end';
@@ -38,15 +38,15 @@ export const UNSPLIT_SED = String.raw`sed -e h -e 's/\\\\//g' -e 's/\\n//g' -e x
 const UNSPLIT_INPUT = `$(printf %s "$i" | ${UNSPLIT_SED})`;
 
 function walkUp(start: string): string {
-  return `d="${start}"; while [ ! -x "$d/${CLI}" ] && [ "$d" != / ]; do d=$(dirname "$d"); done`;
+  return `d="${start}"; while [ ! -x "$d/${BIN}" ] && [ "$d" != / ]; do d=$(dirname "$d"); done`;
 }
 
 function launch(start: string, args: string, missing: string): string {
-  return `${walkUp(start)}; if [ -x "$d/${CLI}" ]; then exec "$d/${CLI}" ${args}; fi; ${missing}`;
+  return `${walkUp(start)}; if [ -x "$d/${BIN}" ]; then exec "$d/${BIN}" ${args}; fi; ${missing}`;
 }
 
 function worktreeFallback(): string {
-  return `if [ ! -x "$d/${CLI}" ]; then d=$(git -C "$s" worktree list --porcelain 2>/dev/null | while IFS= read -r l; do w=\${l#worktree }; if [ "$w" != "$l" ] && [ -x "$w/${CLI}" ]; then printf %s "$w"; break; fi; done); fi`;
+  return `if [ ! -x "$d/${BIN}" ]; then d=$(git -C "$s" worktree list --porcelain 2>/dev/null | while IFS= read -r l; do w=\${l#worktree }; if [ "$w" != "$l" ] && [ -x "$w/${BIN}" ]; then printf %s "$w"; break; fi; done); fi`;
 }
 
 /**
@@ -59,16 +59,16 @@ export function hookCommand(agent: Agent, event: HookEvent): string {
   const allow = agent === 'cursor' && event === 'pre-tool-use' ? `echo '{"permission":"allow"}'; exit 0` : 'exit 0';
   const find = `s="${START[agent]}"; ${walkUp('$s')}; ${worktreeFallback()}`;
   const args = `hook ${event} --agent ${agent}`;
-  if (event === 'session-end') return `${find}; if [ -x "$d/${CLI}" ]; then exec "$d/${CLI}" ${args}; fi; ${allow}`;
+  if (event === 'session-end') return `${find}; if [ -x "$d/${BIN}" ]; then exec "$d/${BIN}" ${args}; fi; ${allow}`;
   const words = GUARDED_WORDS.map(word => `*${word}*`).join('|');
-  return `i=$(cat); case ${UNSPLIT_INPUT} in ${words}) ;; *) ${allow};; esac; ${find}; if [ -x "$d/${CLI}" ]; then printf '%s' "$i" | "$d/${CLI}" ${args}; exit; fi; ${allow}`;
+  return `i=$(cat); case ${UNSPLIT_INPUT} in ${words}) ;; *) ${allow};; esac; ${find}; if [ -x "$d/${BIN}" ]; then printf '%s' "$i" | "$d/${BIN}" ${args}; exit; fi; ${allow}`;
 }
 
 export function mcpLaunch(): { command: string; args: string[] } {
-  const missing = `echo "${TOOL}: no ${CLI} in $PWD or the folders above it; add the toolkit to this project" >&2; exit 1`;
+  const missing = `echo "${TOOL}: no ${BIN} in $PWD or the folders above it; add the toolkit to this project" >&2; exit 1`;
   return { command: 'sh', args: ['-c', launch('$PWD', 'mcp', missing)] };
 }
 
 export function isToolkitHook(command: unknown): boolean {
-  return typeof command === 'string' && [CLI, FORMER.cli].some(cli => command.includes(`/${cli}" hook `));
+  return typeof command === 'string' && [BIN, FORMER.cli].some(cli => command.includes(`/${cli}" hook `));
 }

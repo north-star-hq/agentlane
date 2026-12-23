@@ -12,6 +12,7 @@ import { DeviceBackendError } from './devices/backend.ts';
 import type { SimTools } from './devices/tools.ts';
 import { laneVariables } from './hooks/env.ts';
 import { CLI, TOOL } from './name.ts';
+import { commandIn } from './printed.ts';
 import { describeStart, type ProcessTable } from './processes.ts';
 import { formatAge, formatTime, shellQuote } from './registry/format.ts';
 import type { Owner } from './registry/owner.ts';
@@ -867,7 +868,7 @@ async function dispatch(command: string, args: string[], deps: CliDeps): Promise
         if (!lane) {
           throw new NotClaimed(
             `${describeOwner(who)} holds no lane in ${worktree}`,
-            `${CLI} up   (run in ${worktree}; keep holds a lane that is up)`,
+            `${commandIn(worktree)} up   (keep holds a lane that is up)`,
           );
         }
         const ref = { id: lane.id, token: lane.token };

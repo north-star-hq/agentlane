@@ -13,6 +13,7 @@ import type { ProjectConfig, ProjectPlatform } from './project/config.ts';
 import { findProjectConfig, forPlatform, loadProjectConfig, ProjectConfigError, withoutApp } from './project/config.ts';
 import { CantWorkOut, workOutConfig } from './project/detect.ts';
 import { PROJECT_PLATFORMS, schemaText, WEB_PLATFORM } from './project/schema.ts';
+import { lookAgain, upAgain } from './printed.ts';
 import { shellQuote } from './registry/format.ts';
 import { ownerKey, resolveOwner } from './registry/owner.ts';
 import { stateDir } from './registry/paths.ts';
@@ -156,6 +157,7 @@ function excludedByNoApp(given: readonly (readonly [string, boolean])[]): void {
 }
 
 async function report(error: unknown, command: string, attempt: Attempt, deps: EnvDeps): Promise<number> {
+  lookAgain();
   const say = (text: string) => {
     deps.log(text.startsWith(TOOL) ? text : `${TOOL}: ${text}`);
   };
@@ -165,7 +167,7 @@ async function report(error: unknown, command: string, attempt: Attempt, deps: E
   };
   if (error instanceof Unmet) {
     say(error.message);
-    if (command === 'up') say(`then run ${CLI} up again`);
+    if (command === 'up') say(`then run ${upAgain()} again`);
     await saySandbox();
     return EXIT_REFUSED;
   }
@@ -197,7 +199,7 @@ async function report(error: unknown, command: string, attempt: Attempt, deps: E
     error instanceof DriverError
   ) {
     say(error.message);
-    if (command === 'up') say(`the lane stays: fix this and run ${CLI} up again, or ${CLI} release`);
+    if (command === 'up') say(`the lane stays: fix this and run ${upAgain()} again, or ${CLI} release`);
     await saySandbox();
     return EXIT_FAILED;
   }
@@ -231,6 +233,7 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
       ['--timeout', values.timeout !== undefined],
     ]);
   }
+  if (values.worktree !== undefined) resolveFolder(values.worktree);
   const result = await up(deps, {
     platform,
     app: !values['no-app'],
@@ -239,13 +242,21 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
     waitMs: values.timeout === undefined ? UP_WAIT_MS : parseSeconds(values.timeout, '--timeout'),
     worktree: values.worktree,
   });
-  if (values.json) {
+  const { ok } = result.doctor;
+  const summary = upSummary(result);
+  if (!values.json) {
+    for (const [key, value] of Object.entries(result.env)) stdout(`export ${key}=${shellQuote(value)}\n`);
+  } else if (ok) {
     stdout(`${JSON.stringify({ ...result, lane: { ...result.lane, token: undefined } }, null, 2)}\n`);
   } else {
-    for (const [key, value] of Object.entries(result.env)) stdout(`export ${key}=${shellQuote(value)}\n`);
-    for (const line of upSummary(result)) deps.log(line);
+    stdout(failureJson(summary));
   }
-  return result.doctor.ok ? 0 : EXIT_FAILED;
+  if (!values.json || !ok) for (const line of summary) deps.log(line);
+  return ok ? 0 : EXIT_FAILED;
+}
+
+function failureJson(said: readonly string[]): string {
+  return `${JSON.stringify({ error: said.join('\n') }, null, 2)}\n`;
 }
 
 function upSummary({ doctor, totalMs, logs, url, next }: UpResult): string[] {
@@ -397,18 +408,19 @@ export async function runUpCommand(
         throw new UsageError(`'${command}' is not an environment command`, `run ${CLI} --help`);
     }
   } catch (error) {
-    if (error instanceof TypeError && (error as NodeJS.ErrnoException).code?.startsWith('ERR_PARSE_ARGS')) {
-      deps.log(`${TOOL} ${command}: ${error.message}\n\n${helpOf(UP_HELP, command) ?? UP_USAGE}`);
-      return EXIT_USAGE;
-    }
-    if (command !== 'up' || !args.includes('--json')) return report(error, command, { command, args, env: deps.env }, deps);
     const said: string[] = [];
-    const log = (line: string) => {
-      said.push(line);
-      deps.log(line);
+    const telling: EnvDeps = {
+      ...deps,
+      log: line => {
+        said.push(line);
+        deps.log(line);
+      },
     };
-    const code = await report(error, command, { command, args, env: deps.env }, { ...deps, log });
-    stdout(`${JSON.stringify({ error: said.join('\n') }, null, 2)}\n`);
+    let code = EXIT_USAGE;
+    if (error instanceof TypeError && (error as NodeJS.ErrnoException).code?.startsWith('ERR_PARSE_ARGS'))
+      telling.log(`${TOOL} ${command}: ${error.message}\n\n${helpOf(UP_HELP, command) ?? UP_USAGE}`);
+    else code = await report(error, command, { command, args, env: deps.env }, telling);
+    if (command === 'up' && args.includes('--json')) stdout(failureJson(said));
     return code;
   }
 }

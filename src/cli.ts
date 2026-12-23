@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import './started.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { AGENT_COMMANDS, AGENT_HELP, AGENT_USAGE, runAgentCommand } from './agents/cli.ts';
@@ -20,7 +21,6 @@ import {
   runHookCommand,
   SESSION_END_OWNER_ENV,
 } from './plugin/hook-cli.ts';
-import { printer } from './printed.ts';
 import { systemProcesses } from './processes.ts';
 import { stateDir } from './registry/paths.ts';
 import { tcpProbe } from './registry/ports.ts';
@@ -48,26 +48,6 @@ Options:
 `;
 
 const GROUPS: readonly UsageGroup<string>[] = [REGISTRY_HELP, UP_HELP, DRIVER_HELP, HOOK_HELP, AGENT_HELP, BENCH_HELP];
-
-/** The commands that print a document: a skill, whose commands are for the project once it has the package, or the schema. */
-const DOCUMENTS: ReadonlySet<string> = new Set(['skills', 'schema']);
-
-const COMMANDS: readonly string[] = GROUPS.flatMap(group => Object.keys(group.entries));
-
-function folder(): string | null {
-  try {
-    return process.cwd();
-  } catch {
-    return null;
-  }
-}
-
-const runnable = printer(COMMANDS, {
-  cwd: folder(),
-  script: process.argv[1] ?? '',
-  args: process.argv.slice(2),
-  env: process.env,
-});
 
 /** The commands that don't pass by the sweep first: those that run it, those that pass by later, and `schema`, which never opens the state folder. */
 const WITHOUT_PASS_BY: ReadonlySet<string> = new Set(['hook', SWEEP_COMMAND, 'reap', 'schema']);
@@ -117,9 +97,8 @@ async function main(args: string[]): Promise<number> {
     process.stdout.write(help);
     return 0;
   }
-  const say = DOCUMENTS.has(command) ? (text: string) => text : runnable;
-  const stdout = (text: string) => process.stdout.write(say(text));
-  const stderr = (text: string) => process.stderr.write(say(text));
+  const stdout = (text: string) => process.stdout.write(text);
+  const stderr = (text: string) => process.stderr.write(text);
   const state = stateDir(process.env);
   const startSweep = sweeper(process.argv[1] ?? '', process.env);
   const passingBy = () => {
@@ -265,7 +244,7 @@ async function run(args: string[]): Promise<number> {
     const [command = '', ...rest] = args;
     const failed = await machineFailure(error, { command, args: rest, env: process.env });
     if (failed === null) throw error;
-    process.stderr.write(`${runnable(failed.text)}\n`);
+    process.stderr.write(`${failed.text}\n`);
     return failed.code;
   }
 }

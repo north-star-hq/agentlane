@@ -7,16 +7,19 @@ import type { ProjectConfig, SetupPart } from '../project/config.ts';
 import { SETUP_PARTS } from '../project/schema.ts';
 import { shellQuote } from '../registry/format.ts';
 
-/** What an agent does next in a project whose setup isn't finished. */
+/** What an agent does next in a project whose setup isn't finished, or whose lanes may share a database. */
 export interface Next {
-  /** The command that runs the project's tests in the lane; null when its package.json has no test script. */
+  /** The command that runs the project's tests in the lane; null when its package.json has no script known to run them once. */
   tests: string | null;
+  /** The warning that lanes may share one database, which those tests may write to; null when they don't. */
+  sharedDatabase: string | null;
   /** What `up` noted about the project on its way, in its own words. */
   notes: readonly string[];
   open: SetupPart[];
-  /** The question for the person the agent works for, and the command to run after a yes. */
-  ask: string;
-  afterYes: string;
+  /** The question for the person the agent works for, and what to do with the answer; null when nothing is open. */
+  ask: string | null;
+  afterYes: string | null;
+  afterNo: string | null;
 }
 
 const MISSING: Record<SetupPart, string> = {
@@ -30,13 +33,16 @@ function listed(open: readonly SetupPart[]): string {
   return all.length < 3 ? all.join(' and ') : `${all.slice(0, -1).join(', ')} and ${all.at(-1) ?? ''}`;
 }
 
-/** The script that runs the tests; not the one `npm init` writes, which only fails. */
+/** Script names that mean "run the tests once", the likeliest first. A name like test:db:reset can mean anything. */
+const TEST_SCRIPTS = ['test', 'test:run', 'test:ci', 'test:unit', 'test:e2e', 'e2e'];
+/** A command that runs no test, as the one `npm init` writes, or that waits for a person: a watcher or a test runner's window. */
+const NOT_ONE_RUN = /no test specified|--watch(?:All)?\b(?!=false)|--ui\b|\bcypress open\b/;
+
 function testScript(scripts: unknown): string | null {
   if (typeof scripts !== 'object' || scripts === null) return null;
-  const names = Object.entries(scripts)
-    .filter(([, command]) => typeof command === 'string' && command !== '' && !command.includes('no test specified'))
-    .map(([name]) => name);
-  return names.includes('test') ? 'test' : (names.find(name => /^(?:test|e2e)(?:[:-]|$)/.test(name)) ?? null);
+  const commands = new Map<string, unknown>(Object.entries(scripts));
+  const runsOnce = (command: unknown) => typeof command === 'string' && command !== '' && !NOT_ONE_RUN.test(command);
+  return TEST_SCRIPTS.find(name => runsOnce(commands.get(name))) ?? null;
 }
 
 const IN_FOLDER: Record<PackageManager, string> = { npm: '--prefix', pnpm: '--dir', yarn: '--cwd', bun: '--cwd' };
@@ -59,28 +65,46 @@ export function openParts(config: ProjectConfig): SetupPart[] {
   return SETUP_PARTS.filter(part => config.setup?.[part] === 'open');
 }
 
-/** What is left to set up, or null when nothing is. */
-export function whatsNext(config: ProjectConfig, top: string, cwd: string, notes: readonly string[]): Next | null {
+/** What is left to do, or null when nothing is open and every lane has its own data. */
+export function whatsNext(
+  config: ProjectConfig,
+  top: string,
+  cwd: string,
+  sharedDatabase: string | null,
+  notes: readonly string[],
+): Next | null {
   const open = openParts(config);
-  if (open.length === 0) return null;
+  if (open.length === 0 && sharedDatabase === null) return null;
   const tests = testCommand(config, top, cwd);
+  const asks = open.length > 0;
+  const later = open.map(part => `"${part}"`).join(' and ');
   return {
     tests: tests === null ? null : `${CLI} exec -- ${tests}`,
+    sharedDatabase,
     notes,
     open,
-    ask: `Shall I finish setting up ${TOOL} in this project? Still missing: ${listed(open)}. It adds ${TOOL} to package.json and some files for you to review.`,
-    afterYes: `${CLI} init`,
+    ask: asks
+      ? `Shall I finish setting up ${TOOL} in this project? Still missing: ${listed(open)}. It adds ${TOOL} to package.json and some files for you to review.`
+      : null,
+    afterYes: asks ? `${CLI} init` : null,
+    afterNo: asks ? `set ${later} to "later" under "setup" in ${config.file}, and up won't ask again` : null,
   };
 }
 
 /** `next` as the lines `up` ends on. */
 export function describeNext(next: Next): string[] {
+  const { tests, sharedDatabase, notes, open, ask, afterYes, afterNo } = next;
   return [
-    next.tests === null
-      ? `to run a command in this lane, put this before it: ${CLI} exec --`
-      : `run the project's tests in this lane: ${next.tests}`,
-    ...next.notes,
-    `not set up yet: ${listed(next.open)}`,
-    `ask the person you work for: "${next.ask}" After a yes, run: ${next.afterYes}`,
+    ...(tests === null ? [] : [`run the project's tests in this lane: ${tests}`]),
+    ...(sharedDatabase === null ? [] : [`database: ${sharedDatabase}`]),
+    ...notes,
+    ...(ask === null || afterYes === null || afterNo === null
+      ? []
+      : [
+          `not set up yet: ${listed(open)}`,
+          `ask the person you work for: "${ask}"`,
+          `after a yes, run: ${afterYes}`,
+          `after a no, ${afterNo}. Either way, carry on with your task`,
+        ]),
   ];
 }

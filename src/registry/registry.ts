@@ -5,6 +5,7 @@ import type { Clock } from '../clock.ts';
 import { systemClock } from '../clock.ts';
 import type { BackendDevice, DeviceBackend, DeviceSpec, Platform } from '../devices/backend.ts';
 import { CLI, TOOL } from '../name.ts';
+import { commandIn } from '../printed.ts';
 import type { ProcessIdentity, ProcessTable } from '../processes.ts';
 import { ownIdentity } from '../processes.ts';
 import type { RegistryConfig } from './config.ts';
@@ -2931,8 +2932,7 @@ export class Registry {
   touchOwn(owner: Owner, worktree: string, action: string): Lane {
     this.caller(owner, worktree);
     const lane = this.takeBack(owner, worktree);
-    if (!lane)
-      throw new NotClaimed(`${describeOwner(owner)} holds no lane in ${worktree}`, `${CLI} claim   (run in ${worktree})`);
+    if (!lane) throw new NotClaimed(`${describeOwner(owner)} holds no lane in ${worktree}`, `${commandIn(worktree)} claim`);
     return this.touch({ id: lane.id, token: lane.token }, action);
   }
 

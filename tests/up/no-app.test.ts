@@ -317,7 +317,7 @@ test("exec in a data-only lane gives its command the resource's value, never the
   assert.equal(maestro.status, 2);
   assert.equal(
     maestro.stderr,
-    `agentlane: maestro is off in lane ${id}, because the lane holds no simulator or emulator\nto fix: node_modules/.bin/agentlane up   (it brings the app up in this lane, which has the project's data only)\n`,
+    `agentlane: maestro is off in lane ${id}, because the lane holds no simulator or emulator\nto fix: npx -y agentlane up   (it brings the app up in this lane, which has the project's data only)\n`,
   );
 });
 

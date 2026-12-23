@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { CLI, envName, TOOL } from '../name.ts';
+import { envName, TOOL } from '../name.ts';
+import { commandAnywhere } from '../printed.ts';
 import { STORAGE_STATE_ENV } from '../project/schema.ts';
 import { shellQuote } from '../registry/format.ts';
 import type { ClaimedBrowser } from '../registry/types.ts';
@@ -44,7 +45,7 @@ for arg in "$@"; do
       echo "${TOOL}: playwright-cli kill-all stops every Playwright browser on this Mac, other lanes' too. Run playwright-cli close-all: it closes this lane's sessions." >&2
       exit 2 ;;
     install-browser)
-      echo "${TOOL}: the lane's browsers are pinned and installed by ${TOOL} into a folder other lanes share, so playwright-cli install-browser is refused here; ${CLI} browser install installs them." >&2
+      printf '%s\\n' ${shellQuote(`${TOOL}: the lane's browsers are pinned and installed by ${TOOL} into a folder other lanes share, so playwright-cli install-browser is refused here. To install them: ${commandAnywhere()} browser install`)} >&2
       exit 2 ;;
   esac
 done
@@ -60,7 +61,7 @@ export function agentBrowserShim(cli: readonly string[], ffmpegDir: string | nul
 # ${TOOL}: agent-browser, the toolkit's pinned build, on the toolkit's Chrome for Testing.
 case "$1" in
   install|upgrade)
-    echo "${TOOL}: agent-browser and its Chrome are pinned and installed by ${TOOL} (${CLI} browser install), so agent-browser $1 is refused here." >&2
+    printf '%s\\n' "${TOOL}: agent-browser and its Chrome are pinned and installed by ${TOOL}, so agent-browser $1 is refused here. To install them: "${shellQuote(`${commandAnywhere()} browser install`)} >&2
     exit 2 ;;
 esac
 ${executableLine}${pathLine}exec ${cli.map(shellQuote).join(' ')} "$@"

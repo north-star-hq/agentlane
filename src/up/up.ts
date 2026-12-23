@@ -49,6 +49,7 @@ import {
 import type { HookRun } from '../hooks/run.ts';
 import { runHook } from '../hooks/run.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
+import { upAgain } from '../printed.ts';
 import { identityOf, type ProcessIdentity } from '../processes.ts';
 import type { HookName, MobileConfig, PlatformConfig, ProjectConfig, ProjectPlatform, ServiceConfig } from '../project/config.ts';
 import { envNotes, type Guess } from '../project/detect.ts';
@@ -685,11 +686,14 @@ function missingEnvNotes({ config, lane }: Ctx): string[] {
   return envNotes(missingEnvFiles(lane.worktree, dirs, otherWorktrees(lane.worktree)));
 }
 
+/** The warning that lanes may share a database, which holds until the project gives each its own or has none. */
+function sharedDatabase({ setup }: ProjectConfig): string | null {
+  return setup?.database === undefined || setup.database === 'none' ? null : SHARED_DATABASE;
+}
+
 /** Says what a project that isn't set up yet may trip over, before its app starts. */
 function sayUnfinished(ctx: Ctx): void {
-  const { config, deps } = ctx;
-  if (config.setup?.database === 'open') deps.log(`${TOOL} up: database: ${SHARED_DATABASE}`);
-  for (const note of missingEnvNotes(ctx)) deps.log(`${TOOL} up: ${note}`);
+  for (const note of missingEnvNotes(ctx)) ctx.deps.log(`${TOOL} up: ${note}`);
 }
 
 /** A first up's one service: started as `up` worked it out, and its config written once it answers. */
@@ -1037,7 +1041,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     for (const note of outcome.notes) deps.log(`${TOOL} up: ${note}`);
     if (outcome.created && openParts(config).length > 0) {
       deps.log(
-        `${TOOL} up: a first start can take minutes, so give this command time or run it in the background. If it gets cut off, run ${CLI} up again`,
+        `${TOOL} up: a first start can take minutes, so give this command time or run it in the background. If it gets cut off, run ${upAgain()} again`,
       );
     }
     const browsers = deps.browser ?? realBrowserTools;
@@ -1195,7 +1199,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       steps: run.steps,
       totalMs: deps.clock.now() - started,
       doctor,
-      next: whatsNext(ctx.config, folder.worktree, deps.cwd, first?.plan.notes ?? missingEnvNotes(ctx)),
+      next: whatsNext(ctx.config, folder.worktree, start, sharedDatabase(ctx.config), first?.plan.notes ?? missingEnvNotes(ctx)),
     };
   } catch (error) {
     if (!first || first.written || firstLane === null) throw error;

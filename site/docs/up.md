@@ -82,17 +82,20 @@ It starts Next.js, Vite, SvelteKit, Astro, React Router, Nuxt and other common d
 | No start script, or a project that isn't a Node web app | Write `agentlane.json`, or [ask your agent to set the project up](getting-started.md). |
 | A config on the default branch, or one somebody wrote in another worktree | Bring that one here with the command `up` prints. |
 
-While part of the setup is open, `up` ends on what to do next: how to run the project's tests in this lane, what isn't set up yet, and a question for your agent to put to you, with the command to run after a yes.
+While part of the setup is open, `up` ends on what to do next: how to run the project's tests in this lane, whether lanes may share a database those tests write to, what isn't set up yet, and a question for your agent to put to you, with what to do after a yes and after a no.
 
 ```text
 agentlane up: ready in 5.4 s; logs in ~/.local/state/agentlane/lanes/816197a7
 agentlane up: the web app is at http://localhost:41300/
 agentlane up: run the project's tests in this lane: npx -y agentlane exec -- npm test
+agentlane up: database: this project's lanes may use one development database together, so what one lane writes can change what another sees
 agentlane up: not set up yet: a database for each lane and a guide to checking this app
-agentlane up: ask the person you work for: "Shall I finish setting up agentlane in this project? Still missing: a database for each lane and a guide to checking this app. It adds agentlane to package.json and some files for you to review." After a yes, run: npx -y agentlane init
+agentlane up: ask the person you work for: "Shall I finish setting up agentlane in this project? Still missing: a database for each lane and a guide to checking this app. It adds agentlane to package.json and some files for you to review."
+agentlane up: after a yes, run: npx -y agentlane init
+agentlane up: after a no, set "database" and "guide" to "later" under "setup" in ~/code/shop/agentlane.json, and up won't ask again. Either way, carry on with your task
 ```
 
-Once nothing is open, `up` ends on the web app's address.
+The tests line shows when `package.json` has a script whose name says it runs the tests once: `test`, `test:run`, `test:ci`, `test:unit`, `test:e2e` or `e2e`. A part set to `"later"` is not asked about again. The warning about a shared database stays until each lane has its own. Once nothing is open and no database is shared, `up` ends on the web app's address.
 
 An env file that git ignores isn't in a fresh worktree. When another worktree has one, `up` names it and leaves the copying to you, since it may hold secrets.
 
@@ -168,7 +171,7 @@ With no lane in the folder, `exec` brings one up first, as `up` does with its de
 
 `exec` ends with the process that ran it, or with any process above it, such as the terminal or Claude Code. When one of them exits while the command runs, as when an agent's shell is killed, `exec` sends SIGTERM to the command and every process under it, then SIGKILL to whatever still runs 5 seconds later, and exits 129. So a test run or server started under `exec` doesn't outlive the agent that started it. If the caller is already gone when the command would start, the command never runs. Under Codex, its shared app-server daemon and the processes above it don't count, since that daemon outlives the Codex window that started it.
 
-`up --json` prints the result as JSON instead: the lane, the platform, the web app's URL, the variables, each step with its time, and the doctor report. While part of the setup is open, `next` holds the tests command, what is open and the question to ask; it is `null` once nothing is. When `up` fails, the JSON holds one field, `error`, with what `up` said.
+`up --json` prints the result as JSON instead: the lane, the platform, the web app's URL, the variables, each step with its time, and the doctor report. While part of the setup is open or lanes may share a database, `next` holds the tests command, that warning, what is open, and the question to ask with what to do after a yes and a no. Otherwise it is `null`. When `up` fails or ends not ready, the JSON holds one field, `error`, with what `up` said.
 
 ## Releasing
 

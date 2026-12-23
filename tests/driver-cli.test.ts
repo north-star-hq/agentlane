@@ -130,7 +130,7 @@ test('a tool call with no lane answers with the claim command', async () => {
       const result = await client.call(name, name === 'run' ? { yaml: '- back' } : {});
       assert.equal(result.isError, true);
       assert.match(result.text, /holds no lane/);
-      assert.match(result.text, /agentlane claim --boot/);
+      assert.match(result.text, / claim --boot/);
     }
     assert.equal(fs.existsSync(state), false, 'a call with no lane creates no registry');
   } finally {

@@ -8,7 +8,7 @@ summary: "Start with the failed step in `up` or the failing check in `doctor`. B
 
 `up` stops at the first failed step and prints the last lines of its log. `doctor` puts a `fix:` line under each failure. After correcting the issue, run `up` again. It keeps healthy services and retries what failed.
 
-The commands they print run as printed from the folder you're in: `node_modules/.bin/agentlane` where the project has the package, and `npx -y agentlane` where you ran it through npx.
+The commands they print run as printed from the folder you're in: `node_modules/.bin/agentlane` in a folder that has the package, and `npx -y agentlane`, which works with or without an install, everywhere else. One meant for another folder starts with a `cd` to it.
 
 | Exit code | Meaning                                                                 |
 | --------- | ----------------------------------------------------------------------- |

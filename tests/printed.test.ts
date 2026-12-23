@@ -3,8 +3,9 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { CLI } from '../src/name.ts';
-import { printer, type Call } from '../src/printed.ts';
+import { BIN } from '../src/name.ts';
+import { printCommandsFor, upAgain } from '../src/printed.ts';
+import { shellQuote } from '../src/registry/format.ts';
 import { tempDir } from './support/fakes.ts';
 
 const SCRIPT = path.resolve(import.meta.dirname, '..', 'src', 'cli.ts');
@@ -21,83 +22,130 @@ function folder(...names: string[]): string {
   return dir;
 }
 
+function install(project: string): void {
+  program(path.join(project, BIN), `exec node '${SCRIPT}' "$@"`);
+}
+
+function linked(file: string): string {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.symlinkSync(SCRIPT, file);
+  return file;
+}
+
+/** A folder for PATH whose npx runs this checkout, and only for the package it is asked for here. */
+function npx(spec: string): string {
+  const bin = folder('bin');
+  program(path.join(bin, 'npx'), `[ "$1 $2" = "-y ${spec}" ] || exit 64; shift 2; exec node '${SCRIPT}' "$@"`);
+  return bin;
+}
+
 /** The same file under the path npx runs it from, beside what npx was asked for. */
 function throughNpx(spec: string): string {
   const cache = folder('_npx', '0123456789abcdef');
   fs.writeFileSync(path.join(cache, 'package.json'), JSON.stringify({ _npx: { packages: [spec] } }));
-  const link = path.join(cache, 'node_modules', '.bin', 'agentlane');
-  fs.mkdirSync(path.dirname(link), { recursive: true });
-  fs.symlinkSync(SCRIPT, link);
-  return link;
+  return linked(path.join(cache, BIN));
 }
 
-const HOW: [string, () => { cwd: string; script: string; path?: string }][] = [
+interface Place {
+  /** Where the agent's shell is. */
+  reader: string;
+  /** Where the toolkit runs, when a wrapper changed folder. */
+  cwd?: string;
+  /** The folder the printed command is for, when it isn't the agent's. */
+  target?: string;
+  script?: string;
+  args?: string[];
+  env?: NodeJS.ProcessEnv;
+  path?: string;
+  /** Takes away what only the wrapper could see. */
+  after?: () => void;
+}
+
+const HOW: [string, () => Place][] = [
   [
     'installed in the project',
     () => {
-      const cwd = folder('a project');
-      program(path.join(cwd, CLI), `exec node '${SCRIPT}' "$@"`);
-      return { cwd, script: SCRIPT };
+      const reader = folder('a project');
+      install(reader);
+      return { reader };
     },
   ],
   [
-    'installed above the folder it runs in, whose path has a space',
+    'below an install, in a path with a space, an apostrophe and quotes',
     () => {
-      const cwd = folder('a project', 'src');
-      program(path.join(path.dirname(cwd), CLI), `exec node '${SCRIPT}' "$@"`);
-      return { cwd, script: SCRIPT };
+      const reader = folder(`omer's "own" app`, 'src');
+      install(path.dirname(reader));
+      return { reader };
     },
   ],
   [
     'through npx, at the version it was asked for',
-    () => {
-      const bin = folder('bin');
-      program(path.join(bin, 'npx'), `[ "$1 $2" = "-y agentlane@next" ] || exit 64; shift 2; exec node '${SCRIPT}' "$@"`);
-      return { cwd: folder('project'), script: throughNpx('agentlane@next'), path: bin };
-    },
+    () => ({ reader: folder('project'), script: throughNpx('agentlane@next'), path: npx('agentlane@next') }),
   ],
   [
     'installed for the whole machine',
     () => {
       const bin = folder('bin');
-      fs.symlinkSync(SCRIPT, path.join(bin, 'agentlane'));
-      return { cwd: folder('project'), script: path.join(bin, 'agentlane'), path: bin };
+      return { reader: folder('project'), script: linked(path.join(bin, 'agentlane')), path: bin };
     },
   ],
-  ['from a checkout', () => ({ cwd: folder('project'), script: SCRIPT })],
+  ['from a checkout', () => ({ reader: folder('project') })],
+  [
+    'for another folder, which has no install',
+    () => {
+      const reader = folder('a project');
+      install(reader);
+      const target = path.join(path.dirname(reader), "omer's worktree");
+      fs.mkdirSync(target);
+      return { reader, target, args: ['--worktree', "../omer's worktree"] };
+    },
+  ],
+  [
+    "by a package manager's script, which runs in the project's folder and not the agent's",
+    () => {
+      const reader = folder('a project', 'src');
+      const cwd = path.dirname(reader);
+      install(cwd);
+      return { reader, cwd, target: cwd, env: { INIT_CWD: reader } };
+    },
+  ],
+  [
+    "from Yarn's archive, which only Yarn can read",
+    () => {
+      const reader = folder('project');
+      const script = linked(path.join(reader, '.yarn/cache/agentlane.zip/node_modules/agentlane/dist/cli.js'));
+      const after = () => {
+        fs.rmSync(script);
+      };
+      return { reader, script, path: npx('agentlane'), after };
+    },
+  ],
 ];
 
 for (const [how, place] of HOW) {
-  test(`a command that up prints runs as printed: ${how}`, () => {
-    const { cwd, script, path: first } = place();
+  test(`a command that up prints runs as printed, on the folder it is for: ${how}`, () => {
+    const { reader, cwd = reader, target = reader, script = SCRIPT, args = [], env: more, path: first, after } = place();
     const env = { ...process.env, PATH: [...(first === undefined ? [] : [first]), process.env.PATH ?? ''].join(path.delimiter) };
-    const refused = spawnSync(process.execPath, [script, 'up'], { cwd, env, encoding: 'utf8' });
+    const refused = spawnSync(process.execPath, [script, 'up', ...args], { cwd, env: { ...env, ...more }, encoding: 'utf8' });
     assert.equal(refused.status, 2, refused.stderr);
-    const printed = /\('(.+? schema)' prints its JSON Schema\)/.exec(refused.stderr)?.[1];
+    after?.();
+    const printed = /\('(.+) schema' prints its JSON Schema\)/.exec(refused.stderr)?.[1];
     assert.ok(printed, refused.stderr);
-    const ran = spawnSync('/bin/sh', ['-c', printed], { cwd, env, encoding: 'utf8' });
-    assert.equal(ran.status, 0, `${printed}\n${ran.stderr}`);
-    assert.match(ran.stdout, /"title": "agentlane\.json"/);
+    const ran = spawnSync('/bin/sh', ['-c', `${printed} doctor`], { cwd: reader, env, encoding: 'utf8' });
+    assert.ok(ran.stdout.includes(`no agentlane.json in ${target} or above it`), `${printed}\n${ran.stdout}${ran.stderr}`);
   });
 }
 
-const TEXTS: [string[], string, string][] = [
-  [['up', '--worktree', 'apps/web'], `run ${CLI} up, or ${CLI} release`, 'run X up --worktree apps/web, or X release'],
-  [['up', '--worktree=apps/web'], `${CLI} up --platform ios`, 'X up --worktree=apps/web --platform ios'],
-  [
-    ['up', '--worktree', '.'],
-    `${CLI} up --worktree a, or ${CLI} up --worktree b\nor ${CLI} up`,
-    'X up --worktree a, or X up --worktree b\nor X up --worktree .',
-  ],
-  [['up', '--platform', 'android'], `run ${CLI} up again`, 'run X up --platform android again'],
-  [['doctor'], `${CLI} up again`, 'X up again'],
-  [['doctor'], `so ${CLI} exists, or "$d/${CLI}" hook guard`, `so ${CLI} exists, or "$d/${CLI}" hook guard`],
+const AGAIN: [string[], string][] = [
+  [['up', '--platform', 'android', '--worktree', 'apps/web', '--no-setup'], 'up --platform android --no-setup'],
+  [['exec', '--no-app', '--', 'test', '--platform', 'ios'], 'up --no-app'],
+  [['exec', '--platform=web', '--devices', '2', '--', 'test'], 'up --platform=web'],
+  [['doctor', '--platform', 'ios'], 'up'],
 ];
 
-test('a printed up keeps the folder and, to run again, the options this one was given; a path stays a path', () => {
-  const script = '/opt/agentlane/cli.js';
-  for (const [args, text, expected] of TEXTS) {
-    const call: Call = { cwd: folder(), script, args, env: {} };
-    assert.equal(printer(['up', 'release', 'hook'], call)(text).replaceAll(`node ${script}`, 'X'), expected);
+test('the up to run again has the options of the one that failed, and none of the command exec was given', () => {
+  for (const [args, expected] of AGAIN) {
+    printCommandsFor({ cwd: folder(), script: SCRIPT, args, env: {} });
+    assert.equal(upAgain(), `node ${shellQuote(SCRIPT)} ${expected}`);
   }
 });
