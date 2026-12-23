@@ -134,6 +134,19 @@ test('Grok Build’s variables name its session, and tell its `agent` command fr
   const [promptSelf, , prompted] = procs.tree([SELF, SHELL, 'grok codex fails to start, find out why', '-zsh']);
   const withPrompt = resolveOwner({ CURSOR_AGENT: '1', HOME }, procs, promptSelf?.pid);
   assert.deepEqual([agentOf(withPrompt), withPrompt.process], ['cursor', prompted]);
+
+  const [aliasSelf, , alias] = procs.tree([SELF, SHELL, 'agent claude md is out of date', '-zsh']);
+  const aliasWithPrompt = resolveOwner({ GROK_AGENT: '1', HOME }, procs, aliasSelf?.pid);
+  assert.deepEqual([agentOf(aliasWithPrompt), aliasWithPrompt.process], ['cursor', alias]);
+});
+
+test('a script or make target named after an agent, run in a Grok Build or Cursor session, stays on that session’s lane', () => {
+  for (const wrapper of ['/bin/bash scripts/claude', 'make codex']) {
+    const procs = new FakeProcesses();
+    const [self, , , grok] = procs.tree([SELF, wrapper, SHELL, 'grok', '-zsh']);
+    const owner = resolveOwner({ CURSOR_AGENT: '1', HOME }, procs, self?.pid);
+    assert.deepEqual([agentOf(owner), owner.process], ['cursor', grok], wrapper);
+  }
 });
 
 test('Grok Build’s background service runs commands and hooks for the grok above it, and both resolve to that grok', () => {

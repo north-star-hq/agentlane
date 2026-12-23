@@ -290,9 +290,9 @@ function signatureOf(agent: Agent): Signature | null {
   return agent === 'claude' || agent === 'codex' ? null : SIGNATURES[agent];
 }
 
-function runsProgram(info: ProcessInfo, agent: Agent): boolean {
+function runsProgram(info: ProcessInfo, agent: Agent, claudeOrCodexNames = programNames): boolean {
   const signature = signatureOf(agent);
-  if (signature === null) return commandNames(info).includes(agent);
+  if (signature === null) return claudeOrCodexNames(info).includes(agent);
   return (
     programNames(info).some(name => signature.programs.includes(name)) ||
     programPaths(info).some(program => signature.paths.some(fragment => program.includes(fragment)))
@@ -358,9 +358,10 @@ function nearestAgent(chain: readonly ProcessInfo[], env: NodeJS.ProcessEnv): Fo
   const marked = markedAgents(env);
   const only = marked.length === 1 ? marked[0] : undefined;
   const candidates = only === undefined || only === 'cursor' ? AGENTS : [only];
+  const claudeOrCodexNames = only === 'cursor' ? programNames : commandNames;
   const trusted = AGENTS.filter(a => marked.includes(a) || ranHook(env, a));
   for (const [i, info] of chain.entries()) {
-    const runs = (a: Agent) => runsProgram(info, a) || runsService(info, a);
+    const runs = (a: Agent) => runsProgram(info, a, claudeOrCodexNames) || runsService(info, a);
     const agent =
       only !== undefined && runs(only)
         ? only
