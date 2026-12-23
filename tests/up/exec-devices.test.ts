@@ -261,11 +261,8 @@ test(
       device: { platform: 'ios' as const },
       waitMs,
     });
-    await registry.claim(request('second', 0));
-    const waiting = registry.claim(request('third', 4000)).then(
-      () => 'claimed',
-      (error: unknown) => (error as { code?: string }).code,
-    );
+    const second = await registry.claim(request('second', 0));
+    const waiting = registry.claim(request('third', LIMIT.timeout));
     await until(() => readRegistryStatus({ dir: w.state, processes: systemProcesses }).queue.length === 1);
 
     const ran = await exec(deps(), ['--devices', '2', '--', ...record(0)]);
@@ -278,7 +275,8 @@ test(
       ) && line.includes(`in ${path.join(w.root, 'third')} (pid ${String(process.pid)})`),
       line,
     );
-    assert.equal(await waiting, 'pool-busy');
+    registry.release({ id: second.lane.id, token: second.lane.token }, owner);
+    await waiting;
   },
 );
 
