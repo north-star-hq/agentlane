@@ -1,19 +1,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { isLoopback } from './address.ts';
+import { MANAGER_OPTIONS, PACKAGE_MANAGERS, SHELLS } from './script-words.ts';
 import {
+  hidesNext,
   isKnownProgram,
-  MANAGER_OPTIONS,
-  PACKAGE_MANAGERS,
   packageScripts,
   readCommand,
   runnerNamed,
-  SHELLS,
+  SECRET_NAME,
   TASK_RUNNERS,
 } from './test-command.ts';
 
 const SECRET = '[secret]';
-const SECRET_NAME =
-  /token|secret|pass|pwd|credential|auth|cookie|session|private|signature|(^|[^a-z])(key|apikey|pin|otp|pw)([^a-z]|$)|[-_]key$/i;
 const NAMED_SECRET = String.raw`[\w-]*(?:token|secret|passw(?:or)?d|passphrase|api[-_]?key|access[-_]?key|private[-_]?key|credential|authorization|cookie)[\w-]*`;
 const VALUE = String.raw`(?:"[^"]*"|'[^']*'|[^\s"'&|;]+)`;
 const SHORTEST_SECRET = 6;
@@ -31,6 +30,8 @@ const PATTERNS: readonly (readonly [RegExp, string])[] = [
   [new RegExp(String.raw`(^|\s)(--?${NAMED_SECRET}\s+)${VALUE}`, 'gi'), `$1$2${SECRET}`],
   ...TOKENS.map(token => [token, SECRET] as const),
 ];
+/** What an address says past its scheme, login, host and port. */
+const PATH = /(\b[a-z][\w+.-]*:\/\/(?:[^\s/?#'"@]*@)?([^\s/?#'"]+))[/?#](?:(?!&&)[^\s'"|;<>()])+/gi;
 
 function isRandom(word: string): boolean {
   return word.length >= 32 && /[a-z]/.test(word) && /[A-Z]/.test(word) && /\d/.test(word);
@@ -45,6 +46,7 @@ function cleaned(text: string, env: NodeJS.ProcessEnv): string {
   let clean = text;
   for (const value of values) clean = clean.replaceAll(value, SECRET);
   for (const [pattern, replacement] of PATTERNS) clean = clean.replace(pattern, replacement);
+  clean = clean.replace(PATH, (url, origin: string, host: string) => (isLoopback(host) ? url : `${origin}/${SECRET}`));
   clean = clean.replace(/[\w+=-]{32,}/g, word => (isRandom(word) ? SECRET : word));
   return clean.length > LONGEST_ARGUMENT ? `${clean.slice(0, LONGEST_ARGUMENT)}…` : clean;
 }
@@ -138,10 +140,11 @@ function commandOf(words: readonly string[], cwd: string): Command {
   const at = named >= 0 ? named : words.findIndex(word => /^(?:--test|test|unittest)$/.test(word));
   const runnerAt = run.length === 0 || at < 0 ? Infinity : at;
   const runner = runnerNamed(words[runnerAt] ?? '');
+  const [by = '', ...task] = (opaque ?? '').split(' ');
   return {
     ...{ words, cwd, runnerAt, runners: runner === null ? run : [runner] },
     program: words.findIndex(word => !ASSIGNED.test(word)),
-    names: new Set([...scripts, ...(opaque ?? '').split(' ')]),
+    names: new Set([...scripts, ...(by === 'the' || TASK_RUNNERS.has(by) ? task : [])]),
   };
 }
 
@@ -240,8 +243,9 @@ function shownWord(index: number, command: Command): string {
   const { words, program, runnerAt } = command;
   const word = words[index] ?? '';
   if (index === program && PROGRAM.test(word)) return word;
-  if (word.startsWith('-')) return shownOption(word, index, command);
   const before = words[index - 1] ?? '';
+  if (hidesNext(before)) return SECRET;
+  if (word.startsWith('-')) return shownOption(word, index, command);
   const isWhole = SHORT_FLAGS.test(before) || (SHORT_OPTION.test(before) && before.length > 2);
   const takesValue = OPTION.test(before) && !isWhole && !FLAGS.has(before.replace(/^-+/, ''));
   if (index - 1 > program && (takesValue || NAMES_A_TEST.has(before.slice(1))))
@@ -291,8 +295,8 @@ function shownScript(script: string, cwd: string, env: NodeJS.ProcessEnv): strin
 
 /**
  * A command with only what is known to be plain: the program, the names of options and variables, numbers, files that
- * exist, addresses without their login and query, words that say what a command does, and the tests a known runner is
- * told to run. Every other word becomes `[secret]`. A single word is text, whose secrets are told by name or look alone.
+ * exist, addresses on this machine without their login and query, the origin of any other address, words that say what a
+ * command does, and the tests a known runner is told to run. Every other word becomes `[secret]`. A single word is text, whose secrets are told by name or look alone.
  */
 export function withoutSecrets(argv: readonly string[], env: NodeJS.ProcessEnv, cwd = process.cwd()): string[] {
   return argv.length === 1 ? argv.map(text => cleaned(text, env)) : shownWords(argv, cwd, env);

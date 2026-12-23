@@ -62,13 +62,13 @@ const DEFAULT_PORTS = new Map([
 const RUNS_A_FILE = new Set(['node', 'nodemon', 'tsx', 'ts-node', 'bun', 'deno', 'python', 'python3', 'ruby']);
 
 export function inside(dir: string, top: string): boolean {
-  return dir === top || dir.startsWith(`${top}${path.sep}`);
+  return dir === top || dir.startsWith(top.endsWith(path.sep) ? top : `${top}${path.sep}`);
 }
 
 /** Each folder from `dir` up to `top`; none when it is outside `top`. */
 export function upTo(dir: string, top: string): string[] {
   const dirs: string[] = [];
-  for (let at = dir; inside(at, top); at = path.dirname(at)) dirs.push(at);
+  for (let at = dir; inside(at, top) && at !== dirs.at(-1); at = path.dirname(at)) dirs.push(at);
   return dirs;
 }
 
@@ -84,8 +84,13 @@ function workspaceGlobs(dir: string): string[] {
   return Array.isArray(globs) ? globs.filter((g): g is string => typeof g === 'string' && !g.startsWith('!')) : [];
 }
 
+/** The root of the pnpm workspace that a folder is in, or the folder itself outside one. */
+export function workspaceRoot(from: string, top: string): string {
+  return upTo(from, top).find(dir => fs.existsSync(path.join(dir, 'pnpm-workspace.yaml'))) ?? from;
+}
+
 /** The folder of the workspace package a package manager's filter names, by its name or its path. */
-function workspacePackage(filter: string, from: string, top: string): string | null {
+export function workspacePackage(filter: string, from: string, top: string): string | null {
   const name = filter.replace(/^\.\/|\^?\.\.\.$/g, '');
   for (const root of upTo(from, top)) {
     const globs = workspaceGlobs(root);
@@ -207,8 +212,8 @@ class StartReading {
 
   /** Reads what a package manager runs; false when that is no script or program it can read. */
   private packageRun(program: string, args: readonly string[], dir: string, port: number | null, depth: number): boolean {
-    const { folder, workspace, at, verb } = packageCall(args);
-    let runs = folder === null ? dir : path.resolve(dir, folder);
+    const { folder, workspace, at, verb, atRoot } = packageCall(program, args);
+    let runs = atRoot ? workspaceRoot(dir, this.top) : path.resolve(dir, folder ?? '.');
     if (workspace !== null && workspace !== '') runs = workspacePackage(workspace, runs, this.top) ?? runs;
     const home = upTo(runs, this.top).find(d => fs.existsSync(path.join(d, 'package.json')));
     const name = args[at] ?? '';

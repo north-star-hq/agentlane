@@ -228,7 +228,7 @@ class ScriptReading {
   /** Where the program a package manager runs starts in its arguments; null when it runs a script, which is read on its own. */
   private packageProgram(program: string, args: readonly string[]): number | null {
     if (!PACKAGE_MANAGERS.has(program)) return null;
-    const { at, verb } = packageCall(args);
+    const { at, verb } = packageCall(program, args);
     const script = verb === 'run' || program === 'npm' || this.pkg.scripts.some(s => s.name === args[at]);
     return at < args.length && (verb === 'exec' || !script) ? at : null;
   }

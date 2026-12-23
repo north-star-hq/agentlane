@@ -29,9 +29,18 @@ const WRAPPERS = new Map<string, readonly string[]>([
   ['caffeinate', ['-t', '-w']],
   ['timeout', ['-s', '-k']],
   ['gtimeout', ['-s', '-k']],
+  ['sudo', ['-u']],
+  ['stdbuf', ['-i', '-o', '-e']],
+  ['xvfb-run', ['-n', '-s', '-e']],
+  ['nyc', ['-r', '--reporter']],
+  ['c8', ['-r', '--reporter']],
 ]);
-const FOLDER_OPTIONS = new Set(['--prefix', '-C', '--dir', '--cwd']);
-const WORKSPACE_OPTIONS = ['--filter', '-F', '--workspace', '-w'];
+const FOLDER_OPTIONS = ['--prefix', '-C', '--dir', '--cwd'];
+const WORKSPACE_OPTIONS = { npm: ['-w', '--workspace'], others: ['--filter', '-F'] };
+/** The options of package managers that name a folder or a workspace. */
+export const MANAGER_OPTIONS: ReadonlySet<string> = new Set([FOLDER_OPTIONS, ...Object.values(WORKSPACE_OPTIONS)].flat());
+const ROOT_OPTIONS = ['-w', '--workspace-root'];
+const EVERYWHERE_OPTIONS = ['-r', '--recursive', '-ws', '--workspaces'];
 const MAX_SCRIPT_BYTES = 64 * 1024;
 
 /** A program by name, from a path to it or a package npx runs, such as `expo@57`. */
@@ -71,22 +80,31 @@ export interface PackageCall {
   at: number;
   /** `run` names a script, `exec` a program; null when it may be either. */
   verb: 'run' | 'exec' | null;
+  /** Whether it runs in the root of the pnpm workspace. */
+  atRoot: boolean;
+  /** Whether it runs the script of every package that has one by that name. */
+  everywhere: boolean;
 }
 
-export function packageCall(args: Args): PackageCall {
-  const call: PackageCall = { folder: null, workspace: null, at: 0, verb: null };
+export function packageCall(program: string, args: Args): PackageCall {
+  const call: PackageCall = { folder: null, workspace: null, at: 0, verb: null, atRoot: false, everywhere: false };
+  const workspaceOptions = program === 'npm' ? WORKSPACE_OPTIONS.npm : WORKSPACE_OPTIONS.others;
   for (; call.at < args.length; call.at++) {
     const [option = '', given] = (args[call.at] ?? '').split(/=(.*)/s);
     if (option.startsWith('-')) {
-      if (WORKSPACE_OPTIONS.includes(option) && given === undefined) call.at++;
-      if (FOLDER_OPTIONS.has(option)) call.folder = given ?? args[++call.at] ?? '';
+      call.atRoot ||= program === 'pnpm' && ROOT_OPTIONS.includes(option);
+      call.everywhere ||= EVERYWHERE_OPTIONS.includes(option);
+      if (workspaceOptions.includes(option) && given === undefined) call.at++;
+      if (FOLDER_OPTIONS.includes(option)) call.folder = given ?? args[++call.at] ?? '';
     } else if (option === 'workspace') call.workspace = args[++call.at] ?? '';
+    else if (option === 'workspaces' || option === 'foreach') call.everywhere = true;
     else if (option === 'run' || option === 'run-script') call.verb = 'run';
     else if (option === 'exec' || option === 'x' || option === 'dlx') call.verb = 'exec';
     else break;
   }
   const own = call.verb === 'exec' ? args.slice(0, call.at) : args.slice(0, args.includes('--') ? args.indexOf('--') : undefined);
-  call.workspace ??= optionValue(own, WORKSPACE_OPTIONS);
+  call.workspace ??= optionValue(own, workspaceOptions);
+  call.everywhere ||= program === 'npm' && own.some(arg => EVERYWHERE_OPTIONS.includes(arg));
   return call;
 }
 
