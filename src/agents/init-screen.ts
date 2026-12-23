@@ -1,6 +1,6 @@
 import { styleText } from 'node:util';
 import { cancel, intro, isCancel, log, multiselect, note, outro, taskLog } from '@clack/prompts';
-import { CONFIG_FILE, TOOL } from '../name.ts';
+import { TOOL } from '../name.ts';
 import type { Agent } from '../registry/owner.ts';
 import { AGENTS } from '../registry/owner.ts';
 import type { Detection, Terminal } from './detect.ts';
@@ -20,7 +20,8 @@ export interface InitEnding {
   backups: string | null;
   changed: boolean;
   next: { agent: Agent; text: string }[];
-  askForSetup: boolean;
+  /** What is left to set up, by name. */
+  toSetUp: string[];
   failed: { command: string; dir: string; problem: string } | null;
 }
 
@@ -143,8 +144,8 @@ export function terminalScreen(terminal: Terminal): InitScreen {
       if (ending.changed) steps.push('Commit the files above: each agent reads them from the repository.');
       note(steps.join('\n'), 'Next', io);
       outro(
-        ending.askForSetup
-          ? `Then ask your agent: ${styleText('bold', `"Set this project up with ${TOOL}."`)} It writes ${CONFIG_FILE}.`
+        ending.toSetUp.length > 0
+          ? `Then ask your agent: ${styleText('bold', `"Set this project up with ${TOOL}."`)} Still to do: ${ending.toSetUp.join(', ')}.`
           : 'Done.',
         io,
       );

@@ -1,3 +1,4 @@
+import { setupStatus } from '../agents/setup-status.ts';
 import { setupFix } from '../agents/skills.ts';
 import { agentHookChecks } from '../agents/hook-check.ts';
 import { agentsSetUp, agentWiringChecks } from '../agents/wiring-check.ts';
@@ -74,8 +75,7 @@ function variantCheck(verdict: VariantVerdict, expected: string): DoctorCheck {
 
 const UP = `${CLI} up`;
 
-export const SHARED_DATABASE =
-  "this project's lanes may use one development database together, so what one lane writes can change what another sees";
+export { SHARED_DATABASE } from '../agents/setup-status.ts';
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -265,6 +265,16 @@ export function describeMaestroBuild(build: MaestroBuild): string {
   }
 }
 
+function setupChecks(config: ProjectConfig, state: string): DoctorCheck[] {
+  return setupStatus(config, state).map(({ name, status, detail, fix }) => ({
+    name,
+    ok: true,
+    ...(status === 'open' ? { warning: true } : {}),
+    detail: `${status}; ${detail}`,
+    fix,
+  }));
+}
+
 function wiringChecks(config: ProjectConfig | null, folder: string, env: NodeJS.ProcessEnv): DoctorCheck[] {
   const root = config?.dir ?? folder;
   const wired = agentWiringChecks(root, env);
@@ -298,17 +308,7 @@ export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<Docto
           ),
         },
   );
-  if (config?.setup?.database === 'open') {
-    checks.push({
-      name: 'database',
-      ok: true,
-      warning: true,
-      detail: SHARED_DATABASE,
-      fix: setupFix(
-        `give each lane its own under resources in ${config.file} and remove setup.database there, or set it to "none" if the project has no database`,
-      ),
-    });
-  }
+  if (config) checks.push(...setupChecks(config, stateDir(deps.env)));
   checks.push(...wiringChecks(config, input.folder, deps.env));
   const asked = input.platform;
   const held = lane?.device;

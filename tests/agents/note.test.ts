@@ -1,0 +1,207 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { runAgentCommand } from '../../src/agents/cli.ts';
+import { NOTE } from '../../src/agents/note.ts';
+import { agentWiringChecks } from '../../src/agents/wiring-check.ts';
+import { tempDir } from '../support/fakes.ts';
+import { recordingInstaller } from '../support/installer.ts';
+
+const OWN = '# My project\n\nMy own rules.';
+
+interface Project {
+  dir: string;
+  env: NodeJS.ProcessEnv;
+  read: (file: string) => string;
+  has: (file: string) => boolean;
+  init: (...args: string[]) => Promise<{ code: number; out: string }>;
+}
+
+/** A repository with these files, where `{ link }` is a symbolic link; `at` is the project's folder in it. */
+function project(t: TestContext, files: Record<string, string | { link: string }>, at = '.'): Project {
+  const root = fs.realpathSync(tempDir('init-note'));
+  t.after(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const top = path.join(root, 'app');
+  const dir = path.join(top, at);
+  fs.mkdirSync(dir, { recursive: true });
+  spawnSync('git', ['init', '-q', top]);
+  for (const [name, content] of Object.entries({ [path.join(at, 'package.json')]: '{"private": true}\n', ...files })) {
+    const file = path.join(top, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (typeof content === 'string') fs.writeFileSync(file, content);
+    else fs.symlinkSync(content.link, file);
+  }
+  const env = {
+    HOME: root,
+    CODEX_HOME: path.join(root, 'codex-home'),
+    AGENTLANE_STATE_DIR: path.join(root, 'state'),
+    CLAUDE_CONFIG_DIR: path.join(root, 'claude-config'),
+  };
+  return {
+    dir,
+    env,
+    read: file => fs.readFileSync(path.join(dir, file), 'utf8'),
+    has: file => fs.existsSync(path.join(dir, file)),
+    init: async (...args) => {
+      let out = '';
+      const say = (text: string) => (out += text);
+      const { install } = recordingInstaller();
+      const code = await runAgentCommand('init', ['--dir', dir, ...args], { env, cwd: dir, install, stdout: say, stderr: say });
+      return { code, out };
+    },
+  };
+}
+
+function notes(text: string): number {
+  return text.split(NOTE).length - 1;
+}
+
+interface Case {
+  what: string;
+  files: Record<string, string | { link: string }>;
+  agents: string;
+  /** Every instructions file there is afterwards, by whether it holds the note. */
+  after: Record<string, boolean>;
+}
+
+const CASES: Case[] = [
+  { what: 'no instructions file', files: {}, agents: 'claude,codex', after: { 'AGENTS.md': true } },
+  {
+    what: 'AGENTS.md alone, which a new CLAUDE.md would hide from Claude Code',
+    files: { 'AGENTS.md': OWN },
+    agents: 'claude',
+    after: { 'AGENTS.md': true },
+  },
+  {
+    what: 'CLAUDE.md importing AGENTS.md',
+    files: { 'AGENTS.md': OWN, 'CLAUDE.md': '@AGENTS.md\n' },
+    agents: 'claude,codex',
+    after: { 'AGENTS.md': true, 'CLAUDE.md': false },
+  },
+  {
+    what: '.claude/CLAUDE.md importing AGENTS.md',
+    files: { 'AGENTS.md': OWN, '.claude/CLAUDE.md': 'Read @../AGENTS.md first.\n' },
+    agents: 'claude',
+    after: { 'AGENTS.md': true, '.claude/CLAUDE.md': false },
+  },
+  {
+    what: 'CLAUDE.md that only mentions AGENTS.md',
+    files: { 'AGENTS.md': OWN, 'CLAUDE.md': 'Codex reads `@AGENTS.md`.\n' },
+    agents: 'claude,codex',
+    after: { 'AGENTS.md': true, 'CLAUDE.md': true },
+  },
+  {
+    what: 'CLAUDE.md that is a link to AGENTS.md',
+    files: { 'AGENTS.md': OWN, 'CLAUDE.md': { link: 'AGENTS.md' } },
+    agents: 'claude,codex',
+    after: { 'AGENTS.md': true, 'CLAUDE.md': true },
+  },
+  {
+    what: 'CLAUDE.md that took up the import after it got the note',
+    files: { 'AGENTS.md': OWN, 'CLAUDE.md': `@AGENTS.md\n\n${NOTE}\n` },
+    agents: 'claude',
+    after: { 'AGENTS.md': true, 'CLAUDE.md': false },
+  },
+  { what: 'CLAUDE.md alone', files: { 'CLAUDE.md': OWN }, agents: 'claude', after: { 'CLAUDE.md': true } },
+  {
+    what: 'a CLAUDE.md Codex falls back to, which a new AGENTS.md would hide from it',
+    files: { 'CLAUDE.md': OWN, '.codex/config.toml': 'project_doc_fallback_filenames = ["TEAM.md", "CLAUDE.md"]\n' },
+    agents: 'codex',
+    after: { 'CLAUDE.md': true },
+  },
+  {
+    what: 'Gemini CLI, which reads GEMINI.md',
+    files: { 'AGENTS.md': OWN },
+    agents: 'gemini,codex',
+    after: { 'AGENTS.md': true, 'GEMINI.md': true },
+  },
+  {
+    what: 'Gemini CLI set to read AGENTS.md',
+    files: { 'AGENTS.md': OWN, '.gemini/settings.json': '{"context": {"fileName": ["AGENTS.md"]}}\n' },
+    agents: 'gemini',
+    after: { 'AGENTS.md': true },
+  },
+];
+
+for (const { what, files, agents, after } of CASES) {
+  test(`init writes one note where each agent reads it, and a second run changes nothing: ${what}`, async t => {
+    const p = project(t, files);
+    const first = await p.init('--agents', agents);
+    assert.equal(first.code, 0, first.out);
+    const present = ['AGENTS.md', 'CLAUDE.md', '.claude/CLAUDE.md', 'GEMINI.md'].filter(p.has);
+    assert.deepEqual(Object.fromEntries(present.map(file => [file, notes(p.read(file)) === 1])), after, first.out);
+    for (const file of present) assert.ok(notes(p.read(file)) <= 1, file);
+    const written = present.map(p.read);
+    assert.equal((await p.init('--agents', agents, '--check')).code, 0);
+    assert.match((await p.init('--agents', agents)).out, /Nothing to change\./);
+    assert.deepEqual(present.map(p.read), written);
+  });
+}
+
+test('in a folder below one with a CLAUDE.md, where Claude Code reads no AGENTS.md, the note goes into a CLAUDE.md of its own', async t => {
+  const p = project(t, { 'CLAUDE.md': OWN }, 'apps/web');
+  assert.equal((await p.init('--agents', 'claude')).code, 0);
+  assert.equal(notes(p.read('CLAUDE.md')), 1);
+  assert.equal(p.has('AGENTS.md'), false);
+});
+
+const OLD = '<!-- agentlane:start (an older wording) -->\nOld text.\n<!-- agentlane:end -->';
+
+test('init leaves every byte of the person’s own text, and puts a changed or repeated note right where the first one stands', async t => {
+  const cases: [string, string][] = [
+    [OWN, `${OWN}\n\n${NOTE}\n`],
+    [`${OWN}\n`, `${OWN}\n\n${NOTE}\n`],
+    [`${OWN}  \r\nMore.\r\n`, `${OWN}  \r\nMore.\r\n\r\n${NOTE.replaceAll('\n', '\r\n')}\r\n`],
+    [`Before.\n\n${OLD}\n\nAfter.\n\n\n`, `Before.\n\n${NOTE}\n\nAfter.\n\n\n`],
+    [`Before.\n\n${OLD}\n\nBetween.\n\n${NOTE}\n`, `Before.\n\n${NOTE}\n\nBetween.\n`],
+  ];
+  for (const [before, after] of cases) {
+    const p = project(t, { 'AGENTS.md': before });
+    const run = await p.init('--agents', 'codex');
+    assert.equal(run.code, 0, run.out);
+    assert.equal(p.read('AGENTS.md'), after);
+  }
+});
+
+test('init writes nothing where a marker of the note lost its other half, since the note’s end can’t be told', async t => {
+  for (const text of [
+    `<!-- agentlane:start -->\n${OWN}\n`,
+    `${OWN}\n<!-- agentlane:end -->\n`,
+    `<!-- agentlane:start -->\n${OWN}\n${OLD}\n`,
+  ]) {
+    const p = project(t, { 'AGENTS.md': text });
+    const run = await p.init('--agents', 'codex');
+    assert.equal(run.code, 1, run.out);
+    assert.match(run.out, /AGENTS\.md: it holds only one of the two <!-- agentlane:start --> and <!-- agentlane:end --> lines/);
+    assert.equal(p.read('AGENTS.md'), text);
+    assert.equal(p.has('.codex'), false);
+  }
+});
+
+test('init leaves an instructions file that links out of the project alone, and says so', async t => {
+  const p = project(t, { 'AGENTS.md': OWN, 'apps/web/AGENTS.md': { link: '../../AGENTS.md' } }, 'apps/web');
+  const run = await p.init('--agents', 'codex');
+  assert.equal(run.code, 0, run.out);
+  assert.match(
+    run.out,
+    /AGENTS\.md leads to .+app\/AGENTS\.md, outside .+apps\/web, so agentlane's note for new sessions isn't in it\./,
+  );
+  assert.equal(p.read('AGENTS.md'), OWN);
+});
+
+test('a project wired before there was a note gets it from init, init --check names it, and doctor doesn’t complain', async t => {
+  const p = project(t, { 'AGENTS.md': OWN });
+  await p.init('--agents', 'codex');
+  fs.writeFileSync(path.join(p.dir, 'AGENTS.md'), OWN);
+  const check = await p.init('--agents', 'codex', '--check');
+  assert.equal(check.code, 1);
+  assert.match(check.out, /would update +AGENTS\.md +how to run the app \(codex\)/);
+  assert.deepEqual(
+    agentWiringChecks(p.dir, p.env).filter(c => c.warning),
+    [],
+  );
+});

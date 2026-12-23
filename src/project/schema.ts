@@ -79,7 +79,10 @@ const needs = {
   description: 'The shared services this uses, by their names under `shared`.',
 } as const;
 const setupPart = (what: string) =>
-  ({ enum: SETUP_STATES, description: `${what} "none" when this project has none. Remove it once this part is done.` }) as const;
+  ({
+    enum: SETUP_STATES,
+    description: `${what} "none" when this project needs none. Remove it once this part is done; \`doctor\` then checks the work.`,
+  }) as const;
 const hook = (when: string) =>
   ({ type: 'string', minLength: 1, description: `A shell command run with \`sh -c\` ${when}.` }) as const;
 
@@ -393,7 +396,7 @@ export const projectSchema = {
       type: 'object',
       additionalProperties: false,
       description:
-        "What is left to set up. `up` writes it when it works out a web project's config by itself. A project without it has nothing left to do.",
+        "What is left to set up. `up` writes it when it works out a web project's config by itself, and `doctor` lists each part as done, open or not needed. Keep it once every part is done, empty. Without it, `doctor` lists no parts.",
       properties: {
         database: setupPart(
           'open: the lanes may share one development database, and `up` and `doctor` warn about it until each lane has its own under `resources`.',

@@ -43,6 +43,12 @@ export function rememberWorkedOut(stateDir: string, file: string, config: unknow
   fs.writeFileSync(record, `${JSON.stringify({ file, config } satisfies Written, null, 2)}\n`);
 }
 
+/** Whether an `up` on this machine wrote the config at `file`, changed since or not. */
+export function workedOutHere(stateDir: string, file: string): boolean {
+  const written = readJson(recordOf(stateDir, file)) as Partial<Written> | null | undefined;
+  return written?.file === file;
+}
+
 function asWorkedOut(stateDir: string, file: string): boolean {
   const written = readJson(recordOf(stateDir, file)) as Partial<Written> | null | undefined;
   return written?.file === file && isDeepStrictEqual(written.config, readJson(file));

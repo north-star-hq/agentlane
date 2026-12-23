@@ -4,7 +4,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { backupProject, keepNewestBackups } from '../disk-limits.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
-import { findConfigFile } from '../project/config.ts';
+import { findConfigFile, loadProjectConfig } from '../project/config.ts';
 import type { Agent } from '../registry/owner.ts';
 import { agentNamed, AGENTS } from '../registry/owner.ts';
 import { stateDir } from '../registry/paths.ts';
@@ -14,7 +14,7 @@ import { commandUsage, groupUsage, type UsageGroup } from '../usage.ts';
 import type { PluginSource } from './claude-plugin.ts';
 import { describePluginSource } from './claude-plugin.ts';
 import type { Terminal } from './detect.ts';
-import { describeDetections, detectAgents } from './detect.ts';
+import { describeDetections, detectAgents, runsUnattended } from './detect.ts';
 import type { FilePlan, InitPlan } from './init.ts';
 import { applyInit, planInit } from './init.ts';
 import type { InitScreen, InstallStep } from './init-screen.ts';
@@ -30,7 +30,8 @@ import {
   shellLine,
   toolVersion,
 } from './package.ts';
-import { listSkills, SKILLS_DIR } from './skills.ts';
+import { setupStatus } from './setup-status.ts';
+import { fetchCommand, listSkills, SETUP_SKILL, SKILLS_DIR } from './skills.ts';
 
 export const AGENT_COMMANDS = ['init', 'skills'] as const;
 export const INIT_BACKUPS_KEPT = 5;
@@ -42,11 +43,14 @@ export const AGENT_HELP: UsageGroup<AgentCommand> = {
     init: `  init [--agents <list> | --all] [--dir <folder>] [--check]
                        Write each agent's own project files from one source: the toolkit's skills in
                        .agents/skills (mirrored into .claude/skills for Claude Code), the MCP server,
-                       and the device guard and session-end hooks. Agents: ${AGENTS.join(', ')}.
+                       the device guard and session-end hooks, and a short note on running the app in
+                       the instructions file the agent reads (AGENTS.md, CLAUDE.md or GEMINI.md).
+                       Agents: ${AGENTS.join(', ')}.
                        cursor is Grok Build, called Cursor until November 2026; grok names it too.
                        Without --agents or --all, init wires the agents whose files the project has
-                       (CLAUDE.md, .codex/, .cursor/, ...) or whose session runs it, and in a terminal
-                       asks you to confirm or change them.
+                       (CLAUDE.md, .codex/, .cursor/, ...) or whose session runs it. A person in a
+                       terminal is asked to confirm or change them; an agent or a CI job never is.
+                       It ends by naming what is left to set up and the command that says how.
                        Where the project's package.json doesn't list ${TOOL}, init adds it as a dev
                        dependency at its own version with the project's package manager, creating a
                        private package.json when there is none, because the hooks and the MCP server
@@ -229,6 +233,18 @@ function report(plan: InitPlan, check: boolean): string {
   return `${lines.join('\n')}\n`;
 }
 
+/** What is left to set up in a project, for init's last line; empty when nothing is. */
+function leftToSetUp(root: string, env: NodeJS.ProcessEnv): string[] {
+  const file = findConfigFile(root);
+  if (file === null) return [CONFIG_FILE];
+  try {
+    const parts = setupStatus(loadProjectConfig(file), stateDir(env));
+    return parts.filter(part => part.status === 'open').map(part => part.name);
+  } catch {
+    return [];
+  }
+}
+
 async function init(args: string[], deps: AgentCliDeps): Promise<number> {
   const { values } = parseArgs({
     args,
@@ -241,7 +257,7 @@ async function init(args: string[], deps: AgentCliDeps): Promise<number> {
     },
   });
   const root = projectRoot(deps.cwd, values.dir);
-  const screen = deps.terminal ? terminalScreen(deps.terminal) : null;
+  const screen = deps.terminal && !runsUnattended(deps.env) ? terminalScreen(deps.terminal) : null;
   const agents = await agentsToWire(values, root, deps, screen);
   if (agents === null) {
     screen?.stop('No agents chosen, so init wrote nothing.');
@@ -279,19 +295,20 @@ async function init(args: string[], deps: AgentCliDeps): Promise<number> {
     deps.install,
     screen ? step => screen.install(step) : step => step.run(deps.stderr),
   );
-  const askForSetup = findConfigFile(root) === null;
+  const notes = [...plan.left, ...toolkit.notes];
+  const toSetUp = leftToSetUp(root, deps.env);
   if (screen) {
     screen.end({
-      notes: toolkit.notes,
+      notes,
       backups: backups ?? null,
       changed: changes.length > 0,
       next: agents.map(agent => ({ agent, text: NEXT[agent](plan.claudePlugin) })),
-      askForSetup,
+      toSetUp,
       failed: toolkit.failed,
     });
     return toolkit.failed === null ? 0 : 1;
   }
-  const out: string[] = [...toolkit.notes];
+  const out: string[] = [...notes];
   if (toolkit.added) out.push(toolkit.added);
   if (backups) out.push(`Backed up the files it changed in ${backups}.`);
   if (changes.length > 0)
@@ -301,7 +318,10 @@ async function init(args: string[], deps: AgentCliDeps): Promise<number> {
   else out.push('Nothing to change.');
   out.push('Next:');
   for (const agent of agents) out.push(`  ${agent}: ${NEXT[agent](plan.claudePlugin)}.`);
-  if (askForSetup) out.push(`Then ask your agent: "Set this project up with ${TOOL}." Its setup skill writes ${CONFIG_FILE}.`);
+  if (toSetUp.length > 0)
+    out.push(
+      `Then set the project up. Still to do: ${toSetUp.join(', ')}. Run \`${fetchCommand(SETUP_SKILL)}\` in ${root} and follow what it prints.`,
+    );
   deps.stdout(`${out.join('\n')}\n`);
   if (toolkit.failed === null) return 0;
   const { command, dir, problem } = toolkit.failed;

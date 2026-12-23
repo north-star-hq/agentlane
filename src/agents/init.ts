@@ -4,6 +4,7 @@ import { CLI, TOOL } from '../name.ts';
 import type { Agent } from '../registry/owner.ts';
 import type { PluginSource } from './claude-plugin.ts';
 import { claudePluginSource, jsonObjectAt } from './claude-plugin.ts';
+import { notePlaces, withNote } from './note.ts';
 import type { Skill } from './skills.ts';
 import { removeTable, upsertTable } from './toml.ts';
 import type { Edit, Json } from './wiring.ts';
@@ -27,6 +28,8 @@ export interface InitPlan {
   agents: Agent[];
   claudePlugin: PluginSource | null;
   files: FilePlan[];
+  /** The agents' instructions files init leaves without its note, each with why. */
+  left: string[];
 }
 
 function readText(file: string): string | null {
@@ -130,6 +133,24 @@ function planStub(root: string, edit: Edit & { kind: 'stub' }): FilePlan {
   return refused(edit.file, [edit], `it holds a different skill named ${edit.skill}; rename one of them`);
 }
 
+function planNote(root: string, file: string, edits: Edit[]): FilePlan[] {
+  const wanted = edits.some(edit => edit.kind === 'note' && edit.wanted);
+  const bytes = fs.existsSync(path.join(root, file)) ? fs.readFileSync(path.join(root, file)) : null;
+  const text = bytes?.toString('utf8') ?? '';
+  if (bytes !== null && !Buffer.from(text).equals(bytes)) return wanted ? [refused(file, edits, "it isn't UTF-8 text")] : [];
+  const next = withNote(text, wanted);
+  if (next === null)
+    return [
+      refused(
+        file,
+        edits,
+        `it holds only one of the two <!-- ${TOOL}:start --> and <!-- ${TOOL}:end --> lines; delete that line`,
+      ),
+    ];
+  if (bytes !== null && next === text) return wanted ? [{ file, status: 'unchanged', reason: null, desired: null, edits }] : [];
+  return [{ file, status: bytes === null ? 'create' : 'update', reason: null, desired: { kind: 'text', text: next }, edits }];
+}
+
 function onlySkillFile(dir: string): string | null {
   const entries = fs.readdirSync(dir);
   if (entries.length !== 1 || entries[0] !== 'SKILL.md') return null;
@@ -211,10 +232,12 @@ export function planInit(root: string, agents: readonly Agent[], skills: readonl
     else for (const stub of stubs) if (stub.kind === 'stub') edits.push(mirrorEdit(stub.skill, stub.content));
     for (const own of projectSkills(root, new Set(skills.map(s => s.name)))) edits.push(mirrorEdit(own.name, own.source));
   }
+  const { places, left } = notePlaces(root, agents, env);
+  for (const place of places) edits.push({ ...place, kind: 'note', part: 'how to run the app' });
   const byFile = new Map<string, Edit[]>();
   for (const edit of edits) byFile.set(edit.file, [...(byFile.get(edit.file) ?? []), edit]);
   const files = [...byFile].flatMap(([file, group]) => planFile(root, file, group));
-  return { root, agents: [...agents], claudePlugin, files };
+  return { root, agents: [...agents], claudePlugin, files, left };
 }
 
 /** What init would do to one file with these edits, all of which name that file. */
@@ -226,6 +249,7 @@ export function planFile(root: string, file: string, group: Edit[]): FilePlan[] 
     const removal = planUnlink(root, first);
     return removal ? [removal] : [];
   }
+  if (first?.kind === 'note') return planNote(root, file, group);
   if (first?.kind === 'toml') return [planToml(root, file, group)];
   const plan = planJson(root, file, group);
   const cleanupOnly = group.every(edit => edit.kind === 'json' && edit.cleanup === true);

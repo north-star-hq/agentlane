@@ -45,6 +45,15 @@ export function detectAgents(root: string, env: NodeJS.ProcessEnv): Detection[] 
   });
 }
 
+/** Set in the shells of agents init knows no variable of their own for, and in CI. */
+const NOBODY_TYPES = ['AI_AGENT', 'AGENT', 'CLAUDECODE', 'CI'];
+
+/** Whether an agent or a CI job runs this command, so nobody answers a question even in a terminal. */
+export function runsUnattended(env: NodeJS.ProcessEnv): boolean {
+  const set = (name: string) => !['', 'false', '0'].includes(env[name] ?? '');
+  return AGENTS.some(agent => agentMarker(env, agent) !== null) || NOBODY_TYPES.some(set);
+}
+
 export function describeDetections(detected: readonly Detection[]): string {
   const width = Math.max(...detected.map(d => d.agent.length));
   return detected.map(d => `  ${d.agent.padEnd(width)}  ${d.signal}\n`).join('');

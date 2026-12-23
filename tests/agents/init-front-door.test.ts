@@ -142,7 +142,10 @@ test('a bare init with no terminal wires the agents it finds, says why, and adds
         `Added agentlane@${VERSION} to package\\.json as a dev dependency with npm, because package-lock\\.json is its lockfile: npm install`,
       ),
     );
-    assert.match(run.stdout, /Then ask your agent: "Set this project up with agentlane\."/);
+    assert.match(
+      run.stdout,
+      /Then set the project up\. Still to do: agentlane\.json\. Run `node_modules\/\.bin\/agentlane skills get setup` in .+app and follow what it prints\.\n$/,
+    );
 
     const again = await init(p, [], { installer });
     assert.equal(again.code, 0, again.stderr);
@@ -241,6 +244,60 @@ test('in a terminal, init offers every agent with the ones it found checked; Ent
     assert.ok(fs.existsSync(path.join(p.dir, '.cursor')));
   } finally {
     p.cleanup();
+  }
+});
+
+test('an agent or a CI job that runs init in a terminal is asked nothing, and gets the agent it is wired', async () => {
+  const cases: [string, NodeJS.ProcessEnv, string][] = [
+    ['CLAUDE.md', { CLAUDE_PID: '1' }, '.mcp.json'],
+    ['README.md', { CODEX_THREAD_ID: 'thread-1' }, '.codex/hooks.json'],
+    ['README.md', { GEMINI_CLI: '1' }, '.gemini/settings.json'],
+    ['README.md', { GROK_AGENT: '1' }, '.cursor/hooks.json'],
+    ['CLAUDE.md', { AI_AGENT: 'some-new-agent' }, '.mcp.json'],
+    ['CLAUDE.md', { AGENT: 'amp' }, '.mcp.json'],
+    ['CLAUDE.md', { CI: 'true' }, '.mcp.json'],
+  ];
+  for (const [file, env, wired] of cases) {
+    const p = project({ 'package.json': PACKAGE, [file]: '# app\n' });
+    const what = Object.keys(env).join();
+    try {
+      const { terminal, shown } = fakeTerminal([KEY.enter]);
+      const run = await init(p, [], { env, terminal });
+      assert.equal(shown(), '', what);
+      assert.equal(run.code, 0, `${what}: ${run.stderr}`);
+      assert.ok(p.has(wired), what);
+      assert.match(run.stdout, /skills get setup` in .+ and follow what it prints\.\n$/, what);
+    } finally {
+      p.cleanup();
+    }
+  }
+});
+
+test('init names the parts of setup that are open, and nothing for a project that is set up or keeps no such list', async () => {
+  const config = (setup?: object) =>
+    JSON.stringify({
+      web: { service: 'web' },
+      services: { web: { type: 'web', start: 'node web.mjs', ready: { kind: 'tcp' } } },
+      ...(setup === undefined ? {} : { setup }),
+    });
+  const cases: [string, RegExp | null][] = [
+    [config({ database: 'open', signin: 'none', guide: 'open' }), /Still to do: database, verification skill\. Run `/],
+    [config({ database: 'none', signin: 'none', guide: 'none' }), null],
+    [config(), null],
+  ];
+  for (const [text, expected] of cases) {
+    const p = project({ 'package.json': PACKAGE, 'agentlane.json': text });
+    try {
+      const run = await init(p, ['--agents', 'codex']);
+      if (expected) assert.match(run.stdout, expected);
+      else assert.doesNotMatch(run.stdout, /set the project up|skills get setup/, text);
+      const person = fakeTerminal([]);
+      await init(p, ['--agents', 'codex'], { terminal: person.terminal });
+      if (expected) assert.match(person.shown(), /ask your agent: "Set this project up with agentlane\."/);
+      else assert.doesNotMatch(person.shown(), /Set this project up/, text);
+    } finally {
+      p.cleanup();
+    }
   }
 });
 

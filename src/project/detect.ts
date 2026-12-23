@@ -8,7 +8,7 @@ import { shellQuote } from '../registry/format.ts';
 import { UsageError } from '../registry/refusal.ts';
 import { configElsewhere } from './other-configs.ts';
 import { otherServerScript, startScript, WEB_SERVICE, type Manifest, type ServerScript, type StartScript } from './scripts.ts';
-import { missingEnvFiles, projectSigns, type MissingEnvFile } from './signs.ts';
+import { missingEnvFiles, projectSigns, type MissingEnvFile, type Signs } from './signs.ts';
 import { git, otherWorktrees, projectFiles, readText } from './worktree.ts';
 
 /** One thing `up` worked out, and the file that says so. */
@@ -91,7 +91,7 @@ function describe(p: Package, start: StartScript): string {
   return `${label(p.folder)} (${start.script}: \`${start.command}\`)`;
 }
 
-function some(all: readonly string[], shown: number): string {
+export function some(all: readonly string[], shown: number): string {
   const rest = all.length - shown;
   return `${all.slice(0, shown).join(', ')}${rest > 0 ? ` and ${String(rest)} more` : ''}`;
 }
@@ -350,6 +350,29 @@ function repositoryAbove(start: string): string | null {
   }
 }
 
+function signsIn(
+  top: string,
+  files: readonly string[],
+  packages: readonly Package[],
+  envFolders: readonly string[],
+  others: readonly string[],
+): Signs {
+  return projectSigns({
+    top,
+    files,
+    manifests: new Map(packages.map(p => [path.posix.join(p.folder, 'package.json'), p.manifest])),
+    envDirs: [top, ...others].flatMap(root => envFolders.map(folder => path.join(root, folder))),
+  });
+}
+
+/** The signs `up` looks for when it works a config out, in the project whose config is in `dir` and runs in `folders`. */
+export function signsAt(dir: string, folders: readonly string[]): Signs {
+  const top = repositoryAbove(dir) ?? dir;
+  const files = projectFiles(top);
+  const envFolders = [...new Set(['', ...[dir, ...folders].map(folder => path.relative(top, folder))])];
+  return signsIn(top, files, packagesOf(top, files), envFolders, otherWorktrees(top));
+}
+
 /**
  * Works out the config of a web project that has none, from its package.json scripts and lockfile. Throws CantWorkOut,
  * saying what it found and what to do, when the project has a config elsewhere or more than one reading fits.
@@ -387,12 +410,7 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
   const install = installing(top, configDir, appDir, start, env);
   const others = otherWorktrees(top);
   const envFolders = [...new Set([pkg.folder, ''])];
-  const signs = projectSigns({
-    top,
-    files,
-    manifests: new Map(packages.map(p => [path.posix.join(p.folder, 'package.json'), p.manifest])),
-    envDirs: [top, ...others].flatMap(root => envFolders.map(folder => path.join(root, folder))),
-  });
+  const signs = signsIn(top, files, packages, envFolders, others);
 
   const command = startCommand(install.manager, server.start, serverEnv);
   const cwd = path.relative(configDir, appDir);

@@ -61,10 +61,10 @@ function lanes(w: World): string[] {
   return readRegistryStatus({ dir: w.state, processes: systemProcesses }).lanes.map(l => l.id);
 }
 
-const WARNING = /warn {2}database: this project's lanes may use one development database together/;
+const WARNING = /warn {2}database: open; this project's lanes may use one development database together/;
 
 test(
-  'up in a web project with no config starts it, writes only agentlane.json, keeps node_modules, and warns about the shared database every time, as doctor does',
+  'up in a web project with no config starts it, writes only agentlane.json, keeps node_modules, and warns about the shared database every time, as doctor does, also once its mark is deleted',
   LIMIT,
   async t => {
     const w = bare(t);
@@ -101,8 +101,20 @@ test(
     assert.equal(w.read('agentlane.json'), written);
     assert.match((await run(w, 'doctor')).text, WARNING);
 
-    w.write({ ...(JSON.parse(written) as object), setup: { database: 'none' } });
-    assert.doesNotMatch((await run(w, 'doctor')).text, WARNING);
+    const { setup, ...unmarked } = JSON.parse(written) as Record<string, unknown>;
+    assert.ok(setup);
+    w.write(unmarked);
+    const claimed = await run(w, 'doctor');
+    assert.equal(claimed.code, 0, claimed.text);
+    assert.match(claimed.text, /warn {2}database: open; setup\.database is gone from agentlane\.json, but this project's lanes/);
+    assert.match(claimed.text, /ok {4}sign-in: not needed; nothing in the project shows one/);
+    assert.match(claimed.text, /warn {2}verification skill: open; setup\.guide is gone from agentlane\.json, but no run skill/);
+
+    w.write({ ...unmarked, setup: { database: 'none' } });
+    assert.match(
+      (await run(w, 'doctor')).text,
+      /ok {4}database: not needed; setup\.database is "none" in agentlane\.json, though the project shows DATABASE_URL in web\.mjs/,
+    );
   },
 );
 

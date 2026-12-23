@@ -1,0 +1,176 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { CLI, TOOL } from '../name.ts';
+import { readText } from '../project/worktree.ts';
+import type { Agent } from '../registry/owner.ts';
+import { codexHome } from '../registry/owner.ts';
+import { jsonObjectAt } from './claude-plugin.ts';
+import { fetchCommand } from './skills.ts';
+import { outlineToml } from './toml.ts';
+
+const END = `<!-- ${TOOL}:end -->`;
+
+/** What init writes in the instructions file an agent reads at the start of every session. */
+export const NOTE = `<!-- ${TOOL}:start (init rewrites this note, so write your own text outside it) -->
+
+## Running the app
+
+Run this project's app and its servers through ${TOOL}, from this folder, so sessions that work at the same time don't share a port, a browser or a device. In a fresh worktree, install the project's packages first.
+
+- \`${CLI} up\` starts the app and says what to do next.
+- \`${CLI} exec -- <command>\` runs a test or a script against it.
+- \`${CLI} release\` stops it when you're done.
+
+\`${fetchCommand('dev-loop')}\` prints the rest.
+
+${END}`;
+
+const START = `<!-- ${TOOL}:start\\b[^>]*-->`;
+const BLOCK = new RegExp(`${START}(?:(?!${START})[^])*?${END}`, 'g');
+const MARKER = new RegExp(`${START}|${END}`);
+
+/**
+ * `text` with one copy of the note, where it already stands or at the end, or with none when `wanted` is false. Null
+ * when one of its markers lacks the other, so where the note ends can't be told.
+ */
+export function withNote(text: string, wanted: boolean): string | null {
+  if (MARKER.test(text.replace(BLOCK, ''))) return null;
+  const newline = text.includes('\r\n') ? '\r\n' : '\n';
+  const note = NOTE.replaceAll('\n', newline);
+  const [first, ...others] = [...text.matchAll(BLOCK)];
+  let out = text;
+  for (const { index, 0: block } of (wanted || !first ? others : [first, ...others]).reverse())
+    out = out.slice(0, index).replace(/\r?\n$/, '') + out.slice(index + block.length).replace(/^\r?\n/, '');
+  if (!wanted) return out;
+  if (first) return out.slice(0, first.index) + note + out.slice(first.index + first[0].length);
+  const gap = text === '' || text.endsWith(newline.repeat(2)) ? '' : text.endsWith(newline) ? newline : newline.repeat(2);
+  return `${text}${gap}${note}${newline}`;
+}
+
+const SHARED = 'AGENTS.md';
+const CLAUDE_FILES = ['CLAUDE.md', '.claude/CLAUDE.md'];
+
+function exists(root: string, file: string): boolean {
+  return fs.existsSync(path.join(root, file));
+}
+
+function sameFile(root: string, a: string, b: string): boolean {
+  return exists(root, a) && exists(root, b) && fs.realpathSync(path.join(root, a)) === fs.realpathSync(path.join(root, b));
+}
+
+/** Whether an instructions file brings in another with an `@path` import, outside code and comments. */
+function imports(root: string, file: string, other: string): boolean {
+  const from = path.join(root, file);
+  const text = readText(from).replace(/^(```|~~~)[^]*?^\1|`[^`\n]*`|<!--[^]*?-->/gm, '');
+  return [...text.matchAll(/(?:^|\s)@(\S+)/g)].some(m => path.resolve(path.dirname(from), m[1] ?? '') === path.join(root, other));
+}
+
+/**
+ * The file Codex reads where there is no AGENTS.md: the first of `project_doc_fallback_filenames` that exists. Codex
+ * reads one file for each folder, so an AGENTS.md created beside it would hide it.
+ * https://learn.chatgpt.com/docs/agent-configuration/agents-md
+ */
+function codexFallback(root: string, env: NodeJS.ProcessEnv): string | null {
+  for (const config of [path.join(root, '.codex', 'config.toml'), path.join(codexHome(env), 'config.toml')]) {
+    try {
+      const names = outlineToml(readText(config)).keys.find(k => k.path.join('.') === 'project_doc_fallback_filenames');
+      const listed = [...(names?.value ?? '').matchAll(/"([^"]+)"|'([^']+)'/g)].map(m => m[1] ?? m[2] ?? '');
+      const found = listed.find(name => exists(root, name));
+      if (found !== undefined) return found;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+/** Whether a folder above `root` in its repository has a CLAUDE.md. */
+function claudeFileAbove(root: string): boolean {
+  for (let dir = root; !exists(dir, '.git') && path.dirname(dir) !== dir;) {
+    dir = path.dirname(dir);
+    if (CLAUDE_FILES.some(file => exists(dir, file))) return true;
+  }
+  return false;
+}
+
+/** The files Gemini CLI reads in a project: GEMINI.md, unless the project's settings name others. */
+function geminiFiles(root: string): string[] {
+  const settings = jsonObjectAt(path.join(root, '.gemini', 'settings.json'));
+  const named = (settings?.context as { fileName?: unknown } | undefined)?.fileName;
+  const names = (Array.isArray(named) ? named : [named]).filter(name => typeof name === 'string');
+  return names.length > 0 ? names : ['GEMINI.md'];
+}
+
+/** Where a note goes, and the files that must hold none because they bring that one in. */
+interface Home {
+  file: string;
+  without: string[];
+}
+
+function ownOrShared(root: string, own: readonly string[], shared: string, otherwise: string): Home {
+  const here = own.filter(file => exists(root, file));
+  const without = here.filter(file => imports(root, file, shared) && !sameFile(root, file, shared));
+  if (without.length > 0 || here.some(file => sameFile(root, file, shared))) return { file: shared, without };
+  return { file: here[0] ?? otherwise, without: [] };
+}
+
+/**
+ * Claude Code reads AGENTS.md only while there is no CLAUDE.md in the folder or above it, so init never creates a
+ * CLAUDE.md that would hide one. https://code.claude.com/docs/en/memory#agents-md
+ */
+function homeOf(agent: Agent, root: string, shared: string): Home {
+  switch (agent) {
+    case 'claude':
+      return ownOrShared(root, CLAUDE_FILES, shared, shared !== SHARED || claudeFileAbove(root) ? 'CLAUDE.md' : SHARED);
+    case 'gemini': {
+      const files = geminiFiles(root);
+      if (files.includes(shared)) return { file: shared, without: [] };
+      return ownOrShared(root, files, shared, files[0] ?? 'GEMINI.md');
+    }
+    case 'codex':
+    case 'cursor':
+    case 'copilot':
+    case 'antigravity':
+      return { file: shared, without: [] };
+  }
+}
+
+export interface NotePlace {
+  /** Relative to the project, with links followed. */
+  file: string;
+  agent: Agent;
+  wanted: boolean;
+}
+
+export interface NotePlaces {
+  places: NotePlace[];
+  /** What init leaves alone, for the person to read. */
+  left: string[];
+}
+
+/** The file behind an instructions file's name, or why init doesn't write there. */
+function follow(root: string, file: string): { file: string } | { left: string } {
+  const at = path.join(root, file);
+  const link = fs.lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink() === true;
+  if (link && !fs.existsSync(at)) return { left: `${file} is a link to a file that doesn't exist` };
+  const real = fs.existsSync(at) ? fs.realpathSync(at) : at;
+  const inside = path.relative(root, real);
+  if (inside.startsWith('..') || path.isAbsolute(inside)) return { left: `${file} leads to ${real}, outside ${root}` };
+  if (fs.statSync(real, { throwIfNoEntry: false })?.isFile() === false) return { left: `${file} is not a file` };
+  return { file: inside };
+}
+
+export function notePlaces(root: string, agents: readonly Agent[], env: NodeJS.ProcessEnv): NotePlaces {
+  const shared = exists(root, SHARED) ? SHARED : (codexFallback(root, env) ?? SHARED);
+  const places: NotePlace[] = [];
+  const left = new Set<string>();
+  for (const agent of agents) {
+    const home = homeOf(agent, root, shared);
+    for (const [file, wanted] of [[home.file, true] as const, ...home.without.map(f => [f, false] as const)]) {
+      const followed = follow(root, file);
+      if ('file' in followed) places.push({ file: followed.file, agent, wanted });
+      else if (wanted) left.add(`${followed.left}, so ${TOOL}'s note for new sessions isn't in it.`);
+    }
+  }
+  return { places, left: [...left] };
+}
