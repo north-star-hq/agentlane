@@ -22,11 +22,11 @@ A simulator's first boot takes far longer than its later ones, because iOS sets 
 
 |                                           | Without a template       | From a template        |
 | ----------------------------------------- | ------------------------ | ---------------------- |
-| `claim --boot` that creates its simulator | 34 to 89 s, median 41 s  | 5 to 11 s, median 7 s  |
+| `claim --boot` that creates its simulator | 21 to 83 s, median 49 s  | 6 to 11 s, median 7 s  |
 
-These are seven pairs of runs on iOS 26.5, one after the other, on a Mac that other builds kept busy. On iOS 26.1 a copy gains less, about 20 s against 24 to 39 s, because that version builds its list of installed apps again in each copy.
+These are five pairs of runs on iOS 26.5, one after the other, on a Mac that other builds kept busy. With every [background service](#background-services) on, a copy took 6 to 15 s there, and one new simulator without a template took almost 9 minutes, longer than `claim` waits for a boot. On iOS 26.1 a copy gains less, about 20 s against 24 to 39 s, because that version builds its list of installed apps again in each copy.
 
-agentlane makes the template in the background, once the lane that asked for it is up and no other lane is starting. It boots a simulator named `agentlane-template-<id>-setup`, without the [background services](#background-services) an app can do without, for as long as a first boot takes, keeps what that left in a simulator named `agentlane-template-<id>`, and deletes the first. `xcrun simctl list` and `status` show the template. No lane gets it, and agentlane never boots it.
+agentlane makes the template in the background, once the lane that asked for it is up and no other lane is starting. It boots a simulator named `agentlane-template-<id>-setup`, without the background services an app can do without, for as long as a first boot takes, keeps what that left in a simulator named `agentlane-template-<id>`, and deletes the first. `xcrun simctl list` and `status` show the template. No lane gets it, and agentlane never boots it.
 
 agentlane makes one template at a time. Until the `-setup` simulator has shut down, it takes a place in the pool and counts for 4 GB of the memory budget. A lane, or a run under `exec --devices`, that needs either gets it: agentlane deletes the half-made template first, says so, and tries again an hour later at the earliest.
 
