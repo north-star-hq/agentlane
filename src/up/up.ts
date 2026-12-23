@@ -795,8 +795,8 @@ async function dropFirstUp(ctx: Ctx, first: FirstUp, owner: Owner, own: boolean)
     }
   }
   if (release) {
-    await stopExpoBuild(ctx.dir);
     const cleared: Teardown = { lane: ref.id, notes: [], problems: [] };
+    await stopExpoBuild(ctx.dir, cleared);
     await clearDeviceState(deps, ctx.lane, readUpRecord(ctx.dir), cleared);
     for (const line of cleared.problems) say(line);
     registry.release(ref, owner);

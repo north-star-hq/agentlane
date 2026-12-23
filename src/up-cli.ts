@@ -48,7 +48,8 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
              eval "$(${TOOL} up)".
              In a web or Expo project with no ${CONFIG_FILE}, up works out how to start it from
              package.json and writes the file once the app answers. An Expo app runs on iOS, or in
-             the browser where this machine can't build that or --platform web asks for it. When it can't tell, it says what it found
+             the browser where this machine can't build that or --platform web asks for it.
+             When it can't tell, it says what it found
              and what to do, and leaves no lane and no file.
                --platform <name>     ios, android or web (default: the config's app.platform, or
                                      web when it declares only a web app)

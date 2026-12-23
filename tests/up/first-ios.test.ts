@@ -26,6 +26,8 @@ if (command === 'prebuild') {
   change('package.json', pkg => { pkg.scripts.ios = 'expo run:ios'; });
   change('app.json', app => { app.expo.ios = { bundleIdentifier: '${ID}' }; });
   fs.mkdirSync('ios/Fake.xcworkspace', { recursive: true });
+  fs.mkdirSync('ios/Fake');
+  fs.writeFileSync('ios/Fake/Info.plist', '<plist version="1.0"><dict><key>EXDevMenuShowsAtLaunch</key><true/></dict></plist>');
 } else {
   const port = Number(args[args.lastIndexOf('--port') + 1]);
   http.createServer((req, res) => {
@@ -254,7 +256,7 @@ test('where an Expo project can start neither on iOS nor in the browser, up refu
 
 interface Builds {
   lane: string;
-  build: () => { kill: () => Promise<void>; code: Promise<unknown> };
+  build: () => { kill: () => Promise<void>; interrupt: () => void; code: Promise<unknown> };
   worker: () => number;
 }
 
@@ -262,7 +264,7 @@ interface Builds {
 function builds(t: TestContext, { w, env }: Expo): Builds {
   const lane = path.join(w.root, 'lane');
   const given = { ...env, AGENTLANE_PLATFORM: 'ios', AGENTLANE_DEVICE: 'a-device' };
-  t.after(() => stopExpoBuild(lane));
+  t.after(() => stopExpoBuild(lane, { notes: [], problems: [] }));
   const build = () => {
     const child = spawn('sh', [EXPO_IOS_SCRIPT, 'build', lane], { cwd: w.project, env: given, detached: true, stdio: 'ignore' });
     const pid = child.pid ?? 0;
@@ -270,7 +272,7 @@ function builds(t: TestContext, { w, env }: Expo): Builds {
       process.kill(-pid, 'SIGKILL');
       return until(() => !alive(pid));
     };
-    return { kill, code: new Promise(resolve => child.once('exit', resolve)) };
+    return { kill, interrupt: () => process.kill(-pid, 'SIGINT'), code: new Promise(resolve => child.once('exit', resolve)) };
   };
   return { lane, build, worker: () => Number(fs.readFileSync(path.join(lane, 'expo-ios', 'pid'), 'utf8')) };
 }
@@ -327,7 +329,62 @@ test('a lane that ends takes the iOS build that a cut-off up left running with i
   await compiling(expo, 1);
   await cut.kill();
   const pid = worker();
-  assert.match((await stopExpoBuild(lane)) ?? '', /^ended the iOS build/);
+  const said = { notes: [] as string[], problems: [] as string[] };
+  await stopExpoBuild(lane, said);
+  assert.match(said.notes.join(), /^ended the iOS build/);
+  assert.deepEqual(said.problems, []);
   assert.equal(alive(pid), false);
   assert.deepEqual(inExpo(expo.w), []);
+});
+
+test(
+  "a development client is built with its menu closed, except where the project's Info.plist says otherwise",
+  { ...LIMIT, skip: process.platform !== 'darwin' && 'plutil is a macOS tool' },
+  async t => {
+    const expo = bare(t);
+    const client = path.join(expo.w.project, 'node_modules/expo-dev-client');
+    fs.mkdirSync(client);
+    fs.writeFileSync(path.join(client, 'package.json'), '{}');
+    const { build } = builds(t, expo);
+    fs.writeFileSync(expo.hold, '');
+    build();
+    await compiling(expo, 1);
+    const plist = path.join(expo.w.project, '.expo/agentlane/build-lane/ios/Fake/Info.plist');
+    const read = spawnSync('plutil', ['-convert', 'json', '-o', '-', plist], { encoding: 'utf8' });
+    assert.deepEqual(JSON.parse(read.stdout), {
+      EXDevMenuIsOnboardingFinished: true,
+      EXDevMenuShowsAtLaunch: true,
+      EXDevMenuShowFloatingActionButton: false,
+    });
+  },
+);
+
+test('a Ctrl-C in up ends the iOS build it started', LIMIT, async t => {
+  const expo = bare(t);
+  const { lane, build, worker } = builds(t, expo);
+  fs.writeFileSync(expo.hold, '');
+  const cancelled = build();
+  await compiling(expo, 1);
+  const pid = worker();
+  cancelled.interrupt();
+  assert.equal(await cancelled.code, 130);
+  assert.equal(alive(pid), false);
+  assert.equal(fs.existsSync(path.join(lane, 'expo-ios')), false);
+  assert.deepEqual(inExpo(expo.w), []);
+});
+
+test('an iOS build left in a worktree that is gone ends too', LIMIT, async t => {
+  const expo = bare(t);
+  const { lane, build, worker } = builds(t, expo);
+  fs.writeFileSync(expo.hold, '');
+  const cut = build();
+  await compiling(expo, 1);
+  await cut.kill();
+  const pid = worker();
+  fs.renameSync(expo.w.project, `${expo.w.project}-gone`);
+  const said = { notes: [] as string[], problems: [] as string[] };
+  await stopExpoBuild(lane, said);
+  assert.deepEqual(said.problems, []);
+  assert.equal(alive(pid), false);
+  assert.equal(fs.existsSync(path.join(lane, 'expo-ios')), false);
 });

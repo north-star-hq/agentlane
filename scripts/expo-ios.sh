@@ -24,7 +24,19 @@ native_key() {
   sources=$(node "$(package_file expo/bin/fingerprint)" fingerprint:generate --platform ios)
   hash=$(printf '%s' "$sources" | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).hash')
   if [ -z "$hash" ] || [ "$hash" = undefined ]; then die "Expo's fingerprint gave no hash"; fi
-  echo "$hash cocoapods $(pod --version)"
+  echo "$hash cocoapods $(pod --version) script $(cksum <"$0" | cut -d ' ' -f 1)"
+}
+
+# Expo's developer menu opens over an app at its first launch, unless the app's Info.plist says otherwise.
+keep_dev_menu_closed() {
+  for plist in "$work"/ios/*/Info.plist; do
+    for setting in IsOnboardingFinished:true ShowsAtLaunch:false ShowFloatingActionButton:false; do
+      name=EXDevMenu${setting%:*}
+      if ! plutil -extract "$name" raw -o - "$plist" >/dev/null 2>&1; then
+        plutil -insert "$name" -bool "${setting#*:}" "$plist"
+      fi
+    done
+  done
 }
 
 # Expo's prebuild writes to package.json and app.json as well as to ios, so it runs on a copy.
@@ -37,6 +49,7 @@ generate() {
   expo=$(package_file expo/bin/cli)
   # Expo names an app that has no bundle id after the Expo account signed in on this Mac, unless it finds none.
   (cd "$work" && CI=1 __UNSAFE_EXPO_HOME_DIRECTORY="$state/home" node "$expo" prebuild --platform ios --no-install)
+  if package_file expo-dev-client/package.json >/dev/null 2>&1; then keep_dev_menu_closed; fi
   cd "$work/ios"
   if ! pod install; then pod install --repo-update; fi
   cd "$project"
@@ -71,7 +84,7 @@ make_app() {
 }
 
 running() {
-  pid=$(cat "$state/pid" 2>/dev/null) && ps -o command= -p "$pid" | grep -qF "expo-ios.sh work $lane"
+  pid=$(cat "$state/pid" 2>/dev/null) && ps -ww -o command= -p "$pid" | grep -qF "expo-ios.sh work $lane"
 }
 
 start() {
@@ -98,10 +111,7 @@ stop() {
     sleep 1
   done
   if running; then kill -KILL "-$pid"; fi
-  if [ -e "$state/project" ]; then
-    cd "$(cat "$state/project")"
-    remove "$work"
-  fi
+  if [ -e "$state/project" ] && cd "$(cat "$state/project")" 2>/dev/null; then remove "$work"; fi
   remove "$state"
 }
 

@@ -148,7 +148,7 @@ export function iosParts(
   };
 }
 
-/** Whether a build hook is the one `up` writes for an Expo project's iOS app. */
+/** Whether a build hook runs the script that builds an Expo project's iOS app, as the one `up` writes does. */
 export function isExpoBuild(hook: string | undefined): boolean {
-  return hook?.endsWith(BUILD) ?? false;
+  return hook?.includes(EXPO_IOS_ENV) ?? false;
 }

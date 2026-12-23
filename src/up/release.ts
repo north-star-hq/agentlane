@@ -154,8 +154,7 @@ export async function tearDownLane(deps: TeardownDeps, stateDir: string, lane: L
   result.problems.push(...recordings.problems);
   if (hasBrowser(lane)) await stopBrowser(deps, stateDir, lane, control, result);
   await stopRecordedProcesses(deps, lane.processes, result);
-  const ended = await stopExpoBuild(dir);
-  if (ended !== null) result.notes.push(ended);
+  await stopExpoBuild(dir, result);
 
   await clearDeviceState(deps, lane, record, result);
 

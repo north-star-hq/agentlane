@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { EXPO_IOS_SCRIPT } from '../project/expo.ts';
+import type { Teardown } from './release.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -16,13 +17,13 @@ export function expoBuildNote(dir: string): string {
     : 'building the iOS app, which takes minutes. Later lanes reuse the build until the native code changes';
 }
 
-/** Ends an iOS build that an `up` which was cut off left in the lane whose files are in `dir`, and says so; null for none. */
-export async function stopExpoBuild(dir: string): Promise<string | null> {
-  if (!leftBuild(dir)) return null;
+/** Ends an iOS build that an `up` which was cut off left in the lane whose files are in `dir`, and says so in `into`. */
+export async function stopExpoBuild(dir: string, into: Pick<Teardown, 'notes' | 'problems'>): Promise<void> {
+  if (!leftBuild(dir)) return;
   try {
     await execFileAsync('sh', [EXPO_IOS_SCRIPT, 'stop', dir]);
-    return 'ended the iOS build that an up which was cut off had left, and removed its files';
+    into.notes.push('ended the iOS build that an up which was cut off had left, and removed its files');
   } catch (error) {
-    return `could not end the iOS build in ${dir}: ${error instanceof Error ? error.message : String(error)}`;
+    into.problems.push(`could not end the iOS build in ${dir}: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
