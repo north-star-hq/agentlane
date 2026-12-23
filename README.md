@@ -67,14 +67,14 @@ One [registry](https://north-star-hq.github.io/agentlane/docs/lanes.html#the-reg
 
 Playwright can start your app before the tests, or reuse one that's already running. Reusing it is a sensible default for one developer. With two agents on one Mac, the app that's already running may be the other agent's.
 
-We tried it on two copies of a popular open-source budgeting app. Worktree A had the original code and its app open. In worktree B we broke the payee search on purpose, then ran B's own payee tests.
+We tried it on two copies of a popular open-source budgeting app. Worktree A had the original code and its app open. In worktree B we broke the payee search on purpose, then ran B's own payee tests without a lane and with one, while A's app stayed open.
 
-| B's payee tests            | Result   |
-| -------------------------- | -------- |
-| Run while A's app was open | 2 passed |
-| Pointed at B's own app     | 2 failed |
+| B's payee tests, with B's search broken | Result        | Whose code they tested |
+| --------------------------------------- | ------------- | ---------------------- |
+| Worktree only                           | 6 of 6 passed | A's                    |
+| Worktree with a lane                    | 3 of 6 failed | B's                    |
 
-The first run tested A's code and reported on B's. This isn't a bug in the app or in Playwright. It's what happens when two copies of an app share one address.
+The first run is a green check for code that doesn't work. This isn't a bug in the app or in Playwright. It's what happens when two copies of an app share one address.
 
 agentlane covers this in two steps. During setup, your agent [points your Playwright config at the lane's own address](https://north-star-hq.github.io/agentlane/docs/browsers.html#your-own-playwright-tests). Then [`doctor`](https://north-star-hq.github.io/agentlane/docs/doctor.html) checks that the server answering there was started from this worktree.
 
