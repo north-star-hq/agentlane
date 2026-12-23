@@ -4,6 +4,7 @@ import path from 'node:path';
 import { isAlive } from '../driver/exec.ts';
 import type { ProcessTable, Standing } from '../processes.ts';
 import { runningStartTimes, runningWithParents, systemProcesses } from '../processes.ts';
+import { foldersTogether, netstatListening } from './listening.ts';
 
 export interface Descendant {
   pid: number;
@@ -20,6 +21,10 @@ export interface ServiceSystem {
   exists(pid: number): boolean;
   spawnGroup(command: string, options: { cwd: string; env: NodeJS.ProcessEnv; log: string }): number;
   listeners(port: number): number[] | undefined;
+  /** The pids listening on each of `ports`, read together and faster than `listeners` reads one; undefined where it can't. */
+  listeningTogether?(ports: readonly number[]): Promise<ReadonlyMap<number, readonly number[]> | undefined>;
+  /** The working directories of those of `pids` whose can be read, read together. */
+  foldersTogether?(pids: readonly number[]): Promise<ReadonlyMap<number, string>>;
   groups(pids: readonly number[]): ReadonlyMap<number, number> | undefined;
   groupMembers(pgid: number): number[] | undefined;
   /** The live processes below `pid` in the process tree, in any process group. */
@@ -99,6 +104,16 @@ export function procListeners(port: number, proc = '/proc'): number[] | undefine
   return pids.size > 0 ? [...pids] : undefined;
 }
 
+function procListening(ports: readonly number[]): Map<number, number[]> | undefined {
+  const found = new Map<number, number[]>();
+  for (const port of ports) {
+    const pids = procListeners(port);
+    if (pids === undefined) return undefined;
+    found.set(port, pids);
+  }
+  return found;
+}
+
 function ssListeners(port: number): number[] | undefined {
   const result = run('ss', ['-Hltnp', `sport = :${String(port)}`]);
   if (result.status !== 0) return undefined;
@@ -147,6 +162,11 @@ export const realServiceSystem: ServiceSystem = {
     if (found !== 'missing') return found;
     return process.platform === 'linux' ? (ssListeners(port) ?? procListeners(port)) : undefined;
   },
+
+  listeningTogether(ports) {
+    return process.platform === 'linux' ? Promise.resolve(procListening(ports)) : netstatListening(ports);
+  },
+  foldersTogether,
 
   groups(pids) {
     const wanted = [...new Set(pids)].filter(pid => Number.isInteger(pid) && pid > 0);

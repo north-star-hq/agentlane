@@ -34,6 +34,7 @@ import { describeRestarts } from '../registry/parks.ts';
 import type { LaneInfo, ParkStatus } from '../registry/types.ts';
 import { explainInspection, inspectService, listenersElsewhere } from '../services/services.ts';
 import type { EnvDeps } from './deps.ts';
+import { freshPortFixes } from './right-code.ts';
 import { toolchainFindings } from './preflight.ts';
 
 export interface DoctorCheck {
@@ -419,13 +420,14 @@ async function serviceChecks(deps: EnvDeps, config: ProjectConfig, lane: LaneInf
     const code =
       elsewhere.length === 0
         ? ''
-        : `; ${elsewhere.map(l => `the listener pid ${String(l.pid)} runs in ${l.cwd ?? '(unknown)'}`).join(', ')}, outside this worktree ${lane.worktree}, so ${String(port)} serves that folder's code`;
+        : `; ${elsewhere.map(l => `the listener pid ${String(l.pid)} runs in ${l.cwd}`).join(', ')}, outside this worktree ${lane.worktree}, so ${String(port)} serves that folder's code`;
     checks.push({
       name: `service ${service.name}`,
       ok: seen.healthy && elsewhere.length === 0,
       detail: `${explainInspection(seen)}${code}`,
-      fix:
-        foreign.length > 0
+      fix: foreign.some(f => elsewhere.some(e => e.pid === f.pid))
+        ? freshPortFixes(foreign.map(l => l.pid)).join('; or ')
+        : foreign.length > 0
           ? `stop ${foreign.map(l => `pid ${String(l.pid)}`).join(', ')}, then ${UP}`
           : elsewhere.length > 0
             ? `make services.${service.name}.start run this worktree's code (its cwd and the paths it starts), then ${CLI} restart ${service.name}`
@@ -560,6 +562,10 @@ function parkCheck(lane: LaneInfo, park: ParkStatus): DoctorCheck {
     detail,
     fix: `any call on the lane (${CLI} look, ${CLI} exec, ${CLI} restart) brings it back first, and so does ${UP}`,
   };
+}
+
+export function withChecks(report: DoctorReport, more: readonly DoctorCheck[]): DoctorReport {
+  return { ...report, ok: report.ok && more.every(c => c.ok), checks: [...report.checks, ...more] };
 }
 
 function finish(lane: LaneInfo | null, checks: DoctorCheck[]): DoctorReport {

@@ -152,8 +152,7 @@ export function listenersOn(system: ServiceSystem, port: number, leaderPid: numb
 
 export interface ListenerFolder {
   pid: number;
-  /** The listener's working directory; null when it can't be read. */
-  cwd: string | null;
+  cwd: string;
 }
 
 function inside(child: string, parent: string): boolean {
@@ -169,16 +168,30 @@ function real(dir: string): string {
   }
 }
 
+/** Whether `dir` is the top of a linked git worktree, whose `.git` is a file that points into the repository's `worktrees`. */
+function isLinkedWorktree(dir: string): boolean {
+  try {
+    return /^gitdir: .*[\\/]worktrees[\\/][^\\/]+\s*$/.test(fs.readFileSync(path.join(dir, '.git'), 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
+/** Whether a process working in `folder` runs code from outside `worktree`: another folder's, or that of a git worktree kept inside it. */
+export function runsElsewhere(folder: string, worktree: string): boolean {
+  const root = real(worktree);
+  let dir = real(folder);
+  if (!inside(dir, root)) return true;
+  for (; dir !== root; dir = path.dirname(dir)) if (isLinkedWorktree(dir)) return true;
+  return false;
+}
+
 /** The listeners whose working directory is outside the worktree: they serve another folder's code. */
 export function listenersElsewhere(system: ServiceSystem, listeners: readonly Listener[], worktree: string): ListenerFolder[] {
-  const root = real(worktree);
-  const elsewhere: ListenerFolder[] = [];
-  for (const listener of listeners) {
-    const cwd = system.processes.cwd(listener.pid);
-    if (cwd === undefined) continue;
-    if (!inside(real(cwd), root)) elsewhere.push({ pid: listener.pid, cwd });
-  }
-  return elsewhere;
+  return listeners.flatMap(({ pid }) => {
+    const cwd = system.processes.cwd(pid);
+    return cwd !== undefined && runsElsewhere(cwd, worktree) ? [{ pid, cwd }] : [];
+  });
 }
 
 export function describeListeners(listeners: readonly Listener[]): string {
