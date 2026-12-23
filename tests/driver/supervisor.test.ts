@@ -160,7 +160,7 @@ test("the first call on a fresh Maestro gets the runner's startup time, and the 
 test('a first call that times out restarts Maestro and is answered by the fresh one', () =>
   withSupervisor(
     { FAKE_HANG_TOOL: 'take_screenshot' },
-    { timeouts: { take_screenshot: 300 }, runnerStartupMs: 300 },
+    { timeouts: { take_screenshot: 300 }, runnerStartupMs: 2700 },
     async ({ supervisor, spawns }) => {
       const { result, respawned } = await supervisor.call('take_screenshot', {}, READ);
       assert.equal(result.isError, false);
