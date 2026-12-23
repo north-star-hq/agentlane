@@ -25,8 +25,9 @@ const CONFIG = {
 
 /**
  * Plays Playwright Test's part: it gives the reporter the environment names the config's projects, runs a test for each
- * and reports the pages it opens, as version 1.64 does or, with FAKE_VERSION=1.58.0, as that version does. Its tests end
- * as FAKE_OUTCOMES says, or pass.
+ * and reports the pages it opens, as version 1.64 does or, with FAKE_VERSION=1.58.0, as that version does, where FAKE_TITLE is
+ * the method a request's step is titled with. Its tests end as FAKE_OUTCOMES says, where notRun is a test an earlier
+ * failure kept from starting, or pass.
  */
 const PLAYWRIGHT = `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -42,8 +43,13 @@ const version = process.env.FAKE_VERSION ?? '1.64.0';
 reporter.onConfigure({ version, configFile, projects, webServer: null });
 const outcomes = (process.env.FAKE_OUTCOMES ?? 'expected').split(',');
 const tests = outcomes.map(outcome => {
-  const status = outcome === 'expected' ? 'passed' : outcome === 'skipped' ? 'skipped' : 'failed';
-  return { location: { file }, outcome: () => outcome, expectedStatus: outcome === 'skipped' ? 'skipped' : 'passed', results: [{ status }] };
+  const status = { expected: 'passed', flaky: 'passed', skipped: 'skipped', unexpected: 'failed' }[outcome];
+  return {
+    location: { file },
+    outcome: () => (outcome === 'notRun' ? 'skipped' : outcome),
+    expectedStatus: outcome === 'skipped' ? 'skipped' : 'passed',
+    results: status === undefined ? [] : [{ status }],
+  };
 });
 reporter.onBegin({ suites: projects.map(project => ({ project: () => project })), allTests: () => tests });
 for (const project of projects) {
@@ -53,9 +59,11 @@ for (const project of projects) {
     const opened = /goto\\((.*)\\)/.exec(text);
     if (!opened) return;
     const url = valueOf(opened[1]);
-    const { pathname } = new URL(url, project.use.baseURL);
-    const step = version === '1.64.0' ? { title: 'Navigate', params: { url } } : { title: 'Navigate to "' + pathname + '"' };
-    reporter.onStepBegin(test, {}, { category: 'pw:api', location: { file, line: i + 1 }, ...step });
+    const shown = URL.canParse(url) ? new URL(url).pathname : url;
+    const title = (process.env.FAKE_TITLE ?? 'Navigate to') + ' "' + shown + '"';
+    const step = version === '1.64.0' ? { title: 'Navigate', params: { url } } : { title };
+    const location = { file, line: i + 1, column: text.indexOf('goto') + 1 };
+    reporter.onStepBegin(test, {}, { category: 'pw:api', location, ...step });
   });
 }
 const failed = outcomes.includes('unexpected');
@@ -71,8 +79,8 @@ interface Site {
   other: string;
   exec: (argv: readonly string[], over?: Partial<EnvDeps>) => Promise<{ code: number; said: string[] }>;
   runs: () => RunRecord[];
-  /** Starts a server from the other worktree: its copy of the lane's, or another script. */
-  foreign: (port: number, script?: string) => Promise<number>;
+  /** Starts a server from the other worktree, or another folder: its copy of the lane's, or another script. */
+  foreign: (port: number, script?: string, folder?: string) => Promise<number>;
 }
 
 function executable(file: string, text: string): void {
@@ -121,8 +129,8 @@ async function site(t: TestContext, { apart = false } = {}): Promise<Site> {
       return { code, said };
     },
     runs: () => readRuns(laneDir(w.state, result.lane.id)),
-    foreign: async (port, script = 'site.mjs') => {
-      const child = spawn(process.execPath, [script, String(port)], { cwd: other, stdio: 'ignore' });
+    foreign: async (port, script = 'site.mjs', folder = other) => {
+      const child = spawn(process.execPath, [script, String(port)], { cwd: folder, stdio: 'ignore' });
       t.after(() => child.kill('SIGKILL'));
       await until(() => (realServiceSystem.listeners(port) ?? []).includes(child.pid ?? 0), 15_000);
       return child.pid ?? 0;
@@ -150,6 +158,27 @@ test("exec refuses to run anything while another worktree's server answers on th
   const [run] = s.runs();
   assert.deepEqual([run?.verdict, run?.commandExit, run?.exit], ['wrong-code', null, 3]);
 });
+
+test(
+  "another project's server on the lane's port refuses no command, and leaves the tests that open it unverified",
+  LIMIT,
+  async t => {
+    const s = await site(t);
+    playwrightConfig(s.w.project, 'process.env.PLAYWRIGHT_TEST_BASE_URL');
+    await stopServer(s);
+    const api = path.join(s.w.root, 'api');
+    const pid = await s.foreign(s.port, 'api.mjs', api);
+    assert.deepEqual(await s.exec(['ls', '-d', '.']), { code: 0, said: [] });
+    const { code, said } = await s.exec(['node_modules/.bin/playwright', 'test']);
+    assert.deepEqual([code, s.runs()[0]?.verdict], [0, 'unverified']);
+    const line = said.join('\n');
+    assert.match(
+      line,
+      new RegExp(`unverified: playwright.* sets baseURL to .*, and pid ${String(pid)} answers there from .*, which is no other`),
+    );
+    assert.ok(line.includes(api), line);
+  },
+);
 
 test("a command that exits 0 fails when another worktree's server took the lane's port while it ran", LIMIT, async t => {
   const s = await site(t);
@@ -236,33 +265,59 @@ test("Playwright is stopped at its first test when one of its projects points at
   assert.equal(fs.existsSync(path.join(s.w.project, 'tests-ran')), false);
 });
 
-test('tests that open a server past baseURL fail, or leave the run unverified when it may be meant for them', LIMIT, async t => {
-  const s = await site(t);
-  playwrightConfig(s.w.project, 'process.env.PLAYWRIGHT_TEST_BASE_URL');
-  const MAIL = FIXED + 1;
-  await s.foreign(FIXED);
-  await s.foreign(MAIL, 'mail.mjs');
-  const copy = `'http://localhost:${String(FIXED)}/'`;
-  const built = `'http://localhost:' + Number(process.env.OLD_PORT) + '/'`;
-  const old = { FAKE_VERSION: '1.58.0' };
-  for (const [opened, env, exit, line] of [
-    [copy, {}, 3, /wrong code: tests\/a\.spec\.ts:2 opened http:\/\/localhost:\d+, and pid \d+ answers there with the code of /],
-    [built, {}, 3, /wrong code: tests\/a\.spec\.ts:2 opened /],
-    [copy, old, 3, /wrong code: tests\/a\.spec\.ts:2 names http:\/\/localhost:\d+, and pid /],
-    [built, old, 0, /unverified: tests\/a\.spec\.ts:2 names an address agentlane can't read/],
-    [`'http://localhost:${String(MAIL)}/'`, {}, 0, /unverified: .*answers there from .*, maybe as a server the worktrees share/],
-  ] as const) {
-    fs.writeFileSync(
-      path.join(s.w.project, 'tests', 'a.spec.ts'),
-      `test('a', async ({ page }) => {\n  await page.goto(${opened});\n});\n`,
-    );
-    const over = { env: { ...s.w.deps().env, OLD_PORT: String(FIXED), ...env } };
-    const { code, said } = await s.exec(['node_modules/.bin/playwright', 'test'], over);
-    assert.equal(code, exit, said.join('\n'));
-    assert.match(said.join('\n'), line);
-    assert.equal(s.runs()[0]?.verdict, exit === 3 ? 'wrong-code' : 'unverified');
-  }
-});
+test(
+  'tests that open a server past baseURL fail, or leave the run unverified when agentlane may have missed one',
+  LIMIT,
+  async t => {
+    const s = await site(t);
+    playwrightConfig(s.w.project, 'process.env.PLAYWRIGHT_TEST_BASE_URL');
+    const MAIL = FIXED + 1;
+    await s.foreign(FIXED);
+    await s.foreign(MAIL, 'mail.mjs');
+    const copy = `'http://localhost:${String(FIXED)}/'`;
+    const built = `'http://localhost:' + Number(process.env.OLD_PORT) + '/'`;
+    const followed = `process.getBuiltinModule('fs').readFileSync('link', 'utf8')`;
+    fs.writeFileSync(path.join(s.w.project, 'link'), `http://localhost:${String(FIXED)}/`);
+    const boxed = `'/');\n  base.extend({ user: [async ({ page }, use) => { await signIn(page); await use('ada'); }, { box: true }] }`;
+    const old = { FAKE_VERSION: '1.58.0' };
+    const hidden = /unverified: Playwright 1\.58\.0 doesn't say which server tests\/a\.spec\.ts:2 opened.* update it to 1\.63/;
+    for (const [opened, env, exit, line] of [
+      [
+        copy,
+        {},
+        3,
+        /wrong code: tests\/a\.spec\.ts:2 opened http:\/\/localhost:\d+, and pid \d+ answers there with the code of /,
+      ],
+      [built, {}, 3, /wrong code: tests\/a\.spec\.ts:2 opened /],
+      [copy, old, 3, /wrong code: tests\/a\.spec\.ts:2 names http:\/\/localhost:\d+, and pid /],
+      [built, old, 0, /unverified: tests\/a\.spec\.ts:2 names an address agentlane can't read/],
+      [followed, {}, 3, /wrong code: tests\/a\.spec\.ts:2 opened /],
+      [followed, old, 0, hidden],
+      [followed, { ...old, FAKE_TITLE: '{method}' }, 0, hidden],
+      [followed, { ...old, FAKE_TITLE: '' }, 0, hidden],
+      [followed, { ...old, FAKE_TITLE: 'post' }, 0, hidden],
+      [`'/'`, old, 0, null],
+      [boxed, {}, 0, /unverified: tests\/a\.spec\.ts:3 boxes a fixture, so Playwright doesn't say what it opens/],
+      [
+        `'http://localhost:${String(MAIL)}/'`,
+        {},
+        0,
+        /unverified: .*answers there from .*, maybe as a server the worktrees share/,
+      ],
+    ] as const) {
+      fs.writeFileSync(
+        path.join(s.w.project, 'tests', 'a.spec.ts'),
+        `test('a', async ({ page }) => {\n  await page.goto(${opened});\n});\n`,
+      );
+      const over = { env: { ...s.w.deps().env, OLD_PORT: String(FIXED), ...env } };
+      const { code, said } = await s.exec(['node_modules/.bin/playwright', 'test'], over);
+      assert.equal(code, exit, said.join('\n'));
+      if (line === null) assert.deepEqual(said, []);
+      else assert.match(said.join('\n'), line);
+      assert.equal(s.runs()[0]?.verdict, exit === 3 ? 'wrong-code' : line === null ? 'verified' : 'unverified');
+    }
+  },
+);
 
 test(
   "a service that the lane's own config starts elsewhere stops no command, and tests of the lane's app stay verified",
@@ -289,17 +344,31 @@ test(
         0,
         'unverified',
         /unverified: Playwright reported 1 failed, and the command exited 0/,
-        [1, 1, 0],
+        { status: 'failed', passed: 1, failed: 1, flaky: 0, skipped: 0, notRun: 0 },
       ],
-      ['expected,unexpected', '', 1, 'verified', /^$/, [1, 1, 0]],
-      ['skipped', '', 0, 'unverified', /unverified: Playwright ran no test/, [0, 0, 1]],
+      [
+        'flaky,unexpected,notRun',
+        '',
+        1,
+        'verified',
+        /^$/,
+        { status: 'failed', passed: 0, failed: 1, flaky: 1, skipped: 0, notRun: 1 },
+      ],
+      [
+        'skipped',
+        '',
+        0,
+        'unverified',
+        /unverified: Playwright ran no test/,
+        { status: 'passed', passed: 0, failed: 0, flaky: 0, skipped: 1, notRun: 0 },
+      ],
     ] as const) {
       const over = { env: { ...s.w.deps().env, FAKE_OUTCOMES: outcomes } };
       const { code, said } = await s.exec(['sh', '-c', `node_modules/.bin/playwright test ${tail}`], over);
       const [run] = s.runs();
       assert.deepEqual([code, run?.verdict], [exit, verdict], outcomes);
       assert.match(said.filter(text => !text.includes('kept the lane')).join(''), line);
-      assert.deepEqual([run?.playwright?.passed, run?.playwright?.failed, run?.playwright?.skipped], counts);
+      assert.deepEqual(run?.playwright, counts);
     }
   },
 );

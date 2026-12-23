@@ -90,10 +90,50 @@ test('an address a source builds is read or reported as unreadable, and tests th
     "import type { Home } from '@pages/home';": [],
     "import dayjs from 'dayjs'; import { randomUUID } from 'node:crypto';": [],
     "await page.goto('/'); await expect(link).toHaveAttribute('href', 'https://example.com/a');": [],
-    'const api = await request.newContext({ baseURL }); await api.get(`/items/${id}`);': [],
+    'const make = (baseURL: string) => request.newContext({ baseURL });': [null],
+    'const urls = read(); const api = await request.newContext({ baseURL: urls.baseURL });': [null],
+    "test.use({ baseURL: 'http://localhost:5' }); request.newContext({ baseURL: config.baseURL });": [
+      'http://localhost:5',
+      'http://localhost:5',
+      null,
+    ],
+    'request.newContext({ baseURL: test.info().project.use.baseURL });': [],
+    "const urls = { baseURL: 'http://localhost:5' }; request.newContext({ baseURL: urls.baseURL });": [
+      'http://localhost:5',
+      'http://localhost:5',
+    ],
+    "test('t', async ({ baseURL }) => { const api = await request.newContext({ baseURL }); await api.get(`/items/${id}`); });":
+      [],
     "expect(url.startsWith('https://')).toBe(true);": [],
   };
   for (const [line, expected] of Object.entries(cases)) assert.deepEqual(read(line), expected, line);
+});
+
+test('a path is known to open baseURL only where a call writes it out, at the place Playwright gives that call', () => {
+  const dir = tempDir('opened');
+  const file = path.join(dir, 'a.spec.ts');
+  const read = (source: string) => {
+    fs.writeFileSync(file, source);
+    return readSources([file], null, {}).opens.map(o => [o.path, o.at.replace(`${file}:`, ''), o.column]);
+  };
+  const cases: Record<string, (string | number | null)[][]> = {
+    "page.goto('/'); request.post(`/a?b=1#c`, { data });": [
+      ['/', '1', 6],
+      ['/a?b=1#c', '1', 25],
+    ],
+    '\n  await request\n    .get(\n      "items",\n    );': [['items', '3', 6]],
+    "page.addScriptTag({ path: 'a.js' });": [[null, '1', 6]],
+    "page.goto(link.href); // was page.goto('/')": [['/', '1', 35]],
+    "page.goto('/' + page1);": [],
+    'page.goto(`/items/${id}`);': [],
+    'page.goto(LOGIN);': [],
+    "page.goto(old ? '/' : link.href);": [],
+    "page.goto('//localhost:3000/');": [],
+    "page.goto('localhost:3000/');": [],
+    "page.goto('http://localhost:3000/');": [],
+    "page.addScriptTag({ url: link.href, type: 'module' });": [],
+  };
+  for (const [source, expected] of Object.entries(cases)) assert.deepEqual(read(source), expected, source);
 });
 
 test("only another worktree's copy of what the lane serves is called wrong, and any other server can't be told", async () => {

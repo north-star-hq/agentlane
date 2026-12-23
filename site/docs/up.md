@@ -142,22 +142,30 @@ agentlane exec: stopped before any test ran: playwright.config.ts:4 sets baseURL
 to fix: change playwright.config.ts:4 to baseURL: process.env.PLAYWRIGHT_TEST_BASE_URL ?? 'http://localhost:3000'
 ```
 
-A test that opens such a server by its full address, past `baseURL`, fails the run once it ends. agentlane reads the addresses from the steps Playwright reports as the tests run. Playwright 1.53 to 1.62 leaves the server out of them, so there agentlane goes by the addresses in the test files, the files they import and the variables they read.
+A test that opens such a server by its full address, past `baseURL`, fails the run once it ends. agentlane reads the addresses from the steps Playwright reports as the tests run. Playwright 1.53 to 1.62 leaves the server out of those steps, so there a run fails only for an address that agentlane can read in the test files or the files they import.
 
-A run is verified when every page and request the tests opened reached this worktree's code, and nothing in their files could have led anywhere else. When agentlane can't tell, the command runs and keeps its exit code, and `exec` adds one line on stderr that starts with `unverified:` and says why. That is what these get:
+What `verified` means depends on what Playwright reports:
+
+- **Up to 1.52, and from 1.63:** every page and request that Playwright reported reached this worktree's code, and nothing agentlane read in the test files leads anywhere else.
+- **From 1.53 to 1.62:** `baseURL` leads to this worktree's code, and the test files write out the path of every page and request they open, as `page.goto('/login')` does. A path from a variable, a template or a link leaves the run unverified there. So does a full address, even the lane's own. An update to Playwright 1.63 or later settles these.
+
+When agentlane can't tell, the command runs and keeps its exit code, and `exec` adds one line on stderr that starts with `unverified:` and says why. That is what these get:
 
 - Cypress, Vitest, Maestro, shell scripts and other runners that agentlane can't ask.
 - Playwright tests that open a server the worktrees share, another repository's, another machine, a container or a proxy.
-- Playwright tests whose files build an address agentlane can't read, or import a file it can't find.
+- Playwright tests whose files build an address agentlane can't read, take a `baseURL` from somewhere it can't see, or import a file it can't find.
+- Playwright tests from 1.53 on with a fixture marked `box: true` that does more than set up, because Playwright leaves its steps out of the report.
 - A Playwright run in which no test ran, or that Playwright reported as failed though the command exited 0, as in `npx playwright test | tail -3`.
 
-Treat such a pass as unproven. A command that runs no tests gets no such line. agentlane doesn't see where the app itself sends its requests and links, or a request a test sends without Playwright to an address it got from a package or a file.
+Treat such a pass as unproven. A command that runs no tests gets no such line. agentlane doesn't see where the app itself sends its requests, where a link that a test clicks leads, or a request that a test sends without Playwright to an address it got from a package or a file. A verified run can still have done one of these.
 
 An `exec` that a command under `exec` runs belongs to that command, so it checks nothing again.
 
 ### What each run leaves behind
 
 Each command under `exec` leaves a record in the `runs` folder of the lane's folder: the command, its exit code, when it started and ended, whether it was `verified`, `unverified` or `wrong-code` and why, and the worktree's branch and commit and whether it had uncommitted changes, before and after. A run of Playwright also keeps how Playwright said it ended, with its counts of passed, failed, flaky and skipped tests and of those that never ran. The newest 50 test runs are kept, and the newest 50 other commands. In the command, agentlane keeps the words it knows to be plain: programs, package scripts, the names of options and variables, numbers, files that exist, addresses without their login and query, and the tests a known runner is told to run. Every other word becomes `[secret]`.
+
+The value of an option or a variable stays only when it is itself a file, a small number or an address, or when the option belongs to a known runner or package manager and names a test, a project, a browser or the like.
 
 `exec` ends with the process that ran it, or with any process above it, such as the terminal or Claude Code. When one of them exits while the command runs, as when an agent's shell is killed, `exec` sends SIGTERM to the command and every process under it, then SIGKILL to whatever still runs 5 seconds later, and exits 129. So a test run or server started under `exec` doesn't outlive the agent that started it. If the caller is already gone when the command would start, the command never runs. Under Codex, its shared app-server daemon and the processes above it don't count, since that daemon outlives the Codex window that started it.
 

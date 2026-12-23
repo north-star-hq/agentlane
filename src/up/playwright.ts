@@ -4,7 +4,7 @@ import { CLI, envName, TOOL } from '../name.ts';
 import type { ServiceSystem } from '../services/system.ts';
 import { judgeAddress, type AddressCode, type AddressSite, type ServicePort, type UnsureService } from './right-code.ts';
 import type { PlaywrightResult } from './runs.ts';
-import { readSources } from './test-sources.ts';
+import { readSources, type OpenedPath } from './test-sources.ts';
 
 /** The variable Playwright reads the path of one more reporter from. */
 export const REPORTER_ENV = 'PW_TEST_REPORTER';
@@ -13,6 +13,8 @@ export const BASE_URL_ENV = 'PLAYWRIGHT_TEST_BASE_URL';
 export const FACTS_FILE = 'lane.json';
 export const REPORT_SUFFIX = '.report.json';
 export const JUDGEMENT_SUFFIX = '.judgement.json';
+/** The minor version of Playwright 1 since which a boxed fixture's steps are left out of its report. */
+const FIRST_TO_HIDE_BOXED = 53;
 export const OPEN_A_PATH = "open a path such as '/' there, which Playwright adds to baseURL";
 
 export type Verdict = 'verified' | 'unverified' | 'wrong-code';
@@ -52,8 +54,8 @@ export interface PlaywrightReport {
   opens: boolean;
   /** The servers its steps opened, each once: the origin, the line that opened it first, and whose code answered then. */
   opened: { url: string; at: string; code: AddressCode | null }[];
-  /** What steps opened that name no server, as Playwright 1.53 to 1.62 leave it out of every address: the path, by line. */
-  paths: { path: string; at: string }[];
+  /** What steps opened that name no server, as Playwright 1.53 to 1.62 leave it out of every address. */
+  paths: OpenedPath[];
   /** How the run ended; null until it does. */
   result: PlaywrightResult | null;
 }
@@ -66,8 +68,8 @@ export interface Judgement {
   stop: boolean;
   /** Source lines that name another worktree's server, for a step that ran there and names none. */
   watch: { at: string; reason: string }[];
-  /** Addresses the sources name that lead off this machine or to no server yet, which such a step may have opened. */
-  others: string[];
+  /** The paths of baseURL's server the sources open, written out in full, for a step that names none. */
+  written: OpenedPath[];
   /** Addresses outside the lane to look at again once the command ends. */
   recheck: string[];
 }
@@ -200,20 +202,17 @@ function mayReplaceServers(report: PlaywrightReport): boolean {
   return report.servers.some(s => s.url === null && s.port === null);
 }
 
-type SourceDoubts = Pick<Judgement, 'watch' | 'others'> & { doubt: Pick<Judgement, 'reason' | 'fix'> | null };
+type SourceDoubts = Pick<Judgement, 'watch' | 'written'> & { doubt: Pick<Judgement, 'reason' | 'fix'> | null };
 
 async function judgeSources(system: ServiceSystem, facts: RunFacts, report: PlaywrightReport): Promise<SourceDoubts> {
   const env = { ...process.env, ...(report.environmentURL === null ? {} : { [BASE_URL_ENV]: report.environmentURL }) };
-  const { mentions, unfollowed } = readSources(report.files, report.configFile, env);
+  const { mentions, opens, boxed, unfollowed } = readSources(report.files, report.configFile, env);
   const placeOf = (file: string, line: number) => `${path.relative(facts.worktree, file)}:${String(line)}`;
   const codes = new Map<string, AddressCode>();
-  const found: SourceDoubts = { watch: [], others: [], doubt: null };
+  const found: SourceDoubts = { watch: [], written: opens, doubt: null };
   for (const { file, line, url, base, away } of mentions) {
     const names = `${placeOf(file, line)} ${base ? 'sets baseURL to' : 'names'}`;
-    if (away && !base) {
-      if (url !== null) found.others.push(url);
-      continue;
-    }
+    if (away && !base) continue;
     if (url === null) {
       found.doubt ??= { reason: `${names} an address ${TOOL} can't read`, fix: base ? null : OPEN_A_PATH };
       continue;
@@ -226,9 +225,13 @@ async function judgeSources(system: ServiceSystem, facts: RunFacts, report: Play
       for (const at of [line, line - 1]) found.watch.push({ at: `${file}:${String(at)}`, reason });
     }
     const copy = code.kind === 'elsewhere';
-    if (base || copy || (code.kind === 'cant-tell' && code.of !== 'machine')) {
+    if (base || copy || (code.kind === 'cant-tell' && code.of !== 'machine'))
       found.doubt ??= { reason, fix: copy && !base ? OPEN_A_PATH : null };
-    } else found.others.push(url);
+  }
+  const [hidden] = boxed;
+  if (hidden && Number(/^1\.(\d+)/.exec(report.version)?.[1]) >= FIRST_TO_HIDE_BOXED) {
+    const reason = `${placeOf(hidden.file, hidden.line)} boxes a fixture, so Playwright doesn't say what it opens`;
+    found.doubt ??= { reason, fix: 'take box off that fixture' };
   }
   const [lost] = unfollowed;
   if (lost) {
@@ -243,7 +246,7 @@ export async function judgeReport(system: ServiceSystem, facts: RunFacts, report
   const { targets, without } = await judgeTargets(system, facts, report);
   const starting = report.phase === 'config';
   const wrong = targets.find(t => t.code.kind === 'elsewhere');
-  const base: Judgement = { verdict: 'unverified', reason: '', fix: null, stop: false, watch: [], others: [], recheck: [] };
+  const base: Judgement = { verdict: 'unverified', reason: '', fix: null, stop: false, watch: [], written: [], recheck: [] };
   const every = without.length === 0 && targets.every(t => t.code.kind === 'elsewhere');
   if (wrong?.code.kind === 'elsewhere' && (!starting || (every && !mayReplaceServers(report)))) {
     const reason = `${wrong.says}, ${whyNotHere(wrong.code, facts.worktree)}`;
@@ -254,11 +257,11 @@ export async function judgeReport(system: ServiceSystem, facts: RunFacts, report
     const off = targets.find(t => t.code.kind !== 'here' || t.code.service === null);
     return { ...base, reason: 'Playwright ran no test', fix: off?.fix ?? null };
   }
-  const { watch, others, doubt } = await judgeSources(system, facts, report);
+  const { watch, written, doubt } = await judgeSources(system, facts, report);
   const recheck = targets
     .filter(t => t.code.kind === 'here' && t.code.service === null && !report.servers.some(s => servesAt(s, t.url)))
     .map(t => t.url);
-  const judged = { ...base, watch, others, recheck };
+  const judged = { ...base, watch, written, recheck };
   for (const { says, code, fix } of targets) {
     if (code.kind !== 'here') return { ...judged, reason: `${says}, ${whyNotHere(code, facts.worktree)}`, fix };
   }
@@ -282,23 +285,6 @@ export async function judgeReport(system: ServiceSystem, facts: RunFacts, report
   return { ...judged, verdict: 'verified', reason: `the tests opened ${targets.map(t => t.url).join(' and ')}, ${by}` };
 }
 
-/** Whether the line a step ran on, or the next one, opens `path` as it is written there, so through baseURL. */
-function writesPath(at: string, path: string): boolean {
-  const [, file = '', line = ''] = /^(.*):(\d+)$/.exec(at) ?? [];
-  try {
-    const lines = fs.readFileSync(file, 'utf8').split('\n');
-    const text = lines.slice(Number(line) - 1, Number(line) + 1).join('\n');
-    const written = [...text.matchAll(/\.(?:goto|get|post|put|patch|delete|head|fetch)\(\s*(['"`])(.*?)\1/g)];
-    return written.some(match => match[2] === path);
-  } catch {
-    return false;
-  }
-}
-
-function pathOf(url: string): string {
-  return URL.canParse(url) ? new URL(url).pathname : '/';
-}
-
 /** What a finished Playwright run is worth: how its process was judged, and what its steps then opened. */
 export function settle(report: PlaywrightReport, judgement: Judgement, worktree: string): Finding {
   const { verdict, reason, fix } = judgement;
@@ -314,9 +300,9 @@ export function settle(report: PlaywrightReport, judgement: Judgement, worktree:
   if (verdict === 'unverified') return { verdict, reason, fix };
   const [doubt] = says;
   if (doubt) return { verdict: 'unverified', reason: doubt.reason, fix: null };
-  const hidden = report.paths.find(
-    p => judgement.others.some(url => p.path.startsWith(pathOf(url))) && !writesPath(p.at, p.path),
-  );
+  const isWritten = ({ at, column, path }: OpenedPath) =>
+    judgement.written.some(w => w.at === at && w.column === column && w.path === path);
+  const hidden = report.paths.find(opened => !isWritten(opened));
   if (hidden) {
     const why = `Playwright ${report.version} doesn't say which server ${placed(hidden.at)} opened`;
     return { verdict: 'unverified', reason: why, fix: 'update it to 1.63 or later, which does' };

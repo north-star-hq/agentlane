@@ -14,8 +14,20 @@ export interface Mention {
   away: boolean;
 }
 
+/** A path of baseURL's server that a call opens, by the place Playwright gives the call; null for a tag with no address. */
+export interface OpenedPath {
+  path: string | null;
+  /** The file and line, as `file:line`. */
+  at: string;
+  column: number;
+}
+
 export interface Sources {
   mentions: Mention[];
+  /** The calls that open a path written out in full, or add a tag from a file or text. */
+  opens: OpenedPath[];
+  /** The fixtures whose steps Playwright leaves out of its report since 1.53, as they are boxed, that do more than set up. */
+  boxed: { file: string; line: number }[];
   /** The imports whose code wasn't read, as they lead to no file and no installed package. */
   unfollowed: { file: string; line: number; name: string }[];
 }
@@ -28,7 +40,26 @@ const ADDRESS = /\b(https?|wss?):\/\/((?:\$\{[^{}]*\}|[^\s'"`/?#\\<>(){}$,;])*)(
 const LOCAL_HOST = /^(?:localhost|[\w.-]+\.localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1?\])$/i;
 const ENDS_IN_A_DOMAIN = /\}(?:\.[\w-]+)*\.(?!localhost\b)[a-z]{2,}(?::\d+)?$/i;
 const OWN_REQUEST = /\bhttps?\.(?:request|get)\(\s*(?!['"`\s])/;
-const BASE = /\bbaseURL\s*:\s*((?:`[^`\n]*`|[^,}`\n])+)|\b(?:const|let|var)\s+baseURL\b[^=\n]*=\s*([^;\n]+)/g;
+const BASE =
+  /\bbaseURL\s*:\s*((?:`[^`]*`|[^,}`\n])+)|(?:\b(?:const|let|var)\s+baseURL\b[^=\n]*|(?<!\bthis)\.baseURL\s*)=(?![=>])\s*([^;\n]+)|\basync\s+baseURL\s*(\()/g;
+/** A `baseURL` handed on by its own name, and what stands before an object that sets up a context or the tests. */
+const HANDED_ON = /[{,]\s*baseURL\s*(?=[,}])/g;
+const SETS_UP = /(?:\b(?:newContext|newPage|launchPersistentContext)|\.use|\.extend(?:<[^()]*>)?)\(\s*(?:[^(){}]*,\s*)?$/;
+/** How far before an object the call that takes it is looked for. */
+const LONGEST_CALL = 300;
+const FROM_FIXTURE = /\(\s*\{[^{}()]*\bbaseURL\b[^{}()]*\}[^()]*\)\s*(?::[^={]*)?(?:=>|\{)/;
+const FROM_CALLER =
+  /\bbaseURL\??\s*:\s*(?:string|any|unknown)\b(?![^=;,)\n]*=)|\((?:[^(){}]*,)?\s*baseURL\s*(?:,[^(){}]*)?\)\s*=>|\bfunction\b[^(){}]*\([^(){}]*\bbaseURL\b|\bbaseURL\s*=>/;
+const FROM_CONFIG = /\buse\??\.baseURL\b/;
+const WRITTEN = String.raw`(?:'([^'\\\n]*)'|"([^"\\\n]*)"|\`([^\`\\$]*)\`)`;
+const OPENING = new RegExp(
+  String.raw`\.\s*((?:goto|get|post|put|patch|delete|head|fetch)\(\s*${WRITTEN}\s*[,)]|(add(?:Script|Style)Tag)\(\s*\{(?:(?!\burl\b)[^{}])*\b(?:content|path)\b)`,
+  'g',
+);
+const BOXED = /\bbox\s*:\s*(?!['"`]self\b|false\b)[^{}[\]]*\}\s*,?\s*\]/g;
+/** What a boxed fixture does past setting up, or the name of a function that says what it does elsewhere. */
+const DOES_MORE =
+  /\bawait\s+(?!use\s*\(|[\w.]+\.(?:route|unroute|addInitScript|addCookies|setExtraHTTPHeaders|close)\s*\()|^\[\s*(?!true\b|false\b)[A-Za-z_$][\w.$]*\s*,/;
 const AFTER_VARIABLE = /process\.env(?:\.(\w+)|\[['"](\w+)['"]\])!?\s*(?:\?\?|\|\|)[^;,]*$/;
 const AFTER_NAME = /(\w+)\s*(?::\s*\w+\s*)?=\s*['"`]?$/;
 const VARIABLE = /\bprocess\.env(?:\.(\w+)|\[['"](\w+)['"]\])/g;
@@ -226,6 +257,76 @@ function takenApart(source: string): { index: number; names: string[] }[] {
   }));
 }
 
+/** What gives the line that an index of `code` is on. */
+function linesOf(code: string): (index: number) => number {
+  const ends = [...code.matchAll(/\n/g)].map(match => match.index);
+  return index => {
+    const at = ends.findIndex(end => end >= index);
+    return (at < 0 ? ends.length : at) + 1;
+  };
+}
+
+/** Where the bracket opens that holds `index`; -1 when none does. */
+function openingOf(code: string, index: number, open: '{' | '[', close: '}' | ']'): number {
+  let depth = 0;
+  for (let at = index; at >= 0; at--) {
+    if (code[at] === close) depth++;
+    else if (code[at] === open && depth-- === 0) return at;
+  }
+  return -1;
+}
+
+/** A mention as one file shows it: a base may be `set` for others to take, or `handedOn` from where it was set. */
+type Found = Mention & { how?: 'set' | 'handedOn' };
+
+/** The bases a source sets for contexts or tests of its own, over the config's. */
+function basesIn(file: string, code: string, env: NodeJS.ProcessEnv): Found[] {
+  const found: Found[] = [];
+  const lineOf = linesOf(code);
+  const add = (index: number, url: string | null, how?: Found['how']) =>
+    found.push({ file, line: lineOf(index), url, base: true, away: false, ...(how && { how }) });
+  const fromCaller = FROM_CALLER.test(code);
+  const fromFixture = FROM_FIXTURE.test(code);
+  const setsUp = (index: number) => {
+    const object = openingOf(code, code[index] === '{' ? index : index - 1, '{', '}');
+    return SETS_UP.test(code.slice(Math.max(object - LONGEST_CALL, 0), Math.max(object, 0)));
+  };
+  const byName = (index: number) => {
+    if ((fromCaller || !fromFixture) && setsUp(index)) add(index, null, fromCaller ? undefined : 'handedOn');
+  };
+  for (const match of code.matchAll(BASE)) {
+    const expression = (match[1] ?? match[2] ?? '').trim();
+    if (/^(string|undefined|any|unknown)\b/.test(expression) || FROM_CONFIG.test(expression)) continue;
+    if (/\.baseURL\b/.test(expression)) add(match.index, null, 'handedOn');
+    else if (/\bbaseURL\b/.test(expression)) byName(match.index);
+    else {
+      const url = valueOf(expression.replace(/[)\]]+\s*;?\s*$/, ''), code, env);
+      add(match.index, url, setsUp(match.index) ? undefined : 'set');
+    }
+  }
+  for (const match of code.matchAll(HANDED_ON)) byName(match.index);
+  return found;
+}
+
+function pathsOpenedIn(file: string, code: string): OpenedPath[] {
+  const lineOf = linesOf(code);
+  return [...code.matchAll(OPENING)].flatMap((match): OpenedPath[] => {
+    const index = match.index + match[0].length - (match[1] ?? '').length;
+    const place = { at: `${file}:${String(lineOf(index))}`, column: index - code.lastIndexOf('\n', index - 1) };
+    if (match[5] !== undefined) return [{ path: null, ...place }];
+    const path = match[2] ?? match[3] ?? match[4] ?? '';
+    const base = 'http://base.invalid';
+    return URL.canParse(path, base) && new URL(path, base).origin === base ? [{ path, ...place }] : [];
+  });
+}
+
+function boxedIn(file: string, code: string): Sources['boxed'] {
+  return [...code.matchAll(BOXED)].flatMap(match => {
+    const fixture = code.slice(Math.max(openingOf(code, match.index, '[', ']'), 0), match.index);
+    return DOES_MORE.test(fixture) ? [{ file, line: linesOf(code)(match.index) }] : [];
+  });
+}
+
 function mentionsIn(file: string, source: string, env: NodeJS.ProcessEnv): Mention[] {
   const found: Mention[] = [];
   const apart = takenApart(source);
@@ -237,7 +338,7 @@ function mentionsIn(file: string, source: string, env: NodeJS.ProcessEnv): Menti
     const start = at;
     at += text.length + 1;
     if (COMMENT.test(text)) return;
-    const add = (address: Address, base = false) => found.push({ file, line: index + 1, base, ...address });
+    const add = (address: Address) => found.push({ file, line: index + 1, base: false, ...address });
     for (const match of text.matchAll(ADDRESS)) {
       const before = text.slice(0, match.index);
       const variable = AFTER_VARIABLE.exec(before);
@@ -256,11 +357,6 @@ function mentionsIn(file: string, source: string, env: NodeJS.ProcessEnv): Menti
       if (isAddress(value)) add({ url: value.replace(/\/\/[^/]*@/, '//'), away: false });
     }
     if (OWN_REQUEST.test(text)) add({ url: null, away: false });
-    for (const match of text.matchAll(BASE)) {
-      const expression = match[1] ?? match[2] ?? '';
-      if (/^\s*(string|undefined|any|unknown)\b/.test(expression) || /\bbaseURL\b/.test(expression)) continue;
-      add({ url: valueOf(expression.replace(/[)\]]+\s*;?\s*$/, ''), source, env), away: false }, true);
-    }
   });
   return found;
 }
@@ -273,7 +369,8 @@ export function readSources(files: readonly string[], configFile: string | null,
   const queue = [...new Set(files)];
   const seen = new Set([...queue, ...(configFile === null ? [] : [configFile])]);
   const imports = new Imports();
-  const read: Sources = { mentions: [], unfollowed: [] };
+  const found: Found[] = [];
+  const read: Omit<Sources, 'mentions'> = { opens: [], boxed: [], unfollowed: [] };
   for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
     let source: string;
     try {
@@ -281,9 +378,11 @@ export function readSources(files: readonly string[], configFile: string | null,
     } catch {
       continue;
     }
-    read.mentions.push(...mentionsIn(file, source, env));
     const lines = source.replace(TYPES_ONLY, types => types.replace(/[^\n]/g, ' ')).split('\n');
     const code = lines.map(line => (COMMENT.test(line) ? '' : line)).join('\n');
+    found.push(...[...mentionsIn(file, source, env), ...basesIn(file, code, env)].sort((a, b) => a.line - b.line));
+    read.opens.push(...pathsOpenedIn(file, code));
+    read.boxed.push(...boxedIn(file, code));
     for (const match of code.matchAll(IMPORTED)) {
       const name = match[2] ?? '';
       const next = imports.resolve(file, name);
@@ -296,5 +395,6 @@ export function readSources(files: readonly string[], configFile: string | null,
       queue.push(next.file);
     }
   }
-  return read;
+  const isSet = found.some(mention => mention.how === 'set');
+  return { ...read, mentions: found.filter(mention => !(mention.how === 'handedOn' && isSet)) };
 }

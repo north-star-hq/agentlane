@@ -40,6 +40,7 @@ interface Suite {
 interface Location {
   file: string;
   line: number;
+  column?: number;
 }
 
 interface Test {
@@ -57,10 +58,16 @@ interface Step {
 const RUN_FOLDER_ENV = 'AGENTLANE_RUN';
 const STOPPED_EXIT = 3;
 const JUDGE_TIMEOUT_MS = 30_000;
-/** How Playwright up to 1.52 titles a step that opens an address, how 1.53 to 1.62 do, which name its path alone, and what opens no server. */
+/** How Playwright up to 1.52 titles a step that opens an address. */
 const ADDRESS_IN_TITLE =
   /^(?:page|frame|apiRequestContext)\.(?:goto|get|post|put|patch|delete|head|fetch|addScriptTag|addStyleTag)\((.*)\)$/s;
-const PATH_IN_TITLE = /^(?:Navigate to|[A-Z]+) "(.*)"$/s;
+/**
+ * How Playwright 1.53 to 1.62 title one: they name its path alone, a request's method as the test wrote it, or not at
+ * all, and for a tag not even whether it has an address.
+ */
+const PATHS_ONLY = /^1\.(?:5[3-9]|6[0-2])\./;
+const PATH_IN_TITLE = /^(?:Navigate to|\{method\}|[A-Z]+|[a-z]+|Get|Post|Put|Patch|Delete|Head|) "(.*)"$/s;
+const TAG_TITLE = /^Add (?:script|style) tag$/;
 const LOOPBACK = /^(?:localhost|127\.0\.0\.1|\[::1\])$/;
 const NO_SERVER = /^(?:about|blob|chrome|chrome-extension|data|edge|javascript):/i;
 
@@ -121,15 +128,20 @@ class LaneReporter {
     if (!this.report || step.category !== 'pw:api') return;
     const title = step.title ?? '';
     const address = text(step.params?.url) ?? ADDRESS_IN_TITLE.exec(title)?.[1];
-    const path = address === undefined ? PATH_IN_TITLE.exec(title)?.[1] : undefined;
-    const { file, line } = step.location ?? test.location ?? { file: this.report.configFile ?? '', line: 1 };
+    const { file, line, column } = step.location ?? test.location ?? { file: this.report.configFile ?? '', line: 1 };
     const at = `${file}:${String(line)}`;
-    if (address !== undefined) this.opened(address, at, test);
-    else if (path !== undefined && !NO_SERVER.test(path)) {
-      this.report.opens = true;
-      if (!this.judged.has(`${at} ${path}`)) this.report.paths.push({ path, at });
-      this.judged.add(`${at} ${path}`);
+    if (address !== undefined) {
+      this.opened(address, at, test);
+      return;
     }
+    if (!PATHS_ONLY.test(this.report.version)) return;
+    const path = PATH_IN_TITLE.exec(title)?.[1] ?? null;
+    if (path === null ? !TAG_TITLE.test(title) : NO_SERVER.test(path)) return;
+    this.report.opens ||= path !== null;
+    const opened = { path, at, column: column ?? 0 };
+    const key = JSON.stringify(opened);
+    if (!this.judged.has(key)) this.report.paths.push(opened);
+    this.judged.add(key);
   }
 
   onEnd({ status }: Pick<PlaywrightResult, 'status'>): void {
