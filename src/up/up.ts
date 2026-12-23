@@ -232,6 +232,17 @@ async function hook(ctx: Ctx, name: HookName, extraEnv: Record<string, string> =
   }
 }
 
+/** Refuses to change a device the lane held as `up` began and has lost since: another lane may be using it by now. */
+function requireHeld(ctx: DeviceCtx): void {
+  const { command, lane } = ctx;
+  const held = deviceOf(lane);
+  if (ctx.registry.touch(ctx.ref, `${command}: device`).device?.id === held.id) return;
+  throw new UsageError(
+    `lane ${lane.id} lost ${held.name} while ${command} was at work, so nothing more is done on it`,
+    `${CLI} up   (gives the lane a device again)`,
+  );
+}
+
 function installer(target: Target): (app: string) => Promise<void> {
   return target.platform === 'ios' ? app => target.sim.installApp(target.udid, app) : apk => target.adb.install(apk);
 }
@@ -294,13 +305,16 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
   const { bundleId, output } = config.app;
   const install = async (file: string): Promise<void> => {
     if (target.platform === 'ios') {
-      const restarted = await restartForServices(target.sim, target.udid, planFor(ctx, readUses(file)));
+      const restarted = await restartForServices(target.sim, target.udid, planFor(ctx, readUses(file)), () => {
+        requireHeld(ctx);
+      });
       if (restarted !== null) {
         ctx.registry.countDevice(target.udid, await measureSimulator(target.sim, target.udid));
         ctx.deps.log(`${TOOL} ${ctx.command}: background services: ${restarted}`);
       }
     }
     const stamp = fileStamp(file);
+    requireHeld(ctx);
     await installer(target)(file);
     if (stamp === null) recordApp(ctx, null);
     else if (await appOnDevice(target, bundleId)) recordApp(ctx, { file, stamp });
@@ -313,6 +327,7 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
   }
   const env = config.app.platform === 'android' ? await androidBuildEnvironment(ctx.env, ctx.deps.toolchain) : ctx.env;
   const build = async (): Promise<string> => {
+    requireHeld(ctx);
     if (output === null) recordApp(ctx, null);
     await hook({ ...ctx, env }, 'build');
     if (output !== null) {
@@ -578,7 +593,15 @@ async function backgroundServices(ctx: DeviceCtx, { sim, udid }: Extract<Target,
   const uses = readUses(bundle);
   if (uses) rememberUses(stateDir(deps.env), lane.id, bundleId, uses);
   const plan = planFor(ctx, uses);
-  const restarted = await restartForServices(sim, udid, plan, bundle === undefined ? null : { bundle, scratch: ctx.dir });
+  const restarted = await restartForServices(
+    sim,
+    udid,
+    plan,
+    () => {
+      requireHeld(ctx);
+    },
+    bundle === undefined ? null : { bundle, scratch: ctx.dir },
+  );
   const { off, memory } = await readServices(sim, udid);
   registry.countDevice(udid, memory);
   return [

@@ -819,7 +819,8 @@ async function dispatch(command: string, args: string[], deps: CliDeps): Promise
       if (values.platform !== 'ios' && values.platform !== 'android') {
         throw new UsageError(`--platform ${values.platform} is not a platform`, 'pass --platform ios or --platform android');
       }
-      const folder = resolveFolder(values.worktree ?? deps.cwd);
+      const start = values.worktree ?? deps.cwd;
+      const folder = resolveFolder(start);
       const keep = parseKeep(values.keep, values['no-device'] ? null : values.platform);
       const who = owner();
       const registry = open(deps);
@@ -838,7 +839,7 @@ async function dispatch(command: string, args: string[], deps: CliDeps): Promise
                 runtime: values.runtime,
                 strict: values.strict,
                 ...(values.platform === 'ios' && deps.sim
-                  ? slimDevice(deps.sim, { state: stateDir(deps.env), folder: folder.worktree, keep, boots: values.boot })
+                  ? slimDevice(deps.sim, { state: stateDir(deps.env), folder: start, keep, boots: values.boot })
                   : {}),
               },
           waitMs: parseSeconds(values.timeout, '--timeout'),

@@ -5,16 +5,20 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { identityOf, systemProcesses } from '../../src/processes.ts';
 import { tcpProbe } from '../../src/registry/ports.ts';
-import { readRegistryStatus } from '../../src/registry/registry.ts';
+import { NOTHING_TO_RESTART } from '../../src/registry/parks.ts';
+import { readRegistryStatus, Registry } from '../../src/registry/registry.ts';
+import type { Lane } from '../../src/registry/types.ts';
 import { runRegistryCommand } from '../../src/registry-cli.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
 import type { DoctorCheck } from '../../src/up/doctor.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import { up } from '../../src/up/up.ts';
+import { upWaker } from '../../src/up/waker.ts';
 import { FAKE_BUNDLE_ID_FILE, type FakeSim } from '../devices/fake.ts';
-import { FakeDevices } from '../support/fakes.ts';
-import { LinkedSim } from '../support/linked-sim.ts';
+import { FakeDevices, untilGate } from '../support/fakes.ts';
+import { LinkedSim, untilFile } from '../support/linked-sim.ts';
 import { machO, writeBundle } from '../support/mach-o.ts';
+import { parkNow } from '../support/world.ts';
 import { BUNDLE, CONFIG, OPTIONS, sleeper, world, type World } from '../support/up-world.ts';
 
 const PUSH = 'com.apple.apsd';
@@ -59,11 +63,21 @@ function linked(w: World): LinkedSim {
   return sim;
 }
 
-async function claim(w: World, sim: FakeSim, dir: string, ...args: string[]): Promise<{ code: number; out: string }> {
+function claim(w: World, sim: FakeSim, dir: string, ...args: string[]): Promise<{ code: number; out: string }> {
   fs.mkdirSync(dir, { recursive: true });
+  return registryCommand(w, sim, dir, 'claim', '--timeout', '0', ...args);
+}
+
+async function registryCommand(
+  w: World,
+  sim: FakeSim,
+  dir: string,
+  command: 'claim' | 'release',
+  ...args: string[]
+): Promise<{ code: number; out: string }> {
   const out: string[] = [];
   const deps = w.deps();
-  const code = await runRegistryCommand('claim', ['--timeout', '0', '--worktree', dir, ...args], {
+  const code = await runRegistryCommand(command, ['--worktree', dir, ...args], {
     env: deps.env,
     cwd: dir,
     stdout: text => out.push(text),
@@ -205,6 +219,97 @@ test('a lane that has built nothing keeps its simulator running, and the ones it
   const [first, lent = ''] = w.read('devices.out').split(',');
   assert.equal(first, own);
   assert.equal(pushOff(lent), false, "the borrowed simulator goes without push, and the lane's own has it on");
+});
+
+test('an up whose lane lost its simulator while it built leaves it to the lane that has it now, whether it would restart it or install on it', async t => {
+  const release = (w: World, sim: FakeSim) => registryCommand(w, sim, w.project, 'release');
+  const park = (w: World) => {
+    const deps = w.deps();
+    const registry = Registry.open({ dir: w.state, processes: deps.processes, ports: deps.ports, devices: deps.devices });
+    const [lane] = registry.status().lanes;
+    const held = lane && registry.find(lane.owner, lane.worktree);
+    assert.ok(held);
+    assert.equal(parkNow(registry, held), true);
+    registry.close();
+    return Promise.resolve();
+  };
+  for (const { why, entitlements, lose } of [
+    { why: 'released, before a restart', entitlements: ['aps-environment'], lose: release },
+    { why: 'parked, before an install', entitlements: [], lose: park },
+  ]) {
+    const w = world(t);
+    const sim = linked(w);
+    const [building, gate] = [path.join(w.root, 'building'), path.join(w.root, 'gate')];
+    pushApp(w, {
+      ...APP_ONLY,
+      hooks: { ...APP_ONLY.hooks, build: `${APP_ONLY.hooks.build} && touch ${building} && ${untilGate(gate)}` },
+    });
+    fs.writeFileSync(path.join(w.project, 'app-code'), machO(['UIKit'], entitlements));
+    const lost = assert.rejects(up(w.deps({ sim }), OPTIONS), /agentlane (up|claim)/, why);
+    await untilFile(building);
+    await lose(w, sim);
+    const next = await claim(w, sim, path.join(w.root, 'next'), '--boot', '--json');
+    assert.equal(next.code, 0, next.out);
+    const { id } = (JSON.parse(next.out) as { lane: { device: { id: string } } }).lane.device;
+    assert.equal(sim.devices.size, 1, `${why}: the next lane has another simulator`);
+    const before = sim.calls.length;
+    fs.writeFileSync(gate, '');
+    await lost;
+    assert.deepEqual(
+      sim.calls.slice(before).filter(c => /^(shutdown|boot|installApp) /.test(c)),
+      [],
+      why,
+    );
+    assert.equal((await sim.device(id))?.state, 'Booted', why);
+  }
+});
+
+test("claim --boot in an app's folder of a monorepo keeps what that folder's config names, as up does, and so does the lane when it wakes", async t => {
+  const w = world(t);
+  const sim = linked(w);
+  const app = path.join(w.project, 'apps', 'mobile');
+  fs.rmSync(path.join(w.project, 'agentlane.json'));
+  fs.mkdirSync(app, { recursive: true });
+  fs.writeFileSync(path.join(app, 'agentlane.json'), JSON.stringify({ ...APP_ONLY, simulator: { keep: ['health'] } }));
+  const claimed = await claim(w, sim, app, '--boot', '--json');
+  assert.equal(claimed.code, 0, claimed.out);
+  const { lane } = JSON.parse(claimed.out) as { lane: Lane };
+  assert.ok(lane.device);
+  const { services } = sim.get(lane.device.id);
+  assert.deepEqual([services.off.has(HEALTH), services.off.has(PUSH)], [false, true]);
+
+  const deps = w.deps({ sim });
+  const registry = Registry.open({ dir: w.state, processes: deps.processes, ports: deps.ports, devices: deps.devices });
+  t.after(() => {
+    registry.close();
+  });
+  const held = registry.find(lane.owner, lane.worktree);
+  assert.ok(held);
+  assert.equal(parkNow(registry, held), true);
+  assert.equal((await sim.device(lane.device.id))?.state, 'Shutdown');
+  const park = registry.parkOf(held.id);
+  assert.ok(park);
+  await upWaker(deps)(held, {
+    ...park,
+    restarts: { ...NOTHING_TO_RESTART, device: { ...lane.device, booted: true } },
+  });
+  assert.equal((await sim.device(lane.device.id))?.state, 'Booted');
+  assert.deepEqual([services.off.has(HEALTH), services.off.has(PUSH)], [false, true]);
+});
+
+test('up and doctor name a feature that is off in a simulator that counts as one that runs every service', async t => {
+  const w = world(t);
+  w.write({ ...APP_ONLY, hooks: { ...APP_ONLY.hooks, build: CONFIG.hooks.build } });
+  const { lane } = await up(w.deps(), OPTIONS);
+  const { services } = w.sim.get(lane.device?.id ?? '');
+  services.off = new Set([PUSH]);
+  const again = await up(w.deps(), OPTIONS);
+  const { ok, detail } = servicesCheck(again.doctor.checks);
+  for (const said of [detail, again.steps.find(s => s.step === 'background services')?.detail ?? '']) {
+    assert.match(said, /^1 is off, .*4 GB.*; off: push; to turn one on, add it to simulator\.keep/);
+  }
+  assert.equal(ok, true);
+  assert.deepEqual(countedMb(w), [4000]);
 });
 
 test('a simulator counts as one that runs every service until agentlane has started it without them, and again once something else restarts it', async t => {
