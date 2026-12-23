@@ -534,7 +534,8 @@ main {
   border: 1px solid var(--al-border);
   border-radius: 8px;
   background: var(--al-surface);
-  font-size: 0.9375rem;
+  font-family: var(--al-font-code);
+  font-size: 0.8125rem;
 }
 
 .install-more {
