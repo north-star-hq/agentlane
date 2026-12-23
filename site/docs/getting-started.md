@@ -60,7 +60,7 @@ Read the setup report for the checks that passed, the paths the agent hasn't tri
 | ----------------------- | ------------------------------------------------- |
 | Claude Code             | `/setup`, or `/agentlane:setup` with the plugin   |
 | Codex                   | `$setup`                                          |
-| Cursor                  | `/setup`                                          |
+| Grok Build (Cursor)     | `/setup`                                          |
 | GitHub Copilot CLI      | `/setup`                                          |
 | Gemini CLI, Antigravity | Ask for the setup skill by name                   |
 

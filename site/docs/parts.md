@@ -25,7 +25,7 @@ The CLI looks up the current session and folder in a [local registry](lanes.md#t
 
 `init` connects the skills, the MCP server and the [hooks each host supports](guard.md#per-agent). The guard checks shell commands that could reach the wrong device or browser. A session-end hook starts cleanup when the host reports the session has finished.
 
-Claude Code, Codex, Cursor and Gemini CLI can also load skills and MCP through the [plugins](install.md). The Claude Code plugin puts `agentlane` on the Bash tool's PATH. Keep the hooks `init` writes in the project so they work on machines without the plugin.
+Claude Code, Codex, Grok Build (Cursor) and Gemini CLI can also load skills and MCP through the [plugins](install.md). The Claude Code plugin puts `agentlane` on the Bash tool's PATH. Keep the hooks `init` writes in the project so they work on machines without the plugin.
 
 ## Skills
 

@@ -6,7 +6,7 @@
     {
       "name": "agentlane",
       "source": "./plugin",
-      "description": "Give each AI coding agent its own running app and a shared map of how to test it. Run web, iOS and Android side by side with Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI and Antigravity."
+      "description": "Give each AI coding agent its own running app and a shared map of how to test it. Run web, iOS and Android side by side with Claude Code, Codex, Grok Build (Cursor), GitHub Copilot, Gemini CLI and Antigravity."
     }
   ]
 }
