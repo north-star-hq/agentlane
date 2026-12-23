@@ -6,9 +6,10 @@ description: >-
 badge:
   text: Free, open source, runs on your machine
   href: https://github.com/north-star-hq/agentlane
-headline: Stop your coding agents fighting over ports, simulators and databases.
-marked: fighting
-sentence: Every agent gets its own running copy of your app. Your agents keep a test guide in the repo, so a fresh session knows where to click and what to check.
+headline: A worktree gives each agent its own code. A lane gives it its own running app.
+marked: running app
+sentence: >-
+  agentlane sets up a real testing environment for every coding agent on your Mac: its own servers, ports and database, and its own browser, iPhone simulator or Android emulator.
 buttons:
   - label: Get started
     href: docs/getting-started.html
