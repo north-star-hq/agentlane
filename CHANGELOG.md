@@ -4,7 +4,7 @@ Newest first.
 
 ## Unreleased
 
-One sentence to your coding agent now starts a web app, test runs that reach another worktree's code are stopped, and iOS simulators need about a quarter of the memory.
+One sentence to your coding agent now starts a web app, test runs that reach another worktree's code are stopped, and an idle iOS simulator needs about a quarter of the memory.
 
 ### Behaves differently after an update
 
