@@ -339,9 +339,9 @@ function chooseServer(project: Project, home: PlacedPackage | null): Server {
     const fixes = {
       'fixed-port':
         unsafe === null
-          ? `take the port out of that script, so the server takes the port ${TOOL} gives it, and run up again`
+          ? `take the port out of that script, so the server takes the port ${TOOL} gives it, and run ${CLI} up again`
           : config("a start command that puts the server on the lane's port"),
-      https: change('take it out of that script and run up again', 'a start command that leaves it out'),
+      https: change(`take it out of that script and run ${CLI} up again`, 'a start command that leaves it out'),
       several: config('a service for each server it starts and anything it prepares in the setup hook'),
       mobile: config('an app block for it'),
       production: change(
@@ -406,7 +406,7 @@ function chooseServer(project: Project, home: PlacedPackage | null): Server {
   }
   return refuse(
     `there is no package.json in this folder, above it or below it${languages.length > 0 ? `, only ${languages.join(', ')}` : ''}, and up works out only Node web apps`,
-    byHand(`run up in the folder of a web app; for a project of another kind, write ${CONFIG_FILE} at its root`),
+    byHand(`run ${CLI} up in the folder of a web app; for a project of another kind, write ${CONFIG_FILE} at its root`),
   );
 }
 
@@ -525,7 +525,7 @@ function ownServerEnv({ top, start }: Project, { pkg, start: script }: Server): 
   if (port !== null) {
     return refuse(
       `${shown} listens on port ${port}, a number in its code, and each lane needs its own port`,
-      `make the server take its port from the environment, such as process.env.PORT ?? ${port}, and run up again`,
+      `make the server take its port from the environment, such as process.env.PORT ?? ${port}, and run ${CLI} up again`,
     );
   }
   if (!serves(file, aliasesOf(dir, pkg.manifest))) {
@@ -595,14 +595,14 @@ function installing(project: Project, pkg: PlacedPackage): Installing {
     throw new CantWorkOut(
       start,
       `${label(path.relative(top, dir))} has ${locks.map(([file]) => file).join(' and ')}, which belong to different package managers`,
-      `delete the lockfile the project doesn't use, or set packageManager in package.json, and run up again`,
+      `delete the lockfile the project doesn't use, or set packageManager in package.json, and run ${CLI} up again`,
     );
   }
   if (!onPath(choice.manager, env)) {
     throw new CantWorkOut(
       start,
       `the project uses ${choice.manager} (${choice.source}), and there is no ${choice.manager} on the PATH`,
-      `install ${choice.manager}, and run up again`,
+      `install ${choice.manager}, and run ${CLI} up again`,
     );
   }
   const found = {
@@ -728,7 +728,7 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
     throw new CantWorkOut(
       start,
       `git can't read the repository at ${unread}, so up can't tell whether the project has a config elsewhere`,
-      `make git status work in ${start}, and run up again`,
+      `make git status work in ${start}, and run ${CLI} up again`,
     );
   }
   const top = listed === undefined ? start : fs.realpathSync(listed);
@@ -741,8 +741,8 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
         ? `${top} is in no git repository and has more than ${String(WALK_LIMIT)} files, so up can't read them all`
         : `git can't list the files of the repository at ${top}, so up can't read what an install would run`,
       listed === undefined
-        ? `run up in the app's own folder, or make ${top} a git repository first`
-        : `make git ls-files work in ${top}, and run up again`,
+        ? `run ${CLI} up in the app's own folder, or make ${top} a git repository first`
+        : `make git ls-files work in ${top}, and run ${CLI} up again`,
     );
   }
   const packages = packagesOf(top, files);

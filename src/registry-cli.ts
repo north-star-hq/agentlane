@@ -12,6 +12,7 @@ import { DeviceBackendError } from './devices/backend.ts';
 import type { SimTools } from './devices/tools.ts';
 import { laneVariables } from './hooks/env.ts';
 import { CLI, TOOL } from './name.ts';
+import { commandIn } from './printed.ts';
 import { describeStart, type ProcessTable } from './processes.ts';
 import { formatAge, formatTime, shellQuote } from './registry/format.ts';
 import type { Owner } from './registry/owner.ts';
@@ -585,12 +586,17 @@ function merged(teardowns: readonly Teardown[]): Teardown[] {
   return [...byLane.values()];
 }
 
-function printTeardowns(deps: CliDeps, teardowns: readonly Teardown[], own: (lane: string) => boolean): void {
-  for (const t of teardowns) {
-    const which = own(t.lane) ? `lane ${t.lane}` : `ended lane ${t.lane}`;
-    for (const line of t.notes) deps.stderr(`${TOOL}: ${which}: ${line}\n`);
-    for (const line of t.problems) deps.stderr(`${TOOL}: ${which}: PROBLEM: ${line}\n`);
-  }
+/** Prints what the teardowns did, then what `outcome` prints, and last what went wrong. */
+function printTeardowns(
+  deps: CliDeps,
+  teardowns: readonly Teardown[],
+  own: (lane: string) => boolean,
+  outcome: () => void = () => undefined,
+): void {
+  const which = (t: Teardown) => (own(t.lane) ? `lane ${t.lane}` : `ended lane ${t.lane}`);
+  for (const t of teardowns) for (const line of t.notes) deps.stderr(`${TOOL}: ${which(t)}: ${line}\n`);
+  outcome();
+  for (const t of teardowns) for (const line of t.problems) deps.stderr(`${TOOL}: ${which(t)}: PROBLEM: ${line}\n`);
 }
 
 async function pendingRelease(deps: CliDeps, registry: Registry, target: ReleaseTarget, json: boolean): Promise<number> {
@@ -642,10 +648,11 @@ async function releaseLanes(deps: CliDeps, who: Owner, target: ReleaseTarget, js
     const problems = all.filter(t => own(t.lane)).flatMap(t => t.problems);
     if (json) deps.stdout(`${JSON.stringify({ released: ended, notes, teardowns: all }, null, 2)}\n`);
     else {
-      printTeardowns(deps, all, own);
-      for (const note of notes) deps.stderr(`${TOOL}: ${note}\n`);
-      if (ended.length === 0) deps.stderr(`${TOOL}: ${describeOwner(who)} holds no lane here; nothing to release\n`);
-      for (const e of ended) deps.stderr(`${TOOL}: ${describeEnded(e, at)}\n`);
+      printTeardowns(deps, all, own, () => {
+        for (const note of notes) deps.stderr(`${TOOL}: ${note}\n`);
+        if (ended.length === 0) deps.stderr(`${TOOL}: ${describeOwner(who)} holds no lane here; nothing to release\n`);
+        for (const e of ended) deps.stderr(`${TOOL}: ${describeEnded(e, at)}\n`);
+      });
     }
     return problems.length > 0 ? 1 : 0;
   } finally {
@@ -861,7 +868,7 @@ async function dispatch(command: string, args: string[], deps: CliDeps): Promise
         if (!lane) {
           throw new NotClaimed(
             `${describeOwner(who)} holds no lane in ${worktree}`,
-            `${CLI} up   (run in ${worktree}; keep holds a lane that is up)`,
+            `${commandIn(worktree)} up   (keep holds a lane that is up)`,
           );
         }
         const ref = { id: lane.id, token: lane.token };
@@ -901,6 +908,6 @@ async function dispatch(command: string, args: string[], deps: CliDeps): Promise
       return prune(deps, values.yes, values.json);
     }
     default:
-      throw new UsageError(`'${command}' is not a lanes command`, `run ${TOOL} --help`);
+      throw new UsageError(`'${command}' is not a lanes command`, `run ${CLI} --help`);
   }
 }

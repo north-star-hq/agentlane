@@ -253,7 +253,7 @@ function recovery(aimed: AimedCommand, holders: readonly Holder[], judge: Judge,
     );
   else
     lines.push(
-      `${CLI} up   (or ${TOOL} claim: get a ${KIND[effective]} of your own, then aim at "$AGENTLANE_DEVICE" with ${how})`,
+      `${CLI} up   (or ${CLI} claim: get a ${KIND[effective]} of your own, then aim at "$AGENTLANE_DEVICE" with ${how})`,
     );
   lines.push(...holderRecovery(holders, self));
   lines.push(`${CLI} status   (every lane with its owner)`);

@@ -144,11 +144,11 @@ test("where an install up can't vouch for stops every app, up names it once and 
 
 test("up doesn't ask for a change to the start script alone where it would then refuse the install", t => {
   const p = project(t, { 'package.json': { ...VITE, scripts: { dev: 'astro dev --port 3000' } } });
-  assert.match(p.refusal().fix, /take the port out of that script.* and run up again/);
+  assert.match(p.refusal().fix, /take the port out of that script.* and run \S+ up again/);
   p.write({ 'package.json': { ...VITE, scripts: { dev: 'astro dev --port 3000', postinstall: 'sh setup.sh' } } });
   const refused = p.refusal();
   assert.match(refused.found, /sets port 3000 itself.*; and installing the packages may run `sh setup\.sh`/);
-  assert.doesNotMatch(refused.fix, /run up again/);
+  assert.doesNotMatch(refused.fix, /run \S+ up again/);
 });
 
 test("up refuses a script that an install would run in a repository inside this one, whose files git doesn't list", t => {

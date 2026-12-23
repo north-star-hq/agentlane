@@ -157,7 +157,8 @@ test('touching without a lane says which claim command to run', () => {
     const folder = w.folder('none');
     assert.throws(
       () => w.registry().touchOwn(w.procs.owner(), folder, 'look'),
-      (error: unknown) => error instanceof NotClaimed && error.recovery.startsWith('node_modules/.bin/agentlane claim'),
+      (error: unknown) =>
+        error instanceof NotClaimed && error.recovery === `cd ${fs.realpathSync(folder)} && npx -y agentlane claim`,
     );
   } finally {
     w.close();

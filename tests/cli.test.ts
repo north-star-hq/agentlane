@@ -19,6 +19,8 @@ const PORTS = await portBlock();
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const CLI = path.join(ROOT, 'src', 'cli.ts');
+/** How a call prints the command that runs it, in a folder with no install of its own, as a pattern. */
+const RUN = `node ${CLI}`;
 const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as { version: string };
 
 function cli(args: string[], env: NodeJS.ProcessEnv = {}, cwd?: string) {
@@ -214,7 +216,7 @@ test('up with no config anywhere above exits 2 and says how to get the schema', 
   const dir = tempDir('cli-no-config');
   const result = cli(['up'], { AGENTLANE_OWNER_PID: String(process.pid) }, dir);
   assert.equal(result.code, 2);
-  assert.match(result.stderr, /no agentlane\.json in .* or the folders above it[\s\S]*node_modules\/\.bin\/agentlane schema/);
+  assert.match(result.stderr, new RegExp(`no agentlane\\.json in .* or the folders above it[^]*${RUN} schema`));
 });
 
 test('exec without a lane in a folder with no config refuses with exit 3, naming claim and the config to write', () => {
@@ -224,7 +226,9 @@ test('exec without a lane in a folder with no config refuses with exit 3, naming
   assert.equal(result.stdout, '');
   assert.match(
     result.stderr,
-    /holds no lane in .*, and there is no agentlane\.json in .* or the folders above it to bring one up from: there is no package\.json .*\nto recover: node_modules\/\.bin\/agentlane claim {3}\(a lane with no config\), or .* write agentlane\.json/,
+    new RegExp(
+      `holds no lane in .*, and there is no agentlane\\.json in .* or the folders above it to bring one up from: there is no package\\.json .*\\nto recover: ${RUN} claim {3}\\(a lane with no config\\), or .* write agentlane\\.json`,
+    ),
   );
 });
 
@@ -296,7 +300,7 @@ test("releasing another live session's lane is refused with exit 3, naming the h
       refused.stderr,
       new RegExp(`held by process ${String(holder.pid)} in ${fs.realpathSync(folder)}, since \\d{4}-`),
     );
-    assert.match(refused.stderr, new RegExp(`node_modules/.bin/agentlane release --lane ${id} --force`));
+    assert.match(refused.stderr, new RegExp(`${RUN} release --lane ${id} --force`));
   } finally {
     holder.kill('SIGKILL');
     other.kill('SIGKILL');
@@ -368,5 +372,5 @@ test('a lane whose owner process has exited is found gone by the next claim from
 test('lanes without --json points people at status', () => {
   const result = cli(['lanes'], registryEnv());
   assert.equal(result.code, 2);
-  assert.match(result.stderr, /agentlane status/);
+  assert.match(result.stderr, new RegExp(`'${RUN} status' for people`));
 });

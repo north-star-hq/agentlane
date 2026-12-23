@@ -57,12 +57,12 @@ async function run(
   command: string,
   args: string[] = [],
   over: Parameters<World['deps']>[0] = {},
-): Promise<{ code: number; text: string; out: string }> {
+): Promise<{ code: number; text: string; said: string; out: string }> {
   const lines: string[] = [];
   const out: string[] = [];
   const deps = { ...w.deps(over), log: (line: string) => lines.push(line) };
   const code = await runUpCommand(command, args, deps, text => out.push(text));
-  return { code, text: [...lines, ...out].join('\n'), out: out.join('') };
+  return { code, text: [...lines, ...out].join('\n'), said: lines.join('\n'), out: out.join('') };
 }
 
 function lanes(w: World): string[] {
@@ -72,7 +72,7 @@ function lanes(w: World): string[] {
 const WARNING = /warn {2}database: open; this project's lanes may use one development database together/;
 
 test(
-  'up in a web project with no config starts it, writes only agentlane.json, keeps node_modules, and warns about the shared database every time, as doctor does, also once its mark is deleted',
+  'up in a web project with no config starts it, writes only agentlane.json, keeps node_modules, ends on what is left to set up until nothing is, and warns about the shared database every time, as doctor does, also once its mark is deleted',
   LIMIT,
   async t => {
     const w = bare(t);
@@ -109,6 +109,12 @@ test(
     assert.equal(w.read('agentlane.json'), written);
     assert.match((await run(w, 'doctor')).text, WARNING);
 
+    const asks =
+      /\nagentlane up: database: this project's lanes may use one .*\nagentlane up: not set up yet: a database for each lane and a guide to checking this app\nagentlane up: ask the person you work for: "[^"]+"\nagentlane up: after a yes, run: node_modules\/\.bin\/agentlane init\nagentlane up: after a no, set "database" and "guide" to "later" .*carry on with your task$/;
+    for (const { said } of [first, second]) assert.match(said, asks);
+    const { next } = JSON.parse((await run(w, 'up', ['--json'])).out) as { next: { open: string[]; afterYes: string } };
+    assert.deepEqual([next.open, next.afterYes], [['database', 'guide'], 'node_modules/.bin/agentlane init']);
+
     const { setup, ...unmarked } = JSON.parse(written) as Record<string, unknown>;
     assert.ok(setup);
     w.write(unmarked);
@@ -121,9 +127,11 @@ test(
     assert.match(claimed.text, /ok {4}sign-in: not needed; setup\.signin is "none"/);
     assert.match(claimed.text, /warn {2}verification skill: open; agentlane\.json no longer has setup\.guide, .* no run skill/);
 
-    w.write({ ...unmarked, setup: { database: 'none' } });
+    w.write({ ...unmarked, setup: { database: 'none', signin: 'none', guide: 'none' } });
+    const finished = await run(w, 'up');
+    assert.match(finished.said, /\nagentlane up: the web app is at http:\S+$/);
     assert.match(
-      (await run(w, 'doctor')).text,
+      finished.text,
       /warn {2}database: in doubt; setup\.database is "none", though the lanes still share DATABASE_URL \(in web\.mjs\)/,
     );
 
@@ -135,7 +143,7 @@ test(
       w.write({ ...unmarked, setup: { database: mark } });
       const announced = await run(w, 'up');
       assert.equal(announced.code, 0, announced.text);
-      assert.match(announced.text, new RegExp(`agentlane up: database: ${says}[\\s\\S]*ok {4}database: ${status}; ${says}`));
+      assert.match(announced.text, new RegExp(`ok {4}database: ${status}; ${says}[\\s\\S]*\nagentlane up: database: ${says}`));
     }
   },
 );
@@ -149,6 +157,37 @@ test("up's config expects the status the first page answers with, so the next up
   assert.deepEqual(config.services.web.ready, { kind: 'http', path: '/', status: 404 });
   assert.match((await run(w, 'up', [], over)).text, /service web: already running/);
 });
+
+test(
+  'up --json that ends not ready prints the whole result with the error and asks nothing, and one that refuses prints only the error',
+  LIMIT,
+  async t => {
+    const w = bare(t);
+    w.write({
+      web: { service: 'web' },
+      services: { web: { type: 'web', start: 'PORT="$AGENTLANE_WEB_PORT" exec node web.mjs', ready: { kind: 'tcp' } } },
+      setup: { guide: 'open' },
+    });
+    const ready = await run(w, 'up', ['--json']);
+    assert.equal(ready.code, 0, ready.text);
+    const broken = await run(w, 'restart', ['web'], { env: { ...w.deps().env, STATUS: '500' } });
+    assert.equal(broken.code, 0, broken.text);
+    const failing = await run(w, 'up', ['--json']);
+    const unknown = await run(w, 'up', ['--json', '--nope']);
+    assert.deepEqual([failing.code, unknown.code], [1, 2], failing.text);
+    const [ended, refused, whole] = [failing, unknown, ready].map(({ out }) => JSON.parse(out) as Record<string, unknown>);
+    assert.deepEqual(Object.keys(ended ?? {}), [...Object.keys(whole ?? {}), 'error']);
+    assert.equal((ended?.doctor as { ok: boolean }).ok, false);
+    assert.equal((ended?.env as Record<string, string>).AGENTLANE_WEB_PORT, String(WEB));
+    assert.equal(ended?.next, null);
+    assert.ok(whole?.next, 'the guide is still open');
+    assert.match(String(ended.error), /web app: [\s\S]*NOT ready/);
+    assert.equal('token' in (ended.lane as object), false);
+    assert.deepEqual(Object.keys(refused ?? {}), ['error']);
+    assert.match(String(refused?.error), /--nope/);
+    assert.doesNotMatch(failing.text, /ask the person/);
+  },
+);
 
 test(
   "up opens the page an app's address of its own leads to on the lane's server, whatever that address has on it",
@@ -283,7 +322,7 @@ const FAILS: [string, string, RegExp][] = [
   [
     'finds another dev server in its folder',
     `console.error('Another dev server is already running.\\n  URL: http://localhost:5199'); process.exit(1); // createServer(`,
-    /another dev server already runs in .*, at http:\/\/localhost:5199[\s\S]*leave it running[\s\S]*git worktree/,
+    /another dev server already runs in .*, at http:\/\/localhost:5199[\s\S]*leave it running[\s\S]*git -C \S+ worktree add (\S+repo-2) && cd \1 && \S.* up\nor ask/,
   ],
 ];
 

@@ -236,6 +236,27 @@ test('session-end --codex releases the ended thread’s lanes by the hook’s se
   }
 });
 
+test('a deny is JSON the agent can read below an install whose path has an apostrophe and quotes', () => {
+  const s = setup('hook-quotes');
+  try {
+    const project = s.folder(`omer's "own" app`);
+    const bin = path.join(project, 'node_modules', '.bin', 'agentlane');
+    fs.mkdirSync(path.dirname(bin), { recursive: true });
+    fs.writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${CLI}" "$@"\n`, { mode: 0o755 });
+    const cwd = s.folder(`omer's "own" app/src`);
+    const result = spawnSync(bin, ['hook', 'pre-tool-use'], {
+      cwd,
+      input: JSON.stringify({ tool_name: 'Bash', cwd, tool_input: { command: 'docker run -d postgres' } }),
+      encoding: 'utf8',
+      env: hermeticEnv(s.root, { AGENTLANE_STATE_DIR: s.stateDir, AGENTLANE_OWNER_PID: String(process.pid) }),
+    });
+    const reply = JSON.parse(result.stdout) as { hookSpecificOutput: { permissionDecision: string } };
+    assert.equal(reply.hookSpecificOutput.permissionDecision, 'deny');
+  } finally {
+    fs.rmSync(s.root, { recursive: true, force: true });
+  }
+});
+
 test('the plugin’s session-end hook hands the release to a detached worker and returns within Claude Code’s budget, taking little longer than a hook that returns at once', async () => {
   const s = setup('hook-detached');
   const me = sleeper();

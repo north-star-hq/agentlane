@@ -4,7 +4,7 @@ import path from 'node:path';
 import { envName } from '../name.ts';
 import type { ProcessIdentity, ProcessInfo, ProcessTable } from '../processes.ts';
 import { chainFrom, identityOf } from '../processes.ts';
-import { UsageError } from './refusal.ts';
+import { Denied, UsageError } from './refusal.ts';
 
 export type OwnerKind = 'claude' | 'codex' | 'process';
 
@@ -127,6 +127,13 @@ export function ownerPin(owner: Owner): Record<string, string> {
     : {};
 }
 
+/** `otherwise`, unless ps can't read even this process: what it couldn't find then says nothing about what runs. */
+function unlessBlind(table: ProcessTable, otherwise: UsageError): Error {
+  return table.startTimes([process.pid]) === undefined
+    ? new Denied('processes', "ps can't read this machine's processes, so there is no telling which session owns the lane")
+    : otherwise;
+}
+
 /** The process OWNER_PROCESS names, as long as it still runs: the same pid, started at the same time. */
 function pinnedProcess(table: ProcessTable, raw: string): ProcessIdentity {
   const at = raw.indexOf(':');
@@ -134,9 +141,12 @@ function pinnedProcess(table: ProcessTable, raw: string): ProcessIdentity {
   const start = raw.slice(at + 1);
   const now = at > 0 && Number.isInteger(pid) && pid > 1 ? identityOf(table, pid) : undefined;
   if (now?.start === start) return now;
-  throw new UsageError(
-    `${OWNER_PROCESS_ENV}=${raw} names the process that owns the lane this command was started for, and that process has ended`,
-    `run it again from a terminal or script that is still running; or unset ${OWNER_PROCESS_ENV} to give it a lane of its own`,
+  throw unlessBlind(
+    table,
+    new UsageError(
+      `${OWNER_PROCESS_ENV}=${raw} names the process that owns the lane this command was started for, and that process has ended`,
+      `run it again from a terminal or script that is still running; or unset ${OWNER_PROCESS_ENV} to give it a lane of its own`,
+    ),
   );
 }
 
@@ -384,7 +394,7 @@ function agentOwner(agent: ProcessAgent, process: ProcessIdentity, env: NodeJS.P
 function liveIdentity(table: ProcessTable, raw: string, variable: string, fix: string): ProcessIdentity {
   const pid = Number(raw);
   const identity = Number.isInteger(pid) && pid > 1 ? identityOf(table, pid) : undefined;
-  if (!identity) throw new UsageError(`${variable}=${raw} is not a running process`, fix);
+  if (!identity) throw unlessBlind(table, new UsageError(`${variable}=${raw} is not a running process`, fix));
   return identity;
 }
 
@@ -422,9 +432,12 @@ export function resolveOwner(env: NodeJS.ProcessEnv, table: ProcessTable, selfPi
   if (owning) return { kind: 'process', process: pinnedProcess(table, owning), sessionId: null, threadId: null };
   const shell = chain.find(info => !WRAPPERS.has(commandNames(info)[0] ?? ''));
   if (!shell) {
-    throw new UsageError(
-      'could not find the session or shell that owns this lane',
-      `set ${OWNER_PID_ENV} to the pid of a process that lives as long as the lane should`,
+    throw unlessBlind(
+      table,
+      new UsageError(
+        'could not find the session or shell that owns this lane',
+        `set ${OWNER_PID_ENV} to the pid of a process that lives as long as the lane should`,
+      ),
     );
   }
   return { kind: 'process', process: identity(shell), sessionId: null, threadId: null };

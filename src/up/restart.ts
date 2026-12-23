@@ -1,5 +1,6 @@
 import { hookEnvironment, laneEnvironment, resourceVariables } from '../hooks/env.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
+import { commandWith } from '../printed.ts';
 import type { ServiceConfig } from '../project/config.ts';
 import { findProjectConfig, loadLaneConfig } from '../project/config.ts';
 import { describeOwner, resolveOwner } from '../registry/owner.ts';
@@ -46,7 +47,10 @@ interface Target {
 
 export async function restart(deps: EnvDeps, names: readonly string[], worktree?: string): Promise<RestartResult> {
   if (names.length === 0) {
-    throw new UsageError('restart needs the name of a service', `${CLI} restart <service>, e.g. KEY=value ${CLI} restart api`);
+    throw new UsageError(
+      'restart needs the name of a service',
+      `${CLI} restart <service>, e.g. ${commandWith('KEY=value')} restart api`,
+    );
   }
   const folder = resolveFolder(worktree ?? deps.cwd);
   const owner = resolveOwner(deps.env, deps.processes, deps.selfPid);

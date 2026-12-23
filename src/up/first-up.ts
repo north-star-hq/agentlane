@@ -13,7 +13,9 @@ import { DEFAULT_READY_HOST, WEB_PLATFORM } from '../project/schema.ts';
 import { stateDir } from '../registry/paths.ts';
 import { probeReady, ServiceFailed } from '../services/services.ts';
 import { portsOf, type ServiceSystem } from '../services/system.ts';
-import { readText } from '../project/worktree.ts';
+import { commandIn } from '../printed.ts';
+import { git, readText } from '../project/worktree.ts';
+import { shellQuote } from '../registry/format.ts';
 import { wholeInstall } from './cut-install.ts';
 import type { EnvDeps } from './deps.ts';
 import { serviceLog } from './lane-files.ts';
@@ -237,6 +239,18 @@ function lastRun(log: string): string {
   return text.slice(text.lastIndexOf('\n--- ') + 1);
 }
 
+/** What makes a new git worktree beside this one and brings the app up there; nothing outside a repository. */
+function ownWorktree(folder: string): string[] {
+  const top = git(folder, ['rev-parse', '--show-toplevel'])?.trim();
+  if (top === undefined) return [];
+  let own = `${top}-2`;
+  for (let n = 3; fs.existsSync(own); n += 1) own = `${top}-${String(n)}`;
+  const app = path.join(own, path.relative(fs.realpathSync(top), fs.realpathSync(folder)));
+  return [
+    `work in a git worktree of your own: git -C ${shellQuote(top)} worktree add ${shellQuote(own)} && ${commandIn(app)} up`,
+  ];
+}
+
 /** Why a server failed to start, where its output says so: a port of its own is taken, or its folder has another one. */
 function explained(plan: WorkedOut, output: string, port: number): FirstUpFailed | null {
   const taken = Number(/EADDRINUSE[^\n]*?:(\d{2,5})\b/.exec(output)?.[1] ?? port);
@@ -246,7 +260,7 @@ function explained(plan: WorkedOut, output: string, port: number): FirstUpFailed
   const folder = path.dirname(plan.file);
   return new FirstUpFailed(
     `another dev server already runs in ${folder}, at ${rival}, and \`${plan.runs}\` allows one for each folder. It may be the person's own, so leave it running`,
-    `work in a git worktree of your own (git worktree add <folder>) and run ${CLI} up there, or ask the person to stop theirs`,
+    [...ownWorktree(folder), `ask the person to stop theirs, then run ${CLI} up again`].join('\nor '),
   );
 }
 

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { CLI, TOOL } from '../name.ts';
+import { BIN, TOOL } from '../name.ts';
 import { foldersInRepository, readText } from '../project/worktree.ts';
 import type { Agent } from '../registry/owner.ts';
 import { codexHome } from '../registry/owner.ts';
@@ -18,11 +18,11 @@ export const NOTE = `<!-- ${TOOL}:start (init rewrites this note, so write your 
 
 Run this project's app and its servers through ${TOOL}, from this folder, so sessions that work at the same time don't share a port, a browser or a device. In a fresh worktree, install the project's packages first.
 
-- \`${CLI} up\` starts the app and says what to do next.
-- \`${CLI} exec -- <command>\` runs a test or a script against it.
-- \`${CLI} release\` stops it when you're done.
+- \`${BIN} up\` starts the app and says what to do next.
+- \`${BIN} exec -- <command>\` runs a test or a script against it.
+- \`${BIN} release\` stops it when you're done.
 
-\`${fetchCommand('dev-loop')}\` prints the rest.
+\`${fetchCommand('dev-loop', BIN)}\` prints the rest.
 
 ${END}`;
 

@@ -1,5 +1,5 @@
 import { detectAgents, initCommand } from '../agents/detect.ts';
-import { setupStatus } from '../agents/setup-status.ts';
+import { setupStatus, type PartStatus } from '../agents/setup-status.ts';
 import { setupFix } from '../agents/skills.ts';
 import { agentHookChecks } from '../agents/hook-check.ts';
 import { agentsSetUp, agentWiringChecks } from '../agents/wiring-check.ts';
@@ -36,6 +36,7 @@ import { describeRestarts } from '../registry/parks.ts';
 import type { LaneInfo, ParkStatus } from '../registry/types.ts';
 import { explainInspection, inspectService, insteadOfLeaving, listenersElsewhere, runsInWorktree } from '../services/services.ts';
 import type { EnvDeps } from './deps.ts';
+import { laneDir, serviceLog } from './lane-files.ts';
 import { toolchainFindings } from './preflight.ts';
 
 export interface DoctorCheck {
@@ -66,6 +67,8 @@ export interface DoctorInput {
   installed?: InstalledBuild | undefined;
   /** How the lane is parked; null or absent while it is awake. */
   park?: ParkStatus | null | undefined;
+  /** Where each part of the project's setup stands, for a caller that needs it too. */
+  setup?: readonly PartStatus[];
   /** Variables the shared services' ready checks get, when `up` runs this doctor: its mark and its owner's pin. */
   readyEnv?: Readonly<Record<string, string>> | undefined;
 }
@@ -264,8 +267,8 @@ export function describeMaestroBuild(build: MaestroBuild): string {
   }
 }
 
-function setupChecks(config: ProjectConfig, state: string): DoctorCheck[] {
-  return setupStatus(config, state).map(({ name, status, detail, fix }) => ({
+function setupChecks(setup: readonly PartStatus[]): DoctorCheck[] {
+  return setup.map(({ name, status, detail, fix }) => ({
     name,
     ok: true,
     ...(status === 'open' || status === 'in doubt' ? { warning: true } : {}),
@@ -309,7 +312,7 @@ export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<Docto
           ),
         },
   );
-  if (config) checks.push(...setupChecks(config, stateDir(deps.env)));
+  if (config) checks.push(...setupChecks(input.setup ?? setupStatus(config, stateDir(deps.env))));
   checks.push(...wiringChecks(config, input.folder, deps.env));
   const asked = input.platform;
   const held = lane?.device;
@@ -365,7 +368,7 @@ export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<Docto
 
   if (!mobile) {
     checks.push(...(await serviceChecks(deps, config, lane)));
-    checks.push(await webAppCheck(tools, config, lane, checks));
+    checks.push(await webAppCheck(tools, config, lane, checks, laneDir(stateDir(deps.env), lane.id)));
     return finish(lane, checks);
   }
 
@@ -551,6 +554,7 @@ async function webAppCheck(
   config: ProjectConfig,
   lane: LaneInfo,
   checks: readonly DoctorCheck[],
+  dir: string,
 ): Promise<DoctorCheck> {
   const url = webUrl(config, lane);
   const service = config.web?.service ?? '';
@@ -567,7 +571,7 @@ async function webAppCheck(
         : answer.status === 200
           ? url
           : `${url} answers HTTP ${String(answer.status)}${answer.status < 500 ? '' : `, a server error`}`,
-    fix: answer === null ? UP : `read the log of ${service} in the lane's log folder`,
+    fix: answer === null ? UP : `read what ${service} says about it in ${serviceLog(dir, service)}`,
   };
 }
 
@@ -596,7 +600,11 @@ export function renderDoctor(report: DoctorReport): string {
     const head = `${c.ok ? (c.warning ? 'warn' : 'ok  ') : 'FAIL'}  ${c.name}: ${c.detail}`;
     return c.ok && !c.warning ? head : `${head}\n        fix: ${c.fix}`;
   });
-  const failed = report.checks.filter(c => !c.ok).length;
-  lines.push(failed === 0 ? 'ready' : `not ready: ${String(failed)} check${failed === 1 ? '' : 's'} failed`);
+  const failed = report.checks.filter(c => !c.ok);
+  if (failed.length === 0) lines.push('ready');
+  else {
+    lines.push(`not ready: ${String(failed.length)} check${failed.length === 1 ? '' : 's'} failed. To fix:`);
+    lines.push(...failed.map(c => `  ${c.name}: ${c.fix}`));
+  }
   return `${lines.join('\n')}\n`;
 }

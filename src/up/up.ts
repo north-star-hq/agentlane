@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { sharingNotice } from '../agents/setup-status.ts';
+import { setupStatus } from '../agents/setup-status.ts';
 import { setupFix } from '../agents/skills.ts';
 import {
   describeSavedLogin,
@@ -50,6 +50,7 @@ import {
 import type { HookRun } from '../hooks/run.ts';
 import { runHook } from '../hooks/run.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
+import { upAgain } from '../printed.ts';
 import { identityOf, type ProcessIdentity } from '../processes.ts';
 import type { HookName, MobileConfig, PlatformConfig, ProjectConfig, ProjectPlatform, ServiceConfig } from '../project/config.ts';
 import { envNotes, type Guess } from '../project/detect.ts';
@@ -100,6 +101,7 @@ import { bringUpMark } from './exec-up.ts';
 import { bundlerPort, diagnose, dialArguments, reversePorts } from './doctor.ts';
 import { beginFirstUp, firstUpFailure, proveFirstUp, type FirstUp } from './first-up.ts';
 import { driverVariables } from './maestro-env.ts';
+import { whatsNext, type Next } from './next.ts';
 import { androidBuildEnvironment, projectFindings, toolchainFindings, Unmet } from './preflight.ts';
 import { createResources, tearDownEndedResources } from './resources.ts';
 import { startSharedForLane, type SharedStarted } from './shared.ts';
@@ -151,6 +153,8 @@ export interface UpResult {
   steps: StepTime[];
   totalMs: number;
   doctor: DoctorReport;
+  /** What to do next while the project's setup isn't finished; null once it is, and while doctor fails. */
+  next: Next | null;
 }
 
 function seconds(ms: number): string {
@@ -699,15 +703,15 @@ async function deviceSteps(
   return build;
 }
 
+function missingEnvNotes({ config, lane }: Ctx): string[] {
+  if (config.setup === null) return [];
+  const dirs = [config.dir, ...config.services.map(s => s.cwd), lane.worktree].map(dir => path.relative(lane.worktree, dir));
+  return envNotes(missingEnvFiles(lane.worktree, dirs, otherWorktrees(lane.worktree)));
+}
+
 /** Says what a project that isn't set up yet may trip over, before its app starts. */
 function sayUnfinished(ctx: Ctx): void {
-  const { config, deps, lane } = ctx;
-  if (config.setup === null) return;
-  const sharing = sharingNotice(config.setup);
-  if (sharing !== null) deps.log(`${TOOL} up: database: ${sharing}`);
-  const dirs = [config.dir, ...config.services.map(s => s.cwd), lane.worktree].map(dir => path.relative(lane.worktree, dir));
-  for (const note of envNotes(missingEnvFiles(lane.worktree, dirs, otherWorktrees(lane.worktree))))
-    deps.log(`${TOOL} up: ${note}`);
+  for (const note of missingEnvNotes(ctx)) ctx.deps.log(`${TOOL} up: ${note}`);
 }
 
 /** A first up's one service: started as `up` worked it out, and its config written once it answers. */
@@ -1053,6 +1057,11 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       describeClaim,
     );
     for (const note of outcome.notes) deps.log(`${TOOL} up: ${note}`);
+    if (outcome.created && Object.values(config.setup ?? {}).includes('open')) {
+      deps.log(
+        `${TOOL} up: a first start can take minutes, so give this command time or run it in the background. If it gets cut off, run ${upAgain()} again`,
+      );
+    }
     const browsers = deps.browser ?? realBrowserTools;
     const ended = [
       ...(await stopEndedBrowsers(browsers, registry, state, deps.clock)),
@@ -1181,11 +1190,13 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     if (!fresh) throw new Error(`lane ${lane.id} ended while up was running`);
     registry.touch(ctx.ref, 'up: doctor');
     forgetDeviceStates();
+    const setUp = setupStatus(ctx.config, state);
     const doctor = await run.step(
       'doctor',
       () =>
         diagnose(deps, {
           config: ctx.config,
+          setup: setUp,
           configProblem: null,
           lane: fresh,
           ownerState: 'alive',
@@ -1208,6 +1219,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       steps: run.steps,
       totalMs: deps.clock.now() - started,
       doctor,
+      next: doctor.ok ? whatsNext(ctx.config, folder.worktree, start, setUp, first?.plan.notes ?? missingEnvNotes(ctx)) : null,
     };
   } catch (error) {
     if (!first || first.written || firstLane === null) throw error;

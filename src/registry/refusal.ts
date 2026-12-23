@@ -69,3 +69,17 @@ export class NotClaimed extends Error {
     this.recovery = recovery;
   }
 }
+
+/** What agentlane can't work without, besides a folder for its state. */
+export type Need = 'processes' | 'ports';
+
+/** The system kept agentlane from something it needs. */
+export class Denied extends Error {
+  readonly need: Need;
+
+  constructor(need: Need, problem: string) {
+    super(problem);
+    this.name = 'Denied';
+    this.need = need;
+  }
+}

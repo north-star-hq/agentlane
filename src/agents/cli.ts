@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { backupProject, keepNewestBackups } from '../disk-limits.ts';
-import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
+import { BIN, CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { findConfigFile, loadProjectConfig } from '../project/config.ts';
 import { some } from '../project/detect.ts';
 import { shellQuote } from '../registry/format.ts';
@@ -58,7 +58,7 @@ export const AGENT_HELP: UsageGroup<AgentCommand> = {
                        Where the project's package.json doesn't list ${TOOL}, init adds it as a dev
                        dependency at its own version with the project's package manager, creating a
                        private package.json when there is none, because the hooks and the MCP server
-                       run ${CLI}.
+                       run ${BIN}.
                        Where Claude Code loads the ${TOOL} plugin (the project's or your settings,
                        or the session running init), the plugin brings Claude Code's skills and MCP
                        server, and init removes the copies of its skills an earlier init wrote. The
@@ -185,7 +185,7 @@ async function provideToolkit(
       const installed = installedVersion(dir);
       if (installed === null)
         notes.push(
-          `${manifest} lists ${TOOL} ${range}, but it isn't installed: run ${choice.manager} install there, so ${CLI} exists.`,
+          `${manifest} lists ${TOOL} ${range}, but it isn't installed: run ${choice.manager} install there, so ${BIN} exists.`,
         );
       else if (installed !== own)
         notes.push(
@@ -399,7 +399,7 @@ async function init(args: string[], deps: AgentCliDeps): Promise<number> {
   if (toolkit.failed === null) return 0;
   const { command, dir, problem } = toolkit.failed;
   deps.stderr(
-    `${TOOL} init: wrote the files above, but ${command} failed (${problem}), so ${CLI} is missing and the hooks and the MCP server can't start\nto fix: run ${command} in ${dir}\n`,
+    `${TOOL} init: wrote the files above, but ${command} failed (${problem}), so ${BIN} is missing and the hooks and the MCP server can't start\nto fix: run ${command} in ${dir}\n`,
   );
   return 1;
 }

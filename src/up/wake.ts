@@ -2,6 +2,7 @@ import type { Clock } from '../clock.ts';
 import { systemClock } from '../clock.ts';
 import { DriverError, messageOf } from '../driver/errors.ts';
 import { CLI, TOOL } from '../name.ts';
+import { commandIn } from '../printed.ts';
 import type { ProcessIdentity, ProcessTable } from '../processes.ts';
 import { formatAge, formatTime } from '../registry/format.ts';
 import type { LanePark } from '../registry/parks.ts';
@@ -128,7 +129,7 @@ export async function enterLane(
   if (!wake) {
     throw new NotClaimed(
       `lane ${lane.id} is parked: it went unused, so its device went back to the pool and its services stopped, and this call can't bring them back`,
-      `${CLI} up   (run in ${wakeFolder(entry.stateDir, lane)}; it brings back ${describeRestarts(park.restarts)})`,
+      `${commandIn(wakeFolder(entry.stateDir, lane))} up   (it brings back ${describeRestarts(park.restarts)})`,
     );
   }
   const handle = await takeLane(entry, { id: lane.id, token: lane.token });
@@ -146,14 +147,14 @@ export async function enterLane(
     if (failure !== null) {
       throw new DriverError(
         `could not bring lane ${lane.id} back: ${messageOf(failure)}`,
-        `fix that and call again: the lane stays parked, and its next call tries again (${CLI} up in ${wakeFolder(entry.stateDir, lane)} shows each step)`,
+        `fix that and call again: the lane stays parked, and its next call tries again (${commandIn(wakeFolder(entry.stateDir, lane))} up shows each step)`,
       );
     }
   }
   const registry = openRegistry(entry);
   try {
     const now = registry.find(lane.owner, lane.worktree);
-    if (now?.id !== lane.id) throw new NotClaimed(`lane ${lane.id} has ended`, `${CLI} up   (run in ${lane.worktree})`);
+    if (now?.id !== lane.id) throw new NotClaimed(`lane ${lane.id} has ended`, `${commandIn(lane.worktree)} up`);
     return now;
   } finally {
     registry.close();

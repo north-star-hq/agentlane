@@ -6,7 +6,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { JAVA_HOME_ENV } from '../hooks/env.ts';
 import { CLI, envName, TOOL } from '../name.ts';
-import { identityOf, systemProcesses, type ProcessTable } from '../processes.ts';
+import { ownIdentity, systemProcesses, type ProcessTable } from '../processes.ts';
 import { DriverError, messageOf } from './errors.ts';
 import { runCommand, tail } from './exec.ts';
 import { tryLock, unlock } from './lock.ts';
@@ -381,8 +381,7 @@ export async function ensureMaestro(options: InstallOptions): Promise<Installed>
   fs.mkdirSync(base, { recursive: true, mode: 0o700 });
 
   const processes = options.processes ?? systemProcesses;
-  const me = identityOf(processes, process.pid);
-  if (!me) throw new Error(`ps could not read this process's start time (pid ${String(process.pid)})`);
+  const me = ownIdentity(processes);
   const lock = lockOf(base, release.version);
   const deadline = Date.now() + (options.lockWaitMs ?? INSTALL_LOCK_WAIT_MS);
   let announced = false;

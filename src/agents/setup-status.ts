@@ -34,6 +34,8 @@ export interface PartStatus {
   detail: string;
   /** What finishes an open part, or settles one in doubt. */
   fix: string;
+  /** Set on an open part whose work is finished, so that only its mark in the config is left to change. */
+  stale?: true;
 }
 
 /** What the project's files show for a part: the work itself, or what is missing from it and, where it is known, the fix. */
@@ -191,6 +193,7 @@ function sharedByName(project: Project, names: readonly string[]): Judged | null
       status: 'open',
       detail: `setup.database still lists ${listed(stale)} in ${CONFIG_FILE}, though ${own.join(', and ')}`,
       fix: `take ${listed(stale)} out of setup.database`,
+      stale: true,
     };
   }
   if (left.some(([name]) => !names.includes(name))) return null;
@@ -287,7 +290,7 @@ const PARTS: Record<SetupPart, Part> = {
   },
 };
 
-type Judged = Pick<PartStatus, 'status' | 'detail' | 'fix'>;
+type Judged = Pick<PartStatus, 'status' | 'detail' | 'fix' | 'stale'>;
 
 /** The marks of a config: its own, or those an `up` on this machine wrote there, less the open ones, since taken out. */
 function marksOf(config: ProjectConfig, stateDir: string): SetupMarks | null {
@@ -310,7 +313,7 @@ function judge(part: SetupPart, marks: SetupMarks, project: Project): Judged {
     if (typeof mark !== 'string') return { status: 'finished', detail: found.finished, fix: '' };
     if (mark === 'shared') return { status: 'shared', detail: `${SHARED}, though ${found.finished}`, fix: '' };
     const detail = `${key} is still "${mark}" in ${CONFIG_FILE}, though ${found.finished}`;
-    return { status: 'open', detail, fix: `if that finishes it, ${takeOut}` };
+    return { status: 'open', detail, fix: `if that finishes it, ${takeOut}`, stale: true };
   }
   const notice = part === 'database' ? sharingNotice(marks) : null;
   const detail = notice === null ? `${open}${found.missing}` : `${notice}: ${found.missing}`;
