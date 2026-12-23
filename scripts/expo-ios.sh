@@ -79,9 +79,8 @@ stop_workers() {
 
 # A build leaves its place in one step, so nobody who comes for it takes an app that is half removed.
 remove_build() {
-  stop_workers "$1"
   removed=${1%/*}/removed.$$
-  rm -rf "${removed:?}"
+  if [ -e "$removed" ]; then rm -rf "${removed:?}"; fi
   mv "$1" "$removed" 2>/dev/null || return 0
   rm -rf "${removed:?}"
 }
@@ -235,7 +234,11 @@ case ${1-} in
   leave)
     lane=${2:?"$usage"}
     up=${3:?"$usage"}
-    if [ -e "$lane/expo-ios/$up/failed" ]; then remove_build "$(readlink "$lane/expo-ios/$up")"; fi
+    if [ -e "$lane/expo-ios/$up/failed" ]; then
+      failed=$(readlink "$lane/expo-ios/$up")
+      stop_workers "$failed"
+      remove_build "$failed"
+    fi
     for link in "$lane"/expo-ios/*; do
       if [ "${link##*/}" = "$up" ] || ! alive "${link##*/}"; then let_go "$link"; fi
     done
