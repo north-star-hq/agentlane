@@ -4,10 +4,13 @@ import {
   assignmentProblem,
   environmentProblem,
   flagsOf,
+  https,
+  modeProblem,
   NODE_VALUES,
   type Flag,
   nodeFlags,
   saysProduction,
+  SCRIPT_FILE,
   scriptsOf,
   shellLine,
   shown,
@@ -55,7 +58,7 @@ interface Server {
 
 /** A script `up` doesn't start a server from. */
 interface NotServer {
-  kind: 'fixed-port' | 'several' | 'elsewhere' | 'mobile' | 'production' | 'unknown';
+  kind: 'fixed-port' | 'https' | 'several' | 'elsewhere' | 'mobile' | 'production' | 'unknown';
   /** What was found, as a clause about the script. */
   found: string;
   /** The one script of another package it runs, when that is all it does. */
@@ -106,7 +109,11 @@ const TOOLS: readonly Tool[] = [
   { bins: ['nuxt', 'nuxi'], subs: ['dev'], port: PORT_FLAG, host: HOST_FLAG, lastPortWins: true },
   { bins: ['astro'], subs: ['dev'], port: PORT_FLAG, host: HOST_FLAG },
   { bins: ['remix'], subs: ['vite:dev'], port: PORT_FLAG, host: HOST_FLAG },
-  { bins: ['vinxi', 'vitepress'], subs: ['dev'], port: PORT_FLAG, host: HOST_FLAG },
+  { bins: ['vinxi'], subs: ['dev'], port: PORT_FLAG, host: HOST_FLAG },
+  { bins: ['vitepress'], subs: ['dev', ''], port: PORT_FLAG, host: HOST_FLAG },
+  { bins: ['fastify'], subs: ['start'], port: PORT_FLAG, host: '--address 127.0.0.1' },
+  { bins: ['medusa'], subs: ['develop'], port: PORT_FLAG, host: HOST_FLAG },
+  { bins: ['ace'], subs: ['serve'], env: `PORT=${PORT} HOST=127.0.0.1` },
   { bins: ['rsbuild'], subs: ['dev'], port: PORT_FLAG, host: HOST_FLAG, assets: true },
   { bins: ['ng'], subs: ['serve', 's'], port: PORT_FLAG, host: HOST_FLAG, environment: '-c' },
   { bins: ['vue-cli-service', 'webpack'], subs: ['serve'], port: PORT_FLAG, host: HOST_FLAG, assets: true },
@@ -120,9 +127,12 @@ const TOOLS: readonly Tool[] = [
 
 /** Flags of the dev servers above that change how they build, log or listen, and nothing outside the folder they run in. */
 const TOOL_FLAG =
-  /^(?:-[pHocdflo]|--(?:port|host|hostname|ip|open|https|http|ssl(?:[-.](?:key|cert|ca))?|https\.(?:key|cert)|cert(?:-file)?|key(?:-file)?|ca(?:-file)?|public(?:-host|-url)?|allowed-hosts|disable-host-check|experimental-(?!upload)[\w-]+|turbo|turbopack|webpack|strictPort|cors|force|clearScreen|clear|logLevel|log-level|debug|filter|config|configLoader|base|site|root|outDir|out-dir|dist-dir|cache-dir|profile|profiling|inspect|inspector-port|verbose|silent|quiet|hot|hot-only|hmr|hmr-port|live-reload|watch|poll|progress|color|stats|devtool|compress|history-api-fallback|static(?:-[\w-]+)?|client-[\w-]+|watch-files|server-type|proxy-config|serve-path|build-target|prebundle|copy|skip-plugins|target|lazy|local|local-protocol|upstream-protocol|persist|persist-to|test-scheduled|show-interactive-dev-session|compatibility-(?:date|flags?)|assets|tsconfig|minify|node-compat|name|locale|graphql-tracing|fork|qr|no-[\w-]+))$/;
+  /^(?:-[apHocdflowP]|--(?:port|host|hostname|address|ip|open|http|public(?:-host|-url)?|allowed-hosts|disable-host-check|experimental-(?!upload|https)[\w-]+|turbo|turbopack|webpack|strictPort|cors|force|clearScreen|clear|logLevel|log-level|debug|filter|config|configLoader|base|site|root|outDir|out-dir|dist-dir|cache-dir|profile|profiling|inspect|inspector-port|verbose|silent|quiet|hot|hot-only|hmr|hmr-port|live-reload|watch|poll|progress|color|stats|devtool|compress|history-api-fallback|static(?:-[\w-]+)?|client-[\w-]+|watch-files|ignore-watch|pretty-logs|inline|ui-only|server-type|proxy-config|serve-path|build-target|prebundle|copy|skip-plugins|target|lazy|local|local-protocol|upstream-protocol|persist|persist-to|test-scheduled|show-interactive-dev-session|compatibility-(?:date|flags?)|assets|tsconfig|minify|node-compat|name|locale|graphql-tracing|fork|qr|no-[\w-]+))$/;
+const HTTPS_FLAG = /^--(?:(?:experimental-)?https|ssl|(?:cert|key|ca|cacert|pfx)(?:-file)?)(?:[-.][\w-]+)?$/;
+const PROTOCOL_FLAG = /^--(?:server-type|local-protocol)$/;
+const MODE_FLAG = /^(?:-m|--mode)$/;
 const TOOL_ENVIRONMENT =
-  /^(?:-m|--(?:mode|env|environment|env-mode|configuration|node-env|define-process-env-node-env|dotenv|env-file|stage))$/;
+  /^(?:--(?:env|environment|env-mode|configuration|node-env|define-process-env-node-env|dotenv|env-file|stage))$/;
 
 const NODE_RUNNERS = ['node', 'tsx', 'ts-node', 'ts-node-esm', 'ts-node-dev', 'tsnd', 'babel-node', 'bun'];
 const MOBILE = ['expo', 'react-native', 'eas'];
@@ -166,8 +176,14 @@ function toolProblem(tool: Tool, words: readonly string[], pkg: Package): Proble
   for (const [i, word] of words.entries()) {
     if (!word.startsWith('-') || word === '--') continue;
     const [, name = word, joined] = /^(--?[^=]+)=(.*)$/s.exec(word) ?? [];
-    if (name === tool.environment || TOOL_ENVIRONMENT.test(name)) {
-      const value = joined ?? words[i + 1] ?? '';
+    const value = joined ?? words[i + 1] ?? '';
+    if (HTTPS_FLAG.test(name)) {
+      if (value !== 'false') return https(name);
+    } else if (PROTOCOL_FLAG.test(name) && value !== 'http') return https(`${name} ${value}`);
+    else if (MODE_FLAG.test(name)) {
+      const problem = modeProblem(value);
+      if (problem) return problem;
+    } else if (name === tool.environment || TOOL_ENVIRONMENT.test(name)) {
       const assigned = /^([A-Za-z_]\w*)=(.*)$/s.exec(value);
       const problem = assigned
         ? assignmentProblem(assigned[1] ?? '', assigned[2] ?? '')
@@ -219,7 +235,10 @@ function readRunner(words: readonly string[], port: string | null, pkg: Package)
   if (read.problem) return read.problem;
   const [file, ...args] = rest;
   if (file === undefined || file === '-') return unknown("which doesn't say what file it runs");
-  const installed = /(?:^|\/)node_modules\/(?:.*\/)?([\w-]+?)(?:\.[cm]?js)?$/.exec(file)?.[1];
+  const installed = /(?:(?:^|\/)node_modules\/(?:.*\/)?([\w-]+?)|^(?:\.\/)?(ace))(?:\.[cm]?js)?$/
+    .exec(file)
+    ?.slice(1)
+    .find(Boolean);
   if (installed !== undefined) return readProgram([installed, ...args], port, pkg);
   const main = typeof pkg.manifest.main === 'string' ? pkg.manifest.main : 'index.js';
   const fixed = port ?? /^\d+$/.exec(portGiven(args) ?? '')?.[0];
@@ -239,16 +258,27 @@ function readRunner(words: readonly string[], port: string | null, pkg: Package)
 const NEST_FLAG =
   /^(?:-w|--watch|--watchAssets|-d|--debug|-p|--path|-c|--config|-b|--builder|--webpack|--tsc|--type-check|--preserveWatchOutput|--sourceRoot)$/;
 
+const NEST_VALUED = /^(?:-p|--path|-c|--config|-b|--builder|--sourceRoot|--env-file)$/;
+
+/** Nest's CLI, which takes its flags on either side of the app's name and hands the app what follows `--`. */
 function readNest(words: readonly string[], port: string | null): Server | NotServer {
-  const { flags, rest } = flagsOf(words.slice(2), /^(?:-p|--path|-c|--config|-b|--builder|--sourceRoot|--env-file)$/);
-  for (const { name, value } of flags) {
+  const end = words.includes('--') ? words.indexOf('--') : words.length;
+  const forApp = words.slice(end + 1);
+  const own = words.slice(2, end).filter((word, i, all) => word.startsWith('-') || !/^(?:-d|--debug)$/.test(all[i - 1] ?? ''));
+  const before = flagsOf(own, NEST_VALUED);
+  const [app, ...others] = before.rest;
+  const after = flagsOf(others, NEST_VALUED);
+  for (const { name, value } of [...before.flags, ...after.flags]) {
     const problem = name === '--env-file' && value !== null ? environmentProblem(name, value) : null;
     if (problem) return problem;
     if (name !== '--env-file' && !NEST_FLAG.test(name)) return unknown(`with ${name}, which up doesn't know`);
   }
-  if (rest.length > 1) return unknown(`which gives it ${shown(rest.slice(1))}, and up doesn't know what that does`);
-  if (port !== null) return fixedPort(port);
-  const entry = rest[0] === undefined ? 'src/main.ts' : `apps/${rest[0]}/src/main.ts`;
+  if (after.rest.length > 0) return unknown(`which gives it ${shown(after.rest)}, and up doesn't know what that does`);
+  const fixed = port ?? portGiven(forApp);
+  if (fixed !== null) return fixedPort(fixed);
+  const problem = argumentProblem(forApp);
+  if (problem) return problem;
+  const entry = app === undefined ? 'src/main.ts' : `apps/${app}/src/main.ts`;
   return { kind: 'server', args: '', env: `PORT=${PORT}`, entry, loads: [], assets: false };
 }
 
@@ -320,12 +350,18 @@ function readNodemon(words: readonly string[], port: string | null, pkg: Package
     }
   }
   const text = (value: unknown) => (typeof value === 'string' && value !== '' ? value : undefined);
-  const exec =
-    own.find(flag => flag.name === '-x' || flag.name === '--exec')?.value ?? text(beside.exec) ?? text(inside.exec) ?? undefined;
+  const configured = text(beside.exec) ?? text(inside.exec);
+  const exec = own.find(flag => flag.name === '-x' || flag.name === '--exec')?.value ?? configured;
   const given = rest[0] ?? text(beside.script) ?? text(inside.script);
-  const script = given ?? (exec === undefined ? text(pkg.manifest.main) : undefined);
+  const main = text(pkg.manifest.main) ?? (pkg.read('index.js') === '' ? undefined : 'index.js');
+  const script = given ?? (exec === undefined ? main : undefined);
   const start = scriptsOf(pkg.manifest).get('start');
   if (exec === undefined && script === undefined && start === undefined) return unknown("which doesn't say what it runs");
+
+  if (exec === configured && exec !== undefined && rest.length === 1 && SCRIPT_FILE.test(rest[0] ?? '')) {
+    const alone = readCommand(exec, pkg, nesting + 1, port);
+    if (alone.kind === 'server' && alone.args === '') return { ...alone, loads: [...alone.loads, ...read.loads] };
+  }
 
   const byExtension = [...textsIn(beside.execMap), ...textsIn(inside.execMap), ['ts', 'ts-node'] as const];
   const program = exec ?? byExtension.find(([ext]) => ext === path.extname(script ?? '').slice(1))?.[1] ?? 'node';
@@ -398,7 +434,7 @@ function readProgram(words: readonly string[], port: string | null, pkg: Package
   const given = portGiven(words);
   const taken = tool.port === undefined ? port : tool.lastPortWins ? null : given;
   if (taken !== null) return fixedPort(taken);
-  const hostGiven = words.some(w => /^(?:--host|--hostname|-H|--ip)(?:=|$)/.test(w));
+  const hostGiven = words.some(w => /^(?:--host|--hostname|-H|--ip|--address|-a)(?:=|$)/.test(w));
   const opens = words.some(w => /^--open(?:=|$)/.test(w)) ? 'BROWSER=none' : '';
   return {
     kind: 'server',
@@ -438,7 +474,7 @@ function readCommand(text: string, pkg: Package, nesting: number, port: string |
     return { kind: 'production', found: `which runs the ${run.name} script, and up never starts production` };
   const around = readAround(run.name, pkg);
   if (around) return around;
-  const inner = readCommand(scripts.get(run.name) ?? '', pkg, nesting + 1, port);
+  const inner = readCommand(scripts.get(run.name) ?? '', pkg, nesting + 1, run.port ?? port);
   return inner.kind === 'server' && inner.args !== ''
     ? { kind: 'several', found: `which runs the ${run.name} script, and up can't give that the lane's port` }
     : inner;
@@ -465,7 +501,8 @@ export function readScript(pkg: Package, script: string, nesting = 0): StartScri
   const alone = !scripts.has(`pre${script}`) && !scripts.has(`post${script}`);
   const only = alone ? (shellSteps(text)?.steps ?? []) : [];
   const run = only.length === 1 ? unwrap(only[0] ?? [], pkg) : null;
-  if (run?.kind === 'script' && nesting < MAX_NESTING && !saysProduction(run.name)) return readScript(pkg, run.name, nesting + 1);
+  if (run?.kind === 'script' && run.plain && nesting < MAX_NESTING && !saysProduction(run.name))
+    return readScript(pkg, run.name, nesting + 1);
   if (saysProduction(script))
     return { kind: 'production', found: 'whose name says production, and up never starts that', ...named };
   const read = readCommand(text, pkg, nesting);

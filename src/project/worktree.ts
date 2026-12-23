@@ -51,6 +51,15 @@ export function projectFiles(top: string): string[] {
   return [...new Set(own)].filter(file => fs.existsSync(path.join(top, file)));
 }
 
+/** The files of `top`'s submodules, which git lists only by folder. */
+export function submoduleFiles(top: string): string[] {
+  return [...readText(path.join(top, '.gitmodules')).matchAll(/^\s*path\s*=\s*(.+?)\s*$/gm)].flatMap(([, folder = '']) => {
+    const inside = path.join(top, folder);
+    if (!fs.existsSync(path.join(inside, '.git'))) return [];
+    return [...projectFiles(inside), ...submoduleFiles(inside)].map(file => path.posix.join(folder, file));
+  });
+}
+
 /** The other worktrees of `top`'s repository that have files on disk, its main checkout first. */
 export function otherWorktrees(top: string): string[] {
   const listed = lines(git(top, ['worktree', 'list', '--porcelain']))

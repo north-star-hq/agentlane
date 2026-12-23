@@ -114,17 +114,53 @@ test("one app in a workspace starts from the root, and of several each is named 
   assert.match(p.refusal().found, /turbo run dev/, "turbo builds the app's packages first, which up would skip");
   fs.rmSync(path.join(p.dir, 'turbo.json'));
 
-  p.write({ 'apps/api/package.json': { scripts: { dev: 'tsx watch src/index.ts' } } });
+  p.write({
+    'apps/api/package.json': { scripts: { dev: 'tsx watch src/index.ts' } },
+    'apps/api/src/index.ts': 'app.listen(4000)',
+  });
   const refused = p.refusal();
   assert.match(
     refused.found,
-    /several things to start: apps\/api \(dev: `tsx watch src\/index\.ts`\), apps\/web \(dev: `vite`\)/,
+    /several things to start: apps\/api \(dev: `tsx watch src\/index\.ts`, and apps\/api\/src\/index\.ts listens on port 4000[^)]*\), apps\/web \(dev: `vite`\)/,
   );
   assert.ok(refused.fix.includes(`up --worktree ${p.dir}/apps/web`), refused.fix);
+  assert.doesNotMatch(refused.fix, /up --worktree \S+apps\/api/, 'up names no step that it refuses again');
   const web = p.workOut(path.join(p.dir, 'apps/web'));
   assert.equal(web.file, path.join(p.dir, 'apps/web/agentlane.json'));
   assert.equal(configOf(web).setup, `cd ../.. && { ${guarded('pnpm install --frozen-lockfile')}; }`);
   assert.match(web.notes.join('\n'), /up starts only this server\. The project also has apps\/api/);
+});
+
+test("where an install up can't vouch for stops every app, up names it once and no app to start", t => {
+  const p = project(t, {
+    'package.json': { private: true, workspaces: ['apps/*'], scripts: { dev: 'turbo run dev', postinstall: 'sh setup.sh' } },
+    'apps/admin/package.json': VITE,
+    'apps/web/package.json': VITE,
+  });
+  const refused = p.refusal();
+  assert.match(refused.found, /apps\/web \(dev: `vite`\); and installing the packages may run `sh setup\.sh`[^;]*$/);
+  assert.doesNotMatch(refused.fix, /up --worktree/);
+});
+
+test("up doesn't ask for a change to the start script alone where it would then refuse the install", t => {
+  const p = project(t, { 'package.json': { ...VITE, scripts: { dev: 'astro dev --port 3000' } } });
+  assert.match(p.refusal().fix, /take the port out of that script.* and run up again/);
+  p.write({ 'package.json': { ...VITE, scripts: { dev: 'astro dev --port 3000', postinstall: 'sh setup.sh' } } });
+  const refused = p.refusal();
+  assert.match(refused.found, /sets port 3000 itself.*; and installing the packages may run `sh setup\.sh`/);
+  assert.doesNotMatch(refused.fix, /run up again/);
+});
+
+test("up refuses a script that an install would run in a submodule, whose files git doesn't list", t => {
+  const p = project(t, { 'package.json': { ...VITE, workspaces: ['packages/*'] } });
+  const db = path.join(path.dirname(p.dir), 'db');
+  p.write({ 'package.json': { scripts: { postinstall: 'prisma migrate deploy' } } }, db);
+  p.git('-C', db, 'init', '-q');
+  p.git('-C', db, 'add', '-A');
+  p.git('-C', db, 'commit', '-qm', 'db');
+  p.workOut();
+  p.git('-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', db, 'packages/db');
+  assert.match(p.refusal().found, /`prisma migrate deploy` \(the postinstall script\) in packages\/db\/package\.json/);
 });
 
 const OWN_SERVERS: [string, Record<string, unknown>, RegExp][] = [
@@ -159,7 +195,17 @@ const OWN_SERVERS: [string, Record<string, unknown>, RegExp][] = [
   [
     'a migration in its install',
     { 'package.json': { ...VITE, scripts: { dev: 'vite', postinstall: 'prisma generate && prisma migrate deploy' } } },
-    /installing the packages runs `prisma migrate deploy` \(the postinstall script\) in package\.json/,
+    /installing the packages may run `prisma migrate deploy` \(the postinstall script\) in package\.json/,
+  ],
+  [
+    'a migration in a script that npm still runs on an install, though its name says publish',
+    { 'package.json': { ...VITE, scripts: { dev: 'vite', prepublish: 'prisma migrate deploy' } }, 'package-lock.json': '{}' },
+    /`prisma migrate deploy` \(the prepublish script\) in package\.json/,
+  ],
+  [
+    'a migration in a manifest that starts with a byte order mark, which npm reads past',
+    { 'package.json': `\uFEFF${JSON.stringify({ ...VITE, scripts: { dev: 'vite', postinstall: 'prisma migrate deploy' } })}` },
+    /`prisma migrate deploy` \(the postinstall script\) in package\.json/,
   ],
   [
     "a migration in a workspace's install",
@@ -167,7 +213,32 @@ const OWN_SERVERS: [string, Record<string, unknown>, RegExp][] = [
       'package.json': { ...VITE, workspaces: ['packages/*'] },
       'packages/db/package.json': { scripts: { prepare: 'npm run push', push: 'prisma db push' } },
     },
-    /installing the packages runs `prisma db push` \(the push script\) in packages\/db\/package\.json/,
+    /installing the packages may run `prisma db push` \(the push script\) in packages\/db\/package\.json/,
+  ],
+  [
+    "a migration in a pnpm workspace's install",
+    {
+      'package.json': VITE,
+      'pnpm-lock.yaml': '',
+      'pnpm-workspace.yaml': "packages: ['packages/*']\n",
+      'packages/db/package.json': { scripts: { postinstall: 'prisma migrate deploy' } },
+    },
+    /`prisma migrate deploy` \(the postinstall script\) in packages\/db\/package\.json/,
+  ],
+  [
+    'a manifest that only pnpm reads',
+    {
+      'package.json': VITE,
+      'pnpm-lock.yaml': '',
+      'pnpm-workspace.yaml': 'packages:\n  - packages/*\n',
+      'packages/db/package.yaml': 'scripts:\n  postinstall: prisma migrate deploy\n',
+    },
+    /may run scripts in packages\/db\/package\.yaml, which up can't read/,
+  ],
+  [
+    'an install script in a package that may not be one of its workspaces',
+    { 'package.json': { ...VITE, workspaces: ['apps/*'] }, 'tools/x/package.json': { scripts: { postinstall: 'sh x.sh' } } },
+    /`sh x\.sh` \(the postinstall script\) in tools\/x\/package\.json/,
   ],
   ['a PHP app beside Vite', { 'package.json': VITE, artisan: '' }, /artisan says this folder's app is in PHP/],
   ['a Go app beside Vite', { 'package.json': VITE, 'go.mod': '' }, /go\.mod says this folder's app is in Go/],
@@ -192,8 +263,13 @@ const STARTS: [string, Record<string, unknown>][] = [
     },
   ],
   [
-    'an install script of a package outside its workspaces',
-    { 'package.json': { ...VITE, workspaces: ['apps/*'] }, 'templates/x/package.json': { scripts: { postinstall: 'sh x.sh' } } },
+    'an install that writes its types under a variable of its own',
+    {
+      'package.json': {
+        ...VITE,
+        scripts: { dev: 'vite', postinstall: 'WRANGLER_LOG=warn npm run --silent types', types: 'wrangler types' },
+      },
+    },
   ],
   [
     'a list of Python packages beside a server of its own',
@@ -205,6 +281,37 @@ const STARTS: [string, Record<string, unknown>][] = [
       'package.json': { scripts: { dev: 'node index.js' } },
       'index.js': "import './src/app.js'",
       'src/app.ts': 'app.listen(port)',
+    },
+  ],
+  [
+    'its server behind a path alias of a tsconfig its own extends',
+    {
+      'package.json': { scripts: { dev: 'tsx watch src/index.ts' } },
+      'tsconfig.json': '{\n  // shared\n  "extends": "./config/base.json",\n}',
+      'config/base.json': { compilerOptions: { baseUrl: '..', paths: { '@/*': ['./src/*'] } } },
+      'src/index.ts': "import { start } from '@/server';\nstart();",
+      'src/server.ts': 'export const start = () => app.listen(process.env.PORT);',
+    },
+  ],
+  [
+    "its server behind an alias in package.json's imports",
+    {
+      'package.json': { scripts: { dev: 'node index.js' }, imports: { '#app/*': './src/*.js' } },
+      'index.js': "import '#app/server'",
+      'src/server.js': 'app.listen(process.env.PORT)',
+    },
+  ],
+  [
+    'a nodemon that runs index.js when nothing names another file',
+    { 'package.json': { scripts: { dev: 'nodemon' } }, 'index.js': 'app.listen(process.env.PORT)' },
+  ],
+  [
+    "a file named to nodemon that its config's own command only gets as an argument",
+    {
+      'package.json': { scripts: { dev: 'nodemon index.js' } },
+      'nodemon.json': { exec: 'ts-node ./src/server.ts' },
+      'index.js': "require('./build/server')",
+      'src/server.ts': 'app.listen(process.env.PORT)',
     },
   ],
 ];

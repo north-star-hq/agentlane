@@ -1,7 +1,6 @@
 import path from 'node:path';
-import type { PackageManager } from '../agents/package.ts';
 import { shellQuote } from '../registry/format.ts';
-import { unknownInScript, type Manifest, type Package } from './commands.ts';
+import { unknownInScript, type Package } from './commands.ts';
 
 /** A package of the project by its folder from the top of the worktree, '' for the top itself. */
 export interface PlacedPackage extends Package {
@@ -28,64 +27,24 @@ export function installHookFolder(hook: string | undefined): string | null {
   return folder.startsWith("'") ? folder.slice(1, -1).replaceAll(`'\\''`, "'") : folder;
 }
 
-function workspaceGlobs(root: PlacedPackage): string[] {
-  const listed = root.manifest.workspaces as unknown[] | { packages?: unknown[] } | null | undefined;
-  const own = Array.isArray(listed) ? listed : (listed?.packages ?? []);
-  const pnpm = [...root.read('pnpm-workspace.yaml').matchAll(/^\s*-\s*["']?([^"'#\n]+?)["']?\s*(?:#.*)?$/gm)].map(m => m[1]);
-  return [...own, ...pnpm].filter(glob => typeof glob === 'string');
-}
+/** The scripts of a project's own that npm, pnpm, Yarn or Bun runs by itself on an install, each with its pre and post script. */
+const RUN_BY_INSTALLS = ['install', 'prepublish', 'prepare', 'dependencies', 'pnpm:devPreinstall'];
+const OTHER_MANIFEST = /(?:^|\/)package\.(?:yaml|json5)$/;
 
-function matcher(glob: string): RegExp {
-  const plain = glob.replace(/^\.\//, '').replace(/\/$/, '');
-  const source = plain
-    .split(/(\*\*|\*)/)
-    .map(part => (part === '**' ? '.*' : part === '*' ? '[^/]*' : part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')));
-  return new RegExp(`^${source.join('')}$`);
-}
-
-function localFolders(pkg: PlacedPackage): string[] {
-  return ['dependencies', 'devDependencies', 'optionalDependencies'].flatMap(field => {
-    const listed = pkg.manifest[field] as Manifest | null | undefined;
-    return Object.values(listed ?? {}).flatMap(spec => {
-      const at = typeof spec === 'string' ? /^(?:file|link|portal):(.+)$/.exec(spec)?.[1] : undefined;
-      return at === undefined ? [] : [path.posix.normalize(path.posix.join(pkg.folder, at)).replace(/^\.$/, '')];
-    });
-  });
-}
-
-/** The packages of the project whose own install scripts an install in `root` runs: its own, its workspaces' and those it takes from a folder. */
-function installedIn(root: PlacedPackage, packages: readonly PlacedPackage[]): PlacedPackage[] {
-  const globs = workspaceGlobs(root).map(matcher);
-  const found = new Set([root]);
-  for (const pkg of packages) {
-    if (globs.some(glob => glob.test(path.posix.relative(root.folder, pkg.folder)))) found.add(pkg);
-  }
-  for (const pkg of found) {
-    for (const folder of localFolders(pkg)) {
-      const local = packages.find(p => p.folder === folder);
-      if (local) found.add(local);
-    }
-  }
-  return [...found];
-}
-
-/** The first command of the project's own that an install in `root` would run and `up` doesn't know to be harmless. */
-export function unknownInInstall(
-  root: PlacedPackage,
-  packages: readonly PlacedPackage[],
-  { manager, classicYarn }: { manager: PackageManager; classicYarn: boolean },
-): { file: string; ran: string } | null {
-  const names = [
-    'install',
-    'prepare',
-    'dependencies',
-    'pnpm:devPreinstall',
-    ...(manager === 'yarn' && classicYarn ? ['prepublish'] : []),
-  ];
-  for (const pkg of installedIn(root, packages)) {
-    for (const name of names) {
+/**
+ * What an install in the repository may run that `up` doesn't know to be harmless, as a clause; null when it knows it all.
+ * It counts every package here, since which ones an install takes in is for each package manager to say.
+ */
+export function unknownInInstalls(packages: readonly PlacedPackage[], files: readonly string[]): string | null {
+  const unread = files.some(file => path.posix.basename(file) === 'pnpm-workspace.yaml')
+    ? files.find(file => OTHER_MANIFEST.test(file))
+    : undefined;
+  if (unread !== undefined) return `installing the packages may run scripts in ${unread}, which up can't read`;
+  for (const pkg of [...packages].sort((a, b) => a.folder.length - b.folder.length)) {
+    for (const name of RUN_BY_INSTALLS) {
       const ran = unknownInScript(name, pkg);
-      if (ran !== null) return { file: path.posix.join(pkg.folder, 'package.json'), ran };
+      if (ran !== null)
+        return `installing the packages may run ${ran} in ${path.posix.join(pkg.folder, 'package.json')}, and up can't tell what that changes`;
     }
   }
   return null;
