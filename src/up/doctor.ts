@@ -34,6 +34,7 @@ import { describeRestarts } from '../registry/parks.ts';
 import type { LaneInfo, ParkStatus } from '../registry/types.ts';
 import { explainInspection, inspectService, listenersElsewhere } from '../services/services.ts';
 import type { EnvDeps } from './deps.ts';
+import { laneDir, serviceLog } from './lane-files.ts';
 import { toolchainFindings } from './preflight.ts';
 
 export interface DoctorCheck {
@@ -364,7 +365,7 @@ export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<Docto
 
   if (!mobile) {
     checks.push(...(await serviceChecks(deps, config, lane)));
-    checks.push(await webAppCheck(tools, config, lane, checks));
+    checks.push(await webAppCheck(tools, config, lane, checks, laneDir(stateDir(deps.env), lane.id)));
     return finish(lane, checks);
   }
 
@@ -546,6 +547,7 @@ async function webAppCheck(
   config: ProjectConfig,
   lane: LaneInfo,
   checks: readonly DoctorCheck[],
+  dir: string,
 ): Promise<DoctorCheck> {
   const url = webUrl(config, lane);
   const service = config.web?.service ?? '';
@@ -562,7 +564,7 @@ async function webAppCheck(
         : answer.status === 200
           ? url
           : `${url} answers HTTP ${String(answer.status)}${answer.status < 500 ? '' : `, a server error`}`,
-    fix: answer === null ? UP : `read the log of ${service} in the lane's log folder`,
+    fix: answer === null ? UP : `read what ${service} says about it in ${serviceLog(dir, service)}`,
   };
 }
 

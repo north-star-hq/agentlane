@@ -251,7 +251,7 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
 function upSummary({ doctor, totalMs, logs, url, next }: UpResult): string[] {
   const time = `in ${(totalMs / 1000).toFixed(1)} s; logs in ${logs}`;
   const report = renderDoctor(doctor).trimEnd();
-  if (!doctor.ok) return [`${TOOL} up: NOT ready ${time}`, report];
+  if (!doctor.ok) return [report, `${TOOL} up: NOT ready ${time}`];
   const at = url === null ? [] : [`the web app is at ${url}`];
   return [report, ...[`ready ${time}`, ...at, ...(next === null ? [] : describeNext(next))].map(line => `${TOOL} up: ${line}`)];
 }
