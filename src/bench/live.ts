@@ -384,7 +384,11 @@ async function timedOp(target: LiveTarget, op: Op, gate: boolean): Promise<Timed
 }
 
 function psLines(): string[] {
-  const result = spawnSync('ps', ['-A', '-ww', '-o', 'pid=,command='], { encoding: 'utf8', timeout: 10_000 });
+  const result = spawnSync('ps', ['-A', '-ww', '-o', 'pid=,command='], {
+    encoding: 'utf8',
+    timeout: 10_000,
+    maxBuffer: 64 * 1024 * 1024,
+  });
   return result.stdout.split('\n');
 }
 
