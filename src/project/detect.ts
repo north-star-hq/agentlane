@@ -6,8 +6,19 @@ import { setupFix } from '../agents/skills.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { shellQuote } from '../registry/format.ts';
 import { UsageError } from '../registry/refusal.ts';
-import { configElsewhere } from './other-configs.ts';
-import { otherServerScript, startScript, WEB_SERVICE, type Manifest, type ServerScript, type StartScript } from './scripts.ts';
+import { scriptsOf } from './commands.ts';
+import { configElsewhere, unseenDefaultBranch } from './other-configs.ts';
+import { installHook, unknownInInstall, type PlacedPackage } from './install.ts';
+import {
+  otherServerScript,
+  readScript,
+  startScript,
+  WEB_SERVICE,
+  type Delegate,
+  type ServerScript,
+  type StartScript,
+} from './scripts.ts';
+import { scrubbed } from './shell.ts';
 import { missingEnvFiles, projectSigns, type MissingEnvFile } from './signs.ts';
 import { git, otherWorktrees, projectFiles, readText } from './worktree.ts';
 
@@ -20,6 +31,8 @@ export interface Guess {
 
 /** What the web app's server first answered, for a ready check that fits it. */
 export interface Answered {
+  /** The page to open, '/' unless that one leads elsewhere. */
+  path: string;
   status: number;
   /** The host to check it on; null for the usual one. */
   host: string | null;
@@ -40,8 +53,10 @@ export interface WorkedOut {
   /** The file such a server runs, relative to `file`'s folder. */
   entry: string | null;
   missingEnv: MissingEnvFile[];
-  /** What installs the project's packages, and the folder it does that in. */
-  installs: { manager: PackageManager; dir: string };
+  /** What installs the project's packages, and the folder it does that in; the command is null when there are none. */
+  installs: { command: string | null; dir: string };
+  /** `text` without what the project's scripts have that may be a credential, for output that repeats a script. */
+  scrub: (text: string) => string;
 }
 
 /** `up` found no config and can't tell how to start this project. */
@@ -58,36 +73,61 @@ export class CantWorkOut extends UsageError {
 const READY_SECONDS = 120;
 const SHOWN = 3;
 const LISTED = 6;
+const LOOKED_IN = 'the dependencies, scripts, env files, compose files and code';
 
-const OTHER_LANGUAGES: readonly [RegExp, string][] = [
-  [/(?:^|\/)(?:manage\.py|pyproject\.toml|requirements\.txt)$/, 'Python'],
-  [/(?:^|\/)Gemfile$/, 'Ruby'],
-  [/(?:^|\/)go\.mod$/, 'Go'],
-  [/(?:^|\/)Cargo\.toml$/, 'Rust'],
-  [/(?:^|\/)composer\.json$/, 'PHP'],
+/** The files that start or make up a web app in another language. */
+const OTHER_APPS: readonly [RegExp, string][] = [
+  [/(?:^|\/)(?:manage|wsgi|asgi)\.py$/, 'Python'],
+  [/(?:^|\/)(?:config\.ru|config\/routes\.rb|bin\/rails)$/, 'Ruby'],
+  [/(?:^|\/)(?:artisan|bin\/console|index\.php|functions\.php|wp-config(?:-sample)?\.php)$/, 'PHP'],
   [/(?:^|\/)mix\.exs$/, 'Elixir'],
-  [/(?:^|\/)(?:pom\.xml|build\.gradle(?:\.kts)?)$/, 'Java'],
+  [/(?:^|\/)[^/]+\.(?:csproj|fsproj|sln|slnx)$/, '.NET'],
+  [/(?:^|\/)(?:pom\.xml|build\.gradle(?:\.kts)?|build\.sbt)$/, 'Java'],
+];
+
+/** The files another language's packages are listed in, which a Node app may have for a tool or a script. */
+const OTHER_PACKAGES: readonly [RegExp, string][] = [
+  [/(?:^|\/)(?:pyproject\.toml|requirements\.txt|Pipfile|app\.py|main\.py)$/, 'Python'],
+  [/(?:^|\/)Gemfile$/, 'Ruby'],
+  [/(?:^|\/)composer\.json$/, 'PHP'],
+  [/(?:^|\/)(?:go\.mod|main\.go)$/, 'Go'],
+  [/(?:^|\/)Cargo\.toml$/, 'Rust'],
+  [/(?:^|\/)(?:deps\.edn|project\.clj)$/, 'Clojure'],
   [/\.(?:xcodeproj|xcworkspace)\//, 'Xcode'],
   [/(?:^|\/)pubspec\.yaml$/, 'Flutter'],
 ];
 
-const SERVES = /\.listen\(|createServer\(|\bserve\(|NestFactory|\b(?:express|fastify|koa|hono|polka|restify|elysia|hapi|h3)\b/i;
-const SERVER_PACKAGES =
-  /^(?:express|fastify|koa|hono|@hono\/node-server|@nestjs\/core|@hapi\/hapi|polka|h3|connect|restify|elysia|next|socket\.io|@apollo\/server|@feathersjs\/express|@trpc\/server)$/;
+/** Names of those that also turn up in folders of tools and examples. */
+const COMMON_NAME = /(?:^|\/)(?:(?:app|main)\.py|main\.go|(?:index|functions)\.php)$/;
 
-const byHand = (what: string) => setupFix(`${what} ('${CLI} schema' prints its JSON Schema)`);
-
-interface Package {
-  /** Relative to the top of the worktree, '' for the top itself. */
-  folder: string;
-  manifest: Manifest;
+/** The app in another language that `folder` itself holds: its files, and whether one of them is the app's own and not a list of packages. */
+function otherLanguageIn(files: readonly string[], folder: string): { language: string; marker: string; app: boolean } | null {
+  const here = files
+    .filter(file => folder === '' || file.startsWith(`${folder}/`))
+    .map(file => path.posix.relative(folder, file));
+  for (const [app, list] of [
+    [true, OTHER_APPS],
+    [false, OTHER_PACKAGES],
+  ] as const) {
+    for (const [pattern, language] of list) {
+      const marker = here.find(file => pattern.test(`/${file}`) && file.replace(/^(?:config|bin)\//, '').split('/').length === 1);
+      if (marker !== undefined) return { language, marker, app };
+    }
+  }
+  return null;
 }
+
+const RUNS_PROGRAMS =
+  /['"](?:node:)?child_process['"]|['"](?:execa|zx|shelljs|cross-spawn|concurrently|npm-run-all2?)['"]|\bBun\.(?:spawn|\$)/;
+const SERVES =
+  /\.listen\(|createServer\(|\bserve\(|NestFactory|\b(?:express|fastify|koa|hono|polka|restify|elysia|hapi|h3|feathers|ApolloServer|startStandaloneServer)\b|export default\s*\{[^}]*\bfetch\b/i;
+const byHand = (what: string) => setupFix(`${what} ('${CLI} schema' prints its JSON Schema)`);
 
 function label(folder: string): string {
   return folder === '' ? 'the top folder' : folder;
 }
 
-function describe(p: Package, start: StartScript): string {
+function describe(p: PlacedPackage, start: StartScript): string {
   return `${label(p.folder)} (${start.script}: \`${start.command}\`)`;
 }
 
@@ -96,52 +136,120 @@ function some(all: readonly string[], shown: number): string {
   return `${all.slice(0, shown).join(', ')}${rest > 0 ? ` and ${String(rest)} more` : ''}`;
 }
 
-function packagesOf(top: string, files: readonly string[]): Package[] {
+function packagesOf(top: string, files: readonly string[]): PlacedPackage[] {
   return files
     .filter(file => path.posix.basename(file) === 'package.json')
     .flatMap(file => {
       const manifest = jsonObjectAt(path.join(top, file));
-      const folder = path.posix.dirname(file);
-      return manifest === null ? [] : [{ folder: folder === '.' ? '' : folder, manifest }];
+      const folder = path.posix.dirname(file).replace(/^\.$/, '');
+      const read = (beside: string) => readText(path.join(top, folder, beside));
+      return manifest === null ? [] : [{ folder, manifest, read }];
     });
 }
 
+const startOf = (pkg: PlacedPackage) => startScript(pkg.manifest, pkg.read);
+
 interface Server {
-  pkg: Package;
+  pkg: PlacedPackage;
   start: ServerScript;
 }
 
-/** A task runner's `dev` that first builds other packages, which starting the one app alone would skip. */
-function buildsFirst(top: string): boolean {
-  const text = readText(path.join(top, 'turbo.json'));
-  return /"dev"\s*:\s*\{[^}]*"dependsOn"\s*:\s*\[\s*"/.test(text);
+type Tasks = Record<string, { dependsOn?: unknown; with?: unknown } | undefined>;
+
+function readTasks(text: string, ...fields: string[]): Tasks | null {
+  if (text.trim() === '') return {};
+  const bare = text
+    .replace(/("(?:[^"\\]|\\.)*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (_whole, kept?: string) => kept ?? '')
+    .replace(/("(?:[^"\\]|\\.)*")|,(?=\s*[}\]])/g, (_whole, kept?: string) => kept ?? '');
+  try {
+    const config = JSON.parse(bare) as Record<string, Tasks | undefined> | null;
+    return Object.assign({}, ...fields.map(field => config?.[field] ?? {})) as Tasks;
+  } catch {
+    return null;
+  }
+}
+
+/** What a task runner does around the one script it runs in `pkg`, which starting that script alone would leave out. */
+function tasksAround({ runner, task }: Delegate, home: PlacedPackage, pkg: PlacedPackage): string | null {
+  const reads: [string, Tasks | null][] =
+    runner === 'turbo'
+      ? [home, pkg].flatMap(p =>
+          ['turbo.json', 'turbo.jsonc'].map((file): [string, Tasks | null] => [
+            path.posix.join(p.folder, file),
+            readTasks(p.read(file), 'pipeline', 'tasks'),
+          ]),
+        )
+      : runner === 'nx' || runner === 'lerna'
+        ? [
+            ['nx.json', readTasks(home.read('nx.json'), 'targetDefaults')],
+            [path.posix.join(pkg.folder, 'project.json'), readTasks(pkg.read('project.json'), 'targets')],
+          ]
+        : [];
+  const name = typeof pkg.manifest.name === 'string' ? pkg.manifest.name : '';
+  for (const [file, tasks] of reads) {
+    if (tasks === null) return `${file} can't be read`;
+    for (const entry of [tasks[task], tasks[`${name}#${task}`]]) {
+      const first = [entry?.dependsOn, entry?.with].flat().filter(one => one !== undefined && one !== null);
+      if (first.length > 0)
+        return `${file} runs ${first.map(one => (typeof one === 'string' ? one : JSON.stringify(one))).join(', ')} with it`;
+      if (entry !== undefined && file.endsWith('project.json')) return `${file} defines it`;
+    }
+  }
+  return null;
+}
+
+function isTarget(target: string | null, pkg: PlacedPackage): boolean {
+  if (target === null || target.includes('*')) return true;
+  const wanted = target.replace(/\.\.\.|\^/g, '').replace(/^[{./]+|[}/]+$/g, '');
+  const name = typeof pkg.manifest.name === 'string' ? pkg.manifest.name : '';
+  return [name, name.replace(/^@[^/]+\//, ''), pkg.folder, path.posix.basename(pkg.folder)].includes(wanted);
+}
+
+/** The script of `pkg` that a script of `home` runs and does nothing else; or, as a clause, why starting it alone isn't the same. */
+function delegated(delegate: Delegate, home: PlacedPackage, pkg: PlacedPackage): ServerScript | string {
+  const at = path.posix.join(pkg.folder, 'package.json');
+  if (!isTarget(delegate.target, pkg)) return `and that names ${delegate.target ?? ''}, which isn't ${label(pkg.folder)}`;
+  const script = readScript(pkg, delegate.task);
+  if (script === null) return `and ${at} has no ${delegate.task} script`;
+  if (script.kind !== 'server') return `and the ${script.script} script in ${at} is \`${script.command}\`, ${script.found}`;
+  const around = tasksAround(delegate, home, pkg);
+  return around === null ? script : `and ${around}, which starting ${label(pkg.folder)} by itself would leave out`;
 }
 
 function chooseServer(
   top: string,
   files: readonly string[],
-  packages: readonly Package[],
-  home: Package | null,
+  packages: readonly PlacedPackage[],
+  home: PlacedPackage | null,
   start: string,
 ): Server {
   const refuse = (found: string, fix: string): never => {
     throw new CantWorkOut(start, found, fix);
   };
-  const read = home && startScript(home.manifest);
-  if (home && read?.kind === 'server') return { pkg: home, start: read };
+  const read = home && startOf(home);
   const own = read?.kind === 'server' ? null : read;
+  const says =
+    home && read ? `the ${read.script} script in ${path.posix.join(home.folder, 'package.json')} is \`${read.command}\`` : '';
 
   const others = packages
     .filter(p => p !== home)
     .flatMap(pkg => {
-      const script = startScript(pkg.manifest);
+      const script = startOf(pkg);
       return script ? [{ pkg, script }] : [];
     });
   const servers = others.flatMap(({ pkg, script }) => (script.kind === 'server' ? [{ pkg, start: script }] : []));
   const up = servers.slice(0, LISTED).map(s => `${CLI} up --worktree ${shellQuote(path.join(top, s.pkg.folder))}`);
-  const oneApp = up.length > 0 ? `start the app you're working on: ${up.join(', or ')}; to run several in one lane, ` : '';
-  const says =
-    home && own ? `the ${own.script} script in ${path.posix.join(home.folder, 'package.json')} is \`${own.command}\`` : '';
+  const alone = up.length > 0 ? `; or start one app alone: ${up.join(', or ')}` : '';
+
+  const beside = home && otherLanguageIn(files, home.folder);
+  const mayServeAssets = read ? own?.kind === 'unknown' || (read.kind === 'server' && read.assets) : others.length === 0;
+  if (home && beside && (beside.app || mayServeAssets)) {
+    return refuse(
+      `${path.posix.join(home.folder, beside.marker)} says this folder's app is in ${beside.language}, and up works out only Node web apps${says === '' ? '' : `; ${says}, which may serve only that app's scripts and styles`}`,
+      `${byHand(`write ${CONFIG_FILE} with a service that starts the ${beside.language} app, and one for each other server it needs`)}${alone}`,
+    );
+  }
+  if (home && read?.kind === 'server') return { pkg: home, start: read };
 
   if (own?.kind === 'fixed-port') {
     return refuse(
@@ -153,24 +261,34 @@ function chooseServer(
     const next = {
       several: `write ${CONFIG_FILE} with a service for each server it starts and anything it prepares in the setup hook`,
       mobile: `write ${CONFIG_FILE} with an app block for it`,
+      production: `add a dev script that starts the app for development, or write ${CONFIG_FILE} with the command that does`,
       unknown: `write ${CONFIG_FILE} with the command that starts the app on the lane's port, or add a dev script that runs its server`,
     }[own.kind];
-    const alone = up.length > 0 ? `; or start one app alone: ${up.join(', or ')}` : '';
     return refuse(`${says}, ${own.found}`, `${byHand(next)}${alone}`);
   }
 
-  const languages = OTHER_LANGUAGES.flatMap(([file, language]) => {
-    const marker = files.find(f => file.test(f) && f.split('/').length <= 3);
+  const languages = [...OTHER_APPS, ...OTHER_PACKAGES].flatMap(([file, language]) => {
+    const marker = files.find(f => file.test(f) && f.split('/').length <= 3 && !(f.includes('/') && COMMON_NAME.test(f)));
     return marker === undefined ? [] : [`${marker} (${language})`];
   });
-  const [only] = servers;
-  if (only && others.length === 1 && languages.length === 0 && !(own && buildsFirst(top))) return only;
+  const [only] = others;
+  if (home && own && only && others.length === 1 && languages.length === 0) {
+    const alike = own.delegate ? delegated(own.delegate, home, only.pkg) : own.found;
+    if (typeof alike !== 'string') return { pkg: only.pkg, start: alike };
+    return refuse(
+      `${says}, ${alike}`,
+      `${byHand(`write ${CONFIG_FILE} at ${top} with the app's service, and what that script does around it in the setup hook or the service's start`)}${alone}`,
+    );
+  }
+  if (!own && only?.script.kind === 'server' && others.length === 1 && languages.length === 0)
+    return { pkg: only.pkg, start: only.script };
 
   const where = own
     ? `${says}, ${own.found}`
     : home
       ? `${path.posix.join(home.folder, 'package.json')} has no dev, develop, start or serve script`
       : null;
+  const oneApp = up.length > 0 ? `start the app you're working on: ${up.join(', or ')}; to run several in one lane, ` : '';
   if (others.length > 0) {
     const listed = some([...others.map(o => describe(o.pkg, o.script)), ...languages], LISTED);
     return refuse(
@@ -197,19 +315,22 @@ function resolveEntry(dir: string, entry: string): string | null {
   return tries.find(file => fs.statSync(file, { throwIfNoEntry: false })?.isFile()) ?? null;
 }
 
+function withoutComments(text: string): string {
+  return text.replace(/^\s*\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+}
+
 /** The port a server's file listens on when it's a number in its code and not one from the environment. */
 export function portInCode(text: string): string | null {
-  const code = text.replace(/^\s*\/\/.*$/gm, '');
+  const code = withoutComments(text);
   const direct = /(?:\.listen|\bserve)\(\s*(?:\{[^}]*?\bport\s*:\s*)?(\d{2,5})\b/.exec(code)?.[1];
   if (direct !== undefined) return direct;
   const name = /\.listen\(\s*(?:\{[^}]*?\bport\s*:\s*)?([A-Za-z_$][\w$]*)/.exec(code)?.[1];
   const shorthand = /\.listen\(\s*\{[^}]*?\bport\s*[,}]/.test(code) ? 'port' : undefined;
   for (const variable of [shorthand, name]) {
     if (variable === undefined) continue;
-    const set = new RegExp(
-      `\\b(?:const|let|var)\\s+${variable.replaceAll('$', '\\$')}\\b[^=\\n]*=\\s*(\\d{2,5})\\s*(?:;|,|$)`,
-      'm',
-    ).exec(code);
+    const named = variable.replaceAll('$', '\\$');
+    if (new RegExp(`(?:^|[^\\w$.])${named}\\s*=[^=\\n][^\\n]*\\benv\\b`, 'm').test(code)) continue;
+    const set = new RegExp(`\\b(?:const|let|var)\\s+${named}\\b[^=\\n]*=\\s*(\\d{2,5})\\s*(?:;|,|$)`, 'm').exec(code);
     if (set?.[1] !== undefined) return set[1];
   }
   return null;
@@ -223,10 +344,27 @@ export function portVariableIn(text: string): string | null {
   return names.includes('PORT') || names.length !== 1 ? null : (names[0] ?? null);
 }
 
-/** Refuses a server of the project's own that can't take the lane's port, and returns the variables that give it one. */
+const LOADS = /(?:\bfrom\s*|\brequire\(\s*|\bimport\s*\(?\s*)["'](\.{1,2}\/[^"']*)["']/g;
+const FOLLOWED = 200;
+
+/** Whether a file, or one it loads from the project, serves something. */
+function serves(file: string): boolean {
+  const found = new Set([file]);
+  for (const one of found) {
+    const code = withoutComments(readText(one));
+    if (SERVES.test(code)) return true;
+    for (const [, at = ''] of code.matchAll(LOADS)) {
+      const next = found.size < FOLLOWED ? resolveEntry(path.dirname(one), at.replace(/\.[cm]?js$/, '')) : null;
+      if (next !== null) found.add(next);
+    }
+  }
+  return false;
+}
+
+/** Refuses a server of the project's own that can't take the lane's port or does more than serve, and returns the variables that give it a port. */
 function ownServerEnv(top: string, server: Server, start: string): string {
   const { pkg } = server;
-  const { entry, script, command, env } = server.start;
+  const { entry, loads, script, command, env } = server.start;
   if (entry === null) return env;
   const dir = path.join(top, pkg.folder);
   const file = resolveEntry(dir, entry);
@@ -240,16 +378,22 @@ function ownServerEnv(top: string, server: Server, start: string): string {
   }
   const text = readText(file);
   const shown = path.relative(top, file);
-  const port = portInCode(text);
-  if (port !== null) throw fixedPort(start, `${says}, and ${shown} listens on port ${port}, a number in its code`, port);
-  const depends = ['dependencies', 'devDependencies'].some(field => {
-    const listed = pkg.manifest[field];
-    return typeof listed === 'object' && listed !== null && Object.keys(listed).some(name => SERVER_PACKAGES.test(name));
-  });
-  if (!depends && !SERVES.test(text)) {
+  const launcher = [file, ...loads.map(load => resolveEntry(dir, load))].find(
+    one => one !== null && RUNS_PROGRAMS.test(withoutComments(readText(one))),
+  );
+  if (typeof launcher === 'string') {
     throw new CantWorkOut(
       start,
-      `${says}, and nothing in ${shown} or its dependencies shows that it serves a web app`,
+      `${says}, and ${path.relative(top, launcher)} can run other programs, which up can't read from its code`,
+      byHand(`write ${CONFIG_FILE} with the command that starts the app, once you know what that file runs`),
+    );
+  }
+  const port = portInCode(text);
+  if (port !== null) throw fixedPort(start, `${says}, and ${shown} listens on port ${port}, a number in its code`, port);
+  if (!serves(file)) {
+    throw new CantWorkOut(
+      start,
+      `${says}, and nothing in ${shown} or the files it loads shows that it serves a web app`,
       byHand(`write ${CONFIG_FILE} with the command that serves the app, if it has one`),
     );
   }
@@ -284,7 +428,14 @@ function onPath(program: string, env: NodeJS.ProcessEnv): boolean {
   });
 }
 
-function installing(top: string, configDir: string, appDir: string, start: string, env: NodeJS.ProcessEnv): Installing {
+function installing(
+  top: string,
+  packages: readonly PlacedPackage[],
+  configDir: string,
+  appDir: string,
+  start: string,
+  env: NodeJS.ProcessEnv,
+): Installing {
   const choice = packageManagerOf(appDir, top, {});
   let dir = appDir;
   while (dir !== top && lockfilesIn(dir).length === 0) dir = path.dirname(dir);
@@ -305,10 +456,20 @@ function installing(top: string, configDir: string, appDir: string, start: strin
       `install ${choice.manager}, and run up again`,
     );
   }
-  const packages = [appDir, root].map(d => jsonObjectAt(path.join(d, 'package.json')));
+  const involved = [appDir, root].flatMap(d => packages.find(p => path.join(top, p.folder) === d) ?? []);
   const lists = ['dependencies', 'devDependencies', 'optionalDependencies', 'workspaces'];
-  const needed = packages.some(p => lists.some(field => Object.keys(p?.[field] ?? {}).length > 0));
+  const needed = involved.some(p => lists.some(field => Object.keys(p.manifest[field] ?? {}).length > 0));
   if (!needed) return { manager: choice.manager, dir: root, source: choice.source, hook: null };
+
+  const at = involved.at(-1);
+  const unread = at === undefined ? null : unknownInInstall(at, packages, choice);
+  if (unread !== null) {
+    throw new CantWorkOut(
+      start,
+      `installing the packages runs ${unread.ran} in ${unread.file}, and up can't tell what that changes`,
+      byHand(`write ${CONFIG_FILE} with an install in its setup hook that you know is safe to run in every lane`),
+    );
+  }
 
   const locked = locks.some(([, manager]) => manager === choice.manager);
   const install = {
@@ -321,10 +482,7 @@ function installing(top: string, configDir: string, appDir: string, start: strin
         : 'yarn install --immutable',
     bun: locked ? 'bun install --frozen-lockfile' : 'bun install --no-save',
   }[choice.manager];
-  const plugAndPlay = choice.manager === 'yarn' && !choice.classicYarn ? ' || [ -f .pnp.cjs ]' : '';
-  const guarded = `[ -d node_modules ]${plugAndPlay} || ${install} || { rm -rf node_modules; exit 1; }`;
-  const from = path.relative(configDir, root);
-  const setup = from === '' ? guarded : `cd ${shellQuote(from)} && { ${guarded}; }`;
+  const setup = installHook(install, path.relative(configDir, root), choice.manager === 'yarn' && !choice.classicYarn);
   return { manager: choice.manager, dir: root, source: choice.source, hook: { command: install, setup } };
 }
 
@@ -384,7 +542,7 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
   const appDir = path.join(top, pkg.folder);
   const configDir = pkg === home ? appDir : top;
   const serverEnv = ownServerEnv(top, server, start);
-  const install = installing(top, configDir, appDir, start, env);
+  const install = installing(top, packages, configDir, appDir, start, env);
   const others = otherWorktrees(top);
   const envFolders = [...new Set([pkg.folder, ''])];
   const signs = projectSigns({
@@ -409,7 +567,7 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
       : [{ what: 'install', value: `${install.hook.command}, only when node_modules is missing`, from: install.source }]),
     signs.database.length > 0
       ? { what: 'database', value: 'lanes may share one', from: some(signs.database, SHOWN) }
-      : { what: 'database', value: 'none', from: 'no sign of one in the dependencies, env files, compose files or code' },
+      : { what: 'database', value: 'none', from: `no sign of one in ${LOOKED_IN}` },
     signs.signin.length > 0
       ? { what: 'sign-in', value: 'the app has one', from: some(signs.signin, SHOWN) }
       : { what: 'sign-in', value: 'none', from: 'no sign of one in the dependencies, env files or code' },
@@ -420,22 +578,26 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
     ...packages
       .filter(p => p !== pkg)
       .flatMap(p => {
-        const script = startScript(p.manifest);
+        const script = startOf(p);
         return script?.kind === 'server' ? [describe(p, script)] : [];
       }),
   ];
   const missingEnv = missingEnvFiles(top, envFolders, others);
+  const commands = packages.flatMap(p => [...scriptsOf(p.manifest).values()]);
+  const above = pkg === home && pkg.folder !== '' ? packages.find(p => p.folder === '') : undefined;
+  const around = above && startOf(above);
+  const unseen = unseenDefaultBranch(top);
   return {
     file: path.join(configDir, CONFIG_FILE),
-    config: ({ status, host, again }) => ({
-      web: { service: WEB_SERVICE },
+    config: ({ path: opens, status, host, again }) => ({
+      web: { service: WEB_SERVICE, ...(opens === '/' ? {} : { path: opens }) },
       services: {
         [WEB_SERVICE]: {
           type: 'web',
           start: command,
           ...(cwd === '' ? {} : { cwd }),
           ready: {
-            ...(again ? { kind: 'http', path: '/', ...(status === 200 ? {} : { status }) } : { kind: 'tcp' }),
+            ...(again ? { kind: 'http', path: opens, ...(status === 200 ? {} : { status }) } : { kind: 'tcp' }),
             ...(host === null ? {} : { host }),
           },
           timeoutSeconds: READY_SECONDS,
@@ -446,6 +608,17 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
     }),
     guesses,
     notes: [
+      ...(unseen === null ? [] : [unseen]),
+      ...(signs.database.length > 0
+        ? []
+        : [
+            `up looked for a database in ${LOOKED_IN}, and found none. If the project has one, set setup.database to "open" in ${CONFIG_FILE}, so up and doctor say that lanes may share it`,
+          ]),
+      ...(around && around.kind !== 'server' && !('delegate' in around)
+        ? [
+            `up starts only this app. The ${around.script} script in the top folder's package.json is \`${around.command}\`, and up doesn't run it`,
+          ]
+        : []),
       ...(besides.length > 0
         ? [`up starts only this server. The project also has ${some(besides, SHOWN)}, which it doesn't start`]
         : []),
@@ -455,6 +628,7 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
     mayIgnorePort: server.start.entry !== null,
     entry: server.start.entry,
     missingEnv,
-    installs: { manager: install.manager, dir: install.dir },
+    installs: { command: install.hook?.command ?? null, dir: install.dir },
+    scrub: text => scrubbed(text, commands),
   };
 }

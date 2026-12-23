@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import tls from 'node:tls';
 import { setupFix } from '../agents/skills.ts';
 import type { Clock } from '../clock.ts';
+import { WEB_URL_ENV } from '../hooks/env.ts';
 import { HookFailed } from '../hooks/run.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { forPlatform, parseProjectConfig, type PlatformConfig, type ServiceConfig } from '../project/config.ts';
@@ -12,13 +14,15 @@ import { stateDir } from '../registry/paths.ts';
 import { probeReady, ServiceFailed } from '../services/services.ts';
 import { portsOf, type ServiceSystem } from '../services/system.ts';
 import { readText } from '../project/worktree.ts';
+import { wholeInstall } from './cut-install.ts';
 import type { EnvDeps } from './deps.ts';
 import { serviceLog } from './lane-files.ts';
 
 const ANSWER_POLL_MS = 250;
 const PORT_POLL_MS = 1000;
 /** How long a server may answer on another port before the lane's port counts as ignored: some open a second port first. */
-const OTHER_PORT_MS = 3000;
+const OTHER_PORT_MS = 10_000;
+const STOP_MS = 3000;
 /** How long the lane's port may stay closed again after it opened: a dev server that restarts itself closes it for a moment. */
 const CLOSED_MS = 3000;
 /** How long a server may answer with a server error before that counts as its page's answer: Nuxt sends 503 as it starts. */
@@ -54,40 +58,124 @@ export function beginFirstUp(deps: EnvDeps, start: string): FirstUp {
   say(`no ${CONFIG_FILE} here, so up worked out how to start this project:`);
   for (const guess of plan.guesses) say(`  ${guess.what}: ${guess.value}   (${guess.from})`);
   for (const note of plan.notes) say(note);
-  return { plan, config: webConfig(plan, { status: 200, host: null, again: true }), written: false, leader: null };
+  return { plan, config: webConfig(plan, { path: '/', status: 200, host: null, again: true }), written: false, leader: null };
 }
 
-async function answerOf(url: string, timeoutMs: number): Promise<number | null> {
+async function get(url: string, timeoutMs: number): Promise<Response | null> {
   try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), redirect: 'manual' });
     await response.body?.cancel();
-    return response.status;
+    return response;
   } catch {
     return null;
   }
 }
 
-/** The server's first answer; or that it closed its port again, as one does that exits once it finds it can't run. */
-async function firstAnswer(port: number, timeoutMs: number, clock: Clock): Promise<Answered | 'closed' | 'silent'> {
+interface Page {
+  path: string;
+  status: number;
+  /** Where a redirect takes the browser outside the lane's server, without its query; null when it stays there. */
+  leads: string | null;
+}
+
+const LOOPBACK = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|.+\.localhost)$/;
+const REDIRECTS = 10;
+
+const onThisMachine = (address: string) => LOOPBACK.test(new URL(address).hostname);
+
+/** What `page` answers on `port`, after the redirects that stay on it; null when nothing there speaks HTTP. */
+async function pageAt(port: number, page: string, timeoutMs: number): Promise<Page | null> {
+  let url = `http://localhost:${String(port)}${page}`;
+  let answer: Page | null = null;
+  for (let hop = 0; hop <= REDIRECTS; hop++) {
+    const response = await get(url, timeoutMs);
+    if (response === null) return answer;
+    const { status } = response;
+    answer = { path: page, status, leads: null };
+    const location = status >= 300 && status < 400 ? response.headers.get('location') : null;
+    if (location === null || !URL.canParse(location, url)) return answer;
+    const next = new URL(location, url);
+    if (!LOOPBACK.test(next.hostname) || next.port !== String(port) || next.protocol !== 'http:')
+      return { ...answer, leads: `${next.origin}${next.pathname}` };
+    url = `http://localhost:${String(port)}${next.pathname}${next.search}`;
+  }
+  return answer;
+}
+
+function speaksTls(port: number): Promise<boolean> {
+  return new Promise(resolve => {
+    const socket = tls.connect({ host: 'localhost', port, rejectUnauthorized: false, timeout: PORT_POLL_MS });
+    const done = (ok: boolean) => {
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.once('secureConnect', () => {
+      done(true);
+    });
+    socket.once('timeout', () => {
+      done(false);
+    });
+    socket.once('error', () => {
+      done(false);
+    });
+  });
+}
+
+type FirstAnswer =
+  | { kind: 'page'; answered: Answered; leads: string | null }
+  | { kind: 'leaves'; leads: string }
+  | { kind: 'closed' | 'https' | 'silent' };
+
+/**
+ * The page to open in the lane for an app whose `/` redirects to another server on this machine: an app that has its own
+ * address written down names that and not the lane's, and the page it means is here too. Null when this server hasn't it.
+ */
+async function pageMeantBy(leads: string, port: number, timeoutMs: number): Promise<Page | null> {
+  const here = await pageAt(port, new URL(leads).pathname, timeoutMs);
+  return here !== null && here.leads === null && here.status < 400 ? here : null;
+}
+
+/**
+ * The server's first answer; or that its pages lead to another server on this machine, that it speaks only HTTPS, stays
+ * silent, or closed its port again, as one does that exits once it finds it can't run.
+ */
+async function firstAnswer(port: number, timeoutMs: number, clock: Clock): Promise<FirstAnswer> {
   const deadline = clock.now() + timeoutMs;
+  const left = () => Math.max(1, deadline - clock.now());
   let closedAt: number | null = null;
   let failingSince: number | null = null;
   for (;;) {
-    const status = await answerOf(`http://localhost:${String(port)}/`, Math.max(1, deadline - clock.now()));
-    if (status !== null && status >= 500) failingSince ??= clock.now();
+    const first = await pageAt(port, '/', left());
+    if (first !== null && first.status >= 500) failingSince ??= clock.now();
     const settled = failingSince !== null && clock.now() - failingSince >= STARTING_MS;
-    if (status !== null && (status < 500 || settled)) {
+    if (first !== null && (first.status < 500 || settled)) {
+      const { leads } = first;
+      const page = leads !== null && onThisMachine(leads) ? await pageMeantBy(leads, port, left()) : first;
+      if (page === null) return { kind: 'leaves', leads: leads ?? '' };
+      const { path: opens, status } = page;
       const usual = await probeReady({ kind: 'tcp', host: DEFAULT_READY_HOST }, port);
       const host = usual.ready ? DEFAULT_READY_HOST : 'localhost';
-      const page = await probeReady({ kind: 'http', host, path: '/', status, body: null }, port);
-      return { status, host: usual.ready ? null : host, again: page.ready && status < 500 };
+      const steady = status < 500 && page.leads === null;
+      const again = steady && (await probeReady({ kind: 'http', host, path: opens, status, body: null }, port)).ready;
+      return { kind: 'page', answered: { path: opens, status, host: usual.ready ? null : host, again }, leads };
     }
+    if (first === null && (await speaksTls(port))) return { kind: 'https' };
     const now = clock.now();
     const open = await probeReady({ kind: 'tcp', host: 'localhost' }, port);
     closedAt = open.ready ? null : (closedAt ?? now);
-    if (closedAt !== null && now - closedAt >= CLOSED_MS) return 'closed';
-    if (now >= deadline) return 'silent';
+    if (closedAt !== null && now - closedAt >= CLOSED_MS) return { kind: 'closed' };
+    if (now >= deadline) return { kind: 'silent' };
     await clock.sleep(ANSWER_POLL_MS);
+  }
+}
+
+/** Whether a port is Node's debugger, which `--inspect` opens before the program runs. */
+async function isDebugger(port: number): Promise<boolean> {
+  try {
+    const response = await fetch(`http://localhost:${String(port)}/json/version`, { signal: AbortSignal.timeout(PORT_POLL_MS) });
+    return (await response.text()).includes('Protocol-Version');
+  } catch {
+    return false;
   }
 }
 
@@ -99,6 +187,7 @@ async function otherPort(
   stopped: () => boolean,
 ): Promise<number | null> {
   const since = new Map<number, number>();
+  const debuggers = new Set<number>();
   while (!stopped()) {
     await deps.clock.sleep(PORT_POLL_MS);
     const pid = leader();
@@ -107,8 +196,13 @@ async function otherPort(
     const open = portsOf([...new Set(family)]);
     if (open === undefined || open.has(port)) return null;
     for (const other of open) {
-      const status = await answerOf(`http://localhost:${String(other)}/`, PORT_POLL_MS);
-      if (status === null || status === UPGRADE_REQUIRED) continue;
+      if (debuggers.has(other)) continue;
+      const response = await get(`http://localhost:${String(other)}/`, PORT_POLL_MS);
+      if (response === null || response.status === UPGRADE_REQUIRED) continue;
+      if (await isDebugger(other)) {
+        debuggers.add(other);
+        continue;
+      }
       const first = since.get(other) ?? deps.clock.now();
       since.set(other, first);
       if (deps.clock.now() - first >= OTHER_PORT_MS && !stopped()) return other;
@@ -119,7 +213,7 @@ async function otherPort(
 
 async function end(deps: EnvDeps, group: number): Promise<void> {
   deps.system.signalGroup(group, 'SIGTERM');
-  await deps.clock.sleep(OTHER_PORT_MS);
+  await deps.clock.sleep(STOP_MS);
   deps.system.signalGroup(group, 'SIGKILL');
 }
 
@@ -196,26 +290,46 @@ export async function proveFirstUp(first: FirstUp, starting: Starting): Promise<
   }
   done = true;
   await ignored;
-  const answered = await firstAnswer(port, service.timeoutMs, deps.clock);
-  if (answered === 'closed' || answered === 'silent') {
+  const answer = await firstAnswer(port, service.timeoutMs, deps.clock);
+  if (answer.kind === 'leaves') {
+    throw new FirstUpFailed(
+      `the app sends the browser to ${answer.leads} and not to port ${String(port)}, the lane's, so two lanes can't each show their own`,
+      `make the app take its own address from a variable, and write ${CONFIG_FILE} with a start command that sets it to "$${WEB_URL_ENV}" ('${CLI} schema' prints its JSON Schema)`,
+    );
+  }
+  if (answer.kind === 'https') {
+    throw new FirstUpFailed(
+      `\`${plan.runs}\` serves only HTTPS on port ${String(port)}, and a lane opens its web app over http`,
+      `add a dev script that serves plain http, such as next dev without --experimental-https or Vite without its https option, and run ${CLI} up again`,
+    );
+  }
+  if (answer.kind !== 'page') {
     const problem =
-      answered === 'closed'
+      answer.kind === 'closed'
         ? `opened port ${String(port)} and closed it again before it answered`
         : `opened port ${String(port)} and gave no HTTP answer there in ${String(service.timeoutMs / 1000)} s`;
     throw explained(plan, lastRun(log), port) ?? new ServiceFailed(service.name, problem, log);
   }
+  const { answered, leads } = answer;
   first.config = webConfig(plan, answered);
   const wrote = write(deps, plan, plan.config(answered))
     ? `so up wrote ${plan.file} with the guesses above. Change a wrong one there`
     : `and ${plan.file} appeared meanwhile, so up left that file as it is`;
   first.written = true;
-  const page =
-    answered.status === 200
-      ? ''
-      : answered.status >= 500
-        ? `. The server runs, but its first page fails with HTTP ${String(answered.status)}`
-        : `. Its first page answers HTTP ${String(answered.status)}; set web.path there if the app lives at another path`;
-  return `${detail}; it answers, ${wrote}${page}`;
+  return `${detail}; it answers, ${wrote}${describePage(answered, leads)}`;
+}
+
+function describePage({ path: opens, status }: Answered, leads: string | null): string {
+  if (leads !== null) {
+    const own = onThisMachine(leads)
+      ? `, which isn't this lane's address, so up opens ${opens} here. If the app takes its own address from a variable, such as APP_URL, set it to "$${WEB_URL_ENV}" in that file's start command, or its links leave the lane`
+      : '';
+    return `. Its first page sends the browser to ${leads}${own}`;
+  }
+  if (status === 200) return '';
+  return status >= 500
+    ? `. The server runs, but its first page fails with HTTP ${String(status)}`
+    : `. Its first page answers HTTP ${String(status)}; set web.path there if the app lives at another path`;
 }
 
 /** Writes the config unless a file is there by now, and says whether it did. */
@@ -244,24 +358,23 @@ export function firstUpFailure(first: FirstUp, error: unknown): FirstUpFailed | 
   if (!(error instanceof ServiceFailed) && !(error instanceof HookFailed)) return null;
   const { plan } = first;
   const missing = plan.missingEnv.map(m => m.file);
+  const { command, dir } = plan.installs;
+  const unsure = command !== null && error instanceof ServiceFailed && !wholeInstall(dir);
   const before = [
     ...(missing.length > 0
       ? [`if the app needs ${missing.join(' and ')}, copy ${missing.length === 1 ? 'it' : 'them'} here as said above`]
       : []),
-    ...(halfInstalled(plan)
-      ? [`delete ${path.join(plan.installs.dir, 'node_modules')}, whose install doesn't look finished`]
+    ...(unsure
+      ? [
+          `if it lacks packages, stop what runs from ${dir} and run \`${command}\` there, since its node_modules has no sign of an install that finished`,
+        ]
       : []),
     `make ${error instanceof HookFailed ? 'the install' : `\`${plan.runs}\``} work in ${path.dirname(plan.file)}`,
   ];
   const another = error instanceof HookFailed ? 'the project installs another way' : 'another command starts the app';
   const byHand = `write ${CONFIG_FILE} with that command ('${CLI} schema' prints its JSON Schema)`;
-  return new FirstUpFailed(error.message, `${before.join('; ')}; then run ${CLI} up again. If ${another}, ${setupFix(byHand)}`);
-}
-
-/** Whether node_modules lacks the file its package manager writes last. */
-function halfInstalled({ installs }: WorkedOut): boolean {
-  const last = { npm: '.package-lock.json', pnpm: '.modules.yaml', yarn: null, bun: null }[installs.manager];
-  if (last === null) return false;
-  const modules = path.join(installs.dir, 'node_modules');
-  return fs.existsSync(modules) && !fs.existsSync(path.join(modules, last));
+  return new FirstUpFailed(
+    plan.scrub(error.message),
+    `${before.join('; ')}; then run ${CLI} up again. If ${another}, ${setupFix(byHand)}`,
+  );
 }

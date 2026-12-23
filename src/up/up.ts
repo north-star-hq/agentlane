@@ -54,6 +54,7 @@ import type { HookName, MobileConfig, PlatformConfig, ProjectConfig, ProjectPlat
 import { envNotes, type Guess } from '../project/detect.ts';
 import { asMobile, findProjectConfig, forPlatform, loadProjectConfig, withoutApp } from '../project/config.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
+import { installHookFolder } from '../project/install.ts';
 import { missingEnvFiles } from '../project/signs.ts';
 import { otherWorktrees } from '../project/worktree.ts';
 import { loadConfig, withProjectBlocks } from '../registry/config.ts';
@@ -91,6 +92,7 @@ import {
   stopClaimedService,
 } from './lane-services.ts';
 import { rememberAnswers } from './answers.ts';
+import { installPackages } from './cut-install.ts';
 import type { EnvDeps } from './deps.ts';
 import type { DoctorReport } from './doctor.ts';
 import { bringUpMark } from './exec-up.ts';
@@ -209,7 +211,12 @@ interface DeviceCtx extends Ctx {
   config: MobileConfig;
 }
 
-async function hook(ctx: Ctx, name: HookName, extraEnv: Record<string, string> = {}): Promise<HookRun | null> {
+async function hook(
+  ctx: Ctx,
+  name: HookName,
+  extraEnv: Record<string, string> = {},
+  onStart?: (pid: number) => void,
+): Promise<HookRun | null> {
   const command = ctx.config.hooks[name];
   if (!command) return null;
   const log = hookLog(ctx.dir, name);
@@ -222,10 +229,25 @@ async function hook(ctx: Ctx, name: HookName, extraEnv: Record<string, string> =
     ctx.deps.heartbeatMs,
   );
   try {
-    return await runHook(name, command, { cwd: ctx.config.dir, env: { ...ctx.env, ...extraEnv }, log });
+    return await runHook(name, command, {
+      cwd: ctx.config.dir,
+      env: { ...ctx.env, ...extraEnv },
+      log,
+      ...(onStart ? { onStart } : {}),
+    });
   } finally {
     stopTouching();
   }
+}
+
+/** The setup hook. One that `up` wrote to install packages runs again when an earlier `up` was cut off in it. */
+async function setupHook(ctx: Ctx, me: ProcessIdentity | undefined): Promise<HookRun | null> {
+  const folder = installHookFolder(ctx.config.hooks.setup);
+  if (folder === null || me === undefined) return hook(ctx, 'setup');
+  const { processes, log, env } = ctx.deps;
+  return installPackages({ stateDir: stateDir(env), processes, me, log }, path.resolve(ctx.config.dir, folder), onStart =>
+    hook(ctx, 'setup', {}, onStart),
+  );
 }
 
 export async function bootDevice(sim: SimTools, udid: string, reboot: boolean): Promise<string> {
@@ -1101,7 +1123,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       if (setup) {
         await run.step(
           'setup',
-          () => hook(beforeResources, 'setup'),
+          () => setupHook(beforeResources, me),
           () => 'done',
         );
       }
@@ -1175,10 +1197,10 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       lane: fresh,
       created: outcome.created,
       platform: config.platform,
-      url: webUrl(config, fresh),
+      url: webUrl(ctx.config, fresh),
       config: config.file,
       logs: dir,
-      env: laneVariables(fresh, config, dir),
+      env: laneVariables(fresh, ctx.config, dir),
       build,
       workedOut: first && { guesses: first.plan.guesses, notes: first.plan.notes },
       steps: run.steps,

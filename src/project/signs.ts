@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
-import type { Manifest } from './scripts.ts';
+import { scriptsOf, type Manifest } from './commands.ts';
 import { GIT_TIMEOUT_MS, lines, readText } from './worktree.ts';
 
 /** Where a project shows that it uses a database, or that people sign in to it, each as a clause naming the file. */
@@ -20,25 +20,38 @@ export interface SignSource {
 }
 
 const DATA_WORDS =
-  'DATABASE|DB|POSTGRES|POSTGRESQL|MYSQL|MARIADB|MONGO|MONGODB|REDIS|VALKEY|SUPABASE|TURSO|LIBSQL|NEON|UPSTASH|CONVEX|FIREBASE|FIRESTORE|DYNAMODB|CLICKHOUSE|ELASTICSEARCH|NEO4J|SQLITE|APPWRITE|POCKETBASE';
+  'DATABASE|DATABASES|DB|SQL|POSTGRES|POSTGRESQL|TIMESCALE|COCKROACH|COCKROACHDB|MYSQL|MARIADB|MSSQL|SQLSERVER|ORACLE|ORACLEDB|JDBC|SQLITE|DUCKDB|MONGO|MONGODB|REDIS|VALKEY|KV|MEMCACHED|SUPABASE|TURSO|LIBSQL|NEON|PLANETSCALE|UPSTASH|XATA|FAUNA|FAUNADB|CONVEX|FIREBASE|FIRESTORE|DATASTORE|SPANNER|BIGQUERY|SNOWFLAKE|DYNAMODB|DYNAMO|COSMOS|COSMOSDB|CLICKHOUSE|INFLUX|INFLUXDB|ELASTIC|ELASTICSEARCH|OPENSEARCH|MEILI|MEILISEARCH|TYPESENSE|ALGOLIA|PINECONE|QDRANT|WEAVIATE|CASSANDRA|SCYLLA|COUCHDB|COUCHBASE|NEO4J|SURREAL|SURREALDB|RABBITMQ|AMQP|KAFKA|NATS|S3|BUCKET|MINIO|APPWRITE|POCKETBASE';
 const API_NAME =
   '(NEXT_PUBLIC_|VITE_|PUBLIC_|NUXT_PUBLIC_|NUXT_|REACT_APP_|GATSBY_|VUE_APP_)?(API|BACKEND|GRAPHQL)_(BASE_)?(URL|URI|HOST|ORIGIN|ENDPOINT)';
 const SIGNIN_WORDS = 'AUTH|AUTH0|NEXTAUTH|CLERK|SESSION|JWT|OAUTH|COGNITO|KEYCLOAK|OKTA|WORKOS|KINDE|LOGTO';
-const DATA_NAME = `([A-Z0-9]+_)*(${DATA_WORDS})(_[A-Z0-9]+)*|PG(HOST|DATABASE|USER|PORT)|${API_NAME}`;
+const DATA_NAME = `([A-Z0-9]+_)*(${DATA_WORDS})(_[A-Z0-9]+)*|([A-Z0-9]+_)*CONN(ECTION)?(_)?(STRING|STR|URL|URI)|DSN|PG(HOST|DATABASE|USER|PORT)|${API_NAME}`;
 const SIGNIN_NAME = `([A-Z0-9]+_)*(${SIGNIN_WORDS})(_[A-Z0-9]+)+`;
 const READS_DATA = new RegExp(`^(?:${DATA_NAME})$`);
 const READS_SIGNIN = new RegExp(`^(?:${SIGNIN_NAME})$`);
 
 const DATA_PACKAGES =
-  /^(?:prisma|@prisma\/.+|drizzle-orm|pg|postgres|mysql2?|mongoose|mongodb|i?o?redis|knex|sequelize|typeorm|kysely|better-sqlite3|sqlite3|sqlite|@libsql\/.+|@supabase\/.+|@neondatabase\/.+|@planetscale\/.+|@upstash\/.+|firebase|firebase-admin|convex|@electric-sql\/.+|@vercel\/(?:postgres|kv)|@mikro-orm\/.+|objection|@payloadcms\/db-.+|@aws-sdk\/(?:client|lib)-dynamodb|appwrite|pocketbase|@nestjs\/(?:typeorm|mongoose|sequelize))$/;
+  /^(?:@prisma\/.+|level|slonik|tedious|kysely|sequelize|typeorm|objection|bookshelf|waterline|mongoose|monk|iovalkey|convex|firebase(?:-admin)?|@firebase\/.+|@supabase\/.+|@neondatabase\/.+|@planetscale\/.+|@upstash\/.+|@xata\.io\/.+|@electric-sql\/.+|@vercel\/(?:kv|blob|edge-config)|@payloadcms\/.+|payload|@strapi\/.+|@directus\/.+|@keystone-6\/.+|@medusajs\/.+|@adonisjs\/lucid|@databases\/.+|@google-cloud\/(?:firestore|datastore|bigquery|bigtable|spanner|storage|pubsub)|@azure\/(?:cosmos|data-tables|storage-.+|service-bus)|@aws-sdk\/(?:client|lib)-(?:dynamodb|s3|sqs|rds.*)|@algolia\/.+|algoliasearch|meilisearch|typesense|@pinecone-database\/.+|@qdrant\/.+|weaviate.*|chromadb|appwrite|node-appwrite|pocketbase|bull(?:mq)?|bee-queue|agenda|pg-boss|graphile-worker|kafkajs|amqplib|amqp-connection-manager|nats|memjs|nano|@?gel|edgedb|instantdb|@instantdb\/.+|@triplit\/.+|@zenstackhq\/.+|snowflake-sdk)$/;
+/** A package named after a database, whoever makes it, such as `pg-promise`, `@acme/db` or `connect-redis`. */
+const NAMED_AFTER_DATA =
+  /(?:^|[-/@._])(?:prisma|drizzle|knex|mikro-orm|orm|db|database|databases|sql|nosql|pg|pgvector|postgres|postgresql|mysql2?|mariadb|mssql|oracledb|sqlite3?|libsql|duckdb|mongo|mongodb|i?o?redis|valkey|memcached|dynamo|dynamodb|dynamoose|firestore|cassandra|scylla|couchdb|couchbase|pouchdb|lowdb|nedb|leveldb|lmdb|rocksdb|neo4j|arangojs|arangodb|surrealdb|rethinkdb|faunadb|influxdb|influx|clickhouse|elasticsearch|opensearch)(?:$|[-/._])/;
+/** Packages those names also fit that hold no data the lanes could share. */
+const HOLDS_NONE =
+  /^(?:mime-db|caniuse-db|@types\/.+|(?:@[^/]+\/)?(?:eslint|prettier|babel|vite|rollup|postcss)[-/].+|node-sql-parser|sql-formatter|sql-template-strings)$/;
+const DATA_COMMAND =
+  /(?:^|[\s"'/])(?:prisma|drizzle-kit|knex|typeorm|sequelize(?:-cli)?|mikro-orm|supabase|convex|firebase|turso|psql|mysql|mongosh?|redis-(?:server|cli)|migrate|db-migrate|node-pg-migrate)(?=$|[\s"':])/;
+/** How code or a script names a database it opens. */
+const DATA_ADDRESS =
+  '(postgres(ql)?|mysql2?|mariadb|mongodb([+]srv)?|rediss?|mssql|sqlserver|libsql|neo4j([+]s+c?)?|bolt|amqps?|clickhouse|cockroachdb|couchdb):/|jdbc:[a-z]+|(node|bun):sqlite|DatabaseSync';
 const SIGNIN_PACKAGES =
   /^(?:next-auth|@auth\/.+|@clerk\/.+|passport|passport-.+|lucia|better-auth|iron-session|@supabase\/(?:ssr|auth-.+)|@auth0\/.+|@kinde-oss\/.+|@workos-inc\/.+|express-session|jsonwebtoken|bcrypt(?:js)?|argon2|@logto\/.+|keycloak-js|oidc-client-ts|react-oidc-context|@nestjs\/(?:passport|jwt)|nuxt-auth-utils)$/;
 const DATA_FILE =
-  /(?:^|\/)(?:schema\.prisma|drizzle\.config\.[cm]?[jt]s|knexfile\.[cm]?[jt]s|ormconfig\.\w+|supabase\/config\.toml|convex\/schema\.[jt]s|firebase\.json|firestore\.rules)$/;
+  /(?:^|\/)(?:[^/]+\.prisma|drizzle\.config\.[cm]?[jt]s|knexfile\.[cm]?[jt]s|ormconfig\.\w+|supabase\/config\.toml|convex\/[^/]+\.[jt]s|firebase\.json|firestore\.rules|[^/]+\.(?:sql|sqlite3?|db|duckdb))$/;
 const SIGNIN_FILE = /(?:^|\/)\(?(?:log-?in|sign-?in|auth)\)?(?:[./].*)?\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i;
+const IS_ADDRESS = new RegExp(`^(?:${DATA_ADDRESS})$`);
+const FOUND_IN_CODE = new RegExp(`^(.*?):([A-Z0-9_]+|${DATA_ADDRESS})$`);
+const APP_IMAGE =
+  /^(?:[\w.-]+\/)*(?:node|bun|deno|nginx|caddy|traefik|httpd|alpine|busybox|mailhog|mailpit|maildev|storybook)(?::|$)/;
 const COMPOSE_FILE = /(?:^|\/)(?:docker-)?compose(?:\.[\w-]+)?\.ya?ml$/;
-const DATA_IMAGE =
-  /postg|timescale|pgvector|mysql|mariadb|mongo|redis|valkey|mssql|clickhouse|cockroach|elasticsearch|cassandra|couchdb|neo4j|dynamodb|minio/;
 const APP_CONFIG =
   /(?:^|\/)(?:(?:vite|next|nuxt|astro|svelte|react-router|webpack|rsbuild|vue)\.config\.[cm]?[jt]s|proxy\.conf\.\w+)$/;
 const LOCAL_SERVER = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d+/;
@@ -49,12 +62,16 @@ const ENV_FILE = /^\.(?:env(?:\..+)?|dev\.vars)$/;
 const ENV_EXAMPLE = /\.(?:example|sample|template|dist|defaults)$/;
 const NOT_FOR_DEV = /\.(?:prod(?:uction)?|test|staging|preview|ci|vault|keys)(?:\.|$)/;
 
-function envFilesIn(dir: string): string[] {
+function allEnvFilesIn(dir: string): string[] {
   try {
-    return fs.readdirSync(dir).filter(name => ENV_FILE.test(name) && !NOT_FOR_DEV.test(name));
+    return fs.readdirSync(dir).filter(name => ENV_FILE.test(name));
   } catch {
     return [];
   }
+}
+
+function envFilesIn(dir: string): string[] {
+  return allEnvFilesIn(dir).filter(name => !NOT_FOR_DEV.test(name));
 }
 
 /** The variables an env file sets. Its values are never kept. */
@@ -73,14 +90,14 @@ function dependencies(manifest: Manifest): string[] {
 
 const NAMES = `${DATA_NAME}|${SIGNIN_NAME}`;
 
-/** Every variable name in the project's code that says it is about data or sign-in, with a file that has it. */
+/** Every variable name in the project's code that says it is about data or sign-in, and each kind of database address, with a file that has it. */
 function namesInCode(top: string, files: readonly string[]): Map<string, string> {
   const names = new Map<string, string>();
   const note = (file: string, name: string) => {
     if (!names.has(name) && !TEST_FILE.test(file)) names.set(name, file);
   };
   if (!fs.existsSync(path.join(top, '.git'))) {
-    const word = new RegExp(`\\b(?:${NAMES})\\b`, 'g');
+    const word = new RegExp(`\\b(?:${NAMES})\\b|\\b(?:${DATA_ADDRESS})`, 'g');
     for (const file of files.filter(f => CODE.some(ext => f.endsWith(ext)))) {
       for (const [name] of readText(path.join(top, file)).matchAll(word)) note(file, name);
     }
@@ -89,25 +106,33 @@ function namesInCode(top: string, files: readonly string[]): Map<string, string>
   const found = spawnSync(
     'git',
     [
-      ...['-C', top, 'grep', '--untracked', '-I', '-w', '-o', '-E', '-e', NAMES],
+      ...['-C', top, 'grep', '--untracked', '-I', '-w', '-o', '-E', '-e', NAMES, '-e', DATA_ADDRESS],
       ...['--', ...CODE.map(ext => `*${ext}`), ':(exclude)*node_modules/*'],
     ],
     { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] },
   );
   for (const line of lines(found.stdout)) {
-    const [, file, name] = /^(.*):([A-Z0-9_]+)$/.exec(line) ?? [];
+    const [, file, name] = FOUND_IN_CODE.exec(line) ?? [];
     if (file !== undefined && name !== undefined) note(file, name);
   }
   return names;
 }
+
+const asAddress = (sign: string) => sign.replace(/:\/$/, '://');
 
 export function projectSigns(source: SignSource): Signs {
   const { top, files, manifests } = source;
   const signs: Signs = { database: [], signin: [] };
   for (const [file, manifest] of manifests) {
     for (const name of dependencies(manifest)) {
-      if (DATA_PACKAGES.test(name)) signs.database.push(`${name} in ${file}`);
+      if (DATA_PACKAGES.test(name) || (NAMED_AFTER_DATA.test(name) && !HOLDS_NONE.test(name)))
+        signs.database.push(`${name} in ${file}`);
       if (SIGNIN_PACKAGES.test(name)) signs.signin.push(`${name} in ${file}`);
+    }
+    for (const [script, command] of scriptsOf(manifest)) {
+      const sign = new RegExp(`\\b(?:${DATA_NAME})(?==)|${DATA_ADDRESS}`).exec(command)?.[0] ?? DATA_COMMAND.exec(command)?.[0];
+      if (sign !== undefined)
+        signs.database.push(`${asAddress(sign.replace(/^[\s"'/]+/, ''))} in the ${script} script of ${file}`);
     }
   }
   for (const file of files) {
@@ -115,10 +140,11 @@ export function projectSigns(source: SignSource): Signs {
     if (DATA_FILE.test(file)) signs.database.push(file);
     if (SIGNIN_FILE.test(file)) signs.signin.push(file);
     if (COMPOSE_FILE.test(file)) {
-      const image = [...readText(path.join(top, file)).matchAll(/^\s*image:\s*["']?([^\s"'@]+)/gm)].find(m =>
-        DATA_IMAGE.test(m[1] ?? ''),
+      const images = [...readText(path.join(top, file)).matchAll(/^\s*(?:-\s*)?image:\s*["']?([^\s"'@]+)/gm)].flatMap(
+        m => m[1] ?? [],
       );
-      if (image) signs.database.push(`${image[1] ?? ''} in ${file}`);
+      const image = images.find(name => !APP_IMAGE.test(name));
+      if (image !== undefined) signs.database.push(`${image} in ${file}`);
     }
     if (APP_CONFIG.test(file)) {
       const server = LOCAL_SERVER.exec(readText(path.join(top, file)))?.[0];
@@ -127,12 +153,12 @@ export function projectSigns(source: SignSource): Signs {
   }
   const named = new Map<string, string>();
   for (const dir of source.envDirs) {
-    for (const file of envFilesIn(dir))
+    for (const file of allEnvFilesIn(dir))
       for (const name of envNames(path.join(dir, file))) if (!named.has(name)) named.set(name, file);
   }
   for (const [name, file] of namesInCode(top, files)) if (!named.has(name)) named.set(name, file);
   for (const [name, file] of named) {
-    if (READS_DATA.test(name)) signs.database.push(`${name} in ${file}`);
+    if (READS_DATA.test(name) || IS_ADDRESS.test(name)) signs.database.push(`${asAddress(name)} in ${file}`);
     if (READS_SIGNIN.test(name) && !name.endsWith('_AUTH_TOKEN')) signs.signin.push(`${name} in ${file}`);
   }
   return signs;

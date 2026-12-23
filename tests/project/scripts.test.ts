@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { portInCode, portVariableIn } from '../../src/project/detect.ts';
 import { otherServerScript, startScript } from '../../src/project/scripts.ts';
+import { scrubbed } from '../../src/project/shell.ts';
 
 const PORT = '"$AGENTLANE_WEB_PORT"';
 
@@ -43,6 +44,22 @@ const SERVERS: [string, Record<string, string>, { script?: string; args?: string
     { env: `PORT=${PORT}`, entry: 'src/server.js' },
   ],
   ['dev before start, which runs a production build', { start: 'next start', dev: 'vite dev' }, { script: 'dev' }],
+  [
+    'start:dev before the start that production runs',
+    { start: 'NODE_ENV=production node server.js', 'start:dev': 'node --watch server.js' },
+    { script: 'start:dev', entry: 'server.js' },
+  ],
+  [
+    "what nodemon runs, whose globs aren't the file",
+    { dev: "nodemon --watch 'src/**/*.ts' --ignore 'src/**/*.spec.ts' --exec ts-node src/index.ts" },
+    { env: `PORT=${PORT}`, entry: 'src/index.ts' },
+  ],
+  [
+    'a server behind a step that only generates code, whose own script stays the one that starts it',
+    { dev: 'prisma generate && npm run serve', serve: 'node server.js' },
+    { script: 'dev', entry: 'server.js' },
+  ],
+  ['folders a build writes removed first', { predev: 'rimraf .next dist', dev: 'next dev' }, { script: 'dev' }],
 ];
 
 for (const [what, scripts, expected] of SERVERS) {
@@ -59,9 +76,36 @@ const REFUSED: [string, Record<string, string>][] = [
   ['several', { dev: 'prisma migrate deploy && next dev' }],
   ['several', { predev: 'prisma db push', dev: 'next dev' }],
   ['several', { dev: 'npm run db && next dev', db: 'prisma db push' }],
+  ['several', { dev: 'npm run generate && next dev', pregenerate: 'prisma migrate reset --force', generate: 'prisma generate' }],
+  ['several', { dev: 'next dev', postdev: 'prisma migrate reset --force' }],
+  ['several', { dev: 'npm run web', web: 'next dev', predev: 'prisma db push' }],
+  ['several', { dev: 'nodemon --exec "prisma migrate reset --force && node server.js"' }],
+  ['several', { dev: 'nodemon server.js --exec "prisma db push && node"' }],
+  ['several', { dev: 'nodemon', start: 'prisma db push && node server.js' }],
+  ['several', { dev: 'rm -f data/dev.db && node server.js' }],
+  ['several', { dev: 'rimraf dist/../data && node server.js' }],
+  ['several', { dev: 'npm ci && next dev' }],
   ['elsewhere', { dev: 'turbo run dev' }],
   ['elsewhere', { dev: 'pnpm --filter web dev' }],
   ['elsewhere', { dev: 'cd client && npm start' }],
+  ['production', { start: 'NODE_ENV=production node server.js' }],
+  ['production', { dev: 'cross-env APP_ENV=prod next dev' }],
+  ['production', { dev: 'npm run start:prod', 'start:prod': 'node server.js' }],
+  ['production', { dev: 'node --env-file=.env.production server.js' }],
+  ['production', { dev: 'env-cmd -f .env.production node server.js' }],
+  ['production', { dev: 'dotenv -e .env.production -- next dev' }],
+  ['production', { dev: 'doppler run --config prd -- next dev' }],
+  ['production', { dev: 'vite --mode production' }],
+  ['production', { dev: 'webpack serve --config webpack.prod.js' }],
+  ['unknown', { dev: 'dotenv -e .env.staging -- next dev' }],
+  ['unknown', { dev: 'APP_ENV=staging next dev' }],
+  ['unknown', { dev: 'vite --mode staging' }],
+  ['unknown', { dev: 'wrangler dev --remote' }],
+  ['unknown', { dev: 'node -e "require(\'./reset\')" server.js' }],
+  ['unknown', { dev: 'node server.js --reset-db' }],
+  ['unknown', { dev: 'bun --env-file=.env.live run web', web: 'next dev' }],
+  ['unknown', { dev: 'PATH=./bin:$PATH next dev' }],
+  ['unknown', { dev: './scripts/next dev' }],
   ['fixed-port', { dev: 'astro dev --port 3000' }],
   ['fixed-port', { dev: 'PORT=3000 node server.js' }],
   ['mobile', { start: 'expo start' }],
@@ -78,6 +122,53 @@ for (const [kind, scripts] of REFUSED) {
   });
 }
 
+const BESIDE: [string, string, string, unknown, string][] = [
+  ['nodemon.json runs on an event', 'nodemon server.js', 'nodemon.json', { events: { start: 'prisma db push' } }, 'unknown'],
+  ['nodemon.json runs in place of node', 'nodemon server.js', 'nodemon.json', { exec: 'prisma db push && node' }, 'several'],
+  ['nodemon.json sets', 'nodemon server.js', 'nodemon.json', { env: { NODE_ENV: 'production' } }, 'production'],
+  ["Cloudflare's config builds first", 'wrangler dev', 'wrangler.json', { build: { command: 'sh migrate.sh' } }, 'unknown'],
+  ["Cloudflare's config connects to", 'wrangler dev', 'wrangler.json', { d1_databases: [{ remote: true }] }, 'unknown'],
+];
+
+for (const [what, dev, file, config, kind] of BESIDE) {
+  test(`up accounts for what ${what}`, () => {
+    const read = (asked: string) => (asked === file ? JSON.stringify(config) : '');
+    assert.equal(startScript({ scripts: { dev } }, read)?.kind, kind);
+    assert.equal(startScript({ scripts: { dev } })?.kind, 'server');
+  });
+}
+
+const SECRETS: string[] = [
+  'DATABASE_URL=postgres://app:hidden-value@db.example.com/app node server.js',
+  "API_KEY='hidden-value two' next dev",
+  'concurrently "STRIPE_KEY=\\"hidden-value\\" vite" "node api.js"',
+  'curl -H "Authorization: Bearer hidden-value" https://example.com && next dev',
+  'mysql -uroot -phidden-value app < seed.sql && next dev',
+  'psql postgres://app:hidden-value@localhost/app -f seed.sql && next dev',
+  'wrangler dev --var API_KEY:hidden-value',
+  'doppler run --token hidden-value -- next dev',
+  'node server.js --db-password=hidden-value',
+];
+
+for (const dev of SECRETS) {
+  test(`up never prints the credential in ${dev}`, () => {
+    const start = startScript({ scripts: { dev } });
+    assert.doesNotMatch(JSON.stringify(start), /hidden-value/);
+    assert.doesNotMatch(scrubbed(`> app@1.0.0 dev\n> ${dev}\n`, [dev]), /hidden-value/);
+  });
+}
+
+test("a server's output is printed without a password one of the project's scripts has", () => {
+  const scripts = ['DATABASE_URL=postgres://app:hidden-value@db.example.com/app node server.js', 'vite'];
+  const output = 'password hidden-value refused by postgres://app:hidden-value@db.example.com/app, port 5432';
+  assert.equal(scrubbed(output, scripts), 'password … refused by …, port 5432');
+});
+
+test('what up prints of a script keeps the words that hold no credential', () => {
+  const dev = 'cross-env NODE_ENV=development PORT=3000 dotenv -e .env.local -- pnpm --filter @acme/web dev';
+  assert.equal(startScript({ scripts: { dev } })?.command, dev);
+});
+
 test('an API script beside the web app is named, and a build of one is not', () => {
   const scripts = { dev: 'vite', 'build:server': 'tsx build.ts', 'dev:api': 'tsx watch api/index.ts' };
   assert.equal(otherServerScript({ scripts }, 'dev')?.script, 'dev:api');
@@ -93,6 +184,8 @@ const PORTS: [string, string | null][] = [
   ['const port = process.env.PORT || 3000;\napp.listen(port)', null],
   ['app.listen(process.env.PORT ?? 3000)', null],
   ['// app.listen(3000)\napp.listen(config.port)', null],
+  ['/* old:\n app.listen(3000)\n*/\napp.listen(config.port)', null],
+  ['let port = 3000;\nif (process.env.PORT) port = Number(process.env.PORT);\napp.listen(port)', null],
   ['const db = { port: 5432 };\napp.listen(config.port)', null],
 ];
 

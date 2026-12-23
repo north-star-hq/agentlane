@@ -48,23 +48,63 @@ function asWorkedOut(stateDir: string, file: string): boolean {
   return written?.file === file && isDeepStrictEqual(written.config, readJson(file));
 }
 
-/** The commits a worktree's project would take its config from: its own, and its repository's default branch. */
-function sharedCommits(top: string, main: string | undefined): string[] {
-  const configured = lines(git(top, ['config', 'init.defaultBranch']))[0];
-  const checkedOut = main === undefined ? undefined : lines(git(main, ['symbolic-ref', '--short', '-q', 'HEAD']))[0];
-  const local = [...new Set(['main', 'master', configured, checkedOut].filter(b => b !== undefined))];
-  const remotes = lines(git(top, ['remote']));
-  const known = new Map(
-    lines(git(top, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes'])).map(ref => [
-      ref.replace(/^refs\/(?:heads|remotes)\//, ''),
-      ref,
-    ]),
-  );
-  const remoteDefaults = remotes.flatMap(remote => {
+/** Names a default branch often has, for a repository whose copy here doesn't say which one it is. */
+const USUAL = ['main', 'master'];
+const ALSO_USUAL = ['develop', 'dev', 'trunk'];
+
+interface SharedBranches {
+  /** The commits a worktree's project would take its config from: its own, and its repository's default branch. */
+  commits: string[];
+  /** Whether git here has the default branch, as far as it can say which one that is. */
+  seen: boolean;
+  /** The default branch, where git names it and has no copy of it. */
+  missing: string | null;
+  /** The remote to ask, null for a repository with none. */
+  remote: string | null;
+}
+
+function sharedBranches(top: string): SharedBranches {
+  const configured = lines(git(top, ['config', 'init.defaultBranch']));
+  const common = lines(git(top, ['rev-parse', '--git-common-dir'])).map(dir => path.resolve(top, dir))[0] ?? top;
+  const bare = lines(git(top, ['--git-dir', common, 'rev-parse', '--is-bare-repository']))[0] === 'true';
+  const ofRepository = lines(git(top, ['--git-dir', common, 'symbolic-ref', '--short', '-q', 'HEAD']));
+  const linked = lines(git(top, ['rev-parse', '--git-dir'])).some(dir => path.resolve(top, dir) !== common);
+  const refs = lines(git(top, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes']));
+  const known = new Set(refs.map(ref => ref.replace(/^refs\/(?:heads|remotes)\//, '')));
+  const has = (name: string) => known.has(name);
+  const usual = [...new Set([...USUAL, ...configured])];
+  const local = [...new Set([...usual, ...ofRepository])].filter(has);
+  const remotes = lines(git(top, ['remote'])).sort((a, b) => Number(b === 'origin') - Number(a === 'origin'));
+  const heads = remotes.map(remote => {
     const head = lines(git(top, ['symbolic-ref', '-q', `refs/remotes/${remote}/HEAD`]))[0]?.replace(/^refs\/remotes\//, '');
-    return head === undefined ? [`${remote}/main`, `${remote}/master`] : [head];
+    const guessed = head === undefined ? [...usual, ...ALSO_USUAL].map(name => `${remote}/${name}`).filter(has) : [];
+    return { head, usual: guessed.filter(name => usual.includes(name.slice(remote.length + 1))), guessed };
   });
-  return ['HEAD', ...[...local, ...remoteDefaults].filter(name => known.has(name))];
+  const missing = heads.map(h => h.head).find(head => head !== undefined && !has(head)) ?? null;
+  const seen =
+    heads.some(h => h.head !== undefined && has(h.head)) ||
+    (missing === null && (heads.some(h => h.usual.length > 0) || usual.some(has))) ||
+    (bare && ofRepository.some(has)) ||
+    (remotes.length === 0 && (refs.length < 2 || (linked && ofRepository.some(has))));
+  return {
+    commits: ['HEAD', ...local, ...heads.flatMap(h => (h.head !== undefined && has(h.head) ? [h.head] : h.guessed))],
+    seen,
+    missing,
+    remote: remotes[0] ?? null,
+  };
+}
+
+/** What to say, in one line, where git here has no copy of the default branch, or doesn't know which it is; null where it does. */
+export function unseenDefaultBranch(top: string): string | null {
+  const { seen, missing, remote } = sharedBranches(top);
+  if (seen) return null;
+  const at = `git -C ${shellQuote(top)}`;
+  const cant = `so up can't tell whether the project already has ${CONFIG_FILE} there`;
+  if (remote === null)
+    return `git here doesn't say which branch is the project's default, ${cant}. To check: ${at} log --all --oneline -- ${CONFIG_NAMES.map(name => `':(glob)**/${name}'`).join(' ')}   (prints nothing when no branch has it)`;
+  const shallow = lines(git(top, ['rev-parse', '--is-shallow-repository']))[0] === 'true' ? ' --depth 1' : '';
+  const names = CONFIG_NAMES.map(name => `-e ${name}`).join(' ');
+  return `git here has no copy of the project's default branch${missing === null ? '' : `, ${missing}`}, ${cant}. To check: ${at} fetch${shallow} ${shellQuote(remote)} HEAD && ${at} ls-tree -r --name-only --full-tree FETCH_HEAD | grep ${names}   (if it prints a file, bring it here with: ${at} checkout FETCH_HEAD -- <that file>)`;
 }
 
 function configIn(top: string, commit: string): string | undefined {
@@ -93,7 +133,7 @@ export function configElsewhere(
     };
   }
   const others = otherWorktrees(top);
-  for (const commit of sharedCommits(top, others[0])) {
+  for (const commit of sharedBranches(top).commits) {
     const file = configIn(top, commit);
     if (file === undefined) continue;
     const at = `git -C ${shellQuote(top)} checkout ${shellQuote(commit)} -- ${shellQuote(file)}`;
