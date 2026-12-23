@@ -13,6 +13,7 @@ import type { ClaimedDevice, Lane, LaneRequest } from '../../src/registry/types.
 import { realServiceSystem } from '../../src/services/system.ts';
 import { passBy, runSweep, sweepDue } from '../../src/up/sweep.ts';
 import { FakeDevices, tempDir } from '../support/fakes.ts';
+import { readRegistry } from '../support/registry-read.ts';
 import { world, type World } from '../support/world.ts';
 
 function mac(t: TestContext, config: Parameters<typeof world>[0] = {}): World {
@@ -62,12 +63,8 @@ const templates = (devices: FakeDevices) => devices.all().filter(d => d.name.sta
 const running = (w: World) => [...w.devices.all(), ...w.emulators.all()].filter(d => d.booted).map(d => d.name);
 
 /** The names of the pool's rows that stand for devices being created, the only rows of a template that every version reads. */
-function placesByName(w: World): unknown[] {
-  const db = new DatabaseSync(databasePath(w.dir), { readOnly: true });
-  const names = db.prepare('SELECT name FROM devices WHERE device_id IS NULL').all();
-  db.close();
-  return names.map(row => row.name);
-}
+const placesByName = (w: World): unknown[] =>
+  readRegistry(w.dir, db => db.prepare('SELECT name FROM devices WHERE device_id IS NULL').all()).map(row => row.name);
 
 const copies = (w: World) => w.devices.calls.filter(c => c.startsWith('copy ')).map(c => c.split(' ').slice(1));
 
