@@ -11,13 +11,14 @@ import type { LaneInfo } from '../registry/types.ts';
 import type { EnvDeps } from './deps.ts';
 import type { DoctorCheck } from './doctor.ts';
 import { laneDir } from './lane-files.ts';
-import { BASE_URL_ENV, describeElsewhere, judgeTargets, type LaneFacts } from './playwright.ts';
+import { BASE_URL_ENV, judgeTargets, whyNotHere, type LaneFacts } from './playwright.ts';
 import { ownServices, seeServices } from './right-code.ts';
 import { askPlaywright, servicePorts, webUrlVariable } from './run-check.ts';
 
 const CONFIG_NAME = /(^|\/)playwright[\w.-]*\.config\.[cm]?[jt]s$/;
 const MOST_CONFIGS = 5;
 const CONFIG_TIMEOUT_MS = 20_000;
+const LEAVE_IT = `nothing, if those tests are meant for another server; ${CLI} exec runs them and calls them unverified`;
 
 /** The project's Playwright configs, nearest the top of the worktree first. */
 async function playwrightConfigs(worktree: string): Promise<string[]> {
@@ -44,13 +45,13 @@ function judged(name: string, facts: LaneFacts, { targets, without }: Awaited<Re
   const check = { name: `tests ${name}`, ok: true, fix: '' };
   for (const { code, says, fix } of targets) {
     if (code.kind !== 'elsewhere') continue;
-    const detail = `${says}, and ${describeElsewhere(code.pid, code.folder, facts.worktree)}, so ${CLI} exec refuses to run them`;
-    return { ...check, ok: false, detail, fix };
+    const detail = `${says}, ${whyNotHere(code, facts.worktree)}, so ${CLI} exec refuses to run them`;
+    return { ...check, ok: false, detail, fix: fix ?? '' };
   }
   for (const { code, says, fix } of targets) {
     if (code.kind === 'here' && code.service !== null) continue;
-    const why = code.kind === 'cant-tell' ? code.why : 'not to this lane, so a run there tests whatever answers';
-    return { ...check, warning: true, detail: `${says}, ${code.kind === 'cant-tell' ? 'and ' : ''}${why}`, fix };
+    const why = code.kind === 'cant-tell' ? `and ${code.why}` : 'not to this lane, so a run there tests whatever answers';
+    return { ...check, warning: true, detail: `${says}, ${why}`, fix: fix ?? LEAVE_IT };
   }
   if (without.length > 0) {
     const detail = `${name} sets no baseURL, so ${CLI} exec can't tell which server the tests open`;
@@ -83,6 +84,7 @@ export async function testChecks(deps: EnvDeps, config: ProjectConfig, lane: Lan
     pid: process.pid,
     worktree: lane.worktree,
     services: ownServices(seen),
+    unsure: seen.unsure,
     urlVariable: webUrlVariable(config, lane, env),
     judge: null,
   };

@@ -11,20 +11,22 @@ import type { LaneInfo } from '../registry/types.ts';
 import type { EnvDeps } from './deps.ts';
 import {
   BASE_URL_ENV,
-  describeElsewhere,
   FACTS_FILE,
   JUDGEMENT_SUFFIX,
-  OPEN_A_PATH,
+  portsOpened,
   REPORT_SUFFIX,
   REPORTER_ENV,
+  settle,
+  whyNotHere,
+  type Finding,
   type Judgement,
   type LaneFacts,
   type PlaywrightReport,
-  type Verdict,
 } from './playwright.ts';
 import {
   freshPortFixes,
   judgeAddress,
+  NOTHING_SEEN,
   ownServices,
   seeServices,
   type KnownFolders,
@@ -71,7 +73,8 @@ export function webUrlVariable(config: ProjectConfig | null, lane: LaneInfo, env
 export function servicePorts(config: ProjectConfig | null, lane: LaneInfo): ServicePort[] {
   return (config?.services ?? []).flatMap(({ name }) => {
     const port = lane.ports.find(p => p.service === name)?.port;
-    return port === undefined ? [] : [{ name, port }];
+    const leader = lane.processes.find(p => p.service === name)?.pid;
+    return port === undefined ? [] : [{ name, port, ...(leader === undefined ? {} : { leader }) }];
   });
 }
 
@@ -164,7 +167,7 @@ function readReports(open: string): Reported[] {
     });
 }
 
-/** The refusal of a lane whose service's port another folder's process answers on; null when none does. */
+/** The refusal of a lane whose service's port another worktree's process answers on; null when none does. */
 export function wrongService(processes: Pick<ProcessTable, 'info'>, seen: ServicesSeen, worktree: string): Refusal | null {
   const [first] = seen.elsewhere;
   if (!first) return null;
@@ -183,16 +186,6 @@ export function wrongService(processes: Pick<ProcessTable, 'info'>, seen: Servic
     }),
     freshPortFixes(pids),
   );
-}
-
-interface Finding {
-  verdict: Verdict;
-  reason: string;
-  fix: string | null;
-  /** Playwright was ended before its first test. */
-  stopped?: boolean;
-  /** Nothing is known of the tests, not even whether they open the app. */
-  unseen?: boolean;
 }
 
 interface Reported {
@@ -217,7 +210,7 @@ export class RunCheck {
   private readonly seen: Promise<ServicesSeen>;
   private readonly open: string;
   private readonly known: KnownFolders;
-  private before: ServicesSeen = { elsewhere: [], unread: [], answering: [] };
+  private before: ServicesSeen = NOTHING_SEEN;
   private env: NodeJS.ProcessEnv = {};
 
   /** Starts reading what `begin` waits for, so that reading runs beside the rest of what `exec` does first. */
@@ -237,7 +230,7 @@ export class RunCheck {
     this.seen.catch(() => undefined);
   }
 
-  /** The command's environment; throws a refusal when another folder's code answers on a port of the lane's. */
+  /** The command's environment; throws a refusal when another worktree's code answers on a port of the lane's. */
   async begin(env: NodeJS.ProcessEnv, urlVariable: string | null): Promise<NodeJS.ProcessEnv> {
     const { deps } = this;
     this.env = env;
@@ -257,6 +250,7 @@ export class RunCheck {
       pid: process.pid,
       worktree: this.lane.worktree,
       services: ownServices(this.before),
+      unsure: this.before.unsure,
       urlVariable,
       judge: [process.execPath, besideThis('playwright-judge', 'ts')],
     };
@@ -330,11 +324,9 @@ export class RunCheck {
     }
     const doubtful = findings.find(f => f.verdict === 'unverified');
     if (doubtful) return doubtful;
-    const unread = [...before.unread, ...seen.unread][0];
-    if (unread) {
-      const reason = `the folder of what answers on ${unread.name}'s port ${String(unread.port)} can't be read`;
-      return { verdict: 'unverified', reason, fix: null };
-    }
+    const ports = reported.flatMap(({ report }) => portsOpened(report));
+    const unsure = [...before.unsure, ...seen.unsure].find(s => ports.includes(s.port));
+    if (unsure) return { verdict: 'unverified', reason: `the tests opened ${unsure.name}, and ${unsure.why}`, fix: null };
     const gone = before.answering.find(s => !seen.answering.some(now => now.port === s.port));
     if (gone) {
       const fix = `run ${CLI} up, then the tests again`;
@@ -349,19 +341,16 @@ export class RunCheck {
         report.phase === 'config' ? 'Playwright ended before its first test' : "Playwright's report could not be judged";
       return { verdict: 'unverified', reason, fix: null };
     }
-    if (judgement.verdict === 'wrong-code') {
-      const { verdict, reason, fix } = judgement;
-      return { verdict, reason, fix, stopped: true };
-    }
-    const opened = judgement.watch.find(w => report.ran.includes(w.at));
-    if (opened) return { verdict: 'wrong-code', reason: opened.reason, fix: OPEN_A_PATH };
+    const { worktree } = this.lane;
+    const finding = settle(report, judgement, worktree);
+    if (finding.verdict !== 'verified') return finding;
     for (const url of judgement.recheck) {
-      const code = await judgeAddress(this.deps.system, { worktree: this.lane.worktree, services: [] }, url);
-      if (code.kind !== 'elsewhere') continue;
-      const reason = `as the tests ended, at ${url} ${describeElsewhere(code.pid, code.folder, this.lane.worktree)}`;
-      return { verdict: 'wrong-code', reason, fix: null };
+      const code = await judgeAddress(this.deps.system, { worktree, services: ownServices(this.before) }, url);
+      if (code.kind === 'here' || code.kind === 'silent') continue;
+      const verdict = code.kind === 'elsewhere' ? 'wrong-code' : 'unverified';
+      return { verdict, reason: `the tests opened ${url}, ${whyNotHere(code, worktree)} as they ended`, fix: null };
     }
-    return { verdict: judgement.verdict, reason: judgement.reason, fix: judgement.fix };
+    return finding;
   }
 
   private tell({ verdict, reason, fix, stopped, unseen }: Finding, code: number): void {
@@ -394,7 +383,7 @@ export class RunCheck {
         lane: lane.id,
         worktree: lane.worktree,
         cwd: deps.cwd,
-        command: withoutSecrets(this.argv, this.env),
+        command: withoutSecrets(this.argv, this.env, deps.cwd),
         commandExit,
         exit,
         startedAt: this.startedAt,

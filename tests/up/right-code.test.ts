@@ -23,22 +23,35 @@ const CONFIG = {
   services: { site: { type: 'web', start: 'exec node site.mjs', ready: { kind: 'http', path: '/' }, timeoutSeconds: 10 } },
 };
 
-/** Plays Playwright Test's part: it reads the config, gives it to the reporter the environment names, and then runs its tests. */
+/**
+ * Plays Playwright Test's part: it gives the reporter the environment names the config's projects, runs a test for each
+ * and reports the pages it opens, as version 1.64 does or, with FAKE_VERSION=1.58.0, as that version does.
+ */
 const PLAYWRIGHT = `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
 const configFile = path.join(process.cwd(), 'playwright.config.ts');
-const baseURL = new Function('process', 'return ' + /baseURL: (.*),/.exec(fs.readFileSync(configFile, 'utf8'))[1])(process);
+const valueOf = text => new Function('process', 'return ' + text)(process);
+const urls = [...fs.readFileSync(configFile, 'utf8').matchAll(/baseURL: (.*),/g)].map(match => valueOf(match[1]));
 const Reporter = require(process.env.PW_TEST_REPORTER);
 const reporter = new Reporter({});
-const project = { name: '', use: { baseURL } };
+const projects = urls.map((baseURL, i) => ({ name: 'p' + i, use: { baseURL } }));
 const file = path.join(process.cwd(), 'tests', 'a.spec.ts');
-reporter.onConfigure({ version: '1.64.0', configFile, projects: [project], webServer: null });
-reporter.onBegin({ suites: [{ project: () => project }], allTests: () => [{ location: { file } }] });
-fs.appendFileSync('tests-ran', baseURL + '\\n');
-fs.readFileSync(file, 'utf8').split('\\n').forEach((text, i) => {
-  if (text.includes('goto(')) reporter.onStepBegin({}, {}, { category: 'pw:api', title: 'Navigate', location: { file, line: i + 1 } });
-});
+const version = process.env.FAKE_VERSION ?? '1.64.0';
+reporter.onConfigure({ version, configFile, projects, webServer: null });
+reporter.onBegin({ suites: projects.map(project => ({ project: () => project })), allTests: () => [{ location: { file } }] });
+for (const project of projects) {
+  fs.appendFileSync('tests-ran', project.use.baseURL + '\\n');
+  const test = { location: { file, line: 1 }, parent: { project: () => project } };
+  fs.readFileSync(file, 'utf8').split('\\n').forEach((text, i) => {
+    const opened = /goto\\((.*)\\)/.exec(text);
+    if (!opened) return;
+    const url = valueOf(opened[1]);
+    const { pathname } = new URL(url, project.use.baseURL);
+    const step = version === '1.64.0' ? { title: 'Navigate', params: { url } } : { title: 'Navigate to "' + pathname + '"' };
+    reporter.onStepBegin(test, {}, { category: 'pw:api', location: { file, line: i + 1 }, ...step });
+  });
+}
 reporter.onEnd({ status: 'passed' });
 console.log('1 passed');
 `;
@@ -51,7 +64,8 @@ interface Site {
   other: string;
   exec: (argv: readonly string[], over?: Partial<EnvDeps>) => Promise<{ code: number; said: string[] }>;
   runs: () => RunRecord[];
-  foreign: (port: number) => Promise<number>;
+  /** Starts a server from the other worktree: its copy of the lane's, or another script. */
+  foreign: (port: number, script?: string) => Promise<number>;
 }
 
 function executable(file: string, text: string): void {
@@ -59,17 +73,21 @@ function executable(file: string, text: string): void {
   fs.writeFileSync(file, text, { mode: 0o755 });
 }
 
-function playwrightConfig(dir: string, baseURL: string): void {
-  fs.writeFileSync(
-    path.join(dir, 'playwright.config.ts'),
-    `export default defineConfig({\n  use: {\n    baseURL: ${baseURL},\n  },\n});\n`,
-  );
+function playwrightConfig(dir: string, ...baseURLs: string[]): void {
+  const uses = baseURLs.map(baseURL => `  use: {\n    baseURL: ${baseURL},\n  },\n`);
+  fs.writeFileSync(path.join(dir, 'playwright.config.ts'), `export default defineConfig({\n${uses.join('')}});\n`);
 }
 
-async function site(t: TestContext): Promise<Site> {
+/** A project with its web app up in a lane; `apart` adds a service its config starts in a folder outside the worktree. */
+async function site(t: TestContext, { apart = false } = {}): Promise<Site> {
   const w = world(t);
   fs.writeFileSync(path.join(w.project, 'site.mjs'), SITE_SERVER);
-  w.write(CONFIG);
+  fs.copyFileSync(path.join(w.project, 'site.mjs'), path.join(w.project, 'mail.mjs'));
+  fs.mkdirSync(path.join(w.root, 'api'));
+  fs.writeFileSync(path.join(w.root, 'api', 'api.mjs'), SITE_SERVER.replace('process.env.AGENTLANE_SITE_PORT ?? ', ''));
+  const start = 'cd ../api && exec node api.mjs "$AGENTLANE_API_PORT"';
+  const api = { type: 'api', start, ready: { kind: 'http', path: '/' }, timeoutSeconds: 10 };
+  w.write(apart ? { ...CONFIG, services: { ...CONFIG.services, api } } : CONFIG);
   executable(path.join(w.project, 'node_modules', '.bin', 'playwright'), PLAYWRIGHT);
   executable(path.join(w.project, 'node_modules', '@playwright', 'test', 'cli.js'), PLAYWRIGHT);
   fs.writeFileSync(path.join(w.project, 'package.json'), JSON.stringify({ scripts: { e2e: 'playwright test' } }));
@@ -84,7 +102,7 @@ async function site(t: TestContext): Promise<Site> {
   const other = path.join(w.root, 'other');
   git('worktree', 'add', '-q', other);
   const result = await up(w.deps(), OPTIONS);
-  assert.equal(result.doctor.ok, true, failures(result));
+  assert.equal(result.doctor.ok, !apart, failures(result));
   const port = result.lane.ports.find(p => p.service === 'site')?.port ?? 0;
   return {
     w,
@@ -96,8 +114,8 @@ async function site(t: TestContext): Promise<Site> {
       return { code, said };
     },
     runs: () => readRuns(laneDir(w.state, result.lane.id)),
-    foreign: async port => {
-      const child = spawn(process.execPath, ['site.mjs', String(port)], { cwd: other, stdio: 'ignore' });
+    foreign: async (port, script = 'site.mjs') => {
+      const child = spawn(process.execPath, [script, String(port)], { cwd: other, stdio: 'ignore' });
       t.after(() => child.kill('SIGKILL'));
       await until(() => (realServiceSystem.listeners(port) ?? []).includes(child.pid ?? 0), 15_000);
       return child.pid ?? 0;
@@ -193,18 +211,56 @@ test(
   },
 );
 
+test("Playwright is stopped at its first test when one of its projects points at another worktree's server", LIMIT, async t => {
+  const s = await site(t);
+  playwrightConfig(s.w.project, 'process.env.PLAYWRIGHT_TEST_BASE_URL', `'http://localhost:${String(FIXED)}'`);
+  await s.foreign(FIXED);
+  const { code, said } = await s.exec(['node_modules/.bin/playwright', 'test']);
+  assert.equal(code, 3);
+  assert.match(
+    said.join('\n'),
+    /stopped before any test ran: playwright\.config\.ts:6 sets baseURL to \S+ for project p1, and pid /,
+  );
+  assert.equal(fs.existsSync(path.join(s.w.project, 'tests-ran')), false);
+});
+
+test('tests that open a server past baseURL fail, or leave the run unverified when it may be meant for them', LIMIT, async t => {
+  const s = await site(t);
+  playwrightConfig(s.w.project, 'process.env.PLAYWRIGHT_TEST_BASE_URL');
+  const MAIL = FIXED + 1;
+  await s.foreign(FIXED);
+  await s.foreign(MAIL, 'mail.mjs');
+  const copy = `'http://localhost:${String(FIXED)}/'`;
+  const built = `'http://localhost:' + Number(process.env.OLD_PORT) + '/'`;
+  const old = { FAKE_VERSION: '1.58.0' };
+  for (const [opened, env, exit, line] of [
+    [copy, {}, 3, /wrong code: tests\/a\.spec\.ts:2 opened http:\/\/localhost:\d+, and pid \d+ answers there with the code of /],
+    [built, {}, 3, /wrong code: tests\/a\.spec\.ts:2 opened /],
+    [copy, old, 3, /wrong code: tests\/a\.spec\.ts:2 names http:\/\/localhost:\d+, and pid /],
+    [built, old, 0, /unverified: tests\/a\.spec\.ts:2 names an address agentlane can't read/],
+    [`'http://localhost:${String(MAIL)}/'`, {}, 0, /unverified: .*answers there from .*, maybe as a server the worktrees share/],
+  ] as const) {
+    fs.writeFileSync(
+      path.join(s.w.project, 'tests', 'a.spec.ts'),
+      `test('a', async ({ page }) => {\n  await page.goto(${opened});\n});\n`,
+    );
+    const over = { env: { ...s.w.deps().env, OLD_PORT: String(FIXED), ...env } };
+    const { code, said } = await s.exec(['node_modules/.bin/playwright', 'test'], over);
+    assert.equal(code, exit, said.join('\n'));
+    assert.match(said.join('\n'), line);
+    assert.equal(s.runs()[0]?.verdict, exit === 3 ? 'wrong-code' : 'unverified');
+  }
+});
+
 test(
-  "a test that opens another worktree's server by its full address fails the run, though its config points at the lane",
+  "a service that the lane's own config starts elsewhere stops no command, and tests of the lane's app stay verified",
   LIMIT,
   async t => {
-    const s = await site(t);
+    const s = await site(t, { apart: true });
+    assert.deepEqual(await s.exec(['ls', '-d', '.']), { code: 0, said: [] });
     playwrightConfig(s.w.project, 'process.env.PLAYWRIGHT_TEST_BASE_URL');
-    const spec = path.join(s.w.project, 'tests', 'a.spec.ts');
-    fs.writeFileSync(spec, `test('a', async ({ page }) => {\n  await page.goto('http://localhost:${String(FIXED)}/');\n});\n`);
-    await s.foreign(FIXED);
-    const { code, said } = await s.exec(['node_modules/.bin/playwright', 'test']);
-    assert.equal(code, 3);
-    assert.match(said.join('\n'), /wrong code: tests\/a\.spec\.ts:2 names http:\/\/localhost:\d+/);
+    assert.deepEqual(await s.exec(['node_modules/.bin/playwright', 'test']), { code: 0, said: [] });
+    assert.equal(s.runs()[0]?.verdict, 'verified');
   },
 );
 
@@ -242,7 +298,7 @@ test("a server whose folder can't be read stops nothing, and leaves the tests ag
   assert.deepEqual(await s.exec(['ls', '-d', '.'], { system: blind }), { code: 0, said: [] });
   const { code, said } = await s.exec(['node_modules/.bin/playwright', 'test'], { system: blind });
   assert.equal(code, 0);
-  assert.match(said.join('\n'), /unverified: the folder of what answers on site's port \d+ can't be read/);
+  assert.match(said.join('\n'), /unverified: .*the folder of what answers on site's port \d+ can't be read/);
 });
 
 test("an exec inside another's command is neither refused nor recorded as a run of its own", LIMIT, async t => {

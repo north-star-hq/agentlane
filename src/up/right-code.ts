@@ -2,14 +2,23 @@ import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { CLI } from '../name.ts';
-import { runsElsewhere } from '../services/services.ts';
+import { chainFrom } from '../processes.ts';
+import { listenersOn, runsElsewhere } from '../services/services.ts';
 import type { ServiceSystem } from '../services/system.ts';
 
 /** A lane's service and the port it claimed for it. */
 export interface ServicePort {
   name: string;
   port: number;
+  /** The process `up` started for it. */
+  leader?: number;
+}
+
+/** A service whose code may not be this worktree's, and why that can't be told. */
+export interface UnsureService extends ServicePort {
+  why: string;
 }
 
 /** A process that listens on a port and serves the code of `folder`. */
@@ -86,28 +95,32 @@ async function listeningOn(
 }
 
 export interface ServicesSeen {
-  /** The services whose port another folder's process listens on, with that process. */
+  /** The services whose port another worktree's process answers on, with that process. */
   elsewhere: (ServicePort & Server)[];
-  /** The services whose listener, or its folder, can't be read. */
-  unread: ServicePort[];
+  unsure: UnsureService[];
   /** The services something listens for. */
   answering: ServicePort[];
 }
 
+export const NOTHING_SEEN: ServicesSeen = { elsewhere: [], unsure: [], answering: [] };
+
 /** The services whose every listener runs this worktree's code. */
 export function ownServices(seen: ServicesSeen): ServicePort[] {
-  const others = [...seen.unread, ...seen.elsewhere].map(s => s.port);
+  const others = [...seen.unsure, ...seen.elsewhere].map(s => s.port);
   return seen.answering.filter(s => !others.includes(s.port));
 }
 
-/** Whose code answers on each service's port, judged as `doctor` judges it. */
+/**
+ * Whose code answers on each service's port. A listener outside the worktree is another worktree's only when its folder
+ * says so and the lane's own `up` didn't start it: a service may run in a container or from another repository.
+ */
 export async function seeServices(
   system: ServiceSystem,
   worktree: string,
   services: readonly ServicePort[],
   known: KnownFolders = new Map(),
 ): Promise<ServicesSeen> {
-  const seen: ServicesSeen = { elsewhere: [], unread: [], answering: [] };
+  const seen: ServicesSeen = { elsewhere: [], unsure: [], answering: [] };
   if (services.length === 0) return seen;
   const listening = await listeningOn(
     system,
@@ -117,10 +130,19 @@ export async function seeServices(
   );
   for (const service of services) {
     const listeners = listening.get(service.port) ?? null;
-    if (listeners === null || listeners.some(l => l.folder === null)) seen.unread.push(service);
+    if (listeners === null || listeners.some(l => l.folder === null)) {
+      const why = `the folder of what answers on ${service.name}'s port ${String(service.port)} can't be read`;
+      seen.unsure.push({ ...service, why });
+    }
     if (listeners !== null && listeners.length > 0) seen.answering.push(service);
     for (const { pid, folder } of listeners ?? []) {
-      if (folder !== null && runsElsewhere(folder, worktree)) seen.elsewhere.push({ ...service, pid, folder });
+      if (folder === null || !runsElsewhere(folder, worktree)) continue;
+      const own = listenersOn(system, service.port, service.leader ?? null)?.some(l => l.pid === pid && l.ours);
+      const why = own
+        ? `the lane's config starts ${service.name} in ${folder}`
+        : notAnotherWorktree(system, { pid, folder }, worktree);
+      if (why === null) seen.elsewhere.push({ ...service, pid, folder });
+      else seen.unsure.push({ ...service, why });
     }
   }
   return seen;
@@ -139,14 +161,19 @@ export function freshPortFixes(pids: readonly number[]): string[] {
 export type AddressCode =
   /** This worktree's: the lane's `service`, or another process of this worktree, `pid`. */
   | { kind: 'here'; service: string | null; pid: number | null }
+  /** Another worktree's copy of what this lane serves. */
   | ({ kind: 'elsewhere' } & Server)
   | { kind: 'silent' }
-  | { kind: 'cant-tell'; why: string };
+  /** Another machine's, a server's that is no copy of the lane's for sure, or that of a process nothing can be read of. */
+  | { kind: 'cant-tell'; of: 'machine' | 'server' | 'process'; why: string };
 
 export interface AddressSite {
   worktree: string;
+  /** The process that runs the tests, which may have started the server itself. */
+  runner?: number;
   /** The lane's services whose code was already found to be this worktree's. */
   services: readonly ServicePort[];
+  unsure?: readonly UnsureService[];
 }
 
 const LOOPBACK = /^(localhost|.+\.localhost|127(\.\d{1,3}){3}|0\.0\.0\.0|::1?|host\.docker\.internal)$/i;
@@ -187,50 +214,100 @@ function holdsNoProject(folder: string): boolean {
   );
 }
 
-export async function judgeAddress(system: ServiceSystem, site: AddressSite, address: string): Promise<AddressCode> {
-  let url: URL;
+function realOf(file: string): string {
   try {
-    url = new URL(address);
+    return fs.realpathSync(file);
   } catch {
-    return { kind: 'cant-tell', why: `${address} is not a full address` };
+    return file;
   }
-  const port = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
-  if (!(await onThisMachine(url.hostname.replace(/^\[|\]$/g, '')))) {
-    return { kind: 'cant-tell', why: `${url.host} is not on this machine` };
-  }
-  const service = site.services.find(s => s.port === port);
-  if (service) return { kind: 'here', service: service.name, pid: null };
-  const listeners = (await listeningOn(system, [port], site.worktree)).get(port) ?? null;
-  if (listeners === null) return { kind: 'cant-tell', why: `what listens on ${String(port)} can't be read` };
-  for (const { pid, folder } of listeners) {
-    if (folder === null || !runsElsewhere(folder, site.worktree)) continue;
-    const command = system.processes.info(pid)?.command ?? '';
-    if (passesOn(command) || holdsNoProject(folder)) {
-      const program = path.basename(command.trim().split(/\s+/)[0] ?? '') || 'a program';
-      return {
-        kind: 'cant-tell',
-        why: `${program} (pid ${String(pid)}) answers there, and where it sends requests can't be read`,
-      };
-    }
-    return { kind: 'elsewhere', pid, folder };
-  }
-  const unread = listeners.find(l => l.folder === null);
-  if (unread) return { kind: 'cant-tell', why: `the folder of pid ${String(unread.pid)}, which answers there, can't be read` };
-  const [first] = listeners;
-  return first ? { kind: 'here', service: null, pid: first.pid } : { kind: 'silent' };
 }
 
-/** The repository a folder belongs to, by its `.git` folder, which every worktree of the repository shares; null outside git. */
-export function repositoryOf(folder: string): string | null {
+/** The checkout a folder is in, and its repository by its `.git` folder, which every worktree of it shares; null outside git. */
+function checkoutOf(folder: string): { root: string; repository: string } | null {
   for (let dir = path.resolve(folder); ; dir = path.dirname(dir)) {
     const git = path.join(dir, '.git');
     try {
-      if (fs.statSync(git).isDirectory()) return fs.realpathSync(git);
+      const root = fs.realpathSync(dir);
+      if (fs.statSync(git).isDirectory()) return { root, repository: fs.realpathSync(git) };
       const target = /^gitdir: (.*)$/m.exec(fs.readFileSync(git, 'utf8'))?.[1] ?? '';
       const shared = /^(.*)[\\/]worktrees[\\/][^\\/]+$/.exec(path.resolve(dir, target.trim()))?.[1];
-      return fs.realpathSync(shared ?? path.resolve(dir, target.trim()));
+      return { root, repository: fs.realpathSync(shared ?? path.resolve(dir, target.trim())) };
     } catch {
       if (dir === path.dirname(dir)) return null;
     }
   }
+}
+
+/** Why a server outside `worktree` can't be said to run another worktree's code; null when it does. */
+function notAnotherWorktree(system: ServiceSystem, { pid, folder }: Server, worktree: string): string | null {
+  const command = system.processes.info(pid)?.command ?? '';
+  if (passesOn(command) || holdsNoProject(folder)) {
+    const program = path.basename(command.trim().split(/\s+/)[0] ?? '') || 'a program';
+    return `${program} (pid ${String(pid)}) answers there, and where it sends requests can't be read`;
+  }
+  const own = checkoutOf(worktree);
+  const theirs = checkoutOf(folder);
+  if (own !== null && theirs !== null && theirs.repository === own.repository && theirs.root !== own.root) return null;
+  return `pid ${String(pid)} answers there from ${folder}, which is no other worktree of this repository`;
+}
+
+/** What a process runs and where in its checkout, without what differs between copies of one server: its port, host and options. */
+function roleOf(system: ServiceSystem, pid: number, folder: string): string | null {
+  const root = checkoutOf(folder)?.root;
+  const [program, ...rest] = (system.processes.info(pid)?.command ?? '').trim().split(/\s+/);
+  if (root === undefined || !program) return null;
+  const words = rest.flatMap(word => {
+    const named = word.replace(/^file:\/\//, '');
+    if (/^[-([]|^[\d.:]+$|^localhost\b|:\/\//.test(named)) return [];
+    const at = realOf(path.resolve(folder, named));
+    return at.startsWith(root + path.sep) ? path.relative(root, at) : at;
+  });
+  return JSON.stringify([path.relative(root, realOf(folder)), path.basename(program), ...new Set(words)]);
+}
+
+/** Why another worktree's server isn't sure to be a copy of what the lane serves, as a shared one isn't; null when it is one. */
+function notACopy(system: ServiceSystem, { pid, folder }: Server, site: AddressSite): string | null {
+  for (const process of chainFrom(system.processes, pid)) {
+    if (process.pid === site.runner) return `pid ${String(pid)}, which Playwright started, answers there from ${folder}`;
+  }
+  const role = roleOf(system, pid, folder);
+  const own = site.services.flatMap(({ port }) =>
+    (system.listeners(port) ?? []).map(pid => roleOf(system, pid, system.processes.cwd(pid) ?? '/')),
+  );
+  if (role !== null && own.includes(role)) return null;
+  return `pid ${String(pid)} answers there from ${folder}, maybe as a server the worktrees share`;
+}
+
+export async function judgeAddress(system: ServiceSystem, site: AddressSite, address: string): Promise<AddressCode> {
+  const cantTell = (of: 'machine' | 'server' | 'process', why: string): AddressCode => ({ kind: 'cant-tell', of, why });
+  let url: URL;
+  try {
+    url = new URL(address);
+  } catch {
+    return cantTell('machine', `${address} is not a full address`);
+  }
+  if (url.protocol === 'file:') {
+    return runsElsewhere(path.dirname(fileURLToPath(url)), site.worktree)
+      ? cantTell('machine', 'it is a file outside this worktree')
+      : { kind: 'here', service: null, pid: null };
+  }
+  const port = Number(url.port || (/^(https|wss):$/.test(url.protocol) ? 443 : 80));
+  if (!(await onThisMachine(url.hostname.replace(/^\[|\]$/g, '')))) {
+    return cantTell('machine', `${url.host} is not on this machine`);
+  }
+  const service = site.services.find(s => s.port === port);
+  if (service) return { kind: 'here', service: service.name, pid: null };
+  const unsure = site.unsure?.find(s => s.port === port);
+  if (unsure) return cantTell('server', unsure.why);
+  const listeners = (await listeningOn(system, [port], site.worktree)).get(port) ?? null;
+  if (listeners === null) return cantTell('process', `what listens on ${String(port)} can't be read`);
+  for (const { pid, folder } of listeners) {
+    if (folder === null || !runsElsewhere(folder, site.worktree)) continue;
+    const why = notAnotherWorktree(system, { pid, folder }, site.worktree) ?? notACopy(system, { pid, folder }, site);
+    return why === null ? { kind: 'elsewhere', pid, folder } : cantTell('server', why);
+  }
+  const unread = listeners.find(l => l.folder === null);
+  if (unread) return cantTell('process', `the folder of pid ${String(unread.pid)}, which answers there, can't be read`);
+  const [first] = listeners;
+  return first ? { kind: 'here', service: null, pid: first.pid } : { kind: 'silent' };
 }

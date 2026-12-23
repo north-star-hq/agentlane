@@ -1,4 +1,5 @@
 import type { Judgement, LaneFacts, PlaywrightReport } from './playwright.ts' with { 'resolution-mode': 'import' };
+import type { AddressCode } from './right-code.ts' with { 'resolution-mode': 'import' };
 
 const childProcess = require('node:child_process') as typeof import('node:child_process');
 const fs = require('node:fs') as typeof import('node:fs');
@@ -29,16 +30,43 @@ interface Suite {
   allTests: () => { location: { file: string } }[];
 }
 
+interface Location {
+  file: string;
+  line: number;
+}
+
+interface Test {
+  location?: Location;
+  parent?: { project?: () => Project | undefined };
+}
+
 interface Step {
-  location?: { file: string; line: number };
+  category?: string;
+  title?: string;
+  params?: { url?: unknown };
+  location?: Location;
 }
 
 const RUN_FOLDER_ENV = 'AGENTLANE_RUN';
 const STOPPED_EXIT = 3;
 const JUDGE_TIMEOUT_MS = 30_000;
+/** How Playwright up to 1.52 titles a step that opens an address, how 1.53 to 1.62 do, which name its path alone, and what opens no server. */
+const ADDRESS_IN_TITLE =
+  /^(?:page|frame|apiRequestContext)\.(?:goto|get|post|put|patch|delete|head|fetch|addScriptTag|addStyleTag)\((.*)\)$/s;
+const PATH_IN_TITLE = /^(?:Navigate to|[A-Z]+) "(.*)"$/s;
+const LOOPBACK = /^(?:localhost|127\.0\.0\.1|\[::1\])$/;
+const NO_SERVER = /^(?:about|blob|chrome|chrome-extension|data|edge|javascript):/i;
 
 function text(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null;
+}
+
+function parsed(address: string, base?: string): URL | null {
+  try {
+    return new URL(address, base);
+  } catch {
+    return null;
+  }
 }
 
 class LaneReporter {
@@ -46,7 +74,7 @@ class LaneReporter {
   private facts: LaneFacts | null = null;
   private config: Config = {};
   private report: PlaywrightReport | null = null;
-  private readonly watched = new Set<string>();
+  private readonly judged = new Set<string>();
 
   constructor() {
     if (this.dir === undefined) return;
@@ -80,10 +108,19 @@ class LaneReporter {
     this.say('tests', projects.length > 0 ? projects : (this.config.projects ?? []), files);
   }
 
-  onStepBegin(_test: unknown, _result: unknown, step: Step): void {
-    if (this.watched.size === 0 || !step.location) return;
-    const at = `${step.location.file}:${String(step.location.line)}`;
-    if (this.watched.has(at) && this.report && !this.report.ran.includes(at)) this.report.ran.push(at);
+  onStepBegin(test: Test, _result: unknown, step: Step): void {
+    if (!this.report || step.category !== 'pw:api') return;
+    const title = step.title ?? '';
+    const address = text(step.params?.url) ?? ADDRESS_IN_TITLE.exec(title)?.[1];
+    const path = address === undefined ? PATH_IN_TITLE.exec(title)?.[1] : undefined;
+    const { file, line } = step.location ?? test.location ?? { file: this.report.configFile ?? '', line: 1 };
+    const at = `${file}:${String(line)}`;
+    if (address !== undefined) this.opened(address, at, test);
+    else if (path !== undefined && !NO_SERVER.test(path)) {
+      this.report.opens = true;
+      if (!this.judged.has(`${at} ${path}`)) this.report.paths.push({ path, at });
+      this.judged.add(`${at} ${path}`);
+    }
   }
 
   onEnd(): void {
@@ -130,6 +167,40 @@ class LaneReporter {
     }
   }
 
+  private opened(address: string, at: string, test: Test): void {
+    const { report, facts } = this;
+    if (!report || !facts || NO_SERVER.test(address)) return;
+    const base = text(test.parent?.project?.()?.use?.baseURL) ?? report.environmentURL ?? undefined;
+    const to = parsed(address, base);
+    if (!to) return;
+    report.opens = true;
+    const url = to.protocol === 'file:' ? to.href : `${to.protocol}//${to.host}`;
+    if (this.judged.has(url) || (base !== undefined && parsed(base)?.host === to.host)) return;
+    this.judged.add(url);
+    const service = LOOPBACK.test(to.hostname) ? facts.services.find(s => String(s.port) === to.port) : undefined;
+    const here: AddressCode | null = service ? { kind: 'here', service: service.name, pid: null } : null;
+    const file = here ? null : this.write(report);
+    const code = file === null ? here : (this.ask([file, url]) as AddressCode | null);
+    report.opened.push({ url, at, code });
+    this.write(report);
+  }
+
+  /** What the judge answers to `args`; null when it can't. */
+  private ask(args: readonly string[]): unknown {
+    const [command = '', ...rest] = this.facts?.judge ?? [];
+    const judged = childProcess.spawnSync(command, [...rest, ...args], {
+      encoding: 'utf8',
+      env: { ...process.env, NODE_OPTIONS: '' },
+      timeout: JUDGE_TIMEOUT_MS,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    try {
+      return JSON.parse(judged.stdout) as unknown;
+    } catch {
+      return null;
+    }
+  }
+
   private say(phase: 'config' | 'tests', projects: readonly Project[], files: string[]): void {
     const facts = this.facts;
     if (!facts) return;
@@ -148,7 +219,9 @@ class LaneReporter {
         return { url: text(url), port: typeof port === 'number' ? port : null };
       }),
       files,
-      ran: [],
+      opens: false,
+      opened: [],
+      paths: [],
     };
     const file = this.write(this.report);
     if (facts.judge === null) process.exit(0);
@@ -157,21 +230,8 @@ class LaneReporter {
       lanePorts.includes(/:(\d+)(\/|$)/.exec(p.baseURL ?? environmentURL ?? '')?.[1] ?? ''),
     );
     if (file === null || (phase === 'config' && onLane)) return;
-    const [command = '', ...args] = facts.judge;
-    const judged = childProcess.spawnSync(command, [...args, file], {
-      encoding: 'utf8',
-      env: { ...process.env, NODE_OPTIONS: '' },
-      timeout: JUDGE_TIMEOUT_MS,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    let judgement: Judgement;
-    try {
-      judgement = JSON.parse(judged.stdout) as Judgement;
-    } catch {
-      return;
-    }
-    for (const { at } of judgement.watch) this.watched.add(at);
-    if (judgement.stop) process.exit(STOPPED_EXIT);
+    const judgement = this.ask([file]) as Judgement | null;
+    if (judgement?.stop) process.exit(STOPPED_EXIT);
   }
 }
 

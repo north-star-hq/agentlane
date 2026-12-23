@@ -31,7 +31,7 @@ const scenarios: Record<RefusalCode, Scenario> = {
     const holderFolder = w.folder('holder');
     const seen = {
       elsewhere: [{ name: 'web', port: 41300, pid: 4188, folder: holderFolder }],
-      unread: [],
+      unsure: [],
       answering: [],
     };
     const server = { pid: 4188, ppid: 1, start: 'Mon Oct 12 08:00:00 2026', command: 'node site.mjs' };

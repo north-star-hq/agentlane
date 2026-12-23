@@ -1,24 +1,39 @@
 import fs from 'node:fs';
+import { createRequire, isBuiltin } from 'node:module';
 import path from 'node:path';
 
-/** An address on this machine that a test's source names. */
+/** An address that a test's source names. */
 export interface Mention {
   file: string;
   line: number;
   /** The address, or null for one built from values only the running test has. */
   url: string | null;
-  /** Whether the source sets it as the tests' baseURL, over the config's. */
+  /** Whether the source sets it as a baseURL, over the config's. */
   base: boolean;
+  /** Whether it is written out as an address of another machine. */
+  away: boolean;
+}
+
+export interface Sources {
+  mentions: Mention[];
+  /** The imports whose code wasn't read, as they lead to no file and no installed package. */
+  unfollowed: { file: string; line: number; name: string }[];
 }
 
 const MAX_FILES = 2000;
-const EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];
+const EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.json'];
 const IMPORTED = /(?:\bfrom|\bimport|\brequire\s*\(|\bimport\s*\()\s*(['"])([^'"\n]+)\1/g;
-const LOCAL_ADDRESS =
-  /\bhttps?:\/\/(?:localhost|[\w.-]+\.localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1?\])(?::(?:(\d+)|\$\{([^}]+)\}))?/gi;
-const OWN_BASE = /\bbaseURL\s*:\s*((?:`[^`\n]*`|[^,}`\n])+)/g;
+const TYPES_ONLY = /\b(?:import|export)\s+type\s[^'"`;]*?\bfrom\s*(['"])[^'"\n]+\1/g;
+const ADDRESS = /\b(https?|wss?):\/\/((?:\$\{[^{}]*\}|[^\s'"`/?#\\<>(){}$,;])*)(['"`]?\s*(?:\+|\.concat\b))?/gi;
+const LOCAL_HOST = /^(?:localhost|[\w.-]+\.localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1?\])$/i;
+const ENDS_IN_A_DOMAIN = /\}(?:\.[\w-]+)*\.(?!localhost\b)[a-z]{2,}(?::\d+)?$/i;
+const OWN_REQUEST = /\bhttps?\.(?:request|get)\(\s*(?!['"`\s])/;
+const BASE = /\bbaseURL\s*:\s*((?:`[^`\n]*`|[^,}`\n])+)|\b(?:const|let|var)\s+baseURL\b[^=\n]*=\s*([^;\n]+)/g;
 const AFTER_VARIABLE = /process\.env(?:\.(\w+)|\[['"](\w+)['"]\])!?\s*(?:\?\?|\|\|)[^;,]*$/;
+const AFTER_NAME = /(\w+)\s*(?::\s*\w+\s*)?=\s*['"`]?$/;
 const VARIABLE = /\bprocess\.env(?:\.(\w+)|\[['"](\w+)['"]\])/g;
+const TAKEN_APART = /\{([^{}]*)\}\s*(?::[^=;]*)?=\s*process\.env\b(?!\s*[.[])/g;
+const WHOLE_ENVIRONMENT = /\bprocess\.env\b(?!\s*(?:\?\.|\.\w|\[\s*['"]))|\bfrom\s+['"](?:node:)?process['"]/;
 const COMMENT = /^\s*(\/\/|\*|\/\*)/;
 
 function isFile(file: string): boolean {
@@ -29,21 +44,123 @@ function isFile(file: string): boolean {
   }
 }
 
-function resolveImport(from: string, specifier: string, roots: readonly string[]): string | null {
-  const alias = /^(?:[@~]\/|#)(.+)$/.exec(specifier)?.[1];
-  const bases =
-    alias !== undefined
-      ? roots.map(root => path.join(root, alias))
-      : specifier.startsWith('.')
-        ? [path.resolve(path.dirname(from), specifier)]
-        : [];
-  for (const base of bases) {
-    const bare = base.replace(/\.[cm]?jsx?$/, '');
-    const names = [base, ...EXTENSIONS.map(e => bare + e), ...EXTENSIONS.map(e => path.join(base, `index${e}`))];
-    const found = names.find(name => EXTENSIONS.includes(path.extname(name)) && isFile(name));
-    if (found) return found;
+function sourceAt(base: string): string | null {
+  const bare = base.replace(/\.[cm]?jsx?$/, '');
+  const names = [base, ...EXTENSIONS.map(e => bare + e), ...EXTENSIONS.map(e => path.join(base, `index${e}`))];
+  return names.find(name => EXTENSIONS.includes(path.extname(name)) && isFile(name)) ?? null;
+}
+
+interface PathMapping {
+  base: string;
+  paths: Record<string, string[]>;
+}
+
+interface TsConfig {
+  extends?: string | string[];
+  references?: { path: string }[];
+  compilerOptions?: { baseUrl?: string; paths?: Record<string, string[]> };
+}
+
+/** The path aliases of a tsconfig, those it extends and those it refers to, as Playwright itself resolves imports by them. */
+function aliasesOf(file: string, seen = new Set<string>()): PathMapping[] {
+  if (seen.has(file)) return [];
+  seen.add(file);
+  let config: TsConfig;
+  try {
+    const text = fs.readFileSync(file, 'utf8').replace(/("(?:[^"\\]|\\.)*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, '$1');
+    config = JSON.parse(text.replace(/,(?=\s*[}\]])/g, '')) as TsConfig;
+  } catch {
+    return [];
+  }
+  const { baseUrl, paths } = config.compilerOptions ?? {};
+  const dir = path.dirname(file);
+  const base = path.resolve(dir, baseUrl ?? '.');
+  const own = [...(paths ? [{ base, paths }] : []), ...(baseUrl === undefined ? [] : [{ base, paths: { '*': ['*'] } }])];
+  const more = [config.extends ?? [], (config.references ?? []).map(r => r.path)].flat().flatMap(name => {
+    const at = path.resolve(dir, name);
+    return aliasesOf([at, `${at}.json`, path.join(at, 'tsconfig.json')].find(isFile) ?? at, seen);
+  });
+  return [...own, ...more];
+}
+
+function byAlias(specifier: string, mappings: readonly PathMapping[]): string | null {
+  for (const { base, paths } of mappings) {
+    for (const [pattern, targets] of Object.entries(paths)) {
+      const [before = '', after] = pattern.split('*');
+      const matches = after === undefined ? specifier === pattern : specifier.startsWith(before) && specifier.endsWith(after);
+      if (!matches) continue;
+      const part = after === undefined ? '' : specifier.slice(before.length, specifier.length - after.length);
+      for (const target of targets) {
+        const found = sourceAt(path.resolve(base, target.replace('*', part)));
+        if (found) return found;
+      }
+    }
   }
   return null;
+}
+
+function* foldersFrom(file: string): Generator<string> {
+  for (let dir = path.dirname(file); ; dir = path.dirname(dir)) {
+    yield dir;
+    if (dir === path.dirname(dir)) return;
+  }
+}
+
+function isDependency(specifier: string, from: string): boolean {
+  const name = specifier
+    .split('/')
+    .slice(0, specifier.startsWith('@') ? 2 : 1)
+    .join('/');
+  for (const dir of foldersFrom(from)) {
+    try {
+      const listed = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')) as Record<string, object | undefined>;
+      if (['dependencies', 'devDependencies', 'peerDependencies'].some(kind => name in (listed[kind] ?? {}))) return true;
+    } catch {
+      continue;
+    }
+  }
+  return false;
+}
+
+/** Where an import leads: a file of the project's, code that isn't the project's or isn't code, or nowhere. */
+type Import = { file: string } | 'not-ours' | 'nowhere';
+
+class Imports {
+  private readonly mappings = new Map<string, PathMapping[]>();
+
+  resolve(from: string, specifier: string): Import {
+    if (isBuiltin(specifier)) return 'not-ours';
+    if (/^\.{0,2}\//.test(specifier) || specifier === '.' || specifier === '..') {
+      const at = path.resolve(path.dirname(from), specifier);
+      return this.ours(sourceAt(at) ?? at);
+    }
+    const aliased = byAlias(specifier, this.aliasesFor(from));
+    if (aliased) return this.ours(aliased);
+    try {
+      return this.ours(createRequire(from).resolve(specifier));
+    } catch (error) {
+      const installed = (error as { code?: string }).code === 'ERR_PACKAGE_PATH_NOT_EXPORTED';
+      return installed || isDependency(specifier, from) ? 'not-ours' : 'nowhere';
+    }
+  }
+
+  private ours(file: string): Import {
+    if (!isFile(file)) return 'nowhere';
+    return /[\\/]node_modules[\\/]/.test(file) || !EXTENSIONS.includes(path.extname(file)) ? 'not-ours' : { file };
+  }
+
+  private aliasesFor(from: string): PathMapping[] {
+    for (const dir of foldersFrom(from)) {
+      const known = this.mappings.get(dir);
+      if (known) return known;
+      const file = ['tsconfig.json', 'jsconfig.json'].map(name => path.join(dir, name)).find(isFile);
+      if (file === undefined) continue;
+      const found = aliasesOf(file);
+      this.mappings.set(dir, found);
+      return found;
+    }
+    return [];
+  }
 }
 
 /** The value of a source expression that names an environment variable, a literal or a constant of the same file. */
@@ -59,8 +176,9 @@ function valueOf(expression: string, source: string, env: NodeJS.ProcessEnv, dep
     const literal = /^(['"`])([^'"`]*)\1$/.exec(text)?.[2] ?? /^\d+$/.exec(text)?.[0];
     if (literal !== undefined) return filled(literal, source, env, depth);
     if (!/^\w+$/.test(text) || depth > 2) return null;
-    const assigned = new RegExp(`\\b(?:const|let|var)\\s+${text}\\s*(?::[^=\\n]+)?=\\s*([^\\n]+)`).exec(source)?.[1];
-    return assigned === undefined ? null : valueOf(assigned, source, env, depth + 1);
+    const assigned = [...source.matchAll(new RegExp(`\\b(const|let|var)\\s+${text}\\s*(?::[^=\\n]+)?=\\s*([^;\\n]+)`, 'g'))];
+    const [only] = assigned;
+    return assigned.length === 1 && only?.[1] === 'const' ? valueOf(only[2] ?? '', source, env, depth + 1) : null;
   }
   return null;
 }
@@ -77,50 +195,81 @@ function filled(template: string, source: string, env: NodeJS.ProcessEnv, depth:
   return text + template.slice(from);
 }
 
+type Address = Pick<Mention, 'url' | 'away'>;
+
+/** An address by what is written of its host and port, and what the source adds to it, if it does; null for no address. */
+function addressOf(
+  scheme: string,
+  written: string,
+  added: string | null,
+  source: string,
+  env: NodeJS.ProcessEnv,
+): Address | null {
+  const more = added !== null;
+  if (written === '') return more ? { url: null, away: false } : null;
+  const port = more && written.endsWith(':') ? valueOf(/^\s*[^\s)+,;]+/.exec(added)?.[0] ?? '', source, env) : null;
+  const place = filled(`${written}${port !== null && /^\d+$/.test(port) ? port : ''}`, source, env, 0);
+  if (place === null) return { url: null, away: ENDS_IN_A_DOMAIN.test(written) };
+  const local = LOCAL_HOST.test(place.replace(/^.*@/, '').replace(/:\d*$/, ''));
+  const whole = /:\d+$/.test(place) || !(more || place.endsWith(':'));
+  return { url: whole || !local ? `${scheme}://${place}` : null, away: !local };
+}
+
+/** The variables a source takes out of the environment by name, as `const { APP_URL } = process.env` does. */
+function takenApart(source: string): { index: number; names: string[] }[] {
+  return [...source.matchAll(TAKEN_APART)].map(match => ({
+    index: match.index,
+    names: (match[1] ?? '').split(',').flatMap(part => /^\s*(\w+)/.exec(part)?.[1] ?? []),
+  }));
+}
+
 function mentionsIn(file: string, source: string, env: NodeJS.ProcessEnv): Mention[] {
   const found: Mention[] = [];
-  let before = '';
+  const apart = takenApart(source);
+  const named = new Set(apart.flatMap(a => a.names));
+  const isSet = (name: string | undefined) => (env[name ?? ''] ?? '') !== '';
+  const isAddress = (value: string | undefined): value is string => /^(https?|wss?):\/\//.test(value ?? '');
+  let at = 0;
   source.split('\n').forEach((text, index) => {
-    const line = index + 1;
+    const start = at;
+    at += text.length + 1;
     if (COMMENT.test(text)) return;
-    for (const match of text.matchAll(LOCAL_ADDRESS)) {
-      const [whole, port, expression] = match;
-      const variable = AFTER_VARIABLE.exec(text.slice(0, match.index));
-      if (variable && (env[variable[1] ?? variable[2] ?? ''] ?? '') !== '') continue;
-      const value = expression === undefined ? port : valueOf(expression, source, env);
-      const url = expression === undefined ? whole : value === null ? null : whole.replace(/:\$\{.*$/, `:${value ?? ''}`);
-      found.push({ file, line, url, base: false });
+    const add = (address: Address, base = false) => found.push({ file, line: index + 1, base, ...address });
+    for (const match of text.matchAll(ADDRESS)) {
+      const before = text.slice(0, match.index);
+      const variable = AFTER_VARIABLE.exec(before);
+      if (variable && isSet(variable[1] ?? variable[2])) continue;
+      const name = AFTER_NAME.exec(before)?.[1];
+      if (name !== undefined && named.has(name) && isSet(name)) continue;
+      const added = match[3] === undefined ? null : text.slice(match.index + match[0].length);
+      const address = addressOf(match[1] ?? '', match[2] ?? '', added, source, env);
+      if (address) add(address);
     }
-    for (const match of text.matchAll(VARIABLE)) {
-      const value = env[match[1] ?? match[2] ?? ''] ?? '';
-      if (/^https?:\/\//.test(value)) found.push({ file, line, url: value, base: false });
+    const inLine = apart.filter(a => a.index >= start && a.index < at).flatMap(a => a.names);
+    const read = [...text.matchAll(VARIABLE)].map(match => match[1] ?? match[2] ?? '');
+    const all = WHOLE_ENVIRONMENT.test(text) && !/\}\s*(?::[^=;]*)?=\s*process\.env\b/.test(text) ? Object.keys(env) : [];
+    for (const value of [...inLine, ...read, ...all].map(variable => env[variable])) {
+      if (isAddress(value)) add({ url: value.replace(/\/\/[^/]*@/, '//'), away: false });
     }
-    for (const match of text.matchAll(OWN_BASE)) {
-      const expression = match[1] ?? '';
-      const context = `${before}${text.slice(0, match.index)}`;
-      const forTests = context.lastIndexOf('newContext(') <= Math.max(context.lastIndexOf('use('), context.lastIndexOf('extend'));
+    if (OWN_REQUEST.test(text)) add({ url: null, away: false });
+    for (const match of text.matchAll(BASE)) {
+      const expression = match[1] ?? match[2] ?? '';
       if (/^\s*(string|undefined|any|unknown)\b/.test(expression) || /\bbaseURL\b/.test(expression)) continue;
-      const url = valueOf(expression.replace(/[)\]]+\s*;?\s*$/, ''), source, env);
-      if (forTests || url !== null) found.push({ file, line, url, base: forTests });
+      add({ url: valueOf(expression.replace(/[)\]]+\s*;?\s*$/, ''), source, env), away: false }, true);
     }
-    before = `${before.slice(-400)}${text}\n`;
   });
   return found;
 }
 
 /**
- * The addresses on this machine that the tests' files, and the project's files they import, name in their source. It
- * misses one built outside those files, or imported through an alias other than `@/`, `~/` and `#`.
+ * The addresses that the tests' files, and the project's files they import, name in their source. An address that comes
+ * from a package, a file the tests read or an answer they get isn't among them.
  */
-export function readMentions(
-  files: readonly string[],
-  configFile: string | null,
-  roots: readonly string[],
-  env: NodeJS.ProcessEnv,
-): Mention[] {
+export function readSources(files: readonly string[], configFile: string | null, env: NodeJS.ProcessEnv): Sources {
   const queue = [...new Set(files)];
   const seen = new Set([...queue, ...(configFile === null ? [] : [configFile])]);
-  const found: Mention[] = [];
+  const imports = new Imports();
+  const read: Sources = { mentions: [], unfollowed: [] };
   for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
     let source: string;
     try {
@@ -128,14 +277,20 @@ export function readMentions(
     } catch {
       continue;
     }
-    found.push(...mentionsIn(file, source, env));
-    for (const match of source.matchAll(IMPORTED)) {
-      const next = resolveImport(file, match[2] ?? '', roots);
-      if (next === null || seen.has(next) || seen.size >= MAX_FILES || next.includes(`${path.sep}node_modules${path.sep}`))
+    read.mentions.push(...mentionsIn(file, source, env));
+    const lines = source.replace(TYPES_ONLY, types => types.replace(/[^\n]/g, ' ')).split('\n');
+    const code = lines.map(line => (COMMENT.test(line) ? '' : line)).join('\n');
+    for (const match of code.matchAll(IMPORTED)) {
+      const name = match[2] ?? '';
+      const next = imports.resolve(file, name);
+      if (next === 'not-ours' || (next !== 'nowhere' && seen.has(next.file))) continue;
+      if (next === 'nowhere' || seen.size >= MAX_FILES) {
+        read.unfollowed.push({ file, line: code.slice(0, match.index).split('\n').length, name });
         continue;
-      seen.add(next);
-      queue.push(next);
+      }
+      seen.add(next.file);
+      queue.push(next.file);
     }
   }
-  return found;
+  return read;
 }
