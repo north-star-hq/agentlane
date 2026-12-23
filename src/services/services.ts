@@ -3,7 +3,7 @@ import net from 'node:net';
 import path from 'node:path';
 import type { Clock } from '../clock.ts';
 import { tail } from '../hooks/run.ts';
-import { CLI } from '../name.ts';
+import { CLI, TOOL } from '../name.ts';
 import type { ReadyCheck, ServiceConfig } from '../project/config.ts';
 import type { ServiceProcess } from '../registry/types.ts';
 import type { ServiceSystem } from './system.ts';
@@ -182,7 +182,61 @@ export function listenersElsewhere(system: ServiceSystem, listeners: readonly Li
 }
 
 export function describeListeners(listeners: readonly Listener[]): string {
-  return listeners.map(l => `pid ${String(l.pid)} (${l.command.slice(0, 80)})`).join(', ');
+  return listeners.map(l => `pid ${String(l.pid)} (${l.command.trim().slice(0, 160)})`).join(', ');
+}
+
+/** What to change in a start command that leaves its server in the background. */
+export function runInForeground(service: string): string {
+  return `make services.${service}.start run its server in the foreground, such as postgres -D in place of pg_ctl start`;
+}
+
+/** How long a start command that exited with status 0 gets for a server it left in the background to listen. */
+const LEFT_SERVER_MS = 5000;
+/** How long a port gets to close once the service's processes are stopped, as a container's published port needs. */
+const CLOSING_MS = 1000;
+
+/** Who listens on the port once the service's start command has exited; none while it runs. */
+export async function listenersAfterExit(
+  system: ServiceSystem,
+  port: number,
+  proc: ServiceProcess,
+  clock: Clock,
+  pollMs = 250,
+): Promise<Listener[]> {
+  const leader = judgeLeader(system, proc);
+  if (leader !== 'gone' && leader !== 'pid-reused') return [];
+  const deadline = clock.now() + LEFT_SERVER_MS;
+  for (;;) {
+    const listeners = listenersOn(system, port, null) ?? [];
+    if (listeners.length > 0 || (system.exitStatus(proc.pid) ?? 0) !== 0 || clock.now() >= deadline) return listeners;
+    await clock.sleep(pollMs);
+  }
+}
+
+/**
+ * Names what still listens on a service's port once the service's own processes are stopped, and how to stop it: the
+ * toolkit signals nothing outside them. Null when nothing does.
+ */
+export async function stillListening(
+  system: ServiceSystem,
+  service: string,
+  port: number,
+  clock: Clock,
+  pollMs = 250,
+): Promise<string | null> {
+  const deadline = clock.now() + CLOSING_MS;
+  for (;;) {
+    const listeners = listenersOn(system, port, null) ?? [];
+    if (listeners.length === 0 && !(await connects('127.0.0.1', port)) && !(await connects('::1', port))) return null;
+    if (clock.now() >= deadline) {
+      const folders = new Set(listeners.flatMap(l => system.processes.cwd(l.pid) ?? []));
+      const where = folders.size > 0 ? `, running in ${[...folders].join(' and ')},` : '';
+      const who = listeners.length > 0 ? `${describeListeners(listeners)}${where}` : "a process this user can't see";
+      const kill = listeners.length > 0 ? `, or with kill ${listeners.map(l => String(l.pid)).join(' ')}` : '';
+      return `${who} still listens on ${String(port)}, the port of ${service}, and ${TOOL} did not stop it. Once you know nothing else needs it, stop it with the tool that started it${kill}. If ${service}'s start command left it there, ${runInForeground(service)}`;
+    }
+    await clock.sleep(pollMs);
+  }
 }
 
 export async function inspectService(
@@ -228,8 +282,14 @@ export function explainInspection(inspection: ServiceInspection): string {
   return parts.join('; ');
 }
 
+/**
+ * Astro 7 moves its server to the background when it detects an agent, and writes its output, a failed start's cause
+ * included, to .astro/ rather than to the service's log. It stays in the foreground when these are set.
+ */
+const STAY_IN_FOREGROUND = { ASTRO_DEV_BACKGROUND: '0', ASTRO_PREVIEW_BACKGROUND: '0' };
+
 export function startService(system: ServiceSystem, service: ServiceConfig, env: NodeJS.ProcessEnv, log: string): ServiceProcess {
-  const pid = system.spawnGroup(service.start, { cwd: service.cwd, env, log });
+  const pid = system.spawnGroup(service.start, { cwd: service.cwd, env: { ...STAY_IN_FOREGROUND, ...env }, log });
   const start = system.processes.startTimes([pid])?.get(pid);
   if (start === undefined) throw new ServiceFailed(service.name, `exited at once (pid ${String(pid)})`, log);
   return { service: service.name, pid, start, cwd: null };
@@ -245,6 +305,7 @@ export async function waitForService(
   pollMs = 250,
 ): Promise<ServiceProcess> {
   const deadline = clock.now() + service.timeoutMs;
+  let seenReady = false;
   for (;;) {
     const checkedAt = clock.now();
     const leader = judgeLeader(system, proc);
@@ -261,6 +322,13 @@ export async function waitForService(
     }
     const probe = await probeReady(service.ready, port);
     if (probe.ready && listeners !== null && listeners.length > 0) {
+      const groups = system.groups(listeners.map(l => l.pid));
+      const mayBeLeftBehind = listeners.some(l => groups?.get(l.pid) !== proc.pid);
+      if (mayBeLeftBehind && !seenReady) {
+        seenReady = true;
+        await clock.sleep(pollMs);
+        continue;
+      }
       const cwd = system.processes.cwd(proc.pid);
       return { ...proc, cwd: cwd ?? null, ...(leader === 'alive' ? { aliveAt: checkedAt } : {}) };
     }

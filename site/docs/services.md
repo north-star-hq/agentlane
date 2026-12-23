@@ -35,6 +35,8 @@ Services live under `services` in `agentlane.json`, by name. These are the examp
 
 `start` runs the server in the foreground on the port in `AGENTLANE_<NAME>_PORT`: the service's name upper-cased, with dashes as underscores. `up` starts it in its own process group, from the folder that holds `agentlane.json` unless `cwd` says otherwise, and logs it to a file in the lane's folder.
 
+A start command runs its server in the foreground and ends when the server does: `exec postgres -D "$DATA" -p "$AGENTLANE_DB_PORT"` rather than `pg_ctl start`, and `node server.mjs` rather than `node server.mjs &`. agentlane stops what runs under the start command and nothing else. When the command exits and leaves a server behind, `up` fails and names the process and how to stop it, and `release`, `restart` and parking report a server they find still listening on the service's port. `up` keeps Astro 7 in the foreground, where it otherwise moves to the background under an agent, by setting `ASTRO_DEV_BACKGROUND=0` and `ASTRO_PREVIEW_BACKGROUND=0` unless you set them yourself.
+
 A server has to take its port from that variable. One that hard-codes its port collides with the next lane's, and making it read the variable is the one change setup makes to such a server.
 
 > [!TIP]

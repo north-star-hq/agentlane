@@ -1,18 +1,23 @@
+import { BROWSER_DEBUG_SERVICE, BROWSER_STREAM_SERVICE } from '../browser/kinds.ts';
 import { CLI } from '../name.ts';
 import type { ProjectConfig, ProjectPlatform, ServiceConfig, SharedServiceConfig } from '../project/config.ts';
 import { PROJECT_PLATFORMS } from '../project/schema.ts';
+import { EMULATOR_SERVICE } from '../registry/config.ts';
 import type { Registry } from '../registry/registry.ts';
 import type { LaneInfo, LaneRef, ServiceProcess } from '../registry/types.ts';
 import {
   describeListeners,
   describeStop,
+  listenersAfterExit,
   listenersOn,
+  runInForeground,
   ServiceFailed,
   startService,
+  stillListening,
   stopService,
   waitForService,
 } from '../services/services.ts';
-import { serviceLog } from './lane-files.ts';
+import { laneDir, readUpRecord, serviceLog } from './lane-files.ts';
 import type { EnvDeps } from './deps.ts';
 
 export interface LaneServices {
@@ -43,6 +48,23 @@ export function recordedProcess(lane: LaneInfo, service: string): ServiceProcess
   return lane.processes.find(p => p.service === service) ?? null;
 }
 
+const NOT_SERVICES: readonly string[] = [BROWSER_DEBUG_SERVICE, BROWSER_STREAM_SERVICE, EMULATOR_SERVICE];
+
+/**
+ * Names what still listens on the ports of the services of a lane `up` ran in, once the lane's own processes are
+ * stopped. A lane that was only claimed runs no start command, so a server on its ports is its owner's.
+ */
+export async function leftServers(deps: LaneServices['deps'], stateDir: string, lane: LaneInfo): Promise<string[]> {
+  if (readUpRecord(laneDir(stateDir, lane.id)) === null) return [];
+  const left: string[] = [];
+  for (const { service, port } of lane.ports) {
+    if (NOT_SERVICES.includes(service)) continue;
+    const line = await stillListening(deps.system, service, port, deps.clock);
+    if (line !== null) left.push(line);
+  }
+  return left;
+}
+
 export async function stopClaimedService(c: LaneServices, recorded: ServiceProcess): Promise<string> {
   const outcome = await stopService(c.deps.system, recorded, c.deps.clock);
   const stopped = describeStop(recorded, outcome);
@@ -60,7 +82,7 @@ export async function startClaimedService(c: LaneServices, service: ServiceConfi
   if (foreign && foreign.length > 0) {
     throw new ServiceFailed(
       service.name,
-      `can't start: ${String(port)} is held by a process the toolkit did not start: ${describeListeners(foreign)}. Stop it, or run ${CLI} release and ${CLI} up for a fresh port`,
+      `can't start: ${String(port)} is held by a process the toolkit did not start: ${describeListeners(foreign)}. Stop it, or run ${CLI} release and ${CLI} up for a fresh port. If an earlier start of ${service.name} left it there, ${runInForeground(service.name)}`,
       null,
     );
   }
@@ -72,14 +94,23 @@ export async function startClaimedService(c: LaneServices, service: ServiceConfi
     if (ready.aliveAt !== undefined) c.registry.recordLeaderAlive(c.ref.id, ready, ready.aliveAt);
     return `started on ${String(port)} (pid ${String(proc.pid)}, log ${log})`;
   } catch (error) {
+    const listened = await listenersAfterExit(deps.system, port, proc, deps.clock);
     const outcome = await stopService(deps.system, proc, deps.clock);
+    const left = await stillListening(deps.system, service.name, port, deps.clock);
+    const cause = error instanceof Error ? error.message : String(error);
     if (outcome.kind === 'stopped' || outcome.kind === 'already-gone') {
       c.registry.forgetProcess(c.ref, service.name);
-      throw error;
+      if (left !== null) throw new ServiceFailed(service.name, `failed to start, and ${left}\n${cause}`, null);
+      if (listened.length === 0) throw error;
+      throw new ServiceFailed(
+        service.name,
+        `has a start command that exits and leaves its server in the background: ${describeListeners(listened)}, which is stopped now; ${runInForeground(service.name)}\n${cause}`,
+        null,
+      );
     }
     throw new ServiceFailed(
       service.name,
-      `failed to start, and could not be stopped after, so the lane keeps its record of it: ${describeStop(proc, outcome)}\n${error instanceof Error ? error.message : String(error)}`,
+      `failed to start, and could not be stopped after, so the lane keeps its record of it: ${describeStop(proc, outcome)}${left === null ? '' : `; ${left}`}\n${cause}`,
       null,
     );
   }

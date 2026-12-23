@@ -14,6 +14,7 @@ import {
   inspectService,
   judgeLeader,
   leaderAliveAt,
+  listenersAfterExit,
   listenersOn,
   probeReady,
   ServiceFailed,
@@ -753,6 +754,7 @@ function fakeStop(processes: Record<number, FakeProcess>, faults: Faults = {}) {
     spawnGroup: () => {
       throw new Error('the fake starts nothing');
     },
+    exitStatus: () => undefined,
     listeners: () => [],
     groups: pids => new Map(pids.flatMap(pid => (live.has(pid) ? [[pid, live.get(pid)?.pgid ?? 0] as const] : []))),
     groupMembers: pgid => {
@@ -1053,6 +1055,43 @@ test('a service that exits before it is ready fails with the tail of its log', a
     );
   });
 });
+
+test('a start command keeps Astro 7 in the foreground, unless the caller says otherwise', async t => {
+  const p = project(t);
+  const said = (file: string) => {
+    const text = path.join(p.dir, file);
+    return fs.existsSync(text) ? fs.readFileSync(text, 'utf8') : '';
+  };
+  const print = (file: string) => p.service(`echo "$ASTRO_DEV_BACKGROUND $ASTRO_PREVIEW_BACKGROUND" > ${file}`);
+  const env = { PATH: process.env.PATH };
+  startService(system, print('default'), env, p.log);
+  startService(system, print('caller'), { ...env, ASTRO_DEV_BACKGROUND: '1' }, p.log);
+  await until(() => said('default') !== '' && said('caller') !== '');
+  assert.deepEqual([said('default'), said('caller')], ['0 0\n', '1 0\n']);
+});
+
+for (const [status, finds] of [
+  [0, [4711]],
+  [1, []],
+] as const) {
+  test(`a start command that exits with status ${String(status)} before anything listens ${status === 0 ? 'is given time for the server it left to listen' : 'has failed, and nothing more is waited for'}`, async () => {
+    let now = 0;
+    const clock: Clock = {
+      now: () => now,
+      sleep: ms => {
+        now += ms;
+        return Promise.resolve();
+      },
+    };
+    const { system: fake } = fakeStop({ 4711: { pgid: 4711, ppid: 1, endsOn: [] } });
+    const later: ServiceSystem = { ...fake, exitStatus: () => status, listeners: () => (now >= 2000 ? [4711] : []) };
+    const found = await listenersAfterExit(later, 1, fakeLeader, clock);
+    assert.deepEqual(
+      found.map(l => l.pid),
+      finds,
+    );
+  });
+}
 
 test('a service that never becomes ready fails after its timeout, naming the last check', async t => {
   const p = project(t);

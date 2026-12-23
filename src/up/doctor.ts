@@ -32,7 +32,7 @@ import { readLaneNeeds } from '../registry/registry.ts';
 import { SHARED_READY_RUN_MAX_MS } from '../registry/shared.ts';
 import { describeRestarts } from '../registry/parks.ts';
 import type { LaneInfo, ParkStatus } from '../registry/types.ts';
-import { explainInspection, inspectService, listenersElsewhere } from '../services/services.ts';
+import { explainInspection, inspectService, listenersElsewhere, runInForeground } from '../services/services.ts';
 import type { EnvDeps } from './deps.ts';
 import { toolchainFindings } from './preflight.ts';
 
@@ -426,7 +426,7 @@ async function serviceChecks(deps: EnvDeps, config: ProjectConfig, lane: LaneInf
       detail: `${explainInspection(seen)}${code}`,
       fix:
         foreign.length > 0
-          ? `stop ${foreign.map(l => `pid ${String(l.pid)}`).join(', ')}, then ${UP}`
+          ? `stop ${foreign.map(l => `pid ${String(l.pid)}`).join(', ')}, then ${UP}${seen.leader === 'alive' ? '' : `; if ${service.name}'s start command left it there, ${runInForeground(service.name)}`}`
           : elsewhere.length > 0
             ? `make services.${service.name}.start run this worktree's code (its cwd and the paths it starts), then ${CLI} restart ${service.name}`
             : `${UP} (it restarts the service)`,

@@ -19,6 +19,7 @@ import type { Lane } from '../registry/types.ts';
 import { describeStop, judgeLeader, stopService } from '../services/services.ts';
 import type { ServiceSystem } from '../services/system.ts';
 import { laneDir, readUpRecord } from './lane-files.ts';
+import { leftServers } from './lane-services.ts';
 import { browserControl, clearDeviceState } from './release.ts';
 
 /** How long a park or wake may stand unfinished before the sweep looks at it again, and between its tries at a lane it could not park in full. */
@@ -120,6 +121,7 @@ async function stopEverything(deps: ParkDeps, registry: Registry, dir: string, l
     if (outcome.kind === 'stopped' || outcome.kind === 'already-gone') notes.push(line);
     else problems.push(line);
   }
+  problems.push(...(await leftServers(deps, dir, lane)));
   await clearDeviceState(
     { env: deps.env, sim: deps.sim ?? null, ...(deps.adb ? { adb: deps.adb } : {}) },
     lane,

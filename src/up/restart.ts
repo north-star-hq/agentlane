@@ -159,7 +159,7 @@ export async function restart(deps: EnvDeps, names: readonly string[], worktree?
         done.push({ service: service.name, port, stopped, started: detail, ms: deps.clock.now() - started });
       } catch (error) {
         deps.log(
-          `${TOOL} restart: ${service.name} is stopped; lane ${lane.id} keeps port ${String(port)}, the device, the app and every other service. Fix the cause above, then run ${CLI} restart ${service.name} again (or ${CLI} up)`,
+          `${TOOL} restart: ${service.name} is not running under lane ${lane.id}, which keeps port ${String(port)}, the device, the app and every other service. Fix the cause above, then run ${CLI} restart ${service.name} again (or ${CLI} up)`,
         );
         throw error;
       }

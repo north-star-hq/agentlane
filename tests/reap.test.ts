@@ -12,7 +12,7 @@ import { readInProgress, writeInProgress } from '../src/evidence/files.ts';
 import { runDriverCommand } from '../src/driver-cli.ts';
 import type { ProcessTable } from '../src/processes.ts';
 import { identityOf, systemProcesses } from '../src/processes.ts';
-import { MINUTE_MS } from '../src/registry/config.ts';
+import { DEFAULT_CONFIG, MINUTE_MS, type RegistryConfig } from '../src/registry/config.ts';
 import { formatAge } from '../src/registry/format.ts';
 import type { Owner } from '../src/registry/owner.ts';
 import { ownerKey } from '../src/registry/owner.ts';
@@ -30,12 +30,24 @@ import { enterLane } from '../src/up/wake.ts';
 import { FakeAdb } from './devices/fake-adb.ts';
 import { FakeSim } from './devices/fake.ts';
 import { tempDir } from './support/fakes.ts';
+import { portBlock } from './support/ports.ts';
 import type { World } from './support/world.ts';
-import { world } from './support/world.ts';
+import { world as fakeWorld } from './support/world.ts';
 import { openRegistryReadOnly } from './support/registry-read.ts';
 
 const PARK_MS = 30 * MINUTE_MS;
 const BUNDLE = 'com.example.fake';
+const PORTS = await portBlock();
+
+/** A world whose lanes hold ports nothing on this machine listens on, since ending a lane looks at who does. */
+function world(config: Partial<RegistryConfig> = {}): World {
+  const blocks = {
+    ...DEFAULT_CONFIG.blocks,
+    metro: { first: PORTS, last: PORTS + 9 },
+    api: { first: PORTS + 10, last: PORTS + 19 },
+  };
+  return fakeWorld({ blocks, ...config });
+}
 
 function refOf(lane: Lane) {
   return { id: lane.id, token: lane.token };
