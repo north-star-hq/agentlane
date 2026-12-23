@@ -83,6 +83,7 @@ test("a command is read as a test run by its runner, through the project's packa
     'docker exec my-test-db psql': null,
     'yarn workspace web go': 'Vitest',
     'yarn workspace web cypress run': 'Cypress',
+    'yarn workspace other cypress run': 'Cypress',
     'pnpm --filter=web go': 'Vitest',
     'pnpm --filter other cy:run': 'the cy:run script',
     'npx ng e2e': 'the Angular CLI',

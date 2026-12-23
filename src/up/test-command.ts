@@ -88,20 +88,7 @@ const SESSIONS = new Set([
 ]);
 const INTERPRETERS = new Set(['node', 'tsx', 'ts-node', 'bun', 'deno', 'python', 'python3', 'ruby', 'perl', 'php']);
 export const TASK_RUNNERS: ReadonlySet<string> = new Set([
-  'turbo',
-  'nx',
-  'lerna',
-  'moon',
-  'make',
-  'gmake',
-  'just',
-  'task',
-  'rake',
-  'gulp',
-  'mise',
-  'poe',
-  'invoke',
-  'composer',
+  ...['turbo', 'nx', 'lerna', 'moon', 'make', 'gmake', 'just', 'task', 'rake', 'gulp', 'mise', 'poe', 'invoke', 'composer'],
 ]);
 /** Programs whose arguments are names of the package's scripts, or commands. */
 const SCRIPT_RUNNERS = new Set([...COMBINERS, 'npm-run-all', 'run-s', 'run-p']);
@@ -246,7 +233,7 @@ class Reading {
     const isScript = home !== null && typeof packageScripts(home)[name] === 'string';
     const shows = this.finds(() => {
       if (isScript) this.script(name, home, depth);
-      else if (home !== null && program !== 'npm') this.command(rest, depth + 1);
+      else if (program !== 'npm') this.command(rest, depth + 1);
     });
     const mayTest = isScript ? TEST_NAME.test(name) : namesTests(name) && !isKnownProgram(name);
     if (mayTest && (everywhere || !shows)) this.found.opaque ??= `the ${name} script`;
