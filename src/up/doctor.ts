@@ -70,7 +70,7 @@ export interface DoctorInput {
   park?: ParkStatus | null | undefined;
   /** Where each part of the project's setup stands, for a caller that needs it too. */
   setup?: readonly PartStatus[];
-  /** Variables the shared services' ready checks get, when `up` runs this doctor: its mark and its owner's pin. */
+  /** Variables the shared services' ready checks get: the mark of the process running this doctor and its owner's pin. */
   readyEnv?: Readonly<Record<string, string>> | undefined;
 }
 

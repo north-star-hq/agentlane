@@ -9,8 +9,8 @@ export interface PageSource {
 }
 
 /**
- * Set by the session-end hook for the detached process that does the release, by doctor for the hook it runs, and by
- * the test runner for the socket folder its tests use; nobody sets them by hand.
+ * Set by the session-end hook for the detached process that does the release, by doctor for the hook it runs, by the test
+ * runner for the socket folder its tests use, and by agentlane for the hooks and checks it runs; nobody sets them by hand.
  */
 export const INTERNAL_VARIABLES = [
   'AGENTLANE_SESSION_END_OWNER',
@@ -19,6 +19,7 @@ export const INTERNAL_VARIABLES = [
   'AGENTLANE_HOOK_PROBE',
   'AGENTLANE_USER_TEMP',
   'AGENTLANE_BRINGING_UP',
+  'AGENTLANE_ENDING',
 ];
 
 function sourceFiles(dir: string): string[] {

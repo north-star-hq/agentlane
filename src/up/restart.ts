@@ -3,6 +3,7 @@ import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { commandWith } from '../printed.ts';
 import type { ServiceConfig } from '../project/config.ts';
 import { findProjectConfig, loadLaneConfig } from '../project/config.ts';
+import { identityOf } from '../processes.ts';
 import { describeOwner, resolveOwner } from '../registry/owner.ts';
 import { stateDir } from '../registry/paths.ts';
 import { NotClaimed, UsageError } from '../registry/refusal.ts';
@@ -22,6 +23,7 @@ import {
   stopClaimedService,
 } from './lane-services.ts';
 import type { EnvDeps } from './deps.ts';
+import { checkVariables } from './exec-up.ts';
 import { startSharedForLane } from './shared.ts';
 import { enterLane } from './wake.ts';
 import { upWaker } from './waker.ts';
@@ -140,6 +142,7 @@ export async function restart(deps: EnvDeps, names: readonly string[], worktree?
         log: line => {
           deps.log(`${TOOL} restart: shared: ${line}`);
         },
+        readyEnv: checkVariables({ state, owner, worktree: folder.worktree }, identityOf(deps.processes, process.pid)),
       },
       registry,
       ref,

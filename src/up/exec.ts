@@ -11,7 +11,7 @@ import { adbTools } from '../devices/adb.ts';
 import { describeRestored, restoreReverse } from '../devices/android.ts';
 import { setHygieneLocation, stoppedByTestSession, type HygieneOptions } from '../devices/hygiene.ts';
 import type { SimTools } from '../devices/tools.ts';
-import { APP_ENV, DEVICES_ENV, laneEnvironment, LOAN_ENV, webUrl } from '../hooks/env.ts';
+import { APP_ENV, DEVICES_ENV, endingLane, laneEnvironment, LOAN_ENV, webUrl } from '../hooks/env.ts';
 import { CLI, TOOL } from '../name.ts';
 import type { MobileConfig, ProjectConfig, ProjectPlatform } from '../project/config.ts';
 import { asMobile, findProjectConfig, loadLaneConfig } from '../project/config.ts';
@@ -377,6 +377,8 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   const [command, ...args] = argv;
   if (command === undefined) throw new UsageError('exec needs a command', `${CLI} exec -- <command> [args...]`);
   const caller = callerOf(deps);
+  const ended = endingLane(deps.env);
+  if (ended) return execForEnded(deps, caller, command, args, ended, options.devices);
   const folder = resolveFolder(deps.cwd);
   const owner = resolveOwner(deps.env, deps.processes, deps.selfPid);
   const state = stateDir(deps.env);
@@ -389,6 +391,7 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
     const result = await throughDoor(deps, seat, held?.lane ?? null, door);
     if (result.kind === 'exit') return result.code;
     if (result.changed) held = takeHeldLane(deps, seat);
+    if (result.inside && held?.park?.state === 'waking') held = { ...held, park: null };
   }
   if (!held) {
     throw new NotClaimed(`${describeOwner(owner)} holds no lane in ${folder.worktree}`, `${CLI} up   (or ${CLI} claim)`);
@@ -511,6 +514,25 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
     );
   }
   return result.exit;
+}
+
+/** Runs the command of an exec in a ready check run for the teardown of a lane that has ended, which holds nothing to look up. */
+async function execForEnded(
+  deps: EnvDeps,
+  caller: Caller,
+  command: string,
+  args: readonly string[],
+  ended: { lane: string; env: NodeJS.ProcessEnv },
+  devices: number | undefined,
+): Promise<number> {
+  if (devices !== undefined) {
+    throw new NotClaimed(
+      `lane ${ended.lane} has ended, and this check runs for its teardown, so there is no device to add to`,
+      "leave --devices out of the shared service's ready",
+    );
+  }
+  const ending = await run(deps, caller, command, args, ended.env, null);
+  return ending.kind === 'caller-gone' ? CALLER_GONE_EXIT : ending.code;
 }
 
 /**
