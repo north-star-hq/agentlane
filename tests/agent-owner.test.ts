@@ -72,7 +72,7 @@ test('Cursor IDE: an agent command is owned by the Cursor app process; a person�
   const env = { CURSOR_AGENT: '1', CURSOR_CONVERSATION_ID: 'conv-0123456789', HOME };
   const owner = resolveOwner(env, procs, self.pid);
   assert.deepEqual(owner, { kind: 'process', process: main, sessionId: 'cursor:conv-0123456789', threadId: null });
-  assert.equal(describeOwner(owner), `cursor session conv-012 (pid ${String(main.pid)})`);
+  assert.equal(describeOwner(owner), `cursor (Grok Build) session conv-012 (pid ${String(main.pid)})`);
 
   const hook = procs.spawn(SELF, procs.spawn('/bin/sh -c agentlane hook', extensionHost.pid).pid);
   assert.equal(ownerKey(resolveOwner(env, procs, hook.pid)), ownerKey(owner));
@@ -82,6 +82,68 @@ test('Cursor IDE: an agent command is owned by the Cursor app process; a person�
   assert.deepEqual(person, { kind: 'process', process: shell, sessionId: null, threadId: null });
   assert.equal(agentOf(person), null);
   assert.equal(ownerKey(person), `process:${String(shell?.pid)}:${shell?.start ?? ''}`);
+});
+
+test('Grok Build’s app is owned by its process under its new and its old bundle, from a command and from a hook', () => {
+  for (const app of ['Grok Build', 'Cursor', 'Grok Build Nightly']) {
+    const contents = `/Applications/${app}.app/Contents`;
+    const procs = new FakeProcesses();
+    const main = procs.spawn(`${contents}/MacOS/Cursor`);
+    const helper = procs.spawn(
+      `${contents}/Frameworks/Cursor Helper (Plugin).app/Contents/MacOS/Cursor Helper (Plugin) --type=utility`,
+      main.pid,
+    );
+    const self = procs.spawn(SELF, procs.spawn('/bin/zsh -l', helper.pid).pid);
+    const owner = resolveOwner({ CURSOR_AGENT: '1', HOME }, procs, self.pid);
+    assert.deepEqual([agentOf(owner), owner.process], ['cursor', main], app);
+
+    const hook = procs.spawn(SELF, procs.spawn('/bin/sh -c agentlane hook', helper.pid).pid);
+    const hookEnv = { CURSOR_PROJECT_DIR: '/work/app', CURSOR_VERSION: '3.2.0', CLAUDE_PROJECT_DIR: '/work/app', HOME };
+    assert.equal(ownerKey(resolveOwner(hookEnv, procs, hook.pid)), ownerKey(owner), app);
+
+    const claude = procs.spawn('claude', procs.spawn('/bin/zsh -l', helper.pid).pid);
+    const claudeHook = procs.spawn(SELF, procs.spawn('/bin/sh -c agentlane hook', claude.pid).pid);
+    assert.equal(resolveOwner(hookEnv, procs, claudeHook.pid).kind, 'claude', `Claude Code in a terminal of ${app}`);
+  }
+});
+
+test('Grok Build’s terminal program owns the lane under each name it is installed as, with no variable to go by', () => {
+  for (const program of [
+    'grok',
+    `${HOME}/.grok/bin/grok --trust`,
+    `${HOME}/.local/bin/agent-host`,
+    `${HOME}/.grok/downloads/agent-host-2.0.25-macos-aarch64`,
+  ]) {
+    const procs = new FakeProcesses();
+    const [self, , grok] = procs.tree([SELF, SHELL, program, '-zsh']);
+    const owner = resolveOwner({ HOME }, procs, self?.pid);
+    assert.deepEqual([agentOf(owner), owner.process], ['cursor', grok], program);
+  }
+});
+
+test('Grok Build’s variables name its session, and tell its `agent` command from other programs of that name', () => {
+  const procs = new FakeProcesses();
+  const [self, shell, agent] = procs.tree([SELF, SHELL, `${HOME}/.local/bin/agent`, '-zsh']);
+  const owner = resolveOwner({ GROK_AGENT: '1', GROK_SESSION_ID: 'abc-123', HOME }, procs, self?.pid);
+  assert.deepEqual(owner, { kind: 'process', process: agent, sessionId: 'cursor:abc-123', threadId: null });
+  assert.equal(describeOwner(owner), `cursor (Grok Build) session abc-123 (pid ${String(agent?.pid)})`);
+
+  const chosenByUser = resolveOwner({ GROK_AGENT: 'my-reviewer', HOME }, procs, self?.pid);
+  assert.deepEqual([agentOf(chosenByUser), chosenByUser.process], [null, shell]);
+});
+
+test('Grok Build’s background service runs commands and hooks for the grok above it, and both resolve to that grok', () => {
+  const SERVICE = `${HOME}/.grok/runtime/2.0.25/node/bin/node ${HOME}/.grok/runtime/2.0.25/host-dist/bin/xai-grok-agent-host.cjs`;
+  const procs = new FakeProcesses();
+  const grok = procs.spawn('grok', procs.spawn('-zsh').pid);
+  const service = procs.spawn(SERVICE, grok.pid);
+  const command = procs.spawn(SELF, procs.spawn(SHELL, service.pid).pid);
+  const owner = resolveOwner({ CURSOR_AGENT: '1', CURSOR_CONVERSATION_ID: 'conv-1', HOME }, procs, command.pid);
+  assert.deepEqual([agentOf(owner), owner.process], ['cursor', grok]);
+
+  const host = procs.spawn(`${HOME}/.grok/downloads/agent-host-2.0.25-macos-aarch64 host-server`, service.pid);
+  const hook = procs.spawn(SELF, procs.spawn('/bin/sh -c agentlane hook', host.pid).pid);
+  assert.equal(ownerKey(resolveOwner({ GROK_SESSION_ID: 'abc-123', HOME }, procs, hook.pid)), ownerKey(owner));
 });
 
 test('Antigravity: the agy CLI owns its lanes, and an agent command in the IDE is owned by the app', () => {

@@ -6,7 +6,7 @@ import { systemClock } from '../clock.ts';
 import { rotateLog } from '../disk-limits.ts';
 import { envName, TOOL } from '../name.ts';
 import type { Agent, Owner } from '../registry/owner.ts';
-import { AGENTS, describeOwner, judgeProcess, ownerKey, resolveOwner } from '../registry/owner.ts';
+import { agentOf, AGENTS, describeOwner, judgeProcess, ownerKey, resolveOwner } from '../registry/owner.ts';
 import { stateDir } from '../registry/paths.ts';
 import { tcpProbe } from '../registry/ports.ts';
 import { readRegistryStatus, Registry } from '../registry/registry.ts';
@@ -19,7 +19,7 @@ import type { HookEvent } from '../agents/launcher.ts';
 import { toolVersion } from '../agents/package.ts';
 import { aimsOf } from './aims.ts';
 import type { HookInput, HookReply } from './conventions.ts';
-import { CONVENTIONS, readHookInput } from './conventions.ts';
+import { conventionFor, CONVENTIONS, readHookInput } from './conventions.ts';
 import { aimedOwnLanes, containerBlock, guard, type GuardContext } from './guard.ts';
 import { HOOK_PROBE_ENV, writeHookMark } from './hook-mark.ts';
 import { claimOnce } from './hook-once.ts';
@@ -76,8 +76,8 @@ function worktreeOf(dir: string): string | null {
 }
 
 function guardReply(raw: string, agent: Agent, deps: HookDeps): HookReply {
-  const convention = CONVENTIONS[agent];
   const input = readHookInput(raw);
+  const convention = conventionFor(agent, input);
   const { command } = input;
   const cwd = input.cwd ?? deps.cwd;
   if (command === null) return convention.allow;
@@ -181,7 +181,8 @@ function sessionEnd(input: HookInput, agent: Agent, deps: HookDeps): number {
   if (held.length === 0) return 0;
   const once = PLUGIN_AND_SETTINGS.has(agent) ? ['session-end', input.sessionId ?? '', key] : null;
   const log = path.join(dir, 'session-end.log');
-  const waits = convention.release !== 'at-once' && convention.release !== 'by-thread' && owner.process !== null;
+  const releases = [convention.release, CONVENTIONS[agentOf(owner) ?? agent].release];
+  const waits = owner.process !== null && releases.some(release => release !== 'at-once' && release !== 'by-thread');
   deps.startWorker(
     {
       ...deps.env,

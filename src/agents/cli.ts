@@ -6,7 +6,7 @@ import { backupProject, keepNewestBackups } from '../disk-limits.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { findConfigFile } from '../project/config.ts';
 import type { Agent } from '../registry/owner.ts';
-import { AGENTS } from '../registry/owner.ts';
+import { agentNamed, AGENTS } from '../registry/owner.ts';
 import { stateDir } from '../registry/paths.ts';
 import { UsageError } from '../registry/refusal.ts';
 import { resolveFolder } from '../registry-cli.ts';
@@ -43,6 +43,7 @@ export const AGENT_HELP: UsageGroup<AgentCommand> = {
                        Write each agent's own project files from one source: the toolkit's skills in
                        .agents/skills (mirrored into .claude/skills for Claude Code), the MCP server,
                        and the device guard and session-end hooks. Agents: ${AGENTS.join(', ')}.
+                       cursor is Grok Build, called Cursor until November 2026; grok names it too.
                        Without --agents or --all, init wires the agents whose files the project has
                        (CLAUDE.md, .codex/, .cursor/, ...) or whose session runs it, and in a terminal
                        asks you to confirm or change them.
@@ -93,7 +94,7 @@ const NEXT: Record<Agent, (plugin: PluginSource | null) => string> = {
   codex: () =>
     'Codex reads .codex/ only in a trusted project, and runs each hook only after you review and trust it with /hooks, again whenever it changes',
   cursor: () =>
-    'Cursor runs .cursor/hooks.json in the app; its CLI runs hooks unreliably. Release at session end waits for the Cursor process to exit',
+    "Grok Build, called Cursor until November 2026, reads the .cursor/ files in its app and in its terminal program, grok, which runs a project's hooks and MCP server only after you trust the folder with /hooks-trust. The older cursor-agent CLI runs hooks unreliably. Release at session end waits for the app or the terminal program to exit",
   copilot: () =>
     "Copilot CLI loads the MCP server and the hooks once you trust the folder; it also runs Claude Code's hooks from .claude/settings.json",
   gemini: () => 'Gemini CLI warns when the project’s hooks change, and asks before it activates a skill',
@@ -107,10 +108,11 @@ function parseAgents(raw: string, all: boolean): Agent[] {
     .split(',')
     .map(name => name.trim())
     .filter(name => name !== '');
-  const unknown = names.filter(name => !(AGENTS as readonly string[]).includes(name));
+  const unknown = names.filter(name => agentNamed(name) === null);
   if (unknown.length > 0 || names.length === 0)
     throw new UsageError(`'${unknown.join(',') || raw}' is not an agent`, `pass --agents with any of ${AGENTS.join(',')}`);
-  return AGENTS.filter(agent => names.includes(agent));
+  const chosen = names.map(agentNamed);
+  return AGENTS.filter(agent => chosen.includes(agent));
 }
 
 async function agentsToWire(

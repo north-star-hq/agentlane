@@ -19,7 +19,7 @@ const VERSION = toolVersion();
 const MARKERS: Record<Agent, string[]> = {
   claude: ['CLAUDE_PID'],
   codex: ['CODEX_THREAD_ID'],
-  cursor: ['CURSOR_AGENT', 'CURSOR_CONVERSATION_ID'],
+  cursor: ['CURSOR_AGENT', 'CURSOR_CONVERSATION_ID', 'GROK_SESSION_ID', 'GROK_AGENT'],
   copilot: ['COPILOT_CLI', 'COPILOT_AGENT_SESSION_ID', 'COPILOT_RUN_APP'],
   gemini: ['GEMINI_CLI'],
   antigravity: ['ANTIGRAVITY_AGENT', 'ANTIGRAVITY_TRAJECTORY_ID'],
@@ -165,6 +165,19 @@ test('the agent running init is found by its variable, beside the files of other
   }
 });
 
+test('--agents grok wires what --agents cursor wires, the files Grok Build and Cursor both read', async () => {
+  const p = project({ 'package.json': PACKAGE, '.grok/config.toml': '' });
+  try {
+    const run = await init(p, ['--agents', 'grok']);
+    assert.equal(run.code, 0, run.stderr);
+    assert.ok(p.has('.cursor/mcp.json') && p.has('.cursor/hooks.json') && p.has('.agents/skills/setup/SKILL.md'));
+    for (const args of [['--check'], ['--check', '--agents', 'cursor'], ['--check', '--agents', 'cursor,grok']])
+      assert.equal((await init(p, args)).code, 0, args.join(' '));
+  } finally {
+    p.cleanup();
+  }
+});
+
 test('with no agent found and no terminal, init exits 2, says so and names --agents and --all, and writes nothing', async () => {
   const p = project({ 'AGENTS.md': '# agents\n' });
   const installer = recordingInstaller();
@@ -212,7 +225,7 @@ test('in a terminal, init offers every agent with the ones it found checked; Ent
     const accepted = await init(p, [], { terminal: accept.terminal });
     assert.equal(accepted.code, 0, accepted.stderr);
     const menu = accept.shown();
-    for (const name of ['Claude Code', 'Codex', 'Cursor', 'GitHub Copilot', 'Gemini CLI (GEMINI.md)', 'Antigravity'])
+    for (const name of ['Claude Code', 'Codex', 'Grok Build (Cursor)', 'GitHub Copilot', 'Gemini CLI (GEMINI.md)', 'Antigravity'])
       assert.ok(menu.includes(name), `${name} in ${menu}`);
     assert.match(menu, /Wrote the files for Gemini CLI/);
     assert.match(menu, /Added agentlane@[^ ]+ to package\.json with npm/);
@@ -223,7 +236,7 @@ test('in a terminal, init offers every agent with the ones it found checked; Ent
     const change = fakeTerminal(keys);
     const changed = await init(p, [], { terminal: change.terminal });
     assert.equal(changed.code, 0, changed.stderr);
-    assert.match(change.shown(), /the files for Codex, Cursor/);
+    assert.match(change.shown(), /the files for Codex, Grok Build \(Cursor\)/);
     assert.ok(fs.existsSync(path.join(p.dir, '.codex')));
     assert.ok(fs.existsSync(path.join(p.dir, '.cursor')));
   } finally {
