@@ -415,7 +415,9 @@ test('an up killed while it installs packages is made good by the next one', LIM
   t.after(() => {
     if (alive(pid)) process.kill(-pid, 'SIGKILL');
   });
-  await until(() => fs.existsSync(path.join(modules, 'half')), 30_000);
+  const notes = path.join(w.state, 'installs');
+  const seen = () => fs.readdirSync(notes).some(note => fs.readFileSync(path.join(notes, note), 'utf8').includes('"made":[{'));
+  await until(() => fs.existsSync(path.join(modules, 'half')) && seen(), 30_000);
   process.kill(-pid, 'SIGKILL');
   await until(() => !alive(pid), 30_000);
 

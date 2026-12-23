@@ -129,6 +129,22 @@ test('an install that was cut off runs again over a node_modules somebody has ch
   assert.deepEqual(await next(), { said: '', over: false });
 });
 
+test(
+  'after an up was killed before it saw its install make a node_modules, the next one installs over it',
+  { timeout: 60_000 },
+  async t => {
+    const { modules, note, next } = await cutOff(t);
+    const kept = readNote(note);
+    const { mtime } = fs.statSync(note);
+    fs.writeFileSync(note, JSON.stringify({ ...kept, made: [] }));
+    fs.utimesSync(note, mtime, mtime);
+    const { said, over } = await next();
+    assert.match(said, /can't tell whether that install made the node_modules there, so up keeps it and installs again over it/);
+    assert.equal(over, true);
+    assert.deepEqual(fs.readdirSync(modules), ['half', 'whole']);
+  },
+);
+
 const KEPT: [string, (folder: Folder) => void][] = [
   [
     'somebody has put in its place at once',
