@@ -107,6 +107,9 @@ function connects(host: string, port: number): Promise<boolean> {
   });
 }
 
+/** For fetch: a new connection, because one kept from an earlier request may be closed by the server by now, which fails the request. */
+export const OWN_CONNECTION = { connection: 'close' };
+
 export async function probeReady(check: ReadyCheck, port: number): Promise<{ ready: boolean; detail: string }> {
   const where = `${check.host}:${String(port)}`;
   if (check.kind === 'tcp') {
@@ -115,7 +118,7 @@ export async function probeReady(check: ReadyCheck, port: number): Promise<{ rea
   }
   const url = `http://${check.host.includes(':') ? `[${check.host}]` : check.host}:${String(port)}${check.path}`;
   try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+    const response = await fetch(url, { headers: OWN_CONNECTION, signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
     const body = await response.text();
     if (response.status !== check.status)
       return { ready: false, detail: `GET ${url} returned ${String(response.status)}, not ${String(check.status)}` };

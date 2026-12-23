@@ -1,3 +1,4 @@
+import { OWN_CONNECTION } from '../services/services.ts';
 import { realServiceSystem } from '../services/system.ts';
 import type { BrowserControl } from './control.ts';
 import { controlFor } from './control.ts';
@@ -24,7 +25,7 @@ export interface BrowserTools {
 
 export async function probeUrl(url: string): Promise<{ status: number; body: string } | null> {
   try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(3000), redirect: 'manual' });
+    const response = await fetch(url, { headers: OWN_CONNECTION, signal: AbortSignal.timeout(3000), redirect: 'manual' });
     return { status: response.status, body: await response.text() };
   } catch {
     return null;

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -1166,4 +1167,17 @@ test('an HTTP check wants the status and the body text it names', async t => {
   assert.match(wrongBody.detail, /returned 200 without 'packager-status:running'/);
   const wrongStatus = await probeReady({ kind: 'http', host: '127.0.0.1', path: '/health', status: 204, body: null }, port);
   assert.match(wrongStatus.detail, /returned 200, not 204/);
+});
+
+test('each ready check opens its own connection, so one the server closed meanwhile never fails a healthy service', async t => {
+  let connections = 0;
+  const server = http.createServer((_, response) => response.end('ok')).on('connection', () => (connections += 1));
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const { port } = server.address() as net.AddressInfo;
+  const check = { kind: 'http', host: '127.0.0.1', path: '/', status: 200, body: null } as const;
+  assert.equal((await probeReady(check, port)).ready, true);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal((await probeReady(check, port)).ready, true);
+  assert.equal(connections, 2);
 });
