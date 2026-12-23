@@ -25,7 +25,7 @@ import { resolveFolder } from '../registry-cli.ts';
 import type { LanePark } from '../registry/parks.ts';
 import type { ClaimedDevice, Lane, LaneRef } from '../registry/types.ts';
 import type { ServiceSystem } from '../services/system.ts';
-import { configPlatform, laneDir, readUpRecord, upPlatforms, type UpRecord } from './lane-files.ts';
+import { configPlatform, laneDir, readUpRecord, unwrittenConfig, upPlatforms, type UpRecord } from './lane-files.ts';
 import type { EnvDeps } from './deps.ts';
 import { reversePorts } from './doctor.ts';
 import {
@@ -47,6 +47,11 @@ import { untrustedReason, upAppFile } from './up-app.ts';
 import { enterLane } from './wake.ts';
 import { upWaker } from './waker.ts';
 
+function withoutConfig(problem: string, log: (line: string) => void): { config: null; problem: string } {
+  log(`${TOOL} exec: only the lane's own variables are set, and maestro refuses to run, because ${problem}`);
+  return { config: null, problem };
+}
+
 function lenientConfig(
   file: string | null,
   platform: ProjectPlatform | null | undefined,
@@ -56,9 +61,7 @@ function lenientConfig(
   try {
     return { config: loadLaneConfig(file, platform), problem: null };
   } catch (error) {
-    const problem = (error as Error).message;
-    log(`${TOOL} exec: only the lane's own variables are set, and maestro refuses to run, because ${problem}`);
-    return { config: null, problem };
+    return withoutConfig((error as Error).message, log);
   }
 }
 
@@ -396,6 +399,9 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   if (!held) {
     throw new NotClaimed(`${describeOwner(owner)} holds no lane in ${folder.worktree}`, `${CLI} up`);
   }
+  const inside = insideBringUp(deps, seat);
+  const unwritten = unwrittenConfig(readUpRecord(laneDir(state, held.lane.id)), deps.system);
+  if (unwritten?.madeLane && !inside) throw new NotClaimed(`${unwritten.found}, and the command did not run`, unwritten.fix);
   const entry = { stateDir: state, processes: deps.processes, clock: deps.clock };
   const lane = await enterLane(entry, held.lane, held.park, upWaker(deps), line => {
     deps.log(`${TOOL} exec: ${line}`);
@@ -407,9 +413,11 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   const site = { dir: state, processes: deps.processes, clock: deps.clock };
   const ref = { id: lane.id, token: lane.token };
   touchLane(site, ref, `exec: ${command}`);
-  const { config, problem } = lenientConfig(record?.config ?? findProjectConfig(deps.cwd), platform, deps.log);
+  const { config, problem } = unwritten
+    ? withoutConfig(inside ? unwritten.found : `${unwritten.found}. To fix: ${unwritten.fix}`, deps.log)
+    : lenientConfig(record?.config ?? findProjectConfig(deps.cwd), platform, deps.log);
   const outerRun = insideRun(deps, lane);
-  const check = outerRun !== null || insideBringUp(deps, seat) ? null : new RunCheck(deps, lane, dir, config, argv);
+  const check = outerRun !== null || inside ? null : new RunCheck(deps, lane, dir, config, argv);
   const mobile = deviceConfig(config, lane);
   let env = laneEnvironment(deps.env, lane, config, dir, await driverVariables(deps, config, lane, dir, problem));
   const network = deviceNetwork(mobile, lane, dir);

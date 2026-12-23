@@ -2,7 +2,9 @@
 // project's folder:
 //   expo-ios.mjs copy <folder>            copies the project there
 //   expo-ios.mjs clone <copy> <folder>    copies a copy there
-//   expo-ios.mjs key <copy> <tools>       prints the key of the copy's native code, which <tools> will build
+//   expo-ios.mjs key <copy> <tools> <lane folder>
+//                                         prints the key of the copy's native code, which <tools> will build, and says in
+//                                         the lane's folder when no other lane can have that build, and why
 //   expo-ios.mjs steady <copy>            fails when the app config changes by itself, and names the settings that do
 //   expo-ios.mjs same <copy> <tools>      fails when what the copy's key was taken from is no longer there
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -33,7 +35,8 @@ const CODE_ENDINGS = ['', '.js', '.ts', '.cjs', '.mjs', '.cts', '.mts', '.tsx', 
 const LOADS = /\b(?:from|import|require\s*\(|import\s*\()\s*['"](\.[^'"]*)['"]/g;
 const MAKES_PLUGIN = /config-plugins|\bmods\b/;
 const READS_ENV_FILE = /dotenv|(?<!\w)\.env\b/i;
-const READS_ENV = /\bprocess\b[^]*\benv\b/;
+/** Variables that tell one call or one simulator from another, and say nothing about the app. */
+const OF_THE_CALL = /^(?:_|PWD|OLDPWD|SHLVL|INIT_CWD|npm_.*|AGENTLANE_(?:BRINGING_UP|DEVICE|EXPO_IOS.*))$/;
 const ENV_LINE = /^(?:export\s+)?([\w.-]+)\s*[=:]/;
 /** Expo puts these in the app's JavaScript, which the native build leaves to Metro. */
 const IN_JAVASCRIPT = 'EXPO_PUBLIC_';
@@ -136,6 +139,9 @@ function digests(dir, files) {
   });
 }
 
+/** A path from the copy as the project's people know it. @param {string} file */
+const outOfCopy = file => file.replace(/^(?:\.\.\/)+/, '');
+
 /** Finds a module's file as `from` would load it. @param {string} from @param {string[]} names */
 function resolve(from, names) {
   const require = createRequire(path.join(from, 'package.json'));
@@ -219,7 +225,7 @@ function ownPlugins(app, sources, config) {
   return { files, folders: [...folders].sort() };
 }
 
-/** The text of these files of code and of those they load by a relative path. @param {string[]} files */
+/** These files of code and those they load by a relative path, each with its text. @param {string[]} files */
 function codeOf(files) {
   /** @type {Map<string, string>} */
   const read = new Map();
@@ -234,7 +240,76 @@ function codeOf(files) {
     }
   };
   files.forEach(visit);
-  return [...read.values()].join('\n');
+  return read;
+}
+
+const COMMENT_OR_STRING = /\/\*[^]*?\*\/|(?<![\\:])\/\/.*|`(?:\\.|[^`\\])*`|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"/g;
+const PROCESS = String.raw`(?:(?<![\w$])(?:(?:global|globalThis)\.)?process|require\(\s*['"](?:node:)?process['"]\s*\))`;
+/** What follows an object that is used whole, and isn't read by a name. */
+const WHOLE = String.raw`(?![\w$])(?!\s*(?:\?\.|[.[]))`;
+
+/**
+ * What a file of code takes from the environment: the names, and the line where it takes it in a way that names none, as
+ * `process.env[name]` or `{ ...process.env }` does. Each read that has a name is struck out, and what is left has none.
+ * @param {string} text
+ */
+function envReads(text) {
+  const names = new Set([...text.matchAll(/\bprocess\??\.env\??\.(\w+)/g)].map(([, name = '']) => name));
+  let code = text.replace(COMMENT_OR_STRING, found => {
+    if (found.startsWith('/')) return found.replace(/[^\n]/g, ' ');
+    return !found.startsWith('`') && /\s/.test(found) ? "''" : found;
+  });
+  /** @param {RegExp | string} pattern @param {(...groups: string[]) => boolean | void} read */
+  const strike = (pattern, read) => {
+    code = code.replace(new RegExp(pattern, 'g'), (found, /** @type {string[]} */ ...groups) =>
+      read(...groups) === false ? found : found.replace(/[^\n]/g, ''),
+    );
+  };
+  /** Reads the names in a destructuring; false when it takes the rest too, or one by a name it works out. @param {string} list */
+  const take = list => {
+    const parts = list.split(',').map(part => part.trim());
+    const found = parts.filter(Boolean).map(part => /^(['"]?)([\w$]+)\1\s*(?:[:=]|$)/.exec(part)?.[2]);
+    for (const name of found) if (name !== undefined) names.add(name);
+    return !found.includes(undefined);
+  };
+  /** @param {string} name */
+  const isEnv = name => {
+    code = code.replace(
+      new RegExp(String.raw`(?<!process\.|[\w$'"])${name.replaceAll('$', '\\$')}(?![\w$'"]|\s*:)`, 'g'),
+      'process.env',
+    );
+  };
+
+  code = code
+    .replace(new RegExp(String.raw`${PROCESS}\s*(?:\??\.\s*env\b|(?:\?\.)?\[\s*(['"\`])env\1\s*\])!?`, 'g'), 'process.env')
+    .replace(new RegExp(String.raw`\{\s*env\s*:\s*(\{[^{}]*\})\s*,?\s*\}\s*=\s*${PROCESS}${WHOLE}`, 'g'), '$1 = process.env')
+    .replace(/(?<![\w$)\]])\(\s*process\.env(?:\s+(?:as|satisfies)\s[^()]*)?\)/g, 'process.env');
+  strike(/import\s+(?:\*\s+as\s+)?process\s+from\s*['"](?:node:)?process['"]/, () => undefined);
+  strike(String.raw`\bprocess\s*=\s*${PROCESS}${WHOLE}`, () => undefined);
+  /** @type {string[]} */
+  const called = [];
+  /** @param {string} list */
+  const bind = list => {
+    if (list.includes('...')) return false;
+    const [, , name] = /(?:^|,)\s*env\s*(?:(:|\bas\b)\s*([\w$]+)\s*)?(?:,|$)/.exec(list) ?? [];
+    if (/(?:^|,)\s*env\b/.test(list)) called.push(name ?? 'env');
+  };
+  strike(String.raw`\{([^{}]*)\}\s*=\s*${PROCESS}${WHOLE}`, bind);
+  strike(/import\s*\{([^{}]*)\}\s*from\s*['"](?:node:)?process['"]/, bind);
+  const given = String.raw`(?<![\w$.])([\w$]+)\s*(?::[^=;{}()]*)?=\s*process\.env${WHOLE}`;
+  strike(given, name => void called.push(name));
+  for (const name of called) {
+    isEnv(name);
+    strike(given, another => void called.push(another));
+  }
+  strike(/process\.env\s*(?:\?\.|\.)\s*([\w$]+)/, name => (name in Object.prototype ? false : void names.add(name)));
+  strike(/process\.env\s*(?:\?\.)?\[\s*(['"`])([\w$]+)\1\s*\]/, (_, name) => void names.add(name));
+  strike(/(['"])([\w$]+)\1\s+in\s+process\.env/, (_, name) => void names.add(name));
+  strike(String.raw`\{([^{}]*)\}\s*(?::[^=;{}]*)?=\s*process\.env${WHOLE}`, take);
+  const left = new RegExp(
+    String.raw`(?<![\w$])process\.env\b|\}\s*=\s*${PROCESS}${WHOLE}|(?:from|require\()\s*['"](?:node:)?process['"]`,
+  ).exec(code);
+  return { names: [...names], unnamed: left && code.slice(0, left.index).split('\n').length };
 }
 
 /** The podspecs of the native packages that Expo links into the app, and of the app's own. @param {string} app @param {Source[]} sources */
@@ -250,29 +325,37 @@ function podspecs(app, sources) {
 }
 
 /**
- * The env values that the native code is built with, or null where nothing builds it with any: a pod that reads the env
- * files does, and a config plugin that reads the environment.
+ * What the native code is built with from the environment, or null where nothing builds it with any: a pod that reads the
+ * env files does, and a config plugin that reads the environment. With all of it where a plugin takes it without a name.
  * @param {string} app
  * @param {Source[]} sources
- * @param {string} plugins
+ * @param {ReadonlyMap<string, string>} code
  */
-function envValues(app, sources, plugins) {
-  const inPlugins = READS_ENV.test(plugins) || READS_ENV_FILE.test(plugins);
-  if (!inPlugins && !podspecs(app, sources).some(file => READS_ENV_FILE.test(textOf(file)))) return null;
+function envValues(app, sources, code) {
+  const plugins = [...code.values()].join('\n');
+  const reads = [...code].map(([file, text]) => ({ file, ...envReads(text) }));
+  const whole = reads.find(({ unnamed }) => unnamed !== null);
+  const inPlugins = reads.some(({ names }) => names.length > 0) || READS_ENV_FILE.test(plugins);
+  if (!whole && !inPlugins && !podspecs(app, sources).some(file => READS_ENV_FILE.test(textOf(file)))) return null;
   const { ENVFILE = '' } = process.env;
   const files = new Set([...namesIn(app).filter(name => name.startsWith('.env')), ENVFILE]);
-  /** @type {Set<string>} */
-  const names = new Set([...plugins.matchAll(/\benv\??\.(\w+)/g)].map(([, name = '']) => name));
+  const names = new Set(reads.flatMap(read => read.names));
   const lines = [...files].sort().flatMap(file => {
     const at = path.resolve(app, file);
     const counted = (isFile(at) ? textOf(at).split('\n') : []).filter(line => {
       const name = ENV_LINE.exec(line.trim())?.[1] ?? '';
       if (name !== '' && plugins.includes(name)) names.add(name);
-      return line.trim() !== '' && !line.trim().startsWith('#') && (!name.startsWith(IN_JAVASCRIPT) || names.has(name));
+      const counts = whole !== undefined || !name.startsWith(IN_JAVASCRIPT) || names.has(name);
+      return line.trim() !== '' && !line.trim().startsWith('#') && counts;
     });
     return counted.length > 0 ? [[file, counted]] : [];
   });
-  return sha256(JSON.stringify([ENVFILE, lines, [...names].sort().map(name => [name, process.env[name]])]));
+  const all = Object.keys(process.env).filter(name => !OF_THE_CALL.test(name));
+  const values = [...(whole ? all : names)].sort().map(name => [name, process.env[name]]);
+  return {
+    values: sha256(JSON.stringify([ENVFILE, lines, values])),
+    takenWhole: whole ? `${outOfCopy(path.relative(app, whole.file))}:${String(whole.unnamed)}` : null,
+  };
 }
 
 /**
@@ -344,6 +427,9 @@ function expoPart(app, { type, id = type, filePath = '', contents, hash }) {
   return [filePath || id, contents?.replaceAll(app, '') ?? hash];
 }
 
+/** The part of what an app is made from that comes from the environment and the env files. */
+const ENVIRONMENT = 'the env files';
+
 /** What the app's native code is made from. @param {string} app @param {string} tools @returns {Parts} */
 function partsOf(app, tools) {
   const read = fingerprint(app);
@@ -369,7 +455,7 @@ function partsOf(app, tools) {
       ),
     ]),
     ...plugins.folders.map(dir => [path.relative(app, dir), digests(dir, inCopy(dir) ? walk(dir) : packageFiles(dir))]),
-    ['the env files', envValues(app, sources, codeOf(plugins.files))],
+    [ENVIRONMENT, envValues(app, sources, codeOf(plugins.files))],
     ['Xcode or CocoaPods', tools],
     [
       "agentlane's build script",
@@ -381,11 +467,16 @@ function partsOf(app, tools) {
 /** Where the parts that the key of a copy was taken from are kept. @param {string} app */
 const partsFile = app => path.join(path.dirname(app), 'made-from.json');
 
-/** @param {string} app @param {string} tools */
-function key(app, tools) {
-  const parts = JSON.stringify(partsOf(app, tools));
-  fs.writeFileSync(partsFile(app), parts);
-  return sha256(parts).slice(0, 32);
+/** @param {string} app @param {string} tools @param {string} lane */
+function key(app, tools, lane) {
+  const parts = partsOf(app, tools);
+  const environment = /** @type {ReturnType<typeof envValues>} */ (new Map(parts).get(ENVIRONMENT));
+  const alone = path.join(lane, 'expo-ios-alone');
+  if (environment?.takenWhole) fs.writeFileSync(alone, environment.takenWhole);
+  else fs.rmSync(alone, { force: true });
+  const made = JSON.stringify(parts);
+  fs.writeFileSync(partsFile(app), made);
+  return sha256(made).slice(0, 32);
 }
 
 /** The names of the settings that differ between two readings of an app config. @param {unknown} one @param {unknown} two @returns {string[]} */
@@ -428,23 +519,18 @@ function same(app, tools) {
   const changed = saved.filter(([name, value]) => JSON.stringify(now.get(name)) !== JSON.stringify(value)).map(([name]) => name);
   if (changed.length === 0 && now.size === new Map(saved).size) return;
   throw new Problem(
-    `${
-      changed
-        .map(name => name.replace(/^(?:\.\.\/)+/, ''))
-        .slice(0, SHOWN_LINES)
-        .join(', ') || 'a package'
-    } changed while the app was being built`,
+    `${changed.map(outOfCopy).slice(0, SHOWN_LINES).join(', ') || 'a package'} changed while the app was being built`,
   );
 }
 
-const [command, folder = '', given = ''] = process.argv.slice(2);
+const [command, folder = '', given = '', lane = ''] = process.argv.slice(2);
 try {
   if (command === 'copy') copy(folder);
   else if (command === 'clone')
     fs.cpSync(folder, given, { recursive: true, verbatimSymlinks: true, mode: fs.constants.COPYFILE_FICLONE });
   else if (command === 'steady') steady(fs.realpathSync(folder));
   else if (command === 'same') same(fs.realpathSync(folder), given);
-  else console.log(key(fs.realpathSync(folder), given));
+  else console.log(key(fs.realpathSync(folder), given, lane));
 } catch (error) {
   if (!(error instanceof Problem)) throw error;
   console.error(`error: ${error.message}`);

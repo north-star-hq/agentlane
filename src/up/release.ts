@@ -7,12 +7,15 @@ import { stopLaneEngine } from '../driver/client.ts';
 import { clearDialDefaults, dialDefaults } from '../devices/dial.ts';
 import { realEvidenceSystem } from '../evidence/device.ts';
 import { stopRecordings } from '../evidence/evidence.ts';
-import { laneEnvironment } from '../hooks/env.ts';
+import { endingVariables, laneEnvironment, laneVariables, resourceVariables } from '../hooks/env.ts';
 import { runHook } from '../hooks/run.ts';
 import { loadLaneConfig, loadProjectConfig } from '../project/config.ts';
+import { identityOf } from '../processes.ts';
+import { ownerPin } from '../registry/owner.ts';
+import { readLane } from '../registry/registry.ts';
 import type { ClaimedBrowser, LaneInfo } from '../registry/types.ts';
 import { describeStop, stopService } from '../services/services.ts';
-import { laneDir, hookLog, readUpRecord, type UpRecord } from './lane-files.ts';
+import { laneDir, hookLog, noteEnding, readUpRecord, type UpRecord } from './lane-files.ts';
 import { leftServers } from './lane-services.ts';
 import type { EnvDeps } from './deps.ts';
 import { stopExpoBuild } from './expo-build.ts';
@@ -94,14 +97,17 @@ export async function stopRecordedProcesses(
  */
 export async function clearDeviceState(
   deps: Pick<TeardownDeps, 'env' | 'sim' | 'adb'>,
-  lane: LaneInfo,
+  stateDir: string,
+  lane: LaneInfo & { token?: string },
   record: UpRecord | null,
   result: Teardown,
 ): Promise<void> {
   const udid = lane.device?.id;
+  const held = () => readLane(stateDir, lane)?.device?.id === udid;
   if (record?.pinned && record.bundleId !== null && udid && deps.sim) {
     try {
       const device = await deps.sim.device(udid);
+      if (!held()) return;
       if (device?.state === 'Booted') {
         const cleared = await clearBundlerPin(deps.sim, udid, record.bundleId);
         result.notes.push(
@@ -125,6 +131,7 @@ export async function clearDeviceState(
     const removed: number[] = [];
     try {
       const rules = await adb.reverses();
+      if (!held()) return;
       for (const port of record.reversed) {
         if (!rules.has(port)) continue;
         await adb.removeReverse(port);
@@ -143,8 +150,9 @@ export async function clearDeviceState(
 
 export async function tearDownLane(deps: TeardownDeps, stateDir: string, lane: LaneInfo & { token?: string }): Promise<Teardown> {
   const result: Teardown = { lane: lane.id, notes: [], problems: [] };
-  await stopDriver(deps, stateDir, lane.id, result);
   const dir = laneDir(stateDir, lane.id);
+  noteEnding(dir, identityOf(deps.processes, process.pid));
+  await stopDriver(deps, stateDir, lane.id, result);
   const record = readUpRecord(dir);
   const control = hasBrowser(lane) ? await browserControl(deps, stateDir, lane, result) : null;
   const recordings = await stopRecordings(
@@ -157,7 +165,7 @@ export async function tearDownLane(deps: TeardownDeps, stateDir: string, lane: L
   await stopRecordedProcesses(deps, lane.processes, result);
   await stopExpoBuild(dir, result);
 
-  await clearDeviceState(deps, lane, record, result);
+  await clearDeviceState(deps, stateDir, lane, record, result);
 
   if (record && !record.unwritten) {
     let teardown: { command: string; cwd: string; env: NodeJS.ProcessEnv } | null = null;
@@ -167,7 +175,17 @@ export async function tearDownLane(deps: TeardownDeps, stateDir: string, lane: L
         teardown = {
           command: config.hooks.teardown,
           cwd: config.dir,
-          env: laneEnvironment(deps.env, lane, config, dir),
+          env: laneEnvironment(
+            deps.env,
+            lane,
+            config,
+            dir,
+            endingVariables({
+              lane: lane.id,
+              vars: { ...laneVariables(lane, config, dir), ...ownerPin(lane.owner) },
+              cleared: resourceVariables(config),
+            }),
+          ),
         };
       }
     } catch (error) {

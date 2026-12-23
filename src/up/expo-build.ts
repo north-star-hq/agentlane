@@ -52,11 +52,27 @@ export function keepApp(dir: string, app: string): string {
   return kept;
 }
 
+/** Where the script found the environment taken whole by a plugin of the project's, for a build of which no other lane can know that it fits. */
+function takenWhole(dir: string): string | null {
+  try {
+    return fs.readFileSync(path.join(dir, 'expo-ios-alone'), 'utf8');
+  } catch {
+    return null;
+  }
+}
+
 /** What to say as Expo's iOS app starts to build for a lane whose files are in `dir`. */
 export function expoBuildNote(dir: string): string {
-  return leftBuilds(dir) > 0
-    ? "an earlier up was cut off in this lane's iOS build, so this one goes on with it, or builds again if the native code has changed. If this one is cut off too, run it again"
-    : 'building the iOS app, which takes minutes. If this command is cut off, the build goes on: run it again. Later lanes reuse the build until the native code changes';
+  const building =
+    leftBuilds(dir) > 0
+      ? "an earlier up was cut off in this lane's iOS build, so this one goes on with it, or builds again if the native code has changed. If this one is cut off too, run it again"
+      : 'building the iOS app, which takes minutes. If this command is cut off, the build goes on: run it again';
+  const at = takenWhole(dir);
+  const reuse =
+    at === null
+      ? 'Later lanes reuse the build until the native code changes'
+      : `Other lanes can't use this build, because ${at} takes the environment without naming the variables it reads, so up can't tell which ones the app is built with. Read each by its name there, as in process.env.API_URL, to have lanes share one`;
+  return `${building}. ${reuse}`;
 }
 
 /** Drops the build this `up` came for and those of ups that were cut off, once the lane has its app or the build has failed. */

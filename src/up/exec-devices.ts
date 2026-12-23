@@ -209,6 +209,9 @@ async function borrowedPlan(sim: SimTools, slim: SlimSource, own: ClaimedDevice)
   }
 }
 
+/** A borrowed simulator is lent to this process, whatever becomes of the lane, until this process gives it back. */
+const staysLent = () => undefined;
+
 /**
  * Approves the app's scheme on each simulator, boots it and applies the hygiene; the reason each one is unfit, or null
  * for one ready.
@@ -234,7 +237,7 @@ async function prepareSimulators(
         throw new Error(`${device.name}: ${firstLine(error)}`, { cause: error });
       }
       try {
-        await bootSimulator(sim, device.id, plan, approved?.needsReboot ?? false);
+        await bootSimulator(sim, device.id, plan, approved?.needsReboot ?? false, staysLent);
       } catch (error) {
         throw new Error(`${device.name} did not boot (${firstLine(error)})`, { cause: error });
       }

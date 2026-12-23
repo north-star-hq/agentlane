@@ -265,6 +265,32 @@ test(
   },
 );
 
+test("neither the fix nor the judgement of a run repeats the user, password or query in the config's address", LIMIT, async t => {
+  const s = await site(t);
+  await s.foreign(FIXED);
+  const at = `localhost:${String(FIXED)}`;
+  const uses = (value: string) => `export default defineConfig({\n  use: {\n    baseURL: ${value},\n  },\n});\n`;
+  const constant = (value: string) =>
+    `const baseURL = ${value};\nexport default defineConfig({\n  use: {\n    baseURL,\n  },\n});\n`;
+  for (const [config, change] of [
+    [uses(`'http://ada:hunter2@${at}/?sig=hunter2'`), '3 to baseURL:'],
+    [uses(`'http://${at}?sig=hunter2'`), '3 to baseURL:'],
+    [uses(`\`http://ada:hunter2@${at}\``), '3 to baseURL:'],
+    [constant(`"http://${at}/#hunter2"`), '1 to const baseURL ='],
+  ] as const) {
+    fs.writeFileSync(path.join(s.w.project, 'playwright.config.ts'), config);
+    const command = 'node_modules/.bin/playwright test; cat "$AGENTLANE_RUN"/*.judgement.json > judgement';
+    const { said } = await s.exec(['sh', '-c', command]);
+    const text = said.join('\n');
+    const fix = `change playwright.config.ts:${change} process.env.PLAYWRIGHT_TEST_BASE_URL ?? (its value now)`;
+    for (const place of [text, s.w.read('judgement')]) {
+      assert.ok(place.includes(fix), place);
+      assert.ok(place.includes(`http://${at}`), place);
+      assert.doesNotMatch(place, /hunter2|ada:/);
+    }
+  }
+});
+
 test(
   'Playwright tests that open the lane run with nothing said, and are recorded as verified with the tree they ran on',
   LIMIT,

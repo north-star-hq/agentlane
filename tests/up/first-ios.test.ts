@@ -14,7 +14,7 @@ import { stopExpoBuild } from '../../src/up/expo-build.ts';
 import { laneDir } from '../../src/up/lane-files.ts';
 import { parkLane } from '../../src/up/park.ts';
 import { tearDownLane } from '../../src/up/release.ts';
-import { alive, METRO, toolchain, until, world, type World } from '../support/up-world.ts';
+import { alive, METRO, sleeper, toolchain, until, world, type World } from '../support/up-world.ts';
 
 const LIMIT = { timeout: 90_000 };
 const ID = 'com.anonymous.fake';
@@ -730,8 +730,8 @@ for (const [when, clear] of CLEARS) {
   });
 }
 
-function key({ w, env }: Expo): { code: number | null; key: string; said: string } {
-  const ran = spawnSync('sh', [EXPO_IOS_SCRIPT, 'key'], { cwd: w.project, env, encoding: 'utf8' });
+function key({ w, env }: Expo, variables: Record<string, string> = {}): { code: number | null; key: string; said: string } {
+  const ran = spawnSync('sh', [EXPO_IOS_SCRIPT, 'key'], { cwd: w.project, env: { ...env, ...variables }, encoding: 'utf8' });
   return { code: ran.status, key: ran.stdout.trim(), said: ran.stderr };
 }
 
@@ -781,6 +781,74 @@ for (const [what, { plugin, code, name }, counts] of ENV_VALUES) {
     expo.put('.env.local', `${name}=http://localhost:4002`);
     assert.equal(key(expo).key !== before.key, counts);
   });
+}
+
+const TAKES_BY_NAME = "module.exports = c => ({ ...c, url: process.env['API_' + 'URL'] });";
+const FROM_THE_SHELL: [string, string][] = [
+  ['by destructuring', 'const { API_URL: url } = process.env; module.exports = c => ({ ...c, url });'],
+  ['in brackets', "module.exports = c => ({ ...c, url: process.env['API_URL'] });"],
+  ['under a name it works out', TAKES_BY_NAME],
+];
+
+for (const [how, code] of FROM_THE_SHELL) {
+  test(`a variable of the shell that a plugin reads ${how} gets an app of its own`, LIMIT, t => {
+    const expo = bare(t);
+    expo.put(PLUGIN, code);
+    const of = (url: string) => key(expo, { API_URL: url }).key;
+    const one = of('http://localhost:4001');
+    assert.match(one, /^[0-9a-f]{32}$/);
+    assert.notEqual(of('http://localhost:4002'), one);
+    assert.equal(of('http://localhost:4001'), one);
+  });
+}
+
+test(
+  'an app whose plugin takes the environment without naming a variable is built once for each lane, and up says why',
+  LIMIT,
+  async t => {
+    const expo = bare(t);
+    expo.put(PLUGIN, TAKES_BY_NAME);
+    const first = await run(expo);
+    assert.equal(first.code, 0, first.text);
+    assert.match(
+      first.text,
+      /Other lanes can't use this build, because plugins\/with-widget\.js:1 takes the environment without/,
+    );
+    const again = await run(expo);
+    assert.match(again.text, /build: served from the build cache/);
+    assert.equal(builtTimes(expo), 1);
+    const other = sleeper();
+    t.after(() => other.kill());
+    const elsewhere = await run(expo, [], { env: { ...expo.env, AGENTLANE_OWNER_PID: String(other.pid) } });
+    assert.equal(elsewhere.code, 0, elsewhere.text);
+    assert.equal(builtTimes(expo), 2);
+  },
+);
+
+for (const fails of [false, true]) {
+  test(
+    `the copy of the project goes when an iOS build that nobody waits for any more ${fails ? 'fails' : 'is done'}`,
+    LIMIT,
+    async t => {
+      const expo = bare(t);
+      expo.put('.env.local', 'API_SECRET=hunter2');
+      fs.writeFileSync(expo.hold, '');
+      if (fails) fs.writeFileSync(expo.broken, '');
+      const { build } = builds(t, expo);
+      const left = build();
+      await compiling(expo, 1);
+      await left.cut();
+      fs.rmSync(expo.hold);
+      await until(() => workers(expo).length === 0, 20_000);
+      const kept = fs.readdirSync(path.join(expo.w.project, '.expo/agentlane'), { recursive: true, encoding: 'utf8' });
+      assert.deepEqual(
+        kept.filter(file => /(?:^|\/)(?:\.env\.local|app\.json|made-from\.json)$/.test(file)),
+        [],
+      );
+      assert.equal(await build().code, fails ? 65 : 0);
+      assert.equal(builtTimes(expo), 1);
+    },
+  );
 }
 
 test("the copy an iOS build runs on has the project's env files, and nothing else that git ignores", LIMIT, async t => {

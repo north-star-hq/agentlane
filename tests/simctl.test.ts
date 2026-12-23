@@ -183,7 +183,7 @@ esac
     }
     writeServicesOff(udid, off, off);
     assert.equal(
-      await bootSimulator(tools, udid, planSlim('com.apple.CoreSimulator.SimRuntime.iOS-26-5', [], []), false),
+      await bootSimulator(tools, udid, planSlim('com.apple.CoreSimulator.SimRuntime.iOS-26-5', [], []), false, () => undefined),
       'already booted',
     );
     assert.equal(isOff(list), false, 'a list whose start was interrupted is still there once the simulator is found running');
