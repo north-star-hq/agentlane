@@ -30,6 +30,7 @@ npx agentlane doctor
 | `hygiene`                        | Location, appearance, keyboard and status bar read back as set.                                       |
 | `browser driver`, `browser libraries`, `browser` | The pinned driver is installed, Chrome finds its system libraries, and the browser on the lane's port is on this lane's profile. |
 | `web app`                        | The web app's URL answers without a server error.                                                     |
+| `script <name>`                  | It only ever warns: a package script goes around the lane, as [below](#scripts-that-go-around-the-lane). `up` skips this check. |
 | `tests <config>`                 | The Playwright config sends its tests to this lane. It fails when another folder's server answers where they point, which is when [`exec`](up.md#whose-code-a-command-ran-against) refuses to run them, and warns when they point anywhere else. `up` skips this check. |
 
 ## Reading the output
@@ -61,6 +62,26 @@ not ready: 2 checks failed
 
 Do the fix it names, not a workaround. Most fixes are `up` again, which keeps what is healthy and redoes what isn't.
 
+## Scripts that go around the lane
+
+A healthy lane doesn't help when `npm run e2e` opens `localhost:3000`, or `npm run ios` picks a simulator of its own. `doctor` reads the scripts in `package.json` and the shell scripts they call, runs none of them, and warns about each one that does this:
+
+- opens, or gives a test run, an address with one of the project's own ports written out, such as `localhost:3000` in a Next.js project;
+- aims `simctl` at `booted`;
+- runs `maestro` or `adb` without the lane's device;
+- runs `expo run:ios`, `expo start --ios`, `react-native run-android` or a command like them, or `xcodebuild test` on a simulator it names.
+
+```text
+warn  script e2e: package.json:7 sets BASE_URL to http://localhost:3000, a fixed address that isn't this lane's
+        fix: write ${AGENTLANE_WEB_PORT:-3000} in place of 3000, then run node_modules/.bin/agentlane exec -- npm run e2e
+warn  script flows: package.json:9 runs maestro on whichever device it finds, unless exec runs it
+        fix: run node_modules/.bin/agentlane exec -- npm run flows
+```
+
+The second script needs no change: under [`exec`](up.md), `maestro` and `adb` reach the lane's device. A script that runs `agentlane exec` itself gets no warning.
+
+`doctor` reads the project's `package.json` and those of the workspace packages the lane's services run. It takes a project's own ports from the services' start commands: the port a script, the server's file or the Vite config gives, else the tool's default. It says nothing about any other fixed address, which may be a shared server, a mail catcher or another project's API. It also says nothing about a command that runs only in some cases, such as one inside an `if` or a function of a shell script. Past six scripts, it prints five and names the rest, and `--json` has them all.
+
 ## Checking the other platform
 
 `doctor` checks the platform `up` last ran for, else the config's. In a project with a mobile app and a web app, `--platform` checks the other:
@@ -84,6 +105,7 @@ A `warn` line doesn't fail `doctor`. It flags something to fix soon:
 - Claude Code's skills or MCP server wired twice, by the plugin and by the project's own files;
 - a project that enables the Claude Code plugin when Claude Code hasn't installed it on this machine;
 - a Playwright config whose tests open an address other than the lane's, with the line to change;
+- a package script that goes around the lane, with its file and line and what to run or write instead;
 - `parked`: the lane is parked, with what its next call brings back. `doctor` skips the device and service checks then, and any call on the lane, such as `look`, `exec` or `up`, brings it back first.
 
 ## JSON output
