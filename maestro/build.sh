@@ -348,6 +348,9 @@ build_distribution() {
   require_test "$cli/TEST-maestro.cli.mcp.tools.RunToolTest.xml" \
     "inline run echoes only the env the caller passed, and the flow still gets the shell's MAESTRO_ variables" \
     "the run tool's env test" 0009
+  require_test "$cli/TEST-maestro.cli.mcp.tools.RunToolTest.xml" \
+    "a passed run doesn't ask the device whether the app crashed, and a failed one names the crash" \
+    "the run tool's crash check test" 0041
   require_test "$driver/TEST-xcuitest.RunnerTokenTest.xml" 'a random token carries 256 bits and differs on every launch' \
     "the runner token test" 0020
   require_test "$installer" 'a runner that refuses the token holds the port, so start fails without launching a runner' \
