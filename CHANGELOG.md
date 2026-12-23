@@ -11,6 +11,7 @@ One sentence to your coding agent now starts a web app, test runs that reach ano
 - **A test script can exit 3 where it passed before.** `exec` exits 3 when its tests ran against another worktree's copy of the app, or were about to, even if they passed. The message names the server and the line to change. It also refuses to run any command while another worktree's code answers on one of the lane's ports. `doctor` fails for a Playwright config that points at such a copy.
 - **`init --check` exits 1 until `init` has run once.** `init` now adds a short note on running the app to the instructions file each agent reads. In a project an earlier version wired, run `init` again and commit what it changes.
 - **iOS simulators run without the background services your app doesn't use.** `up` and `doctor` list what is off. When something in the app stops answering, such as a push token, add its feature to `simulator.keep` in `agentlane.json`. `"keep": "all"` runs every service, as before.
+- **On a Mac, the first start of each Android emulator in the pool boots Android from scratch.** Emulators now draw on the Mac's GPU, and one can't load a snapshot it saved without it. Later starts load a snapshot again.
 - **`up` and `exec` start a web project that has no `agentlane.json`.** They used to refuse. `up` writes the file once the app answers.
 - **`release` and parking report a server that a start command left running in the background.** They name it and say how to stop it, and `release` exits 1. They used to leave it there without a word.
 - **`init` asks nothing when an agent or a CI job runs it, even in a terminal.** It wires the agents it finds. When nobody answers its list for 30 seconds, it writes nothing, prints the command that needs no answers and exits 2.
@@ -26,6 +27,7 @@ One sentence to your coding agent now starts a web app, test runs that reach ano
 - **`doctor` warns about package scripts that go around the lane.** It names a script that opens a fixed address such as `localhost:3000`, or picks a simulator or emulator of its own, with its file and line and the lane's value to use there.
 - **An idle iOS simulator needs about 0.9 GB instead of 3.4 GB.** Its first boot took 35 seconds instead of 133, side by side on a busy Mac. `up` reads the built app and keeps on what it needs, such as push or HealthKit, and `claim --keep` does the same for a lane without a config. The memory budget counts a simulator at 4 GB until agentlane has started it without those services, then at 2 GB and a little more for each feature that is on, so more lanes fit at once. The list of services comes from [simslim](https://github.com/MobAI-App/simslim).
 - **A new iOS simulator is ready in seconds.** agentlane prepares one simulator per device type and runtime in the background and copies it into each new one. On iOS 26.5 a `claim --boot` that had to create its simulator took 6 to 11 seconds instead of 21 to 83 on a busy Mac. The preparing waits until a lane is up and no other is starting, gives its place in the pool to a lane that needs it, and never runs in CI. Copies carry no keychain, clipboard, permissions or apps, and each has its own push token and vendor identifier. The device guard keeps agents off the simulator that is being prepared, and one that somebody left a photo, a web page visit or an app on is thrown away. `status` and `prune` list the prepared simulators, named `agentlane-template-*`. Each takes about 160 MB.
+- **Android emulators draw on the Mac's GPU.** Side by side on one Mac, an emulator used a quarter to 40 percent less processor time idle, and a third to two thirds less while the app scrolled. One that exits or hangs when it starts this way is started again without the GPU in the same claim, which says so. Later ones then skip the GPU until you update the Android emulator. When the claim is cut short, the next one ends the hung emulator.
 - **agentlane works with Grok Build, the new name for Cursor.** Its app and its `grok` terminal program own their lanes, and `init` finds a project's `.grok/` folder. `--agents grok` and `--agents cursor` mean the same agent, and a project set up for Cursor needs no change.
 
 ### Changed
@@ -33,6 +35,7 @@ One sentence to your coding agent now starts a web app, test runs that reach ano
 - **Every command agentlane prints runs as printed, in the folder it is for.** That holds through npx, Yarn 4 or a package script, from a nested folder and for another worktree.
 - **When an agent's sandbox stops agentlane, one line says what it blocks and what to ask the person.** A full disk or a state folder that can't be written gets a fix instead of a stack trace.
 - **`doctor` and a failed `up` repeat the fixes at the end of their output.**
+- **`claim`, `up` and `exec --devices` say so when an emulator hasn't booted after 30 seconds.** They used to wait up to 5 minutes without a word.
 - **`init` ends by naming what is left to set up and the command that says how.** It also says which agent gets no note in its instructions file, and how to give it one.
 - **`init` no longer leaves a `package-lock.json` in a project that had none.**
 - **`init` checks that it can write every file before it changes one, and replaces each file whole or not at all.** So a full disk can't cut your `AGENTS.md` short.
@@ -44,6 +47,8 @@ One sentence to your coding agent now starts a web app, test runs that reach ano
 
 - **`up` and `doctor` no longer take a healthy server for a broken one when the Mac is busy.** `up` used to restart it.
 - **`up` no longer installs an app on a device its lane has lost.** When a lane was released or parked while its app was building, the build went onto a simulator or emulator that another lane could have by then. `up` now stops there and says so.
+- **A claim no longer fails on a Mac that runs very many processes.** It ended with "ps could not list the running emulators" once the process list passed 1 MB.
+- **A command that wakes a lane made by `claim` prints what the claim did,** such as creating a device. It used to drop that.
 - **Astro 7 stays in the foreground when an agent runs `up`.** It moved its server to the background, where `up` failed its check and `release` left it running.
 - **`release` no longer leaves a new lane behind when a resource's teardown or a shared service's `ready` runs `agentlane exec`.** A parked lane with such a check wakes again.
 - **`doctor` no longer takes a git worktree kept inside another for the outer one's code.**
@@ -69,6 +74,8 @@ The toolkit downloads the patched Maestro `2.14.0-agentlane.1`, built on Maestro
 ### Sharing a Mac with 0.7.2
 
 Each project installs its own agentlane, and all of them share one device pool. A simulator goes without services for one start only, so a project on 0.7.2 gets it with every service on. 0.7.2 counts every simulator at 4 GB, so its lanes can wait longer for one. Before you move a project back to 0.7.2, run `release` in its lanes.
+
+An emulator starts cold each time a project on 0.7.2 and one on this version take turns with it, because neither can load the other's snapshot.
 
 ## 0.7.2
 
