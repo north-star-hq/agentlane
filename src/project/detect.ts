@@ -87,6 +87,8 @@ export interface WorkedOutIos extends Plan {
   platform: 'ios';
   /** The id the app is built with, where the project's files say. */
   bundleId: string | null;
+  /** What to know while the first build runs. */
+  building: string[];
   config: (bundleId: string) => Record<string, unknown>;
 }
 
@@ -865,9 +867,11 @@ export function workOutIos(project: AppToStart): WorkedOutIos {
       },
       ...rest,
     ],
-    notes: [
+    building: [
       'the first run installs the packages and builds the iOS app, which takes minutes. If this command is cut off, run it again: it goes on from where it stopped',
       'the build runs on a copy in .expo/agentlane, so the project keeps its files as they are',
+    ],
+    notes: [
       ...(web ? [`the project has a web app too: ${CLI} up --platform web opens it once this one runs`] : []),
       ...plan.notes,
     ],

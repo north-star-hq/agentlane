@@ -143,7 +143,7 @@ export async function beginFirstUp(deps: EnvDeps, start: string, platform: Proje
   say(
     `  this does what ${asByHand(plan)} would do here${plan.platform === 'ios' ? ', and builds the app' : ''}, and nothing worse`,
   );
-  for (const note of plan.notes) say(note);
+  for (const note of [...(plan.platform === 'ios' ? plan.building : []), ...plan.notes]) say(note);
   const config =
     plan.platform === 'ios'
       ? iosConfig(plan, plan.bundleId ?? UNKNOWN_ID)
