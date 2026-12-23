@@ -37,7 +37,7 @@ npx agentlane doctor
 
 ## Reading the output
 
-Each line starts with `ok`, `warn` or `FAIL`. A failed or warning line has a `fix:` line under it with the command or change that clears it. It ends with `ready`, or with `not ready`, the count of failed checks and each one's fix again. This is `doctor` on a web lane of the example app in the agentlane repository, on Linux:
+Each line starts with `ok`, `warn` or `FAIL`. A failed or warning line has a `fix:` line under it with the command or change that clears it. It ends with `ready`, or with `not ready`, the count of failed checks and each one's fix again. These are the main lines of `doctor` on a web lane of the example app in the agentlane repository, on Linux:
 
 ```text
 ok    config: /work/agentlane/examples/expo-app/agentlane.json
@@ -51,6 +51,7 @@ ok    browser: Chrome/156.0.8078.4 on debugging port 41400, with this lane's pro
 ok    service api: pid 1890 is running; listening on 41200; GET http://127.0.0.1:41200/health returned 200
 ok    service web: pid 1909 is running; listening on 41300; GET http://127.0.0.1:41300/ returned 200
 ok    web app: http://localhost:41300/
+ok    tests examples/expo-app/playwright.config.ts: they open this lane, at http://localhost:41300
 ready
 ```
 
