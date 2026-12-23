@@ -251,16 +251,19 @@ interface StartedEmulators {
   setVersion(version: string): void;
 }
 
+/** What an emulator does on the Mac's GPU. Its Android answers adb while it `loops` or is `slow`, and not while it `hangs`. */
+type OnGpu = 'boots' | 'exits' | 'is stopped' | 'hangs' | 'loops' | 'slow';
+
 /**
- * An SDK whose emulator, started on the Mac's GPU, boots, exits, is stopped or hangs, and without it boots after `withoutGpuMs`.
+ * An SDK whose emulator does that on the Mac's GPU, and boots without it.
  * Time passes only while a started emulator is up, so a slow machine can't run a boot out of it.
  */
-function emulators(t: TestContext, onGpu: 'boots' | 'exits' | 'is stopped' | 'hangs', withoutGpuMs = 0): StartedEmulators {
+function emulators(t: TestContext, onGpu: OnGpu): StartedEmulators {
   const root = fakeSdk();
   const home = tempDir('emulator-home');
   const logDir = tempDir('emulator-logs');
   const log = path.join(home, 'starts');
-  const exit = { boots: null, exits: 1, 'is stopped': 0, hangs: null }[onGpu];
+  const exit = onGpu === 'exits' ? 1 : onGpu === 'is stopped' ? 0 : null;
   const linger = `exec -a emulator "${process.execPath}" -e "setTimeout(()=>{},60000)" -- "$@"`;
   for (const [tool, body] of [
     [
@@ -269,7 +272,7 @@ function emulators(t: TestContext, onGpu: 'boots' | 'exits' | 'is stopped' | 'ha
     ],
     [
       'platform-tools/adb',
-      `up="${home}/$2"\n[ -f "$up" ] || exit 1\ncase "$*" in *sys.boot_completed) echo 1;; *"emu avd name") cat "$up";; esac`,
+      `up="${home}/$2"\n[ -f "$up" ] || exit 1\ncase "$*" in *sys.boot_completed) [ ! -s "$up" ] || echo 1;; *"emu avd name") cat "$up";; esac`,
     ],
   ] as const) {
     fs.writeFileSync(path.join(root, tool), `#!/bin/bash\n${body}\n`);
@@ -288,7 +291,8 @@ function emulators(t: TestContext, onGpu: 'boots' | 'exits' | 'is stopped' | 'ha
   });
   const sdk = findAndroidSdk({ ANDROID_HOME: root, HOME: home });
   assert.ok(sdk);
-  let now = Date.now();
+  const began = Date.now();
+  let now = began;
   const clock: Clock = {
     now: () => now,
     async sleep(ms) {
@@ -296,14 +300,12 @@ function emulators(t: TestContext, onGpu: 'boots' | 'exits' | 'is stopped' | 'ha
       const start = starts().at(-1);
       const pid = pids().at(-1);
       if (ms < 1000 || start === undefined || pid === undefined || !alive(pid)) return;
-      const gpu = start.includes('-gpu host');
-      if (gpu && onGpu !== 'boots') {
-        now += 10_000;
-        return;
-      }
       const [, name = '', , port = ''] = start.split(' ');
-      if (!gpu) now += withoutGpuMs;
-      fs.writeFileSync(path.join(home, `emulator-${port}`), `${name}\n`);
+      const finished = onGpu === 'slow' && now - began >= 180_000;
+      const stuck = start.includes('-gpu host') && onGpu !== 'boots' && !finished;
+      if (stuck) now += 10_000;
+      if (stuck && onGpu !== 'loops' && onGpu !== 'slow') return;
+      fs.writeFileSync(path.join(home, `emulator-${port}`), stuck ? '' : `${name}\n`);
     },
   };
   return {
@@ -356,26 +358,27 @@ test('an emulator stopped while it boots, as by a release of its lane, stays sto
   assert.equal(e.starts().length, 1);
 });
 
-test("an emulator that hangs when it starts on the Mac's GPU is killed and starts again without it, and the next one skips the GPU", async t => {
-  const e = emulators(t, 'hangs');
-  const [first = '', second = ''] = avdNames(2);
-  const [said = '', ...more] = await e.boot(first, 5584);
-  assert.deepEqual(more, []);
-  assert.match(said, new RegExp(`^emulator ${first} did not finish booting as emulator-5584 .*started again without it`));
-  const [hung = 0, again = 0] = e.pids();
-  assert.deepEqual([alive(hung), alive(again)], [false, true]);
-  assert.deepEqual(await e.boot(second, 5582), []);
-  assert.deepEqual(e.starts(), [
-    `-avd ${first} -port 5584 ${HEADLESS} -gpu host`,
-    `-avd ${first} -port 5584 ${HEADLESS}`,
-    `-avd ${second} -port 5582 ${HEADLESS}`,
-  ]);
-});
+for (const onGpu of ['hangs', 'loops'] as const) {
+  test(`an emulator that ${onGpu} when it starts on the Mac's GPU is killed and starts again without it, and the next one skips the GPU`, async t => {
+    const e = emulators(t, onGpu);
+    const [first = '', second = ''] = avdNames(2);
+    const [said = '', ...more] = await e.boot(first, 5584);
+    assert.deepEqual(more, []);
+    assert.match(said, new RegExp(`^emulator ${first} did not finish booting as emulator-5584 .*started again without it`));
+    const [hung = 0, again = 0] = e.pids();
+    assert.deepEqual([alive(hung), alive(again)], [false, true]);
+    assert.deepEqual(await e.boot(second, 5582), []);
+    assert.deepEqual(e.starts(), [
+      `-avd ${first} -port 5584 ${HEADLESS} -gpu host`,
+      `-avd ${first} -port 5584 ${HEADLESS}`,
+      `-avd ${second} -port 5582 ${HEADLESS}`,
+    ]);
+  });
+}
 
-test('a Mac so busy that an emulator is as slow without the GPU keeps trying the GPU', async t => {
-  const e = emulators(t, 'hangs', 150_000);
-  const [first = '', second = ''] = avdNames(2);
-  assert.match((await e.boot(first, 5584)).join('\n'), /the next start tries the GPU again/);
-  assert.equal((await e.boot(second, 5582)).length, 1);
-  assert.equal(e.starts().filter(start => start.endsWith('-gpu host')).length, 2);
+test("an emulator still booting on the Mac's GPU after three minutes, as on a busy Mac, is left to finish", async t => {
+  const e = emulators(t, 'slow');
+  const [name = ''] = avdNames(1);
+  assert.deepEqual(await e.boot(name, 5584), []);
+  assert.deepEqual(e.starts(), [`-avd ${name} -port 5584 ${HEADLESS} -gpu host`]);
 });

@@ -20,7 +20,8 @@ export const EMULATOR_FLAGS = ['-no-window', '-no-audio', '-no-boot-anim'] as co
 export const MAC_GPU_FLAGS = ['-gpu', 'host'] as const;
 
 const BOOT_TIMEOUT_MS = 300_000;
-const GPU_BOOT_TIMEOUT_MS = 100_000;
+const GPU_ANSWER_TIMEOUT_MS = 120_000;
+const GPU_BOOT_TIMEOUT_MS = 200_000;
 const STOP_TIMEOUT_MS = 60_000;
 export const EMULATOR_LOG_MAX_BYTES = 5 * 1024 * 1024;
 const execFileAsync = promisify(execFile);
@@ -403,8 +404,16 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
     return child;
   };
 
-  const booted = async (id: string, serial: string, child: EmulatorChild | null, deadline: number): Promise<void> => {
+  /** Resolves once the emulator has booted; rejects when it exits, isn't booted by `deadline`, or is silent until `answerBy`. */
+  const booted = async (
+    id: string,
+    serial: string,
+    child: EmulatorChild | null,
+    deadline: number,
+    answerBy = deadline,
+  ): Promise<void> => {
     const began = clock.now();
+    let answered = false;
     for (;;) {
       if (child?.exited != null) {
         throw new DeviceBackendError(
@@ -413,7 +422,8 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
       }
       const done = await adbAsync(['-s', serial, 'shell', 'getprop', 'sys.boot_completed']);
       if (done?.trim() === '1') return;
-      if (clock.now() >= deadline) {
+      if (done !== null) answered = true;
+      if (clock.now() >= (answered ? deadline : answerBy)) {
         const waited = Math.round((clock.now() - began) / 1000);
         throw new DeviceBackendError(
           `emulator ${id} did not finish booting as ${serial} within ${String(waited)} s; its log is ${logOf(id)}`,
@@ -428,27 +438,22 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
     const serial = emulatorSerial(consolePort);
     const onGpu = start(id, consolePort, MAC_GPU_FLAGS);
     try {
-      await booted(id, serial, onGpu, Math.min(deadline, clock.now() + GPU_BOOT_TIMEOUT_MS));
+      const started = clock.now();
+      await booted(id, serial, onGpu, started + GPU_BOOT_TIMEOUT_MS, started + GPU_ANSWER_TIMEOUT_MS);
       return;
     } catch (error) {
       if (onGpu.toldToStop) throw error;
-      const hung = onGpu.exited === null;
       await kill(id, onGpu);
       if (!stopped(id)) throw error;
       const why = firstLine((error as Error).message).replace(/:$/, '');
-      const again = clock.now();
       try {
         await booted(id, serial, start(id, consolePort, []), deadline);
       } catch (second) {
         throw new DeviceBackendError(`${(second as Error).message}\nBefore that, on the Mac's GPU: ${why}`);
       }
-      const slowMac = hung && clock.now() - again >= GPU_BOOT_TIMEOUT_MS;
-      if (!slowMac) rememberNoGpu(why);
+      rememberNoGpu(why);
       tell?.(
-        `${why}. That start drew on the Mac's GPU, so ${id} was started again without it, which uses more processor time. ` +
-          (slowMac
-            ? 'That took as long, so the next start tries the GPU again'
-            : `Emulators here start without the GPU until the Android emulator is updated or ${gpuFile} is deleted`),
+        `${why}. That start drew on the Mac's GPU, so ${id} was started again without it, which uses more processor time. Emulators here start without the GPU until the Android emulator is updated or ${gpuFile} is deleted`,
       );
     }
   };
