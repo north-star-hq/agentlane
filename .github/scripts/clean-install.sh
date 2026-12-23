@@ -16,8 +16,8 @@ as_root() {
 tries=0
 until version="$(npm view "agentlane@$spec" version 2>/dev/null)" && [ -n "$version" ]; do
   tries=$((tries + 1))
-  if [ "$tries" -ge 30 ]; then
-    echo "agentlane@$spec isn't on npm after 5 minutes" >&2
+  if [ "$tries" -ge 90 ]; then
+    echo "agentlane@$spec isn't on npm after 15 minutes" >&2
     exit 1
   fi
   sleep 10
