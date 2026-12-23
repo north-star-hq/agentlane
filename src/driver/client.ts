@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { CLI } from '../name.ts';
+import { commandIn } from '../printed.ts';
 import { identityOf, systemProcesses, type ProcessIdentity, type ProcessTable } from '../processes.ts';
 import { NotClaimed } from '../registry/refusal.ts';
 import type { Platform } from '../devices/backend.ts';
@@ -276,7 +277,7 @@ function refuseWhileReleasing(target: EngineTarget, paths: EnginePaths): void {
   if (!releaser) return;
   throw new NotClaimed(
     `lane ${target.lane.id} in ${target.lane.worktree} has ended: it is being released (by pid ${String(releaser.pid)})`,
-    `${CLI} claim --boot   (run in ${target.lane.worktree}; it claims a simulator for this session), then call again`,
+    `${commandIn(target.lane.worktree)} claim --boot   (it claims a simulator for this session), then call again`,
   );
 }
 

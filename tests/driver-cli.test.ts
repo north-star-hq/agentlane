@@ -82,10 +82,10 @@ function cliEnv(world: DriverWorld): NodeJS.ProcessEnv {
   };
 }
 
-function cli(world: DriverWorld, args: string[], input?: string) {
+function cli(world: DriverWorld, args: string[], input?: string, cwd = world.worktree) {
   const result = spawnSync(process.execPath, [CLI, ...args], {
     env: cliEnv(world),
-    cwd: world.worktree,
+    cwd,
     encoding: 'utf8',
     input,
   });
@@ -130,7 +130,7 @@ test('a tool call with no lane answers with the claim command', async () => {
       const result = await client.call(name, name === 'run' ? { yaml: '- back' } : {});
       assert.equal(result.isError, true);
       assert.match(result.text, /holds no lane/);
-      assert.match(result.text, /agentlane claim --boot/);
+      assert.match(result.text, / claim --boot/);
     }
     assert.equal(fs.existsSync(state), false, 'a call with no lane creates no registry');
   } finally {
@@ -169,6 +169,20 @@ test("the MCP tools drive the caller's claimed simulator: look, run with a diff,
     );
   } finally {
     await client.close();
+    await world.close();
+  }
+});
+
+test("from another folder, a command on the session's only lane prints what to run in the lane's folder", async () => {
+  const world = await driverWorld({ platform: 'android' });
+  try {
+    fs.writeFileSync(path.join(world.env.ANDROID_HOME ?? '', 'platform-tools', 'adb'), '#!/bin/sh\necho 1\n');
+    const other = path.join(world.root, 'other');
+    fs.mkdirSync(other);
+    const refused = cli(world, ['device', 'reset-app'], undefined, other);
+    assert.equal(refused.code, 1, refused.stderr);
+    assert.ok(refused.stderr.includes(`: cd ${world.worktree} && node ${CLI} up `), refused.stderr);
+  } finally {
     await world.close();
   }
 });
@@ -218,7 +232,7 @@ test('the CLI refuses a caller with no lane with the claim command, and bad usag
     });
     other.kill('SIGKILL');
     assert.equal(result.status, 3);
-    assert.match(result.stderr, /holds no lane in .*\nto recover: node_modules\/\.bin\/agentlane claim --boot/);
+    assert.match(result.stderr, new RegExp(`holds no lane in .*\\nto recover: node ${CLI} claim --boot`));
     assert.equal(cli(world, ['run']).code, 2);
     assert.equal(cli(world, ['screenshot', '--scale', '3']).code, 2);
     assert.equal(cli(world, ['record', 'save']).code, 2);

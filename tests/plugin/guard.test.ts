@@ -193,6 +193,16 @@ const ROWS: Row[] = [
   { name: 'sudo wrapper', command: `sudo -u me xcrun simctl erase ${OTHER_UDID}`, expect: otherIos },
   { name: 'nohup in the background', command: `nohup xcrun simctl boot ${OTHER_UDID} &`, expect: otherIos },
   { name: 'through agentlane exec', command: `agentlane exec -- xcrun simctl install ${OTHER_UDID} App.app`, expect: otherIos },
+  {
+    name: 'through exec as up prints it after npx agentlane@<version>',
+    command: `cd /w/mine && npx -y agentlane@0.7.2 exec --platform ios -- xcrun simctl install ${OTHER_UDID} App.app`,
+    expect: otherIos,
+  },
+  {
+    name: 'through exec as a checkout prints it',
+    command: `node "/w/my tools/dist/cli.js" exec -- xcrun simctl install ${OTHER_UDID} App.app`,
+    expect: otherIos,
+  },
   { name: 'a heredoc body is data', command: `cat <<EOF > notes.txt\nxcrun simctl erase ${OTHER_UDID}\nEOF`, expect: 'allow' },
   { name: 'words that only mention the tools', command: 'grep -rn "simctl erase" docs/ && ls adb-notes/', expect: 'allow' },
   { name: 'a comment', command: `ls # xcrun simctl erase ${OTHER_UDID}`, expect: 'allow' },
@@ -384,7 +394,7 @@ test('guard: the block names the holder’s session name and offers my own devic
 test('guard: a session with no simulator of its own is told to claim one', () => {
   const verdict = guard(`xcrun simctl install ${OTHER_UDID} App.app`, {}, context([otherIos]));
   assert.equal(verdict.allow, false);
-  assert.match(verdict.reason, /agentlane up {3}\(or agentlane claim: get a simulator of your own/);
+  assert.match(verdict.reason, /agentlane up {3}\(or \S+\/agentlane claim: get a simulator of your own/);
 });
 
 test("guard: adb naming no device under exec is told to name the lane's emulator", () => {
@@ -416,7 +426,18 @@ function poolSimulator(
   const borrow: PoolBorrow | null = lent
     ? { lane: lent.lane.id, pid: lent.pid, since: NOW - 60_000, holder: lent.holder ?? 'running', serial: null }
     : null;
-  return { name, platform: 'ios', id, deviceTypeName: 'iPhone 17', runtimeName: 'iOS 26.5', laneId: null, state, borrow };
+  return {
+    name,
+    platform: 'ios',
+    id,
+    deviceTypeName: 'iPhone 17',
+    runtimeName: 'iOS 26.5',
+    laneId: null,
+    state,
+    template: null,
+    borrow,
+    memoryMb: 4000,
+  };
 }
 
 const lentToMine = poolSimulator(LENT_MINE_UDID, 'agentlane-pool-ffffff', { lane: mineIos, pid: MY_RUN });
@@ -583,7 +604,9 @@ function poolEmulator(
     runtimeName: 'Android API 36',
     laneId: null,
     state,
+    template: null,
     borrow,
+    memoryMb: 3400,
   };
 }
 
@@ -826,6 +849,8 @@ const STARTS_A_CONTAINER = [
   'd{o,}cker run -d postgres:16',
   'npx docker-compose up -d',
   'pnpm exec docker compose up -d',
+  'npx -y agentlane@latest exec -- docker run -d postgres:16',
+  'node /x/dist/cli.js exec -- docker run -d postgres:16',
   'env DOCKER_HOST=unix:///x docker run -d postgres:16',
   'sudo docker run -d postgres:16',
   '/usr/local/bin/docker run -d postgres:16',
@@ -856,6 +881,10 @@ const STARTS_NO_CONTAINER = [
   'docker pull postgres:16',
   'docker images',
   'docker start --help',
+  'npx -y agentlane@latest exec -- docker ps',
+  'npx -y agentlane-next@1.0.0 exec -- docker run -d postgres:16',
+  'node /x/dist/server.js exec -- docker run -d postgres:16',
+  'node /x/dist/cli.js run -- docker run -d postgres:16',
   'docker compose down',
   'docker compose ps',
   'docker compose logs -f',

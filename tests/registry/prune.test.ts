@@ -520,7 +520,7 @@ test('prune refuses before it opens or lists anything when HOME is not given, so
     assert.equal(fs.existsSync(dir), false, 'prune touched the state folder before refusing');
 
     const ctx: PruneContext = { env: { AGENTLANE_STATE_DIR: dir }, cwd: root, lockWaitMs: 50 };
-    const listing: PruneListing = { stateDir: dir, free: [], kept: [], unrecorded: [] };
+    const listing: PruneListing = { stateDir: dir, free: [], templates: [], kept: [], unrecorded: [] };
     const orphan = { name: 'agent-env-pool-0000ff', platform: 'ios' as const, id: 'X', paths: [], bytes: null };
     const leftover = { kind: 'downloads' as const, path: path.join(root, 'agent-env'), repository: null, bytes: 0 };
     assert.throws(() => reportPrunable(listing, ctx), UsageError);

@@ -1105,7 +1105,7 @@ export async function runDriverCommand(command: string, args: string[], deps: Dr
       case 'mcp':
         return await mcp(args, deps);
       default:
-        throw new UsageError(`'${command}' is not a driving command`, `run ${TOOL} --help`);
+        throw new UsageError(`'${command}' is not a driving command`, `run ${CLI} --help`);
     }
   } catch (error) {
     if (error instanceof TypeError && (error as NodeJS.ErrnoException).code?.startsWith('ERR_PARSE_ARGS')) {

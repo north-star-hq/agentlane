@@ -1,9 +1,10 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isAlive } from '../driver/exec.ts';
 import type { ProcessTable, Standing } from '../processes.ts';
 import { runningStartTimes, runningWithParents, systemProcesses } from '../processes.ts';
+import { foldersTogether, netstatListening } from './listening.ts';
 
 export interface Descendant {
   pid: number;
@@ -19,7 +20,13 @@ export interface ServiceSystem {
   /** Whether `pid` names a process, asked with signal 0, which starts no process; a zombie still names one. */
   exists(pid: number): boolean;
   spawnGroup(command: string, options: { cwd: string; env: NodeJS.ProcessEnv; log: string }): number;
+  /** The exit status of a command `spawnGroup` started in this process; undefined until it exits and is reaped. */
+  exitStatus(pid: number): number | undefined;
   listeners(port: number): number[] | undefined;
+  /** The pids listening on each of `ports`, read together and faster than `listeners` reads one; undefined where it can't. */
+  listeningTogether?(ports: readonly number[]): Promise<ReadonlyMap<number, readonly number[]> | undefined>;
+  /** The working directories of those of `pids` whose can be read, read together. */
+  foldersTogether?(pids: readonly number[]): Promise<ReadonlyMap<number, string>>;
   groups(pids: readonly number[]): ReadonlyMap<number, number> | undefined;
   groupMembers(pgid: number): number[] | undefined;
   /** The live processes below `pid` in the process tree, in any process group. */
@@ -58,11 +65,11 @@ function lsofListeners(port: number): number[] | undefined | 'missing' {
 const TCP_LISTEN = '0A';
 
 /**
- * The pids listening on a TCP port, read from procfs: the port's listening sockets in net/tcp and net/tcp6, then the
- * processes holding them open. Undefined when a socket listens and no readable process holds it.
+ * The pids listening on each of `ports`, read from procfs: their listening sockets in net/tcp and net/tcp6, then in one
+ * pass the processes holding them open. A port is left out when a socket listens on it and no readable process holds it.
  */
-export function procListeners(port: number, proc = '/proc'): number[] | undefined {
-  const inodes = new Set<string>();
+export function procListening(ports: readonly number[], proc = '/proc'): Map<number, number[]> {
+  const sockets = new Map<string, number>();
   for (const table of ['tcp', 'tcp6']) {
     let text: string;
     try {
@@ -74,13 +81,13 @@ export function procListeners(port: number, proc = '/proc'): number[] | undefine
       const fields = line.trim().split(/\s+/);
       const local = fields[1]?.split(':').at(-1);
       if (local === undefined || fields[3] !== TCP_LISTEN || fields[9] === undefined) continue;
-      if (Number.parseInt(local, 16) === port && fields[9] !== '0') inodes.add(fields[9]);
+      const port = Number.parseInt(local, 16);
+      if (ports.includes(port) && fields[9] !== '0') sockets.set(`socket:[${fields[9]}]`, port);
     }
   }
-  if (inodes.size === 0) return [];
-  const sockets = new Set([...inodes].map(inode => `socket:[${inode}]`));
-  const pids = new Set<number>();
-  for (const entry of fs.readdirSync(proc)) {
+  const taken = [...sockets.values()];
+  const found = new Map<number, number[]>(ports.filter(port => !taken.includes(port)).map(port => [port, []]));
+  for (const entry of sockets.size === 0 ? [] : fs.readdirSync(proc)) {
     if (!/^\d+$/.test(entry)) continue;
     let fds: string[];
     try {
@@ -90,19 +97,31 @@ export function procListeners(port: number, proc = '/proc'): number[] | undefine
     }
     for (const fd of fds) {
       try {
-        if (sockets.has(fs.readlinkSync(path.join(proc, entry, 'fd', fd)))) pids.add(Number(entry));
+        const port = sockets.get(fs.readlinkSync(path.join(proc, entry, 'fd', fd)));
+        if (port !== undefined) found.set(port, [...new Set([...(found.get(port) ?? []), Number(entry)])]);
       } catch {
         continue;
       }
     }
   }
-  return pids.size > 0 ? [...pids] : undefined;
+  return found;
 }
 
 function ssListeners(port: number): number[] | undefined {
   const result = run('ss', ['-Hltnp', `sport = :${String(port)}`]);
   if (result.status !== 0) return undefined;
   return [...new Set([...result.stdout.matchAll(/pid=(\d+)/g)].map(m => Number(m[1])))];
+}
+
+/** The TCP ports any of `pids` listens on; undefined when neither lsof nor ss can say. */
+export function portsOf(pids: readonly number[]): Set<number> | undefined {
+  if (pids.length === 0) return new Set();
+  const listed = run('lsof', ['-nP', '-a', '-p', pids.join(','), '-iTCP', '-sTCP:LISTEN', '-Fn']);
+  if (!listed.missing) return new Set([...listed.stdout.matchAll(/^n.*:(\d+)$/gm)].map(m => Number(m[1])));
+  const sockets = run('ss', ['-Hltnp']);
+  if (sockets.status !== 0) return undefined;
+  const ours = sockets.stdout.split('\n').filter(line => [...line.matchAll(/pid=(\d+)/g)].some(m => pids.includes(Number(m[1]))));
+  return new Set(ours.map(line => Number(line.trim().split(/\s+/)[3]?.split(':').at(-1))));
 }
 
 function deliver(target: number, signal: NodeJS.Signals): boolean {
@@ -115,6 +134,8 @@ function deliver(target: number, signal: NodeJS.Signals): boolean {
     throw error;
   }
 }
+
+const spawned = new Map<number, ChildProcess>();
 
 export const realServiceSystem: ServiceSystem = {
   processes: systemProcesses,
@@ -136,17 +157,28 @@ export const realServiceSystem: ServiceSystem = {
       child.on('error', () => undefined);
       child.unref();
       if (child.pid === undefined) throw new Error(`could not start '${command}' in ${options.cwd}`);
+      spawned.set(child.pid, child);
       return child.pid;
     } finally {
       fs.closeSync(fd);
     }
   },
 
+  exitStatus(pid) {
+    const child = spawned.get(pid);
+    return child?.exitCode ?? (child?.signalCode ? 1 : undefined);
+  },
+
   listeners(port) {
     const found = lsofListeners(port);
     if (found !== 'missing') return found;
-    return process.platform === 'linux' ? (ssListeners(port) ?? procListeners(port)) : undefined;
+    return process.platform === 'linux' ? (ssListeners(port) ?? procListening([port]).get(port)) : undefined;
   },
+
+  listeningTogether(ports) {
+    return process.platform === 'linux' ? Promise.resolve(procListening(ports)) : netstatListening(ports);
+  },
+  foldersTogether,
 
   groups(pids) {
     const wanted = [...new Set(pids)].filter(pid => Number.isInteger(pid) && pid > 0);

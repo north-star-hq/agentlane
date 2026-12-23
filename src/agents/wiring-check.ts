@@ -106,7 +106,7 @@ export function agentWiringChecks(
     const agents = agentsSetUp(root);
     if (agents.length === 0) return [];
     const plan = planInit(root, agents, skills, env);
-    const off = plan.files.filter(f => f.status !== 'unchanged');
+    const off = plan.files.filter(f => f.status !== 'unchanged' && !f.edits.some(e => e.kind === 'note'));
     const fix = `${CLI} init --agents ${agents.join(',')}`;
     const checks: WiringCheck[] = [];
     if (plan.files.some(f => f.edits.some(e => e.kind === 'stub')))

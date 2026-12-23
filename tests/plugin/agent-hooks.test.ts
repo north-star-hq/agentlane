@@ -9,12 +9,14 @@ import { runHookCommand, SESSION_END_OWNER_ENV, SESSION_END_WAIT_ENV } from '../
 import { readHookInput } from '../../src/plugin/conventions.ts';
 import { identityOf, systemProcesses } from '../../src/processes.ts';
 import type { Agent } from '../../src/registry/owner.ts';
+import { resolveOwner } from '../../src/registry/owner.ts';
 import { tcpProbe } from '../../src/registry/ports.ts';
 import { readRegistryStatus } from '../../src/registry/registry.ts';
 import { runRegistryCommand } from '../../src/registry-cli.ts';
 import { FakeClock, FakeDevices, tempDir } from '../support/fakes.ts';
-import { DOCUMENTED_INPUT } from '../support/hook-input.ts';
+import { DOCUMENTED_INPUT, hookAgentOf } from '../support/hook-input.ts';
 import { portBlock } from '../support/ports.ts';
+import { world } from '../support/world.ts';
 
 const PORTS = await portBlock();
 
@@ -89,8 +91,15 @@ function stderrOf(out: string[]): string {
     .join('');
 }
 
-function blockReason(agent: Agent, code: number, out: string[]): string {
+function blockReason(format: string, code: number, out: string[]): string {
   const stdout = stdoutOf(out);
+  const agent = hookAgentOf(format);
+  if (format === 'cursor-grok-terminal') {
+    assert.equal(code, 0);
+    const reply = JSON.parse(stdout) as { decision: string; reason: string };
+    assert.equal(reply.decision, 'deny');
+    return reply.reason;
+  }
   switch (agent) {
     case 'claude': {
       assert.equal(code, 0);
@@ -136,6 +145,10 @@ const ALLOW: Record<Agent, string> = {
   antigravity: '',
 };
 
+function allowOf(format: string): string {
+  return format === 'cursor-grok-terminal' ? '' : ALLOW[hookAgentOf(format)];
+}
+
 test('each agent’s documented hook input yields the command, the folder and the session', () => {
   const cwd = '/work/app';
   for (const [agent, make] of Object.entries(DOCUMENTED_INPUT)) {
@@ -148,7 +161,13 @@ test('each agent’s documented hook input yields the command, the folder and th
     JSON.stringify({ cwd, tool_name: 'run_shell_command', tool_input: { command: 'adb devices', dir_path: 'apps/mobile' } }),
   );
   assert.equal(gemini.cwd, '/work/app/apps/mobile');
-  assert.deepEqual(readHookInput(''), { command: null, cwd: null, sessionId: null, reason: null });
+  assert.deepEqual(readHookInput(''), {
+    command: null,
+    cwd: null,
+    sessionId: null,
+    reason: null,
+    fromGrokTerminal: false,
+  });
   assert.equal(readHookInput(JSON.stringify({ toolName: 'view', toolArgs: '{not json' })).command, null);
 });
 
@@ -161,11 +180,11 @@ test('in every agent the guard blocks an xcrun simctl install on another lane’
     const mine = await claimDevice(s, me.pid ?? 0, s.folder('mine'));
     const env = { AGENTLANE_OWNER_PID: String(me.pid) };
     for (const [format, make] of Object.entries(DOCUMENTED_INPUT)) {
-      const agent = (format === 'copilot-claude-format' ? 'claude' : format) as Agent;
+      const agent = hookAgentOf(format);
       const blocked: string[] = [];
       const stdin = JSON.stringify(make(`xcrun simctl install ${theirs} App.app`, s.folder('mine')));
       const code = await runHookCommand(['pre-tool-use', '--agent', agent], deps(s, env, blocked, { stdin }));
-      const reason = blockReason(agent, code, blocked);
+      const reason = blockReason(format, code, blocked);
       assert.match(reason, /^agentlane: blocked: `xcrun simctl install .*` aims at simulator /, format);
       assert.ok(reason.includes(`held by process ${String(other.pid)} in ${s.folder('other')}`), `${format}: ${reason}`);
       assert.ok(reason.includes(`aim at your own simulator: ${mine}`), `${format}: ${reason}`);
@@ -175,7 +194,7 @@ test('in every agent the guard blocks an xcrun simctl install on another lane’
         const input = JSON.stringify(make(command, s.folder('mine')));
         const allowCode = await runHookCommand(['pre-tool-use', '--agent', agent], deps(s, env, allowed, { stdin: input }));
         assert.equal(allowCode, 0, `${format}: ${command}`);
-        assert.equal(stdoutOf(allowed), ALLOW[agent], `${format}: ${command}`);
+        assert.equal(stdoutOf(allowed), allowOf(format), `${format}: ${command}`);
         assert.equal(stderrOf(allowed), '', `${format}: ${command}`);
       }
     }
@@ -221,12 +240,12 @@ test('in every agent the guard blocks a container that outlives its command with
     const notADir = path.join(s.root, 'state-is-a-file');
     fs.writeFileSync(notADir, '');
     for (const [format, make] of Object.entries(DOCUMENTED_INPUT)) {
-      const agent = (format === 'copilot-claude-format' ? 'claude' : format) as Agent;
+      const agent = hookAgentOf(format);
       const blocked: string[] = [];
       const stdin = JSON.stringify(make('docker compose up -d', s.root));
       const env = { AGENTLANE_STATE_DIR: notADir };
       const code = await runHookCommand(['pre-tool-use', '--agent', agent], deps(s, env, blocked, { stdin }));
-      const reason = blockReason(agent, code, blocked);
+      const reason = blockReason(format, code, blocked);
       assert.match(reason, /^agentlane: blocked: `docker compose up -d` starts a container that keeps running/, format);
       assert.ok(reason.includes('AGENTLANE_ALLOW_CONTAINER=1 docker compose up -d'), `${format}: ${reason}`);
 
@@ -241,7 +260,7 @@ test('in every agent the guard blocks a container that outlives its command with
           deps(s, { ...env, ...extra }, allowed, { stdin: input }),
         );
         assert.equal(allowCode, 0, `${format}: ${command}`);
-        assert.equal(stdoutOf(allowed), ALLOW[agent], `${format}: ${command}`);
+        assert.equal(stdoutOf(allowed), allowOf(format), `${format}: ${command}`);
         assert.equal(stderrOf(allowed), '', `${format}: ${command}`);
       }
     }
@@ -300,6 +319,87 @@ test('session end in Gemini, Copilot and Cursor hands the worker the owner and a
     assert.equal(workers.length, 0, 'Gemini keeps running after /clear, so its lanes stay');
   } finally {
     me.kill('SIGKILL');
+    fs.rmSync(s.root, { recursive: true, force: true });
+  }
+});
+
+test('Claude Code started from a Grok Build or Cursor shell acts on its own lane in its hooks, and the outer session’s simulator stays blocked', async () => {
+  for (const outer of [
+    { GROK_AGENT: '1', GROK_SESSION_ID: 'outer' },
+    { CURSOR_AGENT: '1', CURSOR_CONVERSATION_ID: 'outer' },
+  ]) {
+    const route = Object.keys(outer).join('+');
+    const s = setup('agent-nested');
+    const w = world();
+    try {
+      const grok = w.procs.spawn('grok', w.procs.spawn('-zsh').pid);
+      const grokCommand = w.procs.spawn('node agentlane claim', w.procs.spawn('/bin/zsh -c claim', grok.pid).pid);
+      const claude = w.procs.spawn('claude -p task', w.procs.spawn('/bin/zsh -c claude', grok.pid).pid);
+      const claudeCommand = w.procs.spawn('node agentlane claim', w.procs.spawn('/bin/zsh -c claim', claude.pid).pid);
+      const hook = w.procs.spawn('node agentlane hook', w.procs.spawn('/bin/sh -c hook', claude.pid).pid);
+      const env = { AGENTLANE_STATE_DIR: w.dir, ...outer };
+      const theirs = await w.registry().claim(w.request(resolveOwner(env, w.procs, grokCommand.pid), w.folder('grok')));
+      const claudeOwner = resolveOwner({ ...env, CLAUDE_PID: String(claude.pid) }, w.procs, claudeCommand.pid);
+      const folder = fs.realpathSync(w.folder('claude'));
+      const mine = await w.registry().claim(w.request(claudeOwner, folder));
+
+      const run = async (args: string[], input: object) => {
+        const out: string[] = [];
+        const workers: NodeJS.ProcessEnv[] = [];
+        const extra = {
+          cwd: folder,
+          processes: w.procs,
+          ports: w.probe,
+          devices: { ios: w.devices },
+          clock: w.clock,
+          selfPid: hook.pid,
+          stdin: JSON.stringify(input),
+          startWorker: (worker: NodeJS.ProcessEnv) => workers.push(worker),
+        };
+        const code = await runHookCommand([...args, '--agent', 'claude'], deps(s, env, out, extra));
+        return { code, out, workers };
+      };
+      const install = (device: string | undefined) =>
+        run(['pre-tool-use'], DOCUMENTED_INPUT.claude(`xcrun simctl install ${device ?? ''} App.app`, folder));
+
+      const own = await install(mine.lane.device?.id);
+      assert.deepEqual([own.code, stdoutOf(own.out)], [0, ''], route);
+      const other = await install(theirs.lane.device?.id);
+      assert.match(blockReason('claude', other.code, other.out), /aims at simulator .*held by cursor/s, route);
+
+      const ended = await run(['session-end'], { session_id: 'inner', cwd: folder, reason: 'other' });
+      assert.equal(ended.workers.length, 1, route);
+      assert.match(stderrOf(ended.out), new RegExp(`releasing 1 lane\\(s\\) of claude .*: ${mine.lane.id} `), route);
+    } finally {
+      w.close();
+      fs.rmSync(s.root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('Claude Code’s session-end hook, run by another agent, waits for that agent’s process, which can hold other conversations', async () => {
+  const s = setup('agent-end-foreign');
+  const w = world();
+  try {
+    const grok = w.procs.spawn('grok', w.procs.spawn('-zsh').pid);
+    const self = w.procs.spawn('node agentlane hook', w.procs.spawn('/bin/sh -c hook', grok.pid).pid);
+    const env = { AGENTLANE_STATE_DIR: w.dir, GROK_SESSION_ID: 'abc-123' };
+    await w.registry().claim(w.request(resolveOwner(env, w.procs, self.pid), w.folder('mine')));
+    const workers: NodeJS.ProcessEnv[] = [];
+    const out: string[] = [];
+    const extra = {
+      processes: w.procs,
+      selfPid: self.pid,
+      stdin: JSON.stringify({ hookEventName: 'session_end', sessionId: 'abc-123', cwd: s.root }),
+      startWorker: (worker: NodeJS.ProcessEnv) => workers.push(worker),
+    };
+    assert.equal(await runHookCommand(['session-end', '--agent', 'claude'], deps(s, env, out, extra)), 0, out.join(''));
+    assert.deepEqual(
+      workers.map(worker => worker[SESSION_END_WAIT_ENV]),
+      ['30000'],
+    );
+  } finally {
+    w.close();
     fs.rmSync(s.root, { recursive: true, force: true });
   }
 });

@@ -1,4 +1,4 @@
-import type { DeviceBackend, DeviceSpec, Platform, SpecRequest } from '../devices/backend.ts';
+import type { DeviceBackend, DeviceSpec, Platform, SpecRequest, WhenRunning } from '../devices/backend.ts';
 import type { DeviceInfo, SimTools } from '../devices/tools.ts';
 import { JAVA_HOME_ENV } from '../hooks/env.ts';
 import type { EnvDeps } from './deps.ts';
@@ -64,13 +64,13 @@ function rememberBackend(backend: DeviceBackend, changed: () => void): DeviceBac
   const remembered: Partial<DeviceBackend> = {
     resolveSpec,
     create: changing((name: string, spec: DeviceSpec) => backend.create(name, spec)),
-    delete: changing((id: string) => {
-      backend.delete(id);
+    delete: changing((id: string, whenRunning?: WhenRunning) => {
+      backend.delete(id, whenRunning);
     }),
     shutdown: changing((id: string) => {
       backend.shutdown(id);
     }),
-    boot: changing((id: string, consolePort?: number) => backend.boot(id, consolePort)),
+    boot: changing((...args: Parameters<DeviceBackend['boot']>) => backend.boot(...args)),
   };
   return new Proxy(backend, {
     get(target, property) {

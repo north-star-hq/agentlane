@@ -235,6 +235,24 @@ test(
   },
 );
 
+test(
+  'what an emulator says while it is slow to boot, and about how it started, reaches the user of up and of exec --devices',
+  LIMIT,
+  async t => {
+    const w = world(t);
+    avds(w).bootNote = 'started without the GPU';
+    avds(w).slowBootNote = 'still booting';
+    w.write(ANDROID);
+    await up(w.deps(), { ...OPTIONS, platform: 'android' });
+    assert.ok(w.lines.includes('agentlane up: still booting'), w.lines.join('\n'));
+    assert.ok(w.lines.includes('agentlane up: started without the GPU'), w.lines.join('\n'));
+    const ran = await exec(w.deps(), ['--devices', '2', '--', 'true']);
+    assert.equal(ran.code, 0, w.lines.join('\n'));
+    assert.ok(w.lines.includes('agentlane exec: still booting'), w.lines.join('\n'));
+    assert.ok(w.lines.includes('agentlane exec: started without the GPU'), w.lines.join('\n'));
+  },
+);
+
 /** A process that stays up until the test ends, to own a lane. */
 async function sleeper(t: TestContext): Promise<ProcessIdentity> {
   const child = spawn('sleep', ['60'], { stdio: 'ignore' });
@@ -296,7 +314,7 @@ test(
             waitMs,
           });
           await registry.claim(request('second', 0));
-          void registry.claim(request('third', 4000)).catch(() => undefined);
+          void registry.claim(request('third', LIMIT.timeout)).catch(() => undefined);
           await until(() => readRegistryStatus({ dir: s.w.state, processes: systemProcesses }).queue.length === 1);
           return {};
         },

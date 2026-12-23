@@ -46,10 +46,10 @@ first device listed.
  create mode 100644 maestro-client/src/test/java/maestro/android/AndroidDeviceConnectionByIdTest.kt
 
 diff --git a/maestro-cli/src/main/java/maestro/cli/command/TestCommand.kt b/maestro-cli/src/main/java/maestro/cli/command/TestCommand.kt
-index 064ff51..853d01d 100644
+index 885ea92..bca21da 100644
 --- a/maestro-cli/src/main/java/maestro/cli/command/TestCommand.kt
 +++ b/maestro-cli/src/main/java/maestro/cli/command/TestCommand.kt
-@@ -332,13 +332,15 @@ class TestCommand : Callable<Int> {
+@@ -333,13 +333,15 @@ class TestCommand : Callable<Int> {
       */
      private fun getDeviceIds(plan: ExecutionPlan): List<String> {
          val includeWeb = executionPlanIncludesWebFlow(plan)
@@ -66,7 +66,7 @@ index 064ff51..853d01d 100644
              .filter { device -> device in availableDevices }
              .ifEmpty { availableDevices }
              .toList()
-@@ -368,13 +370,15 @@ class TestCommand : Callable<Int> {
+@@ -369,13 +371,15 @@ class TestCommand : Callable<Int> {
            PrintUtils.warn("Web support is in Beta. We would appreciate your feedback!\n")
          }
  
@@ -414,10 +414,10 @@ index d53fb6e..dcc55b6 100644
          /** Connect through a running adb server on [adbServerPort]. */
          fun adbServer(adbServerPort: Int, driverHostPort: Int = DEFAULT_DRIVER_HOST_PORT): AndroidDeviceConnection? =
 diff --git a/maestro-client/src/main/java/maestro/device/DeviceService.kt b/maestro-client/src/main/java/maestro/device/DeviceService.kt
-index 9a97688..6479016 100644
+index 0845ff4..4267bda 100644
 --- a/maestro-client/src/main/java/maestro/device/DeviceService.kt
 +++ b/maestro-client/src/main/java/maestro/device/DeviceService.kt
-@@ -158,12 +158,19 @@ object DeviceService {
+@@ -190,12 +190,19 @@ object DeviceService {
          }
      }
  
@@ -438,7 +438,7 @@ index 9a97688..6479016 100644
              .filterIsInstance<Device.Connected>()
      }
  
-@@ -175,8 +182,13 @@ object DeviceService {
+@@ -207,8 +214,13 @@ object DeviceService {
              .filterIsInstance<Device.AvailableForLaunch>()
      }
  
@@ -454,7 +454,7 @@ index 9a97688..6479016 100644
                  listIOSDevices() +
                  if (includeWeb) {
                      listWebDevices()
-@@ -204,7 +216,7 @@ object DeviceService {
+@@ -236,7 +248,7 @@ object DeviceService {
          )
      }
  
@@ -463,7 +463,7 @@ index 9a97688..6479016 100644
          val host = host ?: "localhost"
          if (port != null) {
              return AndroidDeviceConnection.open(host, port).use { connection ->
-@@ -224,7 +236,12 @@ object DeviceService {
+@@ -256,7 +268,12 @@ object DeviceService {
          val avdInfoList = fetchAndroidAvdInfo()
  
          val connected = runCatching {

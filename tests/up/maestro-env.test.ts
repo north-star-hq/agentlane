@@ -308,7 +308,7 @@ test('maestro mcp is refused, because it takes its device from each tool call', 
     assert.deepEqual(ran.calls, [], 'Maestro did not run');
     assert.match(
       ran.stderr,
-      /maestro mcp takes its device from each tool call, so it can't be held to lane abcd1234's device emulator-5554\. The lane's own MCP server is node_modules\/\.bin\/agentlane mcp/,
+      /maestro mcp takes its device from each tool call, so it can't be held to lane abcd1234's device emulator-5554\. The look, .* the lane's own MCP server: npx -y agentlane mcp$/m,
     );
   }
 });
@@ -378,7 +378,7 @@ test('a lane with no device, or an emulator that is not running, gets a maestro 
   const cases: [Lane, RegExp][] = [
     [
       { ...result.lane, device: null },
-      /because the lane holds no simulator or emulator\nto fix: node_modules\/\.bin\/agentlane release, then node_modules\/\.bin\/agentlane up$/,
+      /because the lane holds no simulator or emulator\nto fix: npx -y agentlane release, then npx -y agentlane up$/,
     ],
     [
       { ...result.lane, device: emulator },

@@ -9,7 +9,8 @@ import type { TomlEntry, TomlOutline } from './toml.ts';
 import { outlineToml } from './toml.ts';
 
 export type Json = Record<string, unknown>;
-export type Part = 'skills' | 'MCP server' | 'guard hook' | 'release hook' | 'plugin' | 'skill the plugin brings';
+export type Part =
+  'skills' | 'MCP server' | 'guard hook' | 'release hook' | 'plugin' | 'skill the plugin brings' | 'how to run the app';
 
 interface Base {
   file: string;
@@ -34,7 +35,8 @@ export type Edit =
     })
   | (Base & { kind: 'stub'; skill: string; content: string })
   | (Base & { kind: 'link'; skill: string; target: string; source: string })
-  | (Base & { kind: 'unlink'; skill: string; target: string });
+  | (Base & { kind: 'unlink'; skill: string; target: string })
+  | (Base & { kind: 'note'; wanted: boolean });
 
 export const SKILLS = '.agents/skills';
 export const CLAUDE_SKILLS = '.claude/skills';

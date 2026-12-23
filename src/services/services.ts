@@ -3,7 +3,7 @@ import net from 'node:net';
 import path from 'node:path';
 import type { Clock } from '../clock.ts';
 import { tail } from '../hooks/run.ts';
-import { CLI } from '../name.ts';
+import { CLI, CONFIG_FILE } from '../name.ts';
 import type { ReadyCheck, ServiceConfig } from '../project/config.ts';
 import type { ServiceProcess } from '../registry/types.ts';
 import type { ServiceSystem } from './system.ts';
@@ -55,6 +55,14 @@ export class ServiceFailed extends Error {
   }
 }
 
+/** The lane's port went to another program after the lane claimed it. */
+export class PortTaken extends ServiceFailed {
+  constructor(service: string, problem: string) {
+    super(service, problem, null);
+    this.name = 'PortTaken';
+  }
+}
+
 const PROBE_TIMEOUT_MS = 2000;
 
 function checkLeader(system: ServiceSystem, proc: ServiceProcess): LeaderCheck {
@@ -88,7 +96,8 @@ function describeLeader(check: LeaderCheck, proc: ServiceProcess): string {
   }
 }
 
-function connects(host: string, port: number): Promise<boolean> {
+/** Whether something takes a connection at a host and port. */
+export function connects(host: string, port: number): Promise<boolean> {
   return new Promise(resolve => {
     const socket = net.connect({ host, port });
     const done = (ok: boolean) => {
@@ -107,6 +116,9 @@ function connects(host: string, port: number): Promise<boolean> {
   });
 }
 
+/** For fetch: a new connection, because one kept from an earlier request may be closed by the server by now, which fails the request. */
+export const OWN_CONNECTION = { connection: 'close' };
+
 export async function probeReady(check: ReadyCheck, port: number): Promise<{ ready: boolean; detail: string }> {
   const where = `${check.host}:${String(port)}`;
   if (check.kind === 'tcp') {
@@ -115,7 +127,7 @@ export async function probeReady(check: ReadyCheck, port: number): Promise<{ rea
   }
   const url = `http://${check.host.includes(':') ? `[${check.host}]` : check.host}:${String(port)}${check.path}`;
   try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+    const response = await fetch(url, { headers: OWN_CONNECTION, signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
     const body = await response.text();
     if (response.status !== check.status)
       return { ready: false, detail: `GET ${url} returned ${String(response.status)}, not ${String(check.status)}` };
@@ -152,8 +164,7 @@ export function listenersOn(system: ServiceSystem, port: number, leaderPid: numb
 
 export interface ListenerFolder {
   pid: number;
-  /** The listener's working directory; null when it can't be read. */
-  cwd: string | null;
+  cwd: string;
 }
 
 function inside(child: string, parent: string): boolean {
@@ -169,20 +180,99 @@ function real(dir: string): string {
   }
 }
 
+/** Whether `dir` is the top of a linked git worktree, whose `.git` is a file that points into the repository's `worktrees`. */
+function isLinkedWorktree(dir: string): boolean {
+  try {
+    return /^gitdir: .*[\\/]worktrees[\\/][^\\/]+\s*$/.test(fs.readFileSync(path.join(dir, '.git'), 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
+/** Whether a process working in `folder` runs code from outside `worktree`: another folder's, or that of a git worktree kept inside it. */
+export function runsElsewhere(folder: string, worktree: string): boolean {
+  const root = real(worktree);
+  let dir = real(folder);
+  if (!inside(dir, root)) return true;
+  for (; dir !== root; dir = path.dirname(dir)) if (isLinkedWorktree(dir)) return true;
+  return false;
+}
+
 /** The listeners whose working directory is outside the worktree: they serve another folder's code. */
 export function listenersElsewhere(system: ServiceSystem, listeners: readonly Listener[], worktree: string): ListenerFolder[] {
-  const root = real(worktree);
-  const elsewhere: ListenerFolder[] = [];
-  for (const listener of listeners) {
-    const cwd = system.processes.cwd(listener.pid);
-    if (cwd === undefined) continue;
-    if (!inside(real(cwd), root)) elsewhere.push({ pid: listener.pid, cwd });
-  }
-  return elsewhere;
+  return listeners.flatMap(({ pid }) => {
+    const cwd = system.processes.cwd(pid);
+    return cwd !== undefined && runsElsewhere(cwd, worktree) ? [{ pid, cwd }] : [];
+  });
 }
 
 export function describeListeners(listeners: readonly Listener[]): string {
-  return listeners.map(l => `pid ${String(l.pid)} (${l.command.slice(0, 80)})`).join(', ');
+  return listeners.map(l => `pid ${String(l.pid)} (${l.command.trim().slice(0, 160)})`).join(', ');
+}
+
+const CONTAINER_ENGINE =
+  /^(\S*\/)?(com\.docker\.\w+|docker-proxy|gvproxy|rootlessport|rootlesskit|limactl)\b|^\S*\/OrbStack\.app\/|^ssh: \S*\/[._]lima\//;
+
+function byContainerEngine(listener: Listener): boolean {
+  return CONTAINER_ENGINE.test(listener.command.trim());
+}
+
+/**
+ * Whether the listener runs in the worktree itself: not in another worktree inside it, and not as a container engine,
+ * which holds the published ports of every project's containers.
+ */
+export function runsInWorktree(system: ServiceSystem, listener: Listener, worktree: string): boolean {
+  const cwd = system.processes.cwd(listener.pid);
+  if (cwd === undefined || byContainerEngine(listener)) return false;
+  const root = real(worktree);
+  for (let dir = real(cwd); ; dir = path.dirname(dir)) {
+    if (dir === root) return true;
+    if (dir === path.dirname(dir) || fs.existsSync(path.join(dir, '.git'))) return false;
+  }
+}
+
+/** What to change in the project's config when a service's start command leaves `listeners` in the background. */
+export function insteadOfLeaving(service: string, listeners: readonly Listener[]): string {
+  return listeners.some(byContainerEngine)
+    ? `for a database or another data server, remove this container, declare it under "shared" in ${CONFIG_FILE}, whose start command may leave it running, and give each lane its own data inside it through "resources"; run the app's own code outside a container, since lanes would share one that is "shared"`
+    : `make services.${service}.start run its server in the foreground, such as postgres -D in place of pg_ctl start`;
+}
+
+/** How long a start command that exited with status 0 gets for a server it left in the background to listen. */
+const LEFT_SERVER_MS = 5000;
+/** How long a port gets to close once the service's processes are stopped, as a container's published port needs. */
+const CLOSING_MS = 1000;
+const PORT_POLL_MS = 250;
+
+/** Who listens on the port once the service's start command has exited; none while it runs. */
+export async function listenersAfterExit(
+  system: ServiceSystem,
+  port: number,
+  proc: ServiceProcess,
+  clock: Clock,
+): Promise<Listener[]> {
+  const leader = judgeLeader(system, proc);
+  if (leader !== 'gone' && leader !== 'pid-reused') return [];
+  const deadline = clock.now() + LEFT_SERVER_MS;
+  for (;;) {
+    const listeners = listenersOn(system, port, null) ?? [];
+    if (listeners.length > 0 || (system.exitStatus(proc.pid) ?? 0) !== 0 || clock.now() >= deadline) return listeners;
+    await clock.sleep(PORT_POLL_MS);
+  }
+}
+
+/**
+ * Who still listens on a port once the service's own processes are stopped: null when nothing does, and empty when
+ * something answers that this user can't see.
+ */
+export async function stillListening(system: ServiceSystem, port: number, clock: Clock): Promise<Listener[] | null> {
+  const deadline = clock.now() + CLOSING_MS;
+  for (;;) {
+    const listeners = listenersOn(system, port, null) ?? [];
+    if (listeners.length === 0 && !(await connects('127.0.0.1', port)) && !(await connects('::1', port))) return null;
+    if (clock.now() >= deadline) return listeners;
+    await clock.sleep(PORT_POLL_MS);
+  }
 }
 
 export async function inspectService(
@@ -228,8 +318,14 @@ export function explainInspection(inspection: ServiceInspection): string {
   return parts.join('; ');
 }
 
+/**
+ * Astro 7 moves its server to the background when it detects an agent, and writes its output, a failed start's cause
+ * included, to .astro/ rather than to the service's log. It stays in the foreground when these are set.
+ */
+const STAY_IN_FOREGROUND = { ASTRO_DEV_BACKGROUND: '0', ASTRO_PREVIEW_BACKGROUND: '0' };
+
 export function startService(system: ServiceSystem, service: ServiceConfig, env: NodeJS.ProcessEnv, log: string): ServiceProcess {
-  const pid = system.spawnGroup(service.start, { cwd: service.cwd, env, log });
+  const pid = system.spawnGroup(service.start, { cwd: service.cwd, env: { ...STAY_IN_FOREGROUND, ...env }, log });
   const start = system.processes.startTimes([pid])?.get(pid);
   if (start === undefined) throw new ServiceFailed(service.name, `exited at once (pid ${String(pid)})`, log);
   return { service: service.name, pid, start, cwd: null };
@@ -245,6 +341,7 @@ export async function waitForService(
   pollMs = 250,
 ): Promise<ServiceProcess> {
   const deadline = clock.now() + service.timeoutMs;
+  let seenReady = false;
   for (;;) {
     const checkedAt = clock.now();
     const leader = judgeLeader(system, proc);
@@ -255,12 +352,19 @@ export async function waitForService(
     if (foreign.length > 0) {
       throw new ServiceFailed(
         service.name,
-        `can't be checked: ${String(port)} is also held by a process the toolkit did not start: ${describeListeners(foreign)}. Stop it, or run ${CLI} release and ${CLI} up again for a fresh port`,
+        `can't be checked: ${String(port)} is also held by a process the toolkit did not start: ${describeListeners(foreign)}. Run ${CLI} release and ${CLI} up again for a fresh port. If ${service.name}'s start command put it there, ${insteadOfLeaving(service.name, foreign)}`,
         log,
       );
     }
     const probe = await probeReady(service.ready, port);
     if (probe.ready && listeners !== null && listeners.length > 0) {
+      const groups = system.groups(listeners.map(l => l.pid));
+      const mayBeLeftBehind = listeners.some(l => groups?.get(l.pid) !== proc.pid);
+      if (mayBeLeftBehind && !seenReady) {
+        seenReady = true;
+        await clock.sleep(pollMs);
+        continue;
+      }
       const cwd = system.processes.cwd(proc.pid);
       return { ...proc, cwd: cwd ?? null, ...(leader === 'alive' ? { aliveAt: checkedAt } : {}) };
     }

@@ -1,5 +1,6 @@
 import { BROWSER_DRIVERS, DEFAULT_BROWSER_DRIVER } from '../browser/kinds.ts';
 import { buildCacheSchema } from '../cache/config.ts';
+import { FEATURES } from '../devices/slim.ts';
 import { CONFIG_FILE, ENV_PREFIX, envName, TOOL } from '../name.ts';
 
 export const SERVICE_NAME_PATTERN = '^[a-z][a-z0-9-]*$';
@@ -7,10 +8,15 @@ export const BUILT_IN_SERVICE_TYPES = ['metro', 'api', 'web'] as const;
 export const LAUNCH_MODES = ['dev-client', 'bundler-pin', 'hook'] as const;
 export const HOOK_NAMES = ['setup', 'build', 'launch', 'signin', 'teardown'] as const;
 export const PRECONDITION_STAGES = ['claim', 'build'] as const;
+export const SETUP_PARTS = ['database', 'signin', 'guide'] as const;
+export const SETUP_STATES = ['open', 'none', 'later'] as const;
+export const DATABASE_STATES = [...SETUP_STATES, 'shared'] as const;
 export const PLATFORMS = ['ios', 'android'] as const;
 export const WEB_PLATFORM = 'web';
 export const PROJECT_PLATFORMS = [...PLATFORMS, WEB_PLATFORM] as const;
 export const EXPORT_NAME_PATTERN = '^[A-Za-z_][A-Za-z0-9_]*$';
+/** A variable, or a file by its name. */
+const DATA_NAME_PATTERN = '^[^\\s/]+$';
 export const EXPORTS_FILE_ENV = envName('EXPORTS');
 export const STORAGE_STATE_ENV = envName('STORAGE_STATE');
 export const DEFAULT_WEB_PATH = '/';
@@ -76,6 +82,9 @@ const needs = {
   uniqueItems: true,
   description: 'The shared services this uses, by their names under `shared`.',
 } as const;
+const aboutPart = (what: string) =>
+  `${what} later: the person was asked and said not now. none: this project needs none. Remove it once this part is finished; \`doctor\` then checks the work.`;
+const setupPart = (what: string) => ({ enum: SETUP_STATES, description: aboutPart(what) }) as const;
 const hook = (when: string) =>
   ({ type: 'string', minLength: 1, description: `A shell command run with \`sh -c\` ${when}.` }) as const;
 
@@ -114,8 +123,10 @@ export const projectSchema = {
       items: { $ref: '#/$defs/precondition' },
     },
     hygiene: { $ref: '#/$defs/hygiene' },
+    simulator: { $ref: '#/$defs/simulator' },
     buildCache: buildCacheSchema,
     driver: { $ref: '#/$defs/driver' },
+    setup: { $ref: '#/$defs/setup' },
   },
   $defs: {
     app: {
@@ -382,6 +393,38 @@ export const projectSchema = {
           },
         },
         appearance: { enum: ['light', 'dark'] },
+      },
+    },
+    setup: {
+      type: 'object',
+      additionalProperties: false,
+      description:
+        "What is left to set up. `up` writes it when it works out a project's config by itself, and `doctor` lists where each part stands. Keep it, empty, once nothing is left. Without it, `doctor` lists no parts.",
+      properties: {
+        database: {
+          oneOf: [
+            { type: 'string', enum: DATABASE_STATES },
+            { type: 'array', items: { type: 'string', pattern: DATA_NAME_PATTERN }, minItems: 1, uniqueItems: true },
+          ],
+          description: aboutPart(
+            'open: the lanes may share one development database, and `up` and `doctor` warn about it until each variable the app finds its data by is a lane\'s own. A list of variables, such as `["KV_REST_API_URL"]`: the lanes share that data on purpose, or it isn\'t the app\'s data, and the rest is each lane\'s own. A file goes by its name and a server by its host, such as `["app.db", "api.example.com"]`. shared: the lanes share all of it on purpose. `up` and `doctor` say what is shared every time. Set none too when each lane has its own already and `doctor` can\'t tell.',
+          ),
+        },
+        signin: setupPart('open: the app has a sign-in, and no `signin` hook signs a lane in yet.'),
+        guide: setupPart("open: no agent has written the project's run skill, which says how to check the app."),
+      },
+    },
+    features: { type: 'array', items: { enum: FEATURES }, uniqueItems: true },
+    simulator: {
+      type: 'object',
+      additionalProperties: false,
+      description: `How the lanes' iOS simulators run. ${TOOL} turns off the background services an app being tested doesn't need, which cuts a simulator's memory to about a quarter. It keeps on what the built app shows it uses; \`up\` and \`doctor\` list what is off.`,
+      properties: {
+        keep: {
+          oneOf: [{ const: 'all' }, { $ref: '#/$defs/features' }],
+          default: [],
+          description: `The features to keep on as well, such as ["push"], or "all" to run every service, as Apple ships the simulator. A change takes effect at the next \`up\`, which restarts the simulator when it needs to.`,
+        },
       },
     },
     driver: {

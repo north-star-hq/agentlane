@@ -3,6 +3,7 @@ import { stateDir } from '../registry/paths.ts';
 import { describeWait, Registry } from '../registry/registry.ts';
 import type { EnvDeps } from './deps.ts';
 import { laneDir, readUpRecord, upPlatforms, wakeFolder, type AppStamp } from './lane-files.ts';
+import { slimDevice } from './simulator.ts';
 import { up, UP_WAIT_MS, type UpOptions } from './up.ts';
 import type { LaneWaker } from './wake.ts';
 
@@ -44,16 +45,23 @@ export function upWaker(deps: EnvDeps): LaneWaker {
       },
     });
     try {
-      await registry.claim({
+      const { notes } = await registry.claim({
         owner: lane.owner,
         worktree: lane.worktree,
         projectRoot: lane.projectRoot,
         services: [],
-        device: { platform: device.platform, deviceType: device.deviceType, runtime: device.runtime, prefer: device.name },
+        device: {
+          platform: device.platform,
+          deviceType: device.deviceType,
+          runtime: device.runtime,
+          prefer: device.name,
+          ...(device.platform === 'ios' && deps.sim ? slimDevice(deps.sim, { state, boots: device.booted }) : {}),
+        },
         waitMs: WAKE_WAIT_MS,
         boot: device.booted,
         action: 'wake',
       });
+      for (const note of notes) deps.log(`${TOOL}: ${note}`);
     } finally {
       registry.close();
     }

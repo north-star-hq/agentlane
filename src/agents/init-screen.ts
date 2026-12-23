@@ -1,6 +1,6 @@
 import { styleText } from 'node:util';
 import { cancel, intro, isCancel, log, multiselect, note, outro, taskLog } from '@clack/prompts';
-import { CONFIG_FILE, TOOL } from '../name.ts';
+import { TOOL } from '../name.ts';
 import type { Agent } from '../registry/owner.ts';
 import { AGENTS } from '../registry/owner.ts';
 import type { Detection, Terminal } from './detect.ts';
@@ -15,12 +15,18 @@ export interface InstallStep {
   run: (onOutput: (text: string) => void) => Promise<InstallResult>;
 }
 
+/** The parts of a project's setup still to do, and those the person put off, by name. */
+export interface ToSetUp {
+  open: string[];
+  later: string[];
+}
+
 export interface InitEnding {
   notes: string[];
   backups: string | null;
   changed: boolean;
   next: { agent: Agent; text: string }[];
-  askForSetup: boolean;
+  toSetUp: ToSetUp;
   failed: { command: string; dir: string; problem: string } | null;
 }
 
@@ -56,15 +62,34 @@ function nextLine(agent: Agent, text: string): string {
   return text.startsWith(name) ? `${text}.` : `${name}: ${text}.`;
 }
 
+const SECONDS_WITHOUT_A_KEY = 30;
+
+/** Nobody pressed a key at the picker, as when an agent runs init in a terminal of its own. */
+export class NobodyThere extends Error {
+  constructor() {
+    super(`Nobody pressed a key for ${String(SECONDS_WITHOUT_A_KEY)} seconds, so init wrote nothing.`);
+    this.name = 'NobodyThere';
+  }
+}
+
 export function terminalScreen(terminal: Terminal): InitScreen {
   const io = { input: terminal.input as NodeJS.ReadStream, output: terminal.output as NodeJS.WriteStream };
   intro(styleText('inverse', ` ${TOOL} ${toolVersion()} `), io);
   return {
     async chooseAgents(detected) {
       const found = new Map(detected.map(d => [d.agent, d.found]));
+      const idle = new AbortController();
+      const timer = setTimeout(() => {
+        idle.abort();
+      }, SECONDS_WITHOUT_A_KEY * 1000);
+      const stay = () => {
+        clearTimeout(timer);
+      };
+      io.input.once('keypress', stay);
       const chosen = await multiselect<Agent>({
         ...io,
-        message: 'Which agents do you use in this project?',
+        signal: idle.signal,
+        message: `Which agents do you use in this project? ${styleText('dim', `(closes in ${String(SECONDS_WITHOUT_A_KEY)} seconds unless you press a key)`)}`,
         options: AGENTS.map(agent => {
           const where = found.get(agent);
           return { value: agent, label: where ? `${AGENT_NAMES[agent]} ${styleText('dim', `(${where})`)}` : AGENT_NAMES[agent] };
@@ -72,6 +97,9 @@ export function terminalScreen(terminal: Terminal): InitScreen {
         initialValues: detected.map(d => d.agent),
         required: true,
       });
+      stay();
+      io.input.off('keypress', stay);
+      if (idle.signal.aborted) throw new NobodyThere();
       return isCancel(chosen) ? null : chosen;
     },
     wiring(agents) {
@@ -142,12 +170,10 @@ export function terminalScreen(terminal: Terminal): InitScreen {
       const steps = ending.next.map(({ agent, text }) => nextLine(agent, text));
       if (ending.changed) steps.push('Commit the files above: each agent reads them from the repository.');
       note(steps.join('\n'), 'Next', io);
-      outro(
-        ending.askForSetup
-          ? `Then ask your agent: ${styleText('bold', `"Set this project up with ${TOOL}."`)} It writes ${CONFIG_FILE}.`
-          : 'Done.',
-        io,
-      );
+      const { open, later } = ending.toSetUp;
+      const ask = styleText('bold', `"Set this project up with ${TOOL}."`);
+      if (later.length > 0) log.info(`Put off: ${later.join(', ')}. When you want it, ask your agent: ${ask}`, io);
+      outro(open.length > 0 ? `Then ask your agent: ${ask} Still to do: ${open.join(', ')}.` : 'Done.', io);
     },
     stop(message) {
       cancel(message, io);

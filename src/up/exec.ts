@@ -11,7 +11,7 @@ import { adbTools } from '../devices/adb.ts';
 import { describeRestored, restoreReverse } from '../devices/android.ts';
 import { setHygieneLocation, stoppedByTestSession, type HygieneOptions } from '../devices/hygiene.ts';
 import type { SimTools } from '../devices/tools.ts';
-import { APP_ENV, DEVICES_ENV, laneEnvironment, LOAN_ENV, webUrl } from '../hooks/env.ts';
+import { APP_ENV, DEVICES_ENV, endingLane, laneEnvironment, LOAN_ENV, webUrl } from '../hooks/env.ts';
 import { CLI, TOOL } from '../name.ts';
 import type { MobileConfig, ProjectConfig, ProjectPlatform } from '../project/config.ts';
 import { asMobile, findProjectConfig, loadLaneConfig } from '../project/config.ts';
@@ -25,7 +25,7 @@ import { resolveFolder } from '../registry-cli.ts';
 import type { LanePark } from '../registry/parks.ts';
 import type { ClaimedDevice, Lane, LaneRef } from '../registry/types.ts';
 import type { ServiceSystem } from '../services/system.ts';
-import { configPlatform, laneDir, readUpRecord, upPlatforms, type UpRecord } from './lane-files.ts';
+import { configPlatform, laneDir, readUpRecord, unwrittenConfig, upPlatforms, type UpRecord } from './lane-files.ts';
 import type { EnvDeps } from './deps.ts';
 import { reversePorts } from './doctor.ts';
 import {
@@ -41,10 +41,16 @@ import {
   type Lending,
 } from './exec-devices.ts';
 import { driverVariables } from './maestro-env.ts';
-import { throughDoor, type Door, type LaneSeat } from './exec-up.ts';
+import { insideBringUp, throughDoor, type Door, type LaneSeat } from './exec-up.ts';
+import { insideRun, RUN_ENV, RunCheck, webUrlVariable } from './run-check.ts';
 import { untrustedReason, upAppFile } from './up-app.ts';
 import { enterLane } from './wake.ts';
 import { upWaker } from './waker.ts';
+
+function withoutConfig(problem: string, log: (line: string) => void): { config: null; problem: string } {
+  log(`${TOOL} exec: only the lane's own variables are set, and maestro refuses to run, because ${problem}`);
+  return { config: null, problem };
+}
 
 function lenientConfig(
   file: string | null,
@@ -55,9 +61,7 @@ function lenientConfig(
   try {
     return { config: loadLaneConfig(file, platform), problem: null };
   } catch (error) {
-    const problem = (error as Error).message;
-    log(`${TOOL} exec: only the lane's own variables are set, and maestro refuses to run, because ${problem}`);
-    return { config: null, problem };
+    return withoutConfig((error as Error).message, log);
   }
 }
 
@@ -80,11 +84,12 @@ function deviceConfig(config: ProjectConfig | null, lane: Lane): MobileConfig | 
  * What `up` gives the lane's device beyond booting it, for the ones `exec --devices` borrows: the hygiene, and on a
  * simulator the scheme approval, on an emulator the adb reverse rules that reach the lane's servers.
  */
-function deviceSetup(config: ProjectConfig | null, mobile: MobileConfig | null, lane: Lane): DeviceSetup {
+function deviceSetup(config: ProjectConfig | null, mobile: MobileConfig | null, lane: Lane, state: string): DeviceSetup {
   const app = mobile?.app;
   return {
     hygiene: config?.hygiene ?? {},
     approval: app?.platform === 'ios' && app.scheme ? { scheme: app.scheme, bundleId: app.bundleId } : null,
+    slim: { state, lane: lane.id, config },
     reverse: mobile && lane.device?.platform === 'android' ? reversePorts(mobile, lane) : new Map(),
   };
 }
@@ -375,6 +380,8 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   const [command, ...args] = argv;
   if (command === undefined) throw new UsageError('exec needs a command', `${CLI} exec -- <command> [args...]`);
   const caller = callerOf(deps);
+  const ended = endingLane(deps.env);
+  if (ended) return execForEnded(deps, caller, command, args, ended, options.devices);
   const folder = resolveFolder(deps.cwd);
   const owner = resolveOwner(deps.env, deps.processes, deps.selfPid);
   const state = stateDir(deps.env);
@@ -387,10 +394,14 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
     const result = await throughDoor(deps, seat, held?.lane ?? null, door);
     if (result.kind === 'exit') return result.code;
     if (result.changed) held = takeHeldLane(deps, seat);
+    if (result.inside && held?.park?.state === 'waking') held = { ...held, park: null };
   }
   if (!held) {
-    throw new NotClaimed(`${describeOwner(owner)} holds no lane in ${folder.worktree}`, `${CLI} up   (or ${CLI} claim)`);
+    throw new NotClaimed(`${describeOwner(owner)} holds no lane in ${folder.worktree}`, `${CLI} up`);
   }
+  const inside = insideBringUp(deps, seat);
+  const unwritten = unwrittenConfig(readUpRecord(laneDir(state, held.lane.id)), deps.system);
+  if (unwritten?.madeLane && !inside) throw new NotClaimed(`${unwritten.found}, and the command did not run`, unwritten.fix);
   const entry = { stateDir: state, processes: deps.processes, clock: deps.clock };
   const lane = await enterLane(entry, held.lane, held.park, upWaker(deps), line => {
     deps.log(`${TOOL} exec: ${line}`);
@@ -402,7 +413,11 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   const site = { dir: state, processes: deps.processes, clock: deps.clock };
   const ref = { id: lane.id, token: lane.token };
   touchLane(site, ref, `exec: ${command}`);
-  const { config, problem } = lenientConfig(record?.config ?? findProjectConfig(deps.cwd), platform, deps.log);
+  const { config, problem } = unwritten
+    ? withoutConfig(inside ? unwritten.found : `${unwritten.found}. To fix: ${unwritten.fix}`, deps.log)
+    : lenientConfig(record?.config ?? findProjectConfig(deps.cwd), platform, deps.log);
+  const outerRun = insideRun(deps, lane);
+  const check = outerRun !== null || inside ? null : new RunCheck(deps, lane, dir, config, argv);
   const mobile = deviceConfig(config, lane);
   let env = laneEnvironment(deps.env, lane, config, dir, await driverVariables(deps, config, lane, dir, problem));
   const network = deviceNetwork(mobile, lane, dir);
@@ -424,10 +439,16 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
       })
     : null;
   if (browser) env = { ...env, ...browser.vars };
+  if (outerRun !== null) env = { ...env, [RUN_ENV]: outerRun };
+  if (check) env = await check.begin(env, webUrlVariable(config, lane, env));
 
   if (devices !== undefined) {
     const refused = unrunnable(command, env, deps.cwd);
-    if (refused) return cannotRun(deps, refused).code;
+    if (refused) {
+      const { code } = cannotRun(deps, refused);
+      await check?.end(code, false, true);
+      return code;
+    }
   }
   const stopTouching = keepTouching(site, ref, `exec: ${command}`, deps.heartbeatMs);
   let lending: Lending | null = null;
@@ -436,8 +457,11 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   try {
     let outer: Inherited | null = null;
     if (devices !== undefined) {
-      lending = await lendDevices(deps, state, lane, devices, deviceSetup(config, mobile, lane));
-      if (lending.kind === 'stopped') return lending.code;
+      lending = await lendDevices(deps, state, lane, devices, deviceSetup(config, mobile, lane, state));
+      if (lending.kind === 'stopped') {
+        await check?.end(lending.code, false, true);
+        return lending.code;
+      }
       if (lending.loan !== null) refuseLostDevice(lane, readLane(state, ref, deps.lockWaitMs ?? BORROW_WAIT_MS));
       const app = upAppFile(readUpRecord(dir), lane, mobile);
       if ('why' in app) deps.log(`${TOOL} exec: the command gets no ${APP_ENV}, because ${untrustedReason(app)}`);
@@ -480,20 +504,43 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
     stopTouching();
     if (lending?.kind === 'lent') lending.giveBack(quiet);
   }
-  if (ending.kind === 'caller-gone') return CALLER_GONE_EXIT;
+  if (ending.kind === 'caller-gone') {
+    await check?.cutShort(CALLER_GONE_EXIT);
+    return CALLER_GONE_EXIT;
+  }
   const { code } = ending;
+  const result = (await check?.end(code, ending.started, ending.hungUp)) ?? { exit: code, wrong: false };
   try {
     touchLane(site, ref, `exec: ${command}`);
   } catch (error) {
     if (!(error instanceof Refusal)) throw error;
   }
-  if (code !== 0 && browser && (await browser.control.isOpen().catch(() => false))) {
+  if (code !== 0 && !result.wrong && browser && (await browser.control.isOpen().catch(() => false))) {
     const kept = await keepFailureEvidence(browser.control, browser.setting.paths.evidence, [command, ...args].join(' '));
     deps.log(
       `${TOOL} exec: ${command} exited ${String(code)}; kept the lane's browser as it was in ${kept.dir}: ${kept.files.map(f => path.basename(f)).join(', ') || 'nothing could be read'}${kept.problems.length > 0 ? ` (${kept.problems.join('; ')})` : ''}`,
     );
   }
-  return code;
+  return result.exit;
+}
+
+/** Runs the command of an exec in a ready check run for the teardown of a lane that has ended, which holds nothing to look up. */
+async function execForEnded(
+  deps: EnvDeps,
+  caller: Caller,
+  command: string,
+  args: readonly string[],
+  ended: { lane: string; env: NodeJS.ProcessEnv },
+  devices: number | undefined,
+): Promise<number> {
+  if (devices !== undefined) {
+    throw new NotClaimed(
+      `lane ${ended.lane} has ended, and this check runs for its teardown, so there is no device to add to`,
+      "leave --devices out of the shared service's ready",
+    );
+  }
+  const ending = await run(deps, caller, command, args, ended.env, null);
+  return ending.kind === 'caller-gone' ? CALLER_GONE_EXIT : ending.code;
 }
 
 /**

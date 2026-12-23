@@ -32,12 +32,12 @@ agentlane.json                     Services, ports, data, sign-in and build inpu
   SKILL.md                         How to launch, check and release the app
   features/
     README.md                      Starting state and a list of features
-    web-places.md                  How to add a place and prove it survived
-    mobile-api.md                  Where to see the same record on a phone
-    mobile-home.md                 Home, the sheet and the Details screen
+    web-places.md                  Commands, controls and traps for the web app
+    mobile-api.md                  The same for the API screen on a phone
+    mobile-home.md                 The same for Home, the sheet and Details
 ```
 
-Your feature names come from your app. A full page records entry points on each platform, the commands or controls to use, the results to expect and checks that could be misleading. Commit these files and a fresh checkout gets the instructions with the code.
+Your feature names come from your app. A page holds only what an agent can't find out quickly from the app and the code: exact commands and the result that proves the feature, test accounts, the names of the controls on each platform and known traps. Commit these files and a fresh checkout gets the instructions with the code.
 
 ## The suite at a glance
 
@@ -45,7 +45,7 @@ The project guide tells the agent where to go in **your app**. The skills that s
 
 | Skill | When the agent uses it |
 | --- | --- |
-| [`setup`](#setup) | When adding agentlane to the project. |
+| [`setup`](#setup) | When adding agentlane to the project, or finishing what [`doctor`](doctor.md#what-is-left-to-set-up) lists as open. |
 | [`create-verification-skill`](#create-verification-skill) | When writing the config, the run skill and the first feature map. |
 | [`dev-loop`](#dev-loop) | While changing code and checking it in a running app. |
 | [`drive`](#drive) | When exploring a screen, acting on it or recording a test. |
@@ -58,9 +58,9 @@ Ask your agent to "Set this project up with agentlane." The agent reads the repo
 
 ## create-verification-skill
 
-The agent uses the project's own feature list if one exists. Otherwise it follows routes, tabs, menus, deep links, commands and documentation to find the screens and flows. It creates an index and a page per feature it finds.
+The agent uses the project's own feature list if one exists. Otherwise it follows routes, tabs, menus, deep links, commands and documentation to find the screens and flows. It lists every feature it finds in an index.
 
-It writes three to five important pages in depth. Other pages can start with a link, a route and a clear note that the agent hasn't tried the path. For each app, it starts a fresh lane, follows the guide through one mapped feature, runs a committed test or flow and confirms the evidence still exists after release.
+It drives the three to five most important ones and writes a page for each. The index marks the others as not driven yet. For each app, it starts a fresh lane, follows the guide through one mapped feature, runs a committed test or flow and confirms the evidence still exists after release.
 
 ## dev-loop
 
@@ -69,8 +69,8 @@ The development loop keeps the agent working in the same running copy while it e
 1. **Run the smallest useful part.** Start the web app without a simulator or get [only the project's data](up.md#only-the-data-no-app). A test under `exec` can bring up its own lane on the first call.
 2. **Check where the app is running.** [`doctor`](doctor.md) checks the services, the checkout and the installed build. The feature page tells the agent which account, data or flag to expect.
 3. **Reproduce the behavior.** Follow the user's path and observe what happens before editing. After the change, try it again. Restart a service if its environment changed.
-4. **Verify the fix.** Run the project's test through `exec`. Check the side effect where it landed, such as a record in the API. Try a nearby failure case. A check that couldn't reach the screen stays unverified.
-5. **Leave the next agent the working path.** If the change moved a control or changed what proves success, update the feature page in the same change. If there's no page yet, write one from the steps that worked. Save the evidence and release the lane, or hold it for review.
+4. **Verify the fix.** Run the project's test through `exec`, which [stops a run that would test another worktree's code](up.md#whose-code-a-command-ran-against) and says when it can't tell. Check the side effect where it landed, such as a record in the API. Try a nearby failure case. A check that couldn't reach the screen stays unverified.
+5. **Leave the next agent the working path.** If the change moved a control or changed what proves success, update the feature page in the same change. If there's no page yet, write one with the commands, controls and traps you just found. Save the evidence and release the lane, or hold it for review.
 
 For example, moving **Sign out** from the home screen into **Settings** changes how a user reaches the action. The agent updates that route and the affected test. The API should still refuse the next write.
 
@@ -86,7 +86,7 @@ The agent updates individual pages as it works. For a wider check, ask it to rev
 
 > Check the feature map against the code and the running app. Try each feature on the platforms it supports. Fix stale instructions and report any product bugs separately.
 
-This pass checks the index against the source and recent changes, looks for missing features and tries each mapped feature on every platform its page lists. It records any path it couldn't reach and the missing prerequisite. If a page or test setup is wrong, the agent corrects it and reruns the check. If sign-out now accepts a write that should fail, it reports the regression and leaves the expected `401` in the guide.
+This pass checks the index against the source and recent changes, looks for missing features and tries each feature on every platform it ships on. It records any path it couldn't reach and the missing prerequisite. If a page or test setup is wrong, the agent corrects it and reruns the check. If sign-out now accepts a write that should fail, it reports the regression and leaves the expected `401` in the guide.
 
 The maintenance skill can propose one pull request with verified corrections. It runs when requested, when a broader review is warranted or when you schedule it. A commit alone doesn't start an audit.
 

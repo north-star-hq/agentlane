@@ -1,8 +1,22 @@
 import type { Agent } from '../../src/registry/owner.ts';
+import { AGENTS } from '../../src/registry/owner.ts';
 
 export type HookInputShape = (command: string, cwd: string) => object;
 
-export const DOCUMENTED_INPUT: Record<Agent | 'copilot-claude-format', HookInputShape> = {
+/** https://docs.grok.com/build/features/hooks: Grok Build's terminal program also runs the hooks of `.claude/` and `.cursor/`. */
+const grokTerminal: HookInputShape = (command, cwd) => ({
+  hookEventName: 'pre_tool_use',
+  sessionId: 'abc-123',
+  cwd,
+  workspaceRoot: cwd,
+  toolName: 'run_terminal_command',
+  toolInput: { command },
+  timestamp: '2026-04-14T12:00:00Z',
+});
+
+type Format = Agent | 'copilot-claude-format' | 'claude-grok-terminal' | 'cursor-grok-terminal';
+
+export const DOCUMENTED_INPUT: Record<Format, HookInputShape> = {
   claude: (command, cwd) => ({
     session_id: 's-1',
     transcript_path: '/tmp/t.jsonl',
@@ -69,7 +83,16 @@ export const DOCUMENTED_INPUT: Record<Agent | 'copilot-claude-format', HookInput
     artifactDirectoryPath: '/tmp/a',
     modelName: 'gemini-3.6-flash-medium',
   }),
+  'claude-grok-terminal': grokTerminal,
+  'cursor-grok-terminal': grokTerminal,
 };
+
+/** The agent named by the hook that reads this format: Copilot CLI and Grok Build also run the hooks written for Claude Code. */
+export function hookAgentOf(format: string): Agent {
+  const agent = format === 'copilot-claude-format' ? 'claude' : AGENTS.find(name => format.split('-', 1)[0] === name);
+  if (agent === undefined) throw new Error(`no agent reads ${format}`);
+  return agent;
+}
 
 export function formatsOf(agent: Agent): [string, HookInputShape][] {
   return Object.entries(DOCUMENTED_INPUT).filter(([format]) => format === agent || format.startsWith(`${agent}-`));

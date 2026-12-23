@@ -240,9 +240,15 @@ async function main(): Promise<void> {
       }
     } catch (error) {
       if (!(error instanceof Refusal)) throw error;
-      if (error.code === 'lane-gone') {
+      const claimLost = op.kind === 'claim' && (error.code === 'lane-gone' || error.code === 'lane-busy');
+      if (error.code === 'lane-gone' || claimLost) {
         verifyHeld();
-        held = null;
+        if (claimLost && selfOwned)
+          fail(
+            EXIT_LIVE_LANE_FREED,
+            `a claim of live owner ${String(process.pid)} lost its lane or its device: ${error.message}`,
+          );
+        if (error.code === 'lane-gone') held = null;
       } else if (error.code === 'pool-busy' || error.code === 'ports-exhausted') {
         refused = true;
       } else {

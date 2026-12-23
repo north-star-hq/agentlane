@@ -197,7 +197,7 @@ index 0000000..c440eb3
 +    }
 +}
 diff --git a/maestro-client/src/test/java/maestro/xctestdriver/XCTestDriverClientTest.kt b/maestro-client/src/test/java/maestro/xctestdriver/XCTestDriverClientTest.kt
-index 6c377c6..eddfab2 100644
+index 548e50b..edbe68f 100644
 --- a/maestro-client/src/test/java/maestro/xctestdriver/XCTestDriverClientTest.kt
 +++ b/maestro-client/src/test/java/maestro/xctestdriver/XCTestDriverClientTest.kt
 @@ -16,6 +16,7 @@ import xcuitest.XCTestClient
@@ -325,18 +325,18 @@ index fd3bc38..7648b3b 100644
              params["SIMCTL_CHILD_snapshotKeyHonorModalViews"] = snapshotKeyHonorModalViews.toString()
          }
 diff --git a/maestro-ios-driver/src/main/kotlin/util/LocalSimulatorUtils.kt b/maestro-ios-driver/src/main/kotlin/util/LocalSimulatorUtils.kt
-index 2f8c6b2..dace023 100644
+index 8440f8e..cbddbed 100644
 --- a/maestro-ios-driver/src/main/kotlin/util/LocalSimulatorUtils.kt
 +++ b/maestro-ios-driver/src/main/kotlin/util/LocalSimulatorUtils.kt
-@@ -8,6 +8,7 @@ import org.rauschig.jarchivelib.ArchiveFormat
- import org.rauschig.jarchivelib.ArchiverFactory
+@@ -8,6 +8,7 @@ import com.hominux.compress4j.ExtractionLimits
+ import com.hominux.compress4j.archivers.zip.ZipArchiveExtractor
  import org.slf4j.LoggerFactory
  import util.CommandLineUtils.runCommand
 +import xcuitest.RunnerToken
  import java.io.File
  import java.io.InputStream
  import java.lang.ProcessBuilder.Redirect.PIPE
-@@ -339,11 +340,15 @@ class LocalSimulatorUtils(private val tempFileHandler: TempFileHandler) {
+@@ -381,11 +382,15 @@ class LocalSimulatorUtils(private val tempFileHandler: TempFileHandler) {
      fun launchUITestRunner(
          deviceId: String,
          port: Int,
@@ -472,7 +472,7 @@ index a78186e..784595d 100644
  
      fun xctestAPIBuilder(pathSegment: String): HttpUrl.Builder {
 diff --git a/maestro-ios-driver/src/main/kotlin/xcuitest/XCTestDriverClient.kt b/maestro-ios-driver/src/main/kotlin/xcuitest/XCTestDriverClient.kt
-index a6289a3..02a65a8 100644
+index 103ed16..c8de33b 100644
 --- a/maestro-ios-driver/src/main/kotlin/xcuitest/XCTestDriverClient.kt
 +++ b/maestro-ios-driver/src/main/kotlin/xcuitest/XCTestDriverClient.kt
 @@ -29,6 +29,12 @@ class XCTestDriverClient(
@@ -1077,53 +1077,67 @@ index 0000000..9e6f716
 +    }
 +}
 diff --git a/maestro-ios-xctest-runner/maestro-driver-ios.xcodeproj/project.pbxproj b/maestro-ios-xctest-runner/maestro-driver-ios.xcodeproj/project.pbxproj
-index 7c18f27..f89c958 100644
+index a870fa7..e74f07f 100644
 --- a/maestro-ios-xctest-runner/maestro-driver-ios.xcodeproj/project.pbxproj
 +++ b/maestro-ios-xctest-runner/maestro-driver-ios.xcodeproj/project.pbxproj
-@@ -111,6 +111,8 @@
- 		BBBB000A2DF24A000000000A /* PermissionButtonFinderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBB00172DF24A0000000017 /* PermissionButtonFinderTests.swift */; };
+@@ -104,6 +104,7 @@
+ 		BBBB00032DF24A0000000003 /* ElementType.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBB00132DF24A0000000013 /* ElementType.swift */; };
+ 		BBBB00042DF24A0000000004 /* PermissionValue.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBB00142DF24A0000000014 /* PermissionValue.swift */; };
+ 		BBBB00052DF24A0000000005 /* PermissionButtonFinder.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBB00152DF24A0000000015 /* PermissionButtonFinder.swift */; };
++		BBBB000D2DF24A000000000D /* RunnerToken.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBB001B2DF24A000000001B /* RunnerToken.swift */; };
+ 		BBBB00D02DF24A00000000D0 /* HostedHierarchy.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBB00D12DF24A00000000D1 /* HostedHierarchy.swift */; };
+ 		BBBB00E02DF24A00000000E0 /* PermissionAlertSettle.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBB00E12DF24A00000000E1 /* PermissionAlertSettle.swift */; };
+ 		BBBB00062DF24A0000000006 /* MaestroDriverLib.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBB00162DF24A0000000016 /* MaestroDriverLib.swift */; };
+@@ -115,6 +116,7 @@
+ 		BBBB00E22DF24A00000000E2 /* PermissionAlertSettleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBB00E32DF24A00000000E3 /* PermissionAlertSettleTests.swift */; };
  		BBBB000B2DF24A000000000B /* AXElementTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBB00182DF24A0000000018 /* AXElementTests.swift */; };
  		BBBB000C2DF24A000000000C /* AXFrameTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBB00192DF24A0000000019 /* AXFrameTests.swift */; };
-+		BBBB000D2DF24A000000000D /* RunnerToken.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBB001B2DF24A000000001B /* RunnerToken.swift */; };
 +		BBBB000E2DF24A000000000E /* RunnerTokenTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBB001C2DF24A000000001C /* RunnerTokenTests.swift */; };
  		C2DB03C0028C821C6F580B2C /* XCAXClient_iOS+FBSnapshotReqParams.m in Sources */ = {isa = PBXBuildFile; fileRef = 526111792DE5E8E5007C356B /* XCAXClient_iOS+FBSnapshotReqParams.m */; };
  		D2244FD4EDCE31D1BAFD0549 /* SnapshotParametersTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69198CA2D2E1AAFBD06FEB38 /* SnapshotParametersTests.swift */; };
  		F328D3E62A2A98E7000546D3 /* StringExtensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = F328D3E52A2A98E7000546D3 /* StringExtensions.swift */; };
-@@ -361,6 +363,8 @@
+@@ -361,6 +363,7 @@
+ 		BBBB00132DF24A0000000013 /* ElementType.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ElementType.swift; sourceTree = "<group>"; };
+ 		BBBB00142DF24A0000000014 /* PermissionValue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionValue.swift; sourceTree = "<group>"; };
+ 		BBBB00152DF24A0000000015 /* PermissionButtonFinder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionButtonFinder.swift; sourceTree = "<group>"; };
++		BBBB001B2DF24A000000001B /* RunnerToken.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunnerToken.swift; sourceTree = "<group>"; };
+ 		BBBB00D12DF24A00000000D1 /* HostedHierarchy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostedHierarchy.swift; sourceTree = "<group>"; };
+ 		BBBB00162DF24A0000000016 /* MaestroDriverLib.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaestroDriverLib.swift; sourceTree = "<group>"; };
  		BBBB00172DF24A0000000017 /* PermissionButtonFinderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionButtonFinderTests.swift; sourceTree = "<group>"; };
+@@ -369,6 +372,7 @@
+ 		BBBB00E32DF24A00000000E3 /* PermissionAlertSettleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionAlertSettleTests.swift; sourceTree = "<group>"; };
  		BBBB00182DF24A0000000018 /* AXElementTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AXElementTests.swift; sourceTree = "<group>"; };
  		BBBB00192DF24A0000000019 /* AXFrameTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AXFrameTests.swift; sourceTree = "<group>"; };
-+		BBBB001B2DF24A000000001B /* RunnerToken.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunnerToken.swift; sourceTree = "<group>"; };
 +		BBBB001C2DF24A000000001C /* RunnerTokenTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunnerTokenTests.swift; sourceTree = "<group>"; };
  		BBBB001A2DF24A000000001A /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
  		BBBB00202DF24A0000000020 /* MaestroDriverLib.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = MaestroDriverLib.framework; sourceTree = BUILT_PRODUCTS_DIR; };
  		BBBB00212DF24A0000000021 /* MaestroDriverLibTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MaestroDriverLibTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
-@@ -777,6 +781,7 @@
+@@ -785,6 +789,7 @@
  			isa = PBXGroup;
  			children = (
  				BBBB00152DF24A0000000015 /* PermissionButtonFinder.swift */,
 +				BBBB001B2DF24A000000001B /* RunnerToken.swift */,
+ 				BBBB00D12DF24A00000000D1 /* HostedHierarchy.swift */,
+ 				BBBB00E12DF24A00000000E1 /* PermissionAlertSettle.swift */,
  			);
- 			path = Helpers;
- 			sourceTree = "<group>";
-@@ -787,6 +792,7 @@
- 				BBBB00172DF24A0000000017 /* PermissionButtonFinderTests.swift */,
+@@ -799,6 +804,7 @@
+ 				BBBB00E32DF24A00000000E3 /* PermissionAlertSettleTests.swift */,
  				BBBB00182DF24A0000000018 /* AXElementTests.swift */,
  				BBBB00192DF24A0000000019 /* AXFrameTests.swift */,
 +				BBBB001C2DF24A000000001C /* RunnerTokenTests.swift */,
  			);
  			path = MaestroDriverLib/Tests/MaestroDriverLibTests;
  			sourceTree = "<group>";
-@@ -1086,6 +1092,7 @@
+@@ -1097,6 +1103,7 @@
+ 				BBBB00032DF24A0000000003 /* ElementType.swift in Sources */,
  				BBBB00042DF24A0000000004 /* PermissionValue.swift in Sources */,
  				BBBB00052DF24A0000000005 /* PermissionButtonFinder.swift in Sources */,
- 				BBBB00062DF24A0000000006 /* MaestroDriverLib.swift in Sources */,
 +				BBBB000D2DF24A000000000D /* RunnerToken.swift in Sources */,
- 			);
- 			runOnlyForDeploymentPostprocessing = 0;
- 		};
-@@ -1096,6 +1103,7 @@
- 				BBBB000A2DF24A000000000A /* PermissionButtonFinderTests.swift in Sources */,
+ 				BBBB00D02DF24A00000000D0 /* HostedHierarchy.swift in Sources */,
+ 				BBBB00E02DF24A00000000E0 /* PermissionAlertSettle.swift in Sources */,
+ 				BBBB00062DF24A0000000006 /* MaestroDriverLib.swift in Sources */,
+@@ -1112,6 +1119,7 @@
+ 				BBBB00E22DF24A00000000E2 /* PermissionAlertSettleTests.swift in Sources */,
  				BBBB000B2DF24A000000000B /* AXElementTests.swift in Sources */,
  				BBBB000C2DF24A000000000C /* AXFrameTests.swift in Sources */,
 +				BBBB000E2DF24A000000000E /* RunnerTokenTests.swift in Sources */,
@@ -1200,10 +1214,10 @@ index 30874d4..e3fda42 100644
 +    }
 +}
 diff --git a/maestro-orchestra-models/build.gradle.kts b/maestro-orchestra-models/build.gradle.kts
-index 040e4b9..8e81a01 100644
+index ac4d842..1bcbcee 100644
 --- a/maestro-orchestra-models/build.gradle.kts
 +++ b/maestro-orchestra-models/build.gradle.kts
-@@ -30,6 +30,7 @@ tasks.named("compileKotlin", KotlinCompilationTask::class.java) {
+@@ -23,6 +23,7 @@ tasks.named("compileKotlin", KotlinCompilationTask::class.java) {
  
  dependencies {
      implementation(project(":maestro-client"))

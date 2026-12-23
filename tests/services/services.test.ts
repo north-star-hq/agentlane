@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -14,8 +15,10 @@ import {
   inspectService,
   judgeLeader,
   leaderAliveAt,
+  listenersAfterExit,
   listenersOn,
   probeReady,
+  runsInWorktree,
   ServiceFailed,
   startService,
   stopService,
@@ -753,6 +756,7 @@ function fakeStop(processes: Record<number, FakeProcess>, faults: Faults = {}) {
     spawnGroup: () => {
       throw new Error('the fake starts nothing');
     },
+    exitStatus: () => undefined,
     listeners: () => [],
     groups: pids => new Map(pids.flatMap(pid => (live.has(pid) ? [[pid, live.get(pid)?.pgid ?? 0] as const] : []))),
     groupMembers: pgid => {
@@ -1054,6 +1058,64 @@ test('a service that exits before it is ready fails with the tail of its log', a
   });
 });
 
+test('a start command keeps Astro 7 in the foreground, unless the caller says otherwise', async t => {
+  const p = project(t);
+  const said = (file: string) => {
+    const text = path.join(p.dir, file);
+    return fs.existsSync(text) ? fs.readFileSync(text, 'utf8') : '';
+  };
+  const print = (file: string) => p.service(`echo "$ASTRO_DEV_BACKGROUND $ASTRO_PREVIEW_BACKGROUND" > ${file}`);
+  const env = { PATH: process.env.PATH };
+  startService(system, print('default'), env, p.log);
+  startService(system, print('caller'), { ...env, ASTRO_DEV_BACKGROUND: '1' }, p.log);
+  await until(() => said('default') !== '' && said('caller') !== '');
+  assert.deepEqual([said('default'), said('caller')], ['0 0\n', '1 0\n']);
+});
+
+for (const [status, finds] of [
+  [0, [4711]],
+  [1, []],
+] as const) {
+  test(`a start command that exits with status ${String(status)} before anything listens ${status === 0 ? 'is given time for the server it left to listen' : 'has failed, and nothing more is waited for'}`, async () => {
+    let now = 0;
+    const clock: Clock = {
+      now: () => now,
+      sleep: ms => {
+        now += ms;
+        return Promise.resolve();
+      },
+    };
+    const { system: fake } = fakeStop({ 4711: { pgid: 4711, ppid: 1, endsOn: [] } });
+    const later: ServiceSystem = { ...fake, exitStatus: () => status, listeners: () => (now >= 2000 ? [4711] : []) };
+    const found = await listenersAfterExit(later, 1, fakeLeader, clock);
+    assert.deepEqual(
+      found.map(l => l.pid),
+      finds,
+    );
+  });
+}
+
+test('only a listener in the worktree itself runs in it: not one in a worktree inside it, beside it, or a container engine', t => {
+  const { dir } = project(t);
+  const worktree = path.join(dir, 'app');
+  const nested = path.join(worktree, '.claude', 'worktrees', 'other');
+  for (const folder of [path.join(worktree, 'data'), nested, path.join(dir, 'app-2')]) fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(nested, '.git'), 'gitdir: elsewhere');
+  const runs = (cwd: string | undefined, command = 'node site.mjs') =>
+    runsInWorktree(
+      { ...system, processes: { ...system.processes, cwd: () => cwd } },
+      { pid: 4711, ours: false, command },
+      worktree,
+    );
+  assert.deepEqual([runs(worktree), runs(path.join(worktree, 'data'))], [true, true]);
+  assert.deepEqual([runs(nested), runs(path.join(dir, 'app-2')), runs(undefined)], [false, false, false]);
+  for (const engine of [
+    '/Applications/Docker.app/Contents/MacOS/com.docker.backend services',
+    'ssh: /Users/dev/.colima/_lima/colima/ssh.sock [mux]',
+  ])
+    assert.equal(runs(worktree, engine), false, engine);
+});
+
 test('a service that never becomes ready fails after its timeout, naming the last check', async t => {
   const p = project(t);
   const port = await freePort();
@@ -1105,4 +1167,17 @@ test('an HTTP check wants the status and the body text it names', async t => {
   assert.match(wrongBody.detail, /returned 200 without 'packager-status:running'/);
   const wrongStatus = await probeReady({ kind: 'http', host: '127.0.0.1', path: '/health', status: 204, body: null }, port);
   assert.match(wrongStatus.detail, /returned 200, not 204/);
+});
+
+test('each ready check opens its own connection, so one the server closed meanwhile never fails a healthy service', async t => {
+  let connections = 0;
+  const server = http.createServer((_, response) => response.end('ok')).on('connection', () => (connections += 1));
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const { port } = server.address() as net.AddressInfo;
+  const check = { kind: 'http', host: '127.0.0.1', path: '/', status: 200, body: null } as const;
+  assert.equal((await probeReady(check, port)).ready, true);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal((await probeReady(check, port)).ready, true);
+  assert.equal(connections, 2);
 });

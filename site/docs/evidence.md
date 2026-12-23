@@ -62,6 +62,10 @@ npx agentlane evidence logs --since 5m
 
 One bundle of the lane's logs over a window: the services, the hooks, the driver, the device's log and the browser console. `--since` takes minutes, seconds or hours, such as `90s` or `2h`.
 
+## What each run leaves
+
+Each command under `exec` leaves a record in the `runs` folder beside the evidence folder: its exit code, whether its tests ran [this worktree's code](up.md#whose-code-a-command-ran-against), the commit, and Playwright's own counts. [What each run leaves behind](up.md#what-each-run-leaves-behind) says what else is in it. It goes with the lane's other files, seven days after the lane ends.
+
 ## What a failure keeps
 
 Evidence of a failure is kept without anyone asking:

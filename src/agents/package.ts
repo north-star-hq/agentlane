@@ -27,6 +27,11 @@ const LOCKFILES: [string, PackageManager][] = [
   ['npm-shrinkwrap.json', 'npm'],
 ];
 
+/** The lockfiles in a folder, each with the manager it belongs to. */
+export function lockfilesIn(dir: string): [string, PackageManager][] {
+  return LOCKFILES.filter(([file]) => fs.existsSync(path.join(dir, file)));
+}
+
 const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies'];
 
 export function toolVersion(): string {
@@ -44,6 +49,8 @@ export interface ManagerChoice {
   manager: PackageManager;
   source: string;
   classicYarn: boolean;
+  /** Whether npm keeps a lockfile for this package, which `init` updates and never starts. */
+  npmLock: boolean;
 }
 
 function folders(from: string, top: string): string[] {
@@ -66,6 +73,13 @@ function classicYarn(dir: string, field: string | null): boolean {
 }
 
 export function packageManagerOf(packageDir: string, top: string, env: NodeJS.ProcessEnv): ManagerChoice {
+  const npmLock = folders(packageDir, top).some(dir =>
+    ['package-lock.json', 'npm-shrinkwrap.json'].some(file => fs.existsSync(path.join(dir, file))),
+  );
+  return { ...managerOf(packageDir, top, env), npmLock };
+}
+
+function managerOf(packageDir: string, top: string, env: NodeJS.ProcessEnv): Omit<ManagerChoice, 'npmLock'> {
   for (const dir of folders(packageDir, top)) {
     const field = jsonObjectAt(path.join(dir, 'package.json'))?.packageManager;
     if (typeof field === 'string') {
@@ -104,7 +118,7 @@ export function addCommand(choice: ManagerChoice, packageDir: string, spec: stri
     case 'bun':
       return { program: 'bun', args: ['add', '--dev', spec] };
     case 'npm':
-      return { program: 'npm', args: ['install', '--save-dev', spec] };
+      return { program: 'npm', args: ['install', '--save-dev', ...(choice.npmLock ? [] : ['--no-package-lock']), spec] };
   }
 }
 

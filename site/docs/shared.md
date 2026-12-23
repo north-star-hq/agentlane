@@ -54,7 +54,7 @@ The three are shell commands, run from the folder that holds `agentlane.json` un
 
 - **`start`** starts the server and exits, leaving it running. The one above starts the container when it exists and creates it when it doesn't.
 - **`stop`** stops the server and keeps its data. The one above stops the container, and counts a container that isn't there as stopped. The data lives in the named volume `shop-pg-data`, which outlives the container.
-- **`ready`** exits 0 when the server answers. agentlane runs it after `start` until it passes, and also to tell whether the server is already running.
+- **`ready`** exits 0 when the server answers. agentlane runs it after `start` until it passes, and also to tell whether the server is already running. An `agentlane exec` in it runs in the lane the check is for and never brings up another. When that lane has ended and its data is being removed, the command gets the variables its resource's teardown gets.
 
 > [!WARNING]
 > `start` and `stop` each have to cope with running twice, and with finding the server already in the state they set: `start` with a server that already runs, `stop` with one that is already stopped or only partly started. A failed stop is tried again a minute later, so a `stop` that exits non-zero on a missing container fails every minute for good.
@@ -116,6 +116,8 @@ From 0.6.4, no version stops a server while a lane in any checkout needs it. So 
 agentlane 0.6.4 to 0.7.1 wrote every repository's record as running each time they started the server, the records of scratch clones that no lane used included. So while a sweep of 0.6.3 or older ran on the Mac, it stopped the server through one of those records about 5 minutes after each start, under the lanes still using it.
 
 From 0.7.2, a repository's record reads running only while a lane of that repository needs the server, or, once no lane anywhere needs it, for the one record the 5 minutes count from. The other records read stopped, and an older sweep leaves a stopped record alone. `status` and `lanes --json` show every record with the server's state. Against a sweep of 0.6.3 or older, those records hold only while every other agentlane process on the Mac runs 0.7.2 or later, and even then they don't close the window. A start by 0.6.4 to 0.7.1 writes every record running again, and a park or end by 0.7.1 or older leaves the lane's record running. That includes the parks the older sweep does itself, so it can park an idle lane in another checkout and stop the server 5 minutes later. The sweep of 0.7.2 writes those records stopped, and the sweep log names each. A 0.7.2 MCP server runs it every minute, and a 0.7.2 command runs it when a sweep is due. So 0.7.2 narrows the older sweep's window, but an older sweep that gets there first still stops the server. The server is safe only once every agentlane process on the Mac runs 0.6.4 or later.
+
+agentlane 0.7.2 and older reject an `agentlane.json` that has a `setup` or `simulator` block, and `up` writes `setup` in the config of a new project. So update every project on the Mac, and every teammate's checkout, before you commit one. Until then, `up` and `doctor` in a checkout on 0.7.2 say the file is not valid, and `exec` there runs without the project's own variables or not at all. When a 0.7.2 of any project on the Mac ends a lane whose session is gone, it also skips the `teardown` hook of a project with such a config, and nothing runs that hook later. Each resource's own `teardown` still runs.
 
 ## Tests that need only the data
 

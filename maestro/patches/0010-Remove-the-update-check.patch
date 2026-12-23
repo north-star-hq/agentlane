@@ -3,36 +3,36 @@ From: Omer Dangoor <omerdn1@users.noreply.github.com>
 Date: Sun, 11 Oct 2026 19:32:34 -0400
 Subject: [PATCH] Remove the update check
 
-At startup the CLI asked api.copilot.mobile.dev for the latest version,
-whatever MAESTRO_DISABLE_UPDATE_CHECK said: the variable only hid the
-notice. The changelog fetch from raw.githubusercontent.com went with it.
-Both are gone, along with ApiClient.getLatestCliVersion and
-ChangeLogUtils.fetchContent.
+At every start the CLI asks github.com for the latest release, unless
+MAESTRO_DISABLE_UPDATE_CHECK is "true". When there is a newer one, it
+fetches the changelog from raw.githubusercontent.com and tells the user
+to install upstream's build over this one. Both requests and the notice
+are gone, along with ChangeLogUtils.fetchContent.
 ---
- maestro-cli/src/main/java/maestro/cli/App.kt  | 22 -----
- .../main/java/maestro/cli/api/ApiClient.kt    | 24 -----
- .../main/java/maestro/cli/update/Updates.kt   | 96 -------------------
- .../java/maestro/cli/util/ChangeLogUtils.kt   |  9 --
- .../main/java/maestro/cli/util/EnvUtils.kt    |  3 +-
- 5 files changed, 1 insertion(+), 153 deletions(-)
+ maestro-cli/src/main/java/maestro/cli/App.kt  |  23 ----
+ .../main/java/maestro/cli/update/Updates.kt   | 114 ------------------
+ .../java/maestro/cli/util/ChangeLogUtils.kt   |   9 --
+ .../main/java/maestro/cli/util/EnvUtils.kt    |   3 +-
+ .../kotlin/maestro/cli/update/UpdatesTest.kt  |  58 ---------
+ 5 files changed, 1 insertion(+), 206 deletions(-)
  delete mode 100644 maestro-cli/src/main/java/maestro/cli/update/Updates.kt
+ delete mode 100644 maestro-cli/src/test/kotlin/maestro/cli/update/UpdatesTest.kt
 
 diff --git a/maestro-cli/src/main/java/maestro/cli/App.kt b/maestro-cli/src/main/java/maestro/cli/App.kt
-index 2d621e4..49e621e 100644
+index 3e6c410..e4bb205 100644
 --- a/maestro-cli/src/main/java/maestro/cli/App.kt
 +++ b/maestro-cli/src/main/java/maestro/cli/App.kt
-@@ -42,10 +42,7 @@ import maestro.cli.command.StudioCommand
+@@ -42,9 +42,6 @@ import maestro.cli.command.StudioCommand
  import maestro.cli.command.TestCommand
  import maestro.cli.insights.TestAnalysisManager
  import maestro.cli.mcp.claimMcpStdout
 -import maestro.cli.update.Updates
 -import maestro.cli.util.ChangeLogUtils
- import maestro.cli.util.ErrorReporter
 -import maestro.cli.view.box
  import maestro.debuglog.DebugLogStore
  import maestro.debuglog.LogConfig
  import picocli.AutoComplete.GenerateCompletion
-@@ -142,7 +139,6 @@ fun main(args: Array<String>) {
+@@ -159,7 +156,6 @@ fun main(args: Array<String>) {
          Analytics.warnAndEnableAnalyticsIfNotDisable()
  
          Dependencies.install()
@@ -40,7 +40,7 @@ index 2d621e4..49e621e 100644
  
          val commandLine = CommandLine(App())
              .setUsageHelpWidth(160)
-@@ -186,24 +182,6 @@ fun main(args: Array<String>) {
+@@ -209,25 +205,6 @@ fun main(args: Array<String>) {
          DebugLogStore.finalizeRun()
          TestAnalysisManager.maybeNotify()
  
@@ -57,7 +57,8 @@ index 2d621e4..49e621e 100644
 -                    "https://github.com/mobile-dev-inc/maestro/blob/main/CHANGELOG.md#$anchor",
 -                    ChangeLogUtils.print(changelog),
 -                    "Upgrade command:",
--                    "curl -Ls \"https://get.maestro.mobile.dev\" | bash",
+-                    "curl -Ls \"https://get.maestro.mobile.dev\" | bash\n",
+-                    "Disable this update check by setting the environment variable MAESTRO_DISABLE_UPDATE_CHECK to \"true\".",
 -                ).joinToString("\n").box()
 -            )
 -        }
@@ -65,58 +66,24 @@ index 2d621e4..49e621e 100644
          if (commandLine.isVersionHelpRequested) {
              printVersion()
              Analytics.close()
-diff --git a/maestro-cli/src/main/java/maestro/cli/api/ApiClient.kt b/maestro-cli/src/main/java/maestro/cli/api/ApiClient.kt
-index 431b024..1f1573c 100644
---- a/maestro-cli/src/main/java/maestro/cli/api/ApiClient.kt
-+++ b/maestro-cli/src/main/java/maestro/cli/api/ApiClient.kt
-@@ -103,30 +103,6 @@ class ApiClient(
-         )
-     }
- 
--    fun getLatestCliVersion(): CliVersion {
--        val request = Request.Builder()
--            .header("X-FRESH-INSTALL", if (!Analytics.hasRunBefore) "true" else "false")
--            .url("$baseUrl/v2/maestro/version")
--            .get()
--            .build()
--
--        val response = try {
--            client.newCall(request).execute()
--        } catch (e: IOException) {
--            throw ApiException(statusCode = null)
--        }
--
--        response.use {
--            if (!response.isSuccessful) {
--                throw ApiException(
--                    statusCode = response.code
--                )
--            }
--
--            return JSON.readValue(response.body?.bytes(), CliVersion::class.java)
--        }
--    }
--
-     fun getAuthUrl(port: String): String {
-         return "$baseUrl/v2/maestroLogin/authUrl?port=$port"
-     }
 diff --git a/maestro-cli/src/main/java/maestro/cli/update/Updates.kt b/maestro-cli/src/main/java/maestro/cli/update/Updates.kt
 deleted file mode 100644
-index c9f5df2..0000000
+index 5e13ded..0000000
 --- a/maestro-cli/src/main/java/maestro/cli/update/Updates.kt
 +++ /dev/null
-@@ -1,96 +0,0 @@
+@@ -1,114 +0,0 @@
 -package maestro.cli.update
 -
--import maestro.cli.api.ApiClient
 -import maestro.cli.api.CliVersion
--import maestro.cli.util.EnvUtils
 -import maestro.cli.util.EnvUtils.CLI_VERSION
 -import java.util.concurrent.CompletableFuture
 -import java.util.concurrent.Executors
 -import java.util.concurrent.TimeUnit
 -import maestro.cli.util.ChangeLogUtils
 -import maestro.cli.util.ChangeLog
+-import maestro.utils.HttpClient
+-import okhttp3.Request
+-import kotlin.time.Duration.Companion.seconds
 -
 -object Updates {
 -    private val DEFAULT_THREAD_FACTORY = Executors.defaultThreadFactory()
@@ -127,7 +94,22 @@ index c9f5df2..0000000
 -    private var future: CompletableFuture<CliVersion?>? = null
 -    private var changelogFuture: CompletableFuture<List<String>>? = null
 -
+-    // Redirects to the Latest release tag. Not rate limited like the REST API.
+-    private const val LATEST_RELEASE_URL = "https://github.com/mobile-dev-inc/maestro/releases/latest"
+-    private val CLIENT by lazy {
+-        HttpClient.build("Updates", connectTimeout = 3.seconds, readTimeout = 3.seconds)
+-            .newBuilder()
+-            .followRedirects(false)
+-            .followSslRedirects(false)
+-            .build()
+-    }
+-
+-    // Set when installed by a package manager, e.g. nix, or to opt out.
+-    private val disabled: Boolean
+-        get() = System.getenv("MAESTRO_DISABLE_UPDATE_CHECK")?.toBoolean() == true
+-
 -    fun fetchUpdatesAsync() {
+-        if (disabled) return
 -        getFuture()
 -    }
 -
@@ -136,26 +118,20 @@ index c9f5df2..0000000
 -    }
 -
 -    fun checkForUpdates(): CliVersion? {
--        // Disable update check, when MAESTRO_DISABLE_UPDATE_CHECK is set to "true" e.g. when installed by a package manager. e.g. nix
--        if (System.getenv("MAESTRO_DISABLE_UPDATE_CHECK")?.toBoolean() == true) {
--            return null
--        }
+-        if (disabled) return null
 -        return try {
 -            getFuture().get(3, TimeUnit.SECONDS)
 -        } catch (e: Exception) {
--            return null
+-            null
 -        }
 -    }
 -
 -    fun getChangelog(): List<String>? {
--        // Disable update check, when MAESTRO_DISABLE_UPDATE_CHECK is set to "true" e.g. when installed by a package manager. e.g. nix
--        if (System.getenv("MAESTRO_DISABLE_UPDATE_CHECK")?.toBoolean() == true) {
--            return null
--        }
+-        if (disabled) return null
 -        return try {
 -            getChangelogFuture().get(3, TimeUnit.SECONDS)
 -        } catch (e: Exception) {
--            return null
+-            null
 -        }
 -    }
 -
@@ -164,7 +140,7 @@ index c9f5df2..0000000
 -            return null
 -        }
 -
--        val latestCliVersion = ApiClient(EnvUtils.BASE_API_URL).getLatestCliVersion()
+-        val latestCliVersion = fetchLatestReleaseVersion() ?: return null
 -
 -        return if (latestCliVersion > CLI_VERSION) {
 -            latestCliVersion
@@ -173,11 +149,19 @@ index c9f5df2..0000000
 -        }
 -    }
 -
+-    internal fun fetchLatestReleaseVersion(url: String = LATEST_RELEASE_URL): CliVersion? {
+-        val request = Request.Builder().url(url).head().build()
+-        return CLIENT.newCall(request).execute().use { parseReleaseLocation(it.header("Location")) }
+-    }
+-
+-    internal fun parseReleaseLocation(location: String?): CliVersion? {
+-        val version = location?.substringAfterLast("/tag/cli-", missingDelimiterValue = "") ?: return null
+-        return CliVersion.parse(version)
+-    }
+-
 -    private fun fetchChangelog(): ChangeLog {
--        if (CLI_VERSION == null) {
--            return null
--        }
--        val version = fetchUpdates()?.toString() ?: return null
+-        // Reuse the update check's result rather than asking GitHub again.
+-        val version = getFuture().join()?.toString() ?: return null
 -        val content = ChangeLogUtils.fetchContent()
 -        return ChangeLogUtils.formatBody(content, version)
 -    }
@@ -230,7 +214,7 @@ index c02b31e..5b2758a 100644
          changelog?.let { "\n${it.joinToString("\n")}\n" }.orEmpty()
  }
 diff --git a/maestro-cli/src/main/java/maestro/cli/util/EnvUtils.kt b/maestro-cli/src/main/java/maestro/cli/util/EnvUtils.kt
-index 08eb142..857f8f3 100644
+index 7a4653a..16859fc 100644
 --- a/maestro-cli/src/main/java/maestro/cli/util/EnvUtils.kt
 +++ b/maestro-cli/src/main/java/maestro/cli/util/EnvUtils.kt
 @@ -3,7 +3,6 @@ package maestro.cli.util
@@ -241,7 +225,7 @@ index 08eb142..857f8f3 100644
  import maestro.cli.view.red
  import maestro.device.CPU_ARCHITECTURE
  import java.io.IOException
-@@ -122,7 +121,7 @@ object EnvUtils {
+@@ -133,7 +132,7 @@ object EnvUtils {
  
      fun getCLIVersion(): CliVersion? {
          val props = try {
@@ -250,3 +234,67 @@ index 08eb142..857f8f3 100644
                  Properties().apply { load(it) }
              }
          } catch (e: Exception) {
+diff --git a/maestro-cli/src/test/kotlin/maestro/cli/update/UpdatesTest.kt b/maestro-cli/src/test/kotlin/maestro/cli/update/UpdatesTest.kt
+deleted file mode 100644
+index b4a522f..0000000
+--- a/maestro-cli/src/test/kotlin/maestro/cli/update/UpdatesTest.kt
++++ /dev/null
+@@ -1,58 +0,0 @@
+-package maestro.cli.update
+-
+-import com.google.common.truth.Truth.assertThat
+-import maestro.cli.api.CliVersion
+-import okhttp3.mockwebserver.MockResponse
+-import okhttp3.mockwebserver.MockWebServer
+-import org.junit.jupiter.api.AfterEach
+-import org.junit.jupiter.api.Test
+-
+-class UpdatesTest {
+-
+-    private val server = MockWebServer()
+-
+-    @AfterEach
+-    fun tearDown() {
+-        server.shutdown()
+-    }
+-
+-    @Test
+-    fun `parses the version from the latest release redirect`() {
+-        val location = "https://github.com/mobile-dev-inc/maestro/releases/tag/cli-1.2.3"
+-
+-        assertThat(Updates.parseReleaseLocation(location)).isEqualTo(CliVersion(1, 2, 3))
+-    }
+-
+-    @Test
+-    fun `returns null when the redirect does not point at a CLI release`() {
+-        assertThat(Updates.parseReleaseLocation(null)).isNull()
+-        assertThat(Updates.parseReleaseLocation("https://github.com/mobile-dev-inc/maestro/releases")).isNull()
+-        assertThat(Updates.parseReleaseLocation("https://github.com/mobile-dev-inc/maestro/releases/tag/v1.2.3")).isNull()
+-        assertThat(Updates.parseReleaseLocation("https://github.com/mobile-dev-inc/maestro/releases/tag/cli-1.2")).isNull()
+-    }
+-
+-    @Test
+-    fun `reads the latest version from the redirect without following it`() {
+-        server.enqueue(
+-            MockResponse()
+-                .setResponseCode(302)
+-                .setHeader("Location", server.url("/releases/tag/cli-9.8.7").toString())
+-        )
+-        server.enqueue(MockResponse().setResponseCode(200))
+-
+-        val version = Updates.fetchLatestReleaseVersion(server.url("/releases/latest").toString())
+-
+-        assertThat(version).isEqualTo(CliVersion(9, 8, 7))
+-        assertThat(server.requestCount).isEqualTo(1)
+-        assertThat(server.takeRequest().method).isEqualTo("HEAD")
+-    }
+-
+-    @Test
+-    fun `returns null when the latest release page does not redirect`() {
+-        server.enqueue(MockResponse().setResponseCode(404))
+-
+-        val version = Updates.fetchLatestReleaseVersion(server.url("/releases/latest").toString())
+-
+-        assertThat(version).isNull()
+-    }
+-}

@@ -79,7 +79,7 @@ Each process the lane started shows as `running`, `gone`, or `can't tell` when `
 | ------------------ | -------- | ------------------------------------------------------------------ |
 | `poolSize`         | 5        | Simulators in the pool                                             |
 | `emulatorPoolSize` | 5        | Emulators in the pool                                              |
-| `memoryBudgetGB`   | 20       | Memory that claimed devices may use together (4 GB per simulator, 3.4 GB per emulator) |
+| `memoryBudgetGB`   | 20       | Memory that claimed devices may use together ([2 to 4 GB per simulator](devices.md#background-services), 3.4 GB per emulator) |
 | `parkMinutes`      | 30       | How long after its last call a lane is parked                      |
 | `ports`            | see below | The port block of each service type                               |
 
@@ -167,6 +167,7 @@ Most CLI commands check the registry for work that is due. If they find any, the
 - Stop any recording that an ended lane left running.
 - Stop an unused [shared service](shared.md#when-it-stops) after five minutes and retry a failed stop a minute later.
 - Remove the files of a released lane, including its evidence, after seven days.
+- Make the [template](devices.md#how-a-new-simulator-starts-fast) new simulators are copied from, when there is none, a lane has come up and no other is starting. A sweep that a command starts as it begins leaves this to a later one.
 
 When there is nothing to do, no sweep starts, and a sweep in which every owner was seen lately runs no `ps`. With no agentlane process running, such as no agent session with the MCP server open, work that is due, a shared service's stop included, happens at the next agentlane command. To run it on a schedule of your own, such as cron or launchd, call `reap`, which runs it now, prints what it did, and exits 1 when something failed, such as a shared service's stop:
 

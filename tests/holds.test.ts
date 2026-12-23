@@ -136,6 +136,7 @@ test('a held lane is not parked at the park cutoff nor while the hold lasts, and
       recorders: [],
       shared: [],
       pruned: [],
+      templates: [],
       problems: [],
     });
     assert.equal(statusOf(w, a.lane).park, null);
@@ -322,7 +323,7 @@ test('a hold belongs to the owner that placed it: no other session can hold the 
     const other = { owner: w.procs.owner(), folder: a.folder };
     const refused = await keep(w, other, ['--reason', REASON]);
     assert.equal(refused.code, 3, refused.out);
-    assert.match(refused.out, new RegExp(`holds no lane in ${a.folder}\\nto recover: node_modules/\\.bin/agentlane up `));
+    assert.match(refused.out, new RegExp(`holds no lane in ${a.folder}\\nto recover: cd ${a.folder} && npx -y agentlane up `));
     assert.equal(statusOf(w, a.lane).hold, null);
 
     const elsewhere = await keep(w, { owner: a.owner, folder: fs.realpathSync(w.folder('b')) }, ['--reason', REASON]);

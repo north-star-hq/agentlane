@@ -17,7 +17,7 @@ npx agentlane --version
 | 0         | The command did its job.                                                                     |
 | 1         | A check or a step failed. The output names the fix.                                          |
 | 2         | The command line or `agentlane.json` is wrong. The output names the field or flag.          |
-| 3         | Refused: another session holds what you asked for, or this folder has no lane yet.           |
+| 3         | Refused: another session holds what you asked for, this folder has no lane, or a sandbox is in the way. Under `exec`, also a test run on [another worktree's code](up.md#whose-code-a-command-ran-against). |
 
 ## Lanes
 

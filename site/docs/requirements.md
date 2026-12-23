@@ -12,7 +12,7 @@ summary: "Run web apps on macOS or Linux. Use a Mac for iOS simulators and Andro
 | Mac, Intel            | Untested  | Untested | Untested         |
 | Linux, x64 and arm64  | Yes       | No      | Not supported yet |
 
-Every host needs Node 24 or newer and git. agentlane is a dev dependency of your project, and its commands run from the project's root as `node_modules/.bin/agentlane`.
+Every host needs Node 24 or newer and git. `npx -y agentlane up` runs without an install. After [`init`](install.md), agentlane is a dev dependency of your project, and its commands run from the project's root as `node_modules/.bin/agentlane`.
 
 Linux runs the web half of a project: a lane there holds ports, services, resources and a browser, and no device. That covers cloud agents and Linux machines. The browser builds for Intel Macs are pinned like the others, but no Intel Mac has run them.
 

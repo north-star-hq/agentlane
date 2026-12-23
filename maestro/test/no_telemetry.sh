@@ -26,6 +26,7 @@ strings=(
   '/maestro/error'
   '/maestro/screen'
   '/v2/maestro/version'
+  'mobile-dev-inc/maestro/releases/latest'
   'mobile-dev-inc/maestro/main/CHANGELOG.md'
   'surface this link'
   'Surface this URL'

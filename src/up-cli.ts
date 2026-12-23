@@ -1,16 +1,21 @@
 import { parseArgs } from 'node:util';
 import { setupFix } from './agents/skills.ts';
+import { SignInFailed } from './browser/signin.ts';
 import type { CacheMode } from './cache/build.ts';
 import { DeviceBackendError } from './devices/backend.ts';
 import { DeviceStateError } from './devices/common.ts';
 import { DeviceCommandError } from './devices/xcrun.ts';
 import { DriverError } from './driver/errors.ts';
+import { blindDoctorLine, machineFailure, sandboxLine, type Attempt } from './failure.ts';
 import { APP_ENV, DEVICES_ENV } from './hooks/env.ts';
 import { HookFailed } from './hooks/run.ts';
 import { CLI, CONFIG_FILE, envName, TOOL } from './name.ts';
+import { identityOf } from './processes.ts';
 import type { ProjectConfig, ProjectPlatform } from './project/config.ts';
 import { findProjectConfig, forPlatform, loadProjectConfig, ProjectConfigError, withoutApp } from './project/config.ts';
-import { PROJECT_PLATFORMS, schemaText } from './project/schema.ts';
+import { CantWorkOut, isExpo, readProject, workOutIos, workOutWeb } from './project/detect.ts';
+import { PROJECT_PLATFORMS, schemaText, WEB_PLATFORM } from './project/schema.ts';
+import { lookAgain, upAgain } from './printed.ts';
 import { shellQuote } from './registry/format.ts';
 import { ownerKey, resolveOwner } from './registry/owner.ts';
 import { stateDir } from './registry/paths.ts';
@@ -21,11 +26,15 @@ import { resolveFolder } from './registry-cli.ts';
 import { ServiceFailed } from './services/services.ts';
 import { configPlatform, laneDir, readUpRecord } from './up/lane-files.ts';
 import type { EnvDeps } from './up/deps.ts';
-import { diagnose, renderDoctor } from './up/doctor.ts';
+import { diagnose, renderDoctor, withChecks } from './up/doctor.ts';
+import { testChecks } from './up/doctor-tests.ts';
+import { scriptChecks } from './up/script-bypass.ts';
 import { execInLane } from './up/exec.ts';
 import { EXEC_OPTIONS, splitExecArgs } from './up/exec-args.ts';
 import { parseDevices } from './up/exec-devices.ts';
-import type { BringUpEnd } from './up/exec-up.ts';
+import { checkVariables, type BringUpEnd } from './up/exec-up.ts';
+import { FirstUpFailed } from './up/first-up.ts';
+import { describeNext } from './up/next.ts';
 import { Unmet } from './up/preflight.ts';
 import { ResourceFailed } from './up/resources.ts';
 import { restart } from './up/restart.ts';
@@ -44,6 +53,11 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
              services, resources, build (through the build cache), services, hygiene, launch,
              signin, doctor; a web app skips the device steps. Prints shell exports on stdout:
              eval "$(${TOOL} up)".
+             In a web or Expo project with no ${CONFIG_FILE}, up works out how to start it from
+             package.json and writes the file once the app answers. An Expo app runs on iOS, or in
+             the browser where this machine can't build that or --platform web asks for it.
+             When it can't tell, it says what it found
+             and what to do, and leaves no lane and no file.
                --platform <name>     ios, android or web (default: the config's app.platform, or
                                      web when it declares only a web app)
                --no-app              bring up the project's data alone, for commands that need
@@ -98,6 +112,11 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
                                      borrowed ones, and says on stderr how many it got and why not
                                      more. When the command ends, however it ends, exec shuts
                                      them down and puts them back in the pool
+             When another worktree's code answers on one of the lane's ports, exec runs nothing and
+             exits 3, and exits 3 too when that happens while tests run. It stops Playwright before
+             its first test when the config points at another worktree's server, and names the line to
+             change. Tests it can't follow, such as Cypress or a shell script, keep their exit code and
+             get one stderr line that says why they are unverified.
              With a driver block, 'maestro' there is the toolkit's build on this lane's device,
              with JDK 17 and the lane's runner token: ${TOOL} exec -- maestro test <flow.yaml>
              Without one, or with an invalid config or no running device, 'maestro' says why and
@@ -106,7 +125,8 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
              exits 129. Under Codex, its shared daemon and the processes above it don't count.
 `,
     doctor: `  doctor     Is this worktree's instance worth driving? Checks the lane, toolchain, device,
-             app, launch, services and hygiene, read-only; exit 1 names each fix. A lane up --no-app
+             app, launch, services and hygiene, read-only, and that the project's Playwright
+             configs send their tests to this lane; exit 1 names each fix. A lane up --no-app
              made gets the lane, its resources and its shared services checked.
                --platform <name>     check the config for ios, android or web, as up --platform builds it;
                                      a lane holding the other platform's device fails the lane check
@@ -148,12 +168,19 @@ function excludedByNoApp(given: readonly (readonly [string, boolean])[]): void {
   if (clash) throw new UsageError(`--no-app and ${clash} are exclusive`, 'pass one of them');
 }
 
-function report(error: unknown, command: string, deps: EnvDeps): number {
+async function report(error: unknown, command: string, attempt: Attempt, deps: EnvDeps): Promise<number> {
+  lookAgain();
   const say = (text: string) => {
     deps.log(text.startsWith(TOOL) ? text : `${TOOL}: ${text}`);
   };
+  const saySandbox = async () => {
+    const line = await sandboxLine(error, attempt);
+    if (line !== null) say(line);
+  };
   if (error instanceof Unmet) {
     say(error.message);
+    if (command === 'up') say(`then run ${upAgain()} again`);
+    await saySandbox();
     return EXIT_REFUSED;
   }
   if (error instanceof Refusal || error instanceof NotClaimed) {
@@ -168,8 +195,14 @@ function report(error: unknown, command: string, deps: EnvDeps): number {
     say(error.message);
     return EXIT_USAGE;
   }
+  if (error instanceof FirstUpFailed) {
+    say(error.message);
+    await saySandbox();
+    return EXIT_FAILED;
+  }
   if (
     error instanceof HookFailed ||
+    error instanceof SignInFailed ||
     error instanceof ResourceFailed ||
     error instanceof SharedServiceFailed ||
     error instanceof ServiceFailed ||
@@ -179,10 +212,14 @@ function report(error: unknown, command: string, deps: EnvDeps): number {
     error instanceof DriverError
   ) {
     say(error.message);
-    if (command === 'up') say(`the lane stays: fix this and run ${CLI} up again, or ${CLI} release`);
+    if (command === 'up') say(`the lane stays: fix this and run ${upAgain()} again, or ${CLI} release`);
+    await saySandbox();
     return EXIT_FAILED;
   }
-  throw error;
+  const failed = await machineFailure(error, attempt);
+  if (failed === null) throw error;
+  say(failed.text);
+  return failed.code;
 }
 
 async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => void): Promise<number> {
@@ -209,6 +246,7 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
       ['--timeout', values.timeout !== undefined],
     ]);
   }
+  if (values.worktree !== undefined) resolveFolder(values.worktree);
   const result = await up(deps, {
     platform,
     app: !values['no-app'],
@@ -217,21 +255,26 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
     waitMs: values.timeout === undefined ? UP_WAIT_MS : parseSeconds(values.timeout, '--timeout'),
     worktree: values.worktree,
   });
+  const { ok } = result.doctor;
+  const summary = upSummary(result);
   if (values.json) {
-    stdout(`${JSON.stringify({ ...result, lane: { ...result.lane, token: undefined } }, null, 2)}\n`);
+    const shown = { ...result, lane: { ...result.lane, token: undefined }, ...(ok ? {} : { error: summary.join('\n') }) };
+    stdout(`${JSON.stringify(shown, null, 2)}\n`);
   } else {
-    for (const line of upSummary(result)) deps.log(line);
     for (const [key, value] of Object.entries(result.env)) stdout(`export ${key}=${shellQuote(value)}\n`);
   }
-  return result.doctor.ok ? 0 : EXIT_FAILED;
+  if (!values.json || !ok) for (const line of summary) deps.log(line);
+  return ok ? 0 : EXIT_FAILED;
 }
 
-function upSummary(result: UpResult): string[] {
-  return [
-    renderDoctor(result.doctor).trimEnd(),
-    `${TOOL} up: ${result.doctor.ok ? 'ready' : 'NOT ready'} in ${(result.totalMs / 1000).toFixed(1)} s; logs in ${result.logs}`,
-    ...(result.url === null ? [] : [`${TOOL} up: the web app is at ${result.url}`]),
-  ];
+function upSummary({ doctor, totalMs, logs, url, next }: UpResult): string[] {
+  const time = `in ${(totalMs / 1000).toFixed(1)} s; logs in ${logs}`;
+  const report = renderDoctor(doctor).trimEnd();
+  if (!doctor.ok) return [report, `${TOOL} up: NOT ready ${time}`];
+  const at = url === null ? [] : [`the web app is at ${url}`];
+  const end = `when your task is done, end this lane: ${CLI} release   (${TOOL} also ends it once your session ends)`;
+  const said = [`ready ${time}`, ...at, ...(next === null ? [] : describeNext(next)), end];
+  return [report, ...said.map(line => `${TOOL} up: ${line}`)];
 }
 
 async function runExec(args: string[], deps: EnvDeps): Promise<number> {
@@ -259,13 +302,30 @@ async function runExec(args: string[], deps: EnvDeps): Promise<number> {
     try {
       result = await up(upDeps, { platform, app, setup: true, cacheMode: 'use', waitMs: UP_WAIT_MS });
     } catch (error) {
-      return { code: report(error, 'up', telling), said };
+      return { code: await report(error, 'up', { command: 'exec', args, env: deps.env }, telling), said };
     }
     const summary = upSummary(result);
     for (const line of summary) upDeps.log(line);
     return result.doctor.ok ? { code: null, said: [] } : { code: EXIT_FAILED, said: summary };
   };
-  return execInLane(deps, command, { door: { platform, bringUp }, ...(devices === undefined ? {} : { devices }) });
+  const cantWorkOut = () => {
+    if (!app || platform === 'android') {
+      return {
+        found: `up works a config out only for a web app or an Expo app on iOS`,
+        fix: setupFix(`write ${CONFIG_FILE} ('${CLI} schema' prints its JSON Schema)`),
+      };
+    }
+    try {
+      const project = readProject(deps.cwd, deps.env, stateDir(deps.env));
+      if (platform === 'ios') workOutIos(project);
+      else if (platform === WEB_PLATFORM || !isExpo(project)) workOutWeb(project);
+      return null;
+    } catch (error) {
+      if (error instanceof CantWorkOut) return { found: error.found, fix: error.fix };
+      throw error;
+    }
+  };
+  return execInLane(deps, command, { door: { platform, bringUp, cantWorkOut }, ...(devices === undefined ? {} : { devices }) });
 }
 
 async function runRestart(args: string[], deps: EnvDeps, stdout: (text: string) => void): Promise<number> {
@@ -302,7 +362,7 @@ async function runDoctor(args: string[], deps: EnvDeps, stdout: (text: string) =
   let config: ProjectConfig | null = null;
   let configProblem: string | null = null;
   const record = lane ? readUpRecord(laneDir(state, lane.id)) : null;
-  const file = record?.config ?? findProjectConfig(deps.cwd);
+  const file = record && !record.unwritten ? record.config : findProjectConfig(deps.cwd);
   if (!file) configProblem = `no ${CONFIG_FILE} in ${deps.cwd} or above it`;
   else {
     try {
@@ -313,17 +373,26 @@ async function runDoctor(args: string[], deps: EnvDeps, stdout: (text: string) =
       configProblem = (error as Error).message;
     }
   }
-  const result = await diagnose(deps, {
+  const tests = config && lane && !lane.park ? testChecks(deps, config, lane) : Promise.resolve([]);
+  tests.catch(() => undefined);
+  const lanes = await diagnose(deps, {
     config,
     configProblem,
+    configMissing: file === null,
     lane,
     ownerState: lane?.ownerState ?? null,
     folder: folder.worktree,
     platform: asked,
     installed: record?.installed,
     park: lane?.park ?? null,
+    readyEnv: checkVariables({ state, owner, worktree: folder.worktree }, identityOf(deps.processes, process.pid)),
   });
-  stdout(values.json ? `${JSON.stringify(result, null, 2)}\n` : renderDoctor(result));
+  const scripts = config && lane && !lane.park ? scriptChecks(deps.env, deps.cwd, config, lane) : [];
+  const result = withChecks(lanes, [...(await tests), ...scripts]);
+  const onLane = lane !== null && lanes.checks.some(c => !c.ok && c.name !== 'config');
+  const blind = !onLane ? null : await blindDoctorLine({ command: 'doctor', args, env: deps.env });
+  if (values.json) stdout(`${JSON.stringify(blind === null ? result : { ...result, sandbox: blind }, null, 2)}\n`);
+  else stdout(`${renderDoctor(result)}${blind === null ? '' : `${blind}\n`}`);
   return result.ok ? 0 : EXIT_FAILED;
 }
 
@@ -353,13 +422,22 @@ export async function runUpCommand(
         stdout(schemaText());
         return 0;
       default:
-        throw new UsageError(`'${command}' is not an environment command`, `run ${TOOL} --help`);
+        throw new UsageError(`'${command}' is not an environment command`, `run ${CLI} --help`);
     }
   } catch (error) {
-    if (error instanceof TypeError && (error as NodeJS.ErrnoException).code?.startsWith('ERR_PARSE_ARGS')) {
-      deps.log(`${TOOL} ${command}: ${error.message}\n\n${helpOf(UP_HELP, command) ?? UP_USAGE}`);
-      return EXIT_USAGE;
-    }
-    return report(error, command, deps);
+    const said: string[] = [];
+    const telling: EnvDeps = {
+      ...deps,
+      log: line => {
+        said.push(line);
+        deps.log(line);
+      },
+    };
+    let code = EXIT_USAGE;
+    if (error instanceof TypeError && (error as NodeJS.ErrnoException).code?.startsWith('ERR_PARSE_ARGS'))
+      telling.log(`${TOOL} ${command}: ${error.message}\n\n${helpOf(UP_HELP, command) ?? UP_USAGE}`);
+    else code = await report(error, command, { command, args, env: deps.env }, telling);
+    if (command === 'up' && args.includes('--json')) stdout(`${JSON.stringify({ error: said.join('\n') }, null, 2)}\n`);
+    return code;
   }
 }

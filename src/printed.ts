@@ -1,0 +1,213 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { BIN, CLI, printAs, TOOL } from './name.ts';
+import { shellQuote } from './registry/format.ts';
+import { splitExecArgs } from './up/exec-args.ts';
+
+/** How this process was started. */
+export interface Call {
+  /** Null when the folder is gone, as after a worktree's removal. */
+  cwd: string | null;
+  /** The script node runs: `process.argv[1]`. */
+  script: string;
+  args: readonly string[];
+  env: NodeJS.ProcessEnv;
+}
+
+function runs(file: string): boolean {
+  try {
+    fs.accessSync(file, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function realPath(file: string): string | null {
+  try {
+    return fs.realpathSync(file);
+  } catch {
+    return null;
+  }
+}
+
+function isFolder(dir: string): boolean {
+  return fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory() === true;
+}
+
+/** The git worktree a folder is in, or the folder itself outside one. */
+function worktreeOf(folder: string): string {
+  for (let dir = folder; ; dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, '.git'))) return dir;
+    if (path.dirname(dir) === dir) return folder;
+  }
+}
+
+// npx keeps each package it runs in <cache>/_npx/<hash>, whose package.json lists what npx was asked for:
+// https://github.com/npm/cli/blob/latest/workspaces/libnpmexec/lib/index.js
+const NPX_FOLDER = /^.*[\\/]_npx[\\/][^\\/]+(?=[\\/])/;
+
+function npxPackage(script: string): string | null {
+  const folder = NPX_FOLDER.exec(script)?.[0];
+  if (folder === undefined) return null;
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(folder, 'package.json'), 'utf8')) as {
+      _npx?: { packages?: unknown };
+    };
+    const packages = manifest._npx?.packages;
+    return Array.isArray(packages) && packages.length === 1 && typeof packages[0] === 'string' ? packages[0] : TOOL;
+  } catch {
+    return TOOL;
+  }
+}
+
+function onPath(script: string, env: NodeJS.ProcessEnv): boolean {
+  const real = realPath(script);
+  return (env.PATH ?? '')
+    .split(path.delimiter)
+    .filter(dir => dir !== '' && !dir.endsWith(path.dirname(BIN)))
+    .some(dir => runs(path.join(dir, TOOL)) && realPath(path.join(dir, TOOL)) === real);
+}
+
+const ENTRY = fileURLToPath(new URL(`./cli${path.extname(import.meta.filename)}`, import.meta.url));
+
+/** A checkout of the toolkit, whose file any shell can run. One under node_modules may be in an archive only Yarn reads. */
+function isCheckout(script: string): boolean {
+  return !script.split(path.sep).includes('node_modules') && realPath(script) === realPath(ENTRY);
+}
+
+function fromAnyFolder({ script, env }: Call): string {
+  const spec = npxPackage(script);
+  if (spec !== null) return `npx -y ${shellQuote(spec)}`;
+  if (onPath(script, env)) return TOOL;
+  return isCheckout(script) ? `node ${shellQuote(script)}` : `npx -y ${TOOL}`;
+}
+
+/** Commands that another program runs, so the agent that reads what they print may be in any folder. */
+const RUN_BY_A_HOST: ReadonlySet<string> = new Set(['hook', 'mcp']);
+
+/**
+ * Whether the reader's shell may be somewhere else than this process. npm, pnpm and Yarn run a script in the package's
+ * folder and name the caller's in INIT_CWD, and a shell's own folder is in PWD. `pnpm exec`, which sets
+ * PNPM_PACKAGE_NAME, runs in the folder --dir or --filter picks and doesn't name the caller's.
+ */
+function mayReadElsewhere(cwd: string, env: NodeJS.ProcessEnv): boolean {
+  if (env.PNPM_PACKAGE_NAME !== undefined) return true;
+  return [env.INIT_CWD, env.PWD].some(dir => dir !== undefined && dir !== '' && realPath(dir) !== cwd);
+}
+
+const FOLDER_OPTION = '--worktree';
+
+/** The call's own options, without those of a command it runs. */
+function options([, ...rest]: readonly string[]): readonly string[] {
+  const end = rest.indexOf('--');
+  return end === -1 ? rest : rest.slice(0, end);
+}
+
+function givenFolder(args: readonly string[]): string | undefined {
+  return options(args)
+    .map((arg, at, all) =>
+      arg === FOLDER_OPTION ? all[at + 1] : arg.startsWith(`${FOLDER_OPTION}=`) ? arg.slice(FOLDER_OPTION.length + 1) : undefined,
+    )
+    .findLast(dir => dir !== undefined);
+}
+
+/** The folder the call works on. */
+function folderOf({ cwd, args }: Call): string | null {
+  const given = givenFolder(args);
+  const dir = given === undefined ? null : path.resolve(cwd ?? '/', given);
+  return dir !== null && isFolder(dir) ? realPath(dir) : cwd;
+}
+
+function inFolder(call: Call, folder: string, variables = ''): string {
+  return `cd ${shellQuote(folder)} && ${variables}${fromAnyFolder(call)}`;
+}
+
+/** What starts a command for the folder the call works on, as typed where its output is read. */
+export function commandOf(call: Call, variables = ''): string {
+  const { cwd, args, env } = call;
+  const folder = folderOf(call);
+  if (folder === null || RUN_BY_A_HOST.has(args[0] ?? '')) return variables + fromAnyFolder(call);
+  if (folder !== cwd || mayReadElsewhere(cwd, env)) return inFolder(call, folder, variables);
+  return variables + (runs(path.join(folder, BIN)) ? BIN : fromAnyFolder(call));
+}
+
+let started: Call | null = null;
+
+const UNKNOWN: Call = { cwd: null, script: '', args: [], env: {} };
+
+/** Makes every command this process prints from here on, each written as `CLI <command>`, one that runs as printed. */
+export function printCommandsFor(call: Call): void {
+  started = { ...call, cwd: call.cwd === null ? null : realPath(call.cwd) };
+  printAs(commandOf(started));
+}
+
+/** `CLI` for a command meant for `folder`. */
+export function commandIn(folder: string): string {
+  const call = started ?? UNKNOWN;
+  const real = realPath(folder) ?? folder;
+  const own = RUN_BY_A_HOST.has(call.args[0] ?? '') ? null : folderOf(call);
+  return own !== null && (own === real || worktreeOf(own) === real) ? commandOf(call) : inFolder(call, real);
+}
+
+/** `CLI` for a command that is read later, in whatever folder. */
+export function commandAnywhere(): string {
+  return fromAnyFolder(started ?? UNKNOWN);
+}
+
+/** `CLI` with variables set for the command it starts. */
+export function commandWith(variables: string): string {
+  return started === null ? `${variables} ${CLI}` : commandOf(started, `${variables} `);
+}
+
+/** The options of `run` that hold text of the caller's own, such as a password a flow types. */
+const HOLDS_TEXT = /^--(?:env|yaml)(?:=|$)/;
+
+/**
+ * Says to make the call again, as it was made: in the folder it ran in, where the paths among its arguments start. A
+ * command under exec and a flow's text may hold a secret, so those are named without their arguments.
+ */
+export function sameCallAgain(command: string, args: readonly string[]): string {
+  if (command === 'exec' || args.some(arg => HOLDS_TEXT.test(arg))) {
+    const program = command === 'exec' ? path.basename(splitExecArgs(args).command[0] ?? '') : '';
+    const which = /^[\w.@+-]+$/.test(program) ? `, the one that runs ${program}` : '';
+    return `run the same ${TOOL} ${command} command again${which}, with all its arguments, which may hold a secret and so aren't repeated here`;
+  }
+  const cli = started === null ? CLI : commandOf({ ...started, args: [command] });
+  return `run: ${[cli, command, ...args.map(shellQuote)].join(' ')}`;
+}
+
+/** Aims the commands printed from here on at the lane in `worktree`, which may be another folder than the call's. */
+export function aimAt(worktree: string): void {
+  if (started === null) return;
+  const own = folderOf(started);
+  printAs(own !== null && worktreeOf(own) === worktree ? commandOf(started) : inFolder(started, worktree));
+}
+
+/** Looks again at what is installed, which a failed install may have taken away. */
+export function lookAgain(): void {
+  if (started !== null) printAs(commandOf(started));
+}
+
+/** Options without the folder, which a printed command names by itself. */
+function withoutFolder(args: readonly string[]): string[] {
+  const own = options(['', ...args]).length;
+  return args.filter(
+    (arg, at) => at >= own || !(arg === FOLDER_OPTION || arg.startsWith(`${FOLDER_OPTION}=`) || args[at - 1] === FOLDER_OPTION),
+  );
+}
+
+/** The options of an `exec` that the `up` it runs has too. */
+function upOptions(args: readonly string[]): string[] {
+  return args.filter(
+    (arg, at) => arg === '--no-app' || arg === '--platform' || arg.startsWith('--platform=') || args[at - 1] === '--platform',
+  );
+}
+
+/** The `up` that does what this call's `up` does, `exec`'s own included. */
+export function upAgain(): string {
+  const [command, ...args] = started?.args ?? [];
+  const given = command === 'up' ? withoutFolder(args) : command === 'exec' ? upOptions(options(['', ...args])) : [];
+  return [CLI, 'up', ...given.map(shellQuote)].join(' ');
+}

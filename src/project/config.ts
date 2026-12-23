@@ -8,9 +8,18 @@ import type { BuildCacheConfig } from '../cache/config.ts';
 import { parseBuildCacheConfig } from '../cache/config.ts';
 import type { Appearance, Coordinate } from '../devices/tools.ts';
 import type { Platform } from '../devices/backend.ts';
+import type { Keep } from '../devices/slim.ts';
 import { CLI, CONFIG_FILE, ENV_PREFIX, FORMER, SCHEMA_FILE, TOOL } from '../name.ts';
 import { UsageError } from '../registry/refusal.ts';
-import type { HOOK_NAMES, LAUNCH_MODES, PRECONDITION_STAGES, PROJECT_PLATFORMS } from './schema.ts';
+import type {
+  DATABASE_STATES,
+  HOOK_NAMES,
+  LAUNCH_MODES,
+  PRECONDITION_STAGES,
+  PROJECT_PLATFORMS,
+  SETUP_PARTS,
+  SETUP_STATES,
+} from './schema.ts';
 import {
   BUILT_IN_SERVICE_TYPES,
   DEFAULT_DIAL_VALUE,
@@ -30,6 +39,12 @@ export type LaunchMode = (typeof LAUNCH_MODES)[number];
 export type HookName = (typeof HOOK_NAMES)[number];
 export type PreconditionStage = (typeof PRECONDITION_STAGES)[number];
 export type ProjectPlatform = (typeof PROJECT_PLATFORMS)[number];
+export type SetupPart = (typeof SETUP_PARTS)[number];
+/** What a config says of each part of its setup that isn't finished. */
+export type SetupMarks = Partial<Record<Exclude<SetupPart, 'database'>, (typeof SETUP_STATES)[number]>> & {
+  /** The names are those of the variables, and of the SQLite files, whose data the lanes share on purpose. */
+  database?: (typeof DATABASE_STATES)[number] | string[];
+};
 
 export interface DeviceConfig {
   type?: string;
@@ -136,8 +151,12 @@ export interface ProjectConfig {
   hooks: Partial<Record<HookName, string>>;
   preconditions: Precondition[];
   hygiene: { location?: Coordinate; appearance?: Appearance };
+  /** The background features the lanes' iOS simulators keep on besides the ones the app is seen to use. */
+  simulator: { keep: Keep };
   buildCache: BuildCacheConfig | null;
   driver: { flows: string | null } | null;
+  /** What is left to set up; null for a config that keeps no such list. */
+  setup: SetupMarks | null;
 }
 
 /** The config as `up` sees it for a platform: the one it was loaded with, or the one `forPlatform` chose. */
@@ -216,8 +235,10 @@ interface RawConfig {
   hooks?: Partial<Record<HookName, string>>;
   preconditions?: { name: string; run: string; fix: string; before?: PreconditionStage; platforms?: ProjectPlatform[] }[];
   hygiene?: { location?: Coordinate; appearance?: Appearance };
+  simulator?: { keep?: Keep };
   buildCache?: unknown;
   driver?: { flows?: string };
+  setup?: SetupMarks;
 }
 
 function problem(pathText: string, message: string): SchemaProblem {
@@ -457,8 +478,10 @@ function normalize(raw: RawConfig, file: string): PlatformConfig {
       platforms: p.platforms ?? null,
     })),
     hygiene: { ...raw.hygiene },
+    simulator: { keep: raw.simulator?.keep ?? [] },
     buildCache: raw.buildCache === undefined ? null : parseBuildCacheConfig(raw.buildCache),
     driver: raw.driver ? { flows: raw.driver.flows ?? null } : null,
+    setup: raw.setup ? { ...raw.setup } : null,
   };
 }
 

@@ -104,11 +104,12 @@ export function sleeper(): ChildProcess {
   return spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
 }
 
-export function listener(port: number): Promise<ChildProcess> {
+export function listener(port: number, cwd = process.cwd()): Promise<ChildProcess> {
   const child = spawn(
     process.execPath,
     ['-e', `require('net').createServer().listen(${String(port)}, '127.0.0.1', () => console.log('up'))`],
     {
+      cwd,
       stdio: ['ignore', 'pipe', 'ignore'],
     },
   );

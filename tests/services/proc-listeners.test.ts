@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { test } from 'node:test';
-import { procListeners } from '../../src/services/system.ts';
+import { procListening } from '../../src/services/system.ts';
 import { tempDir } from '../support/fakes.ts';
 
 const HEADER = '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode';
@@ -45,21 +45,25 @@ function fakeProc(t: { after: (fn: () => void) => void }): string {
   return proc;
 }
 
-test('procListeners finds the processes holding a port’s listening sockets, over IPv4 and IPv6, and no other socket', t => {
+test('procListening finds the processes holding each port’s listening sockets in one pass, over IPv4 and IPv6, and no other socket', t => {
   const proc = fakeProc(t);
-  assert.deepEqual(procListeners(0xa0f0, proc)?.sort(), [100, 200]);
-  assert.deepEqual(procListeners(0xa0f1, proc), [400]);
-  assert.deepEqual(procListeners(0xa0f2, proc), []);
+  const read = t.mock.method(fs, 'readdirSync');
+  const found = procListening([0xa0f0, 0xa0f1, 0xa0f2], proc);
+  assert.equal(read.mock.calls.filter(call => call.arguments[0] === proc).length, 1);
+  assert.deepEqual(
+    [0xa0f0, 0xa0f1, 0xa0f2].map(port => found.get(port)?.sort()),
+    [[100, 200], [400], []],
+  );
 });
 
-test('procListeners cannot tell who listens when no readable process holds the socket', t => {
+test('procListening leaves out a port that no readable process holds, and still finds the others', t => {
   const proc = fakeProc(t);
   fs.rmSync(path.join(proc, '400'), { recursive: true });
-  assert.equal(procListeners(0xa0f1, proc), undefined);
+  assert.deepEqual([...procListening([0xa0f0, 0xa0f1], proc).keys()], [0xa0f0]);
 });
 
 test(
-  'procListeners finds this process listening, from the real procfs',
+  'procListening finds this process listening, from the real procfs',
   { skip: process.platform !== 'linux' && 'procfs is Linux’s' },
   async t => {
     const server = net.createServer();
@@ -67,6 +71,6 @@ test(
     t.after(() => server.close());
     const address = server.address();
     assert.ok(address && typeof address === 'object');
-    assert.deepEqual(procListeners(address.port), [process.pid]);
+    assert.deepEqual([...procListening([address.port])], [[address.port, [process.pid]]]);
   },
 );

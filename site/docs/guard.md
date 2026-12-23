@@ -10,7 +10,7 @@ Lanes keep agents apart only if agents use them. An agent that types `xcrun simc
 
 Before each shell command an agent runs, the guard reads the command and denies it, the way the agent's own hooks block, when it aims at something another lane holds:
 
-- `xcrun simctl`, `adb`, `emulator` and `avdmanager` commands aimed at a simulator or emulator that another lane holds, or that the pool lent to a command another lane runs under [`exec --devices`](devices.md#more-devices-for-one-command);
+- `xcrun simctl`, `adb`, `emulator` and `avdmanager` commands aimed at a simulator or emulator that another lane holds, that the pool lent to a command another lane runs under [`exec --devices`](devices.md#more-devices-for-one-command), or that agentlane is [making a template on](devices.md#how-a-new-simulator-starts-fast);
 - the ones that aim at every device while other lanes hold devices: `simctl ... booted` and `all`, an `adb` command with no device selected, and adb commands that act on every device;
 - `playwright-cli` and `agent-browser` commands aimed at another lane's browser: its session (`-s=`, `--session`), its debugging or stream port (`--cdp`, `attach --cdp=`, `connect`);
 - `playwright-cli kill-all`, which stops every Playwright browser on the machine.
@@ -78,7 +78,7 @@ The release hook starts a detached process so cleanup can continue after the hos
 
 Where Claude Code runs both the plugin's hooks and the ones in `.claude/settings.json`, both guards give the same answer, and the session's lanes are released once. In Claude Code, `/clear` and `/resume` keep the lanes, because the Claude Code process that owns them is still running.
 
-Cursor, GitHub Copilot and Gemini CLI can send an end event while the owning process is still alive. The worker waits up to 30 seconds for it to exit. If the process stays alive, the worker leaves cleanup to the [sweep](lanes.md#the-sweep).
+Grok Build (Cursor), GitHub Copilot and Gemini CLI can send an end event while the owning process is still alive. The worker waits up to 30 seconds for it to exit. If the process stays alive, the worker leaves cleanup to the [sweep](lanes.md#the-sweep). The same goes for Claude Code's hook when one of these agents runs it from `.claude/settings.json`.
 
 A crash can bypass the hook entirely. When the sweep finds a lane whose owner has exited, it parks the lane and gives the session [30 minutes to return](lanes.md#when-the-owner-is-gone) before teardown.
 
@@ -90,7 +90,7 @@ A crash can bypass the hook entirely. When the sweep finds a lane whose owner ha
 | -------------- | ----------------------------------- | ---------------------------------- |
 | Claude Code    | `PreToolUse`, for `Bash` and `Monitor` | `SessionEnd`                    |
 | Codex          | `PreToolUse`, for `Bash`            | `SessionEnd`                       |
-| Cursor         | `beforeShellExecution`              | `sessionEnd`, once the Cursor process exits |
+| Grok Build (Cursor) | `beforeShellExecution`         | `sessionEnd`, once the owning process exits |
 | GitHub Copilot | `preToolUse` | `sessionEnd`, once the owning process exits |
 | Gemini CLI | `BeforeTool`, for `run_shell_command` | `SessionEnd`, once the owning process exits |
 | Antigravity    | `PreToolUse`, for `run_command`     | None                               |

@@ -116,7 +116,7 @@ if [ -n "$from_dir" ]; then
   version=${name#maestro-}
   version=${version%.zip}
 else
-  [[ $tag =~ ^maestro-v(.+)$ ]] || die "tag '$tag' must look like maestro-v2.11.0-agentlane.1."
+  [[ $tag =~ ^maestro-v(.+)$ ]] || die "tag '$tag' must look like maestro-v2.14.0-agentlane.1."
   version=${BASH_REMATCH[1]}
   name="maestro-$version.zip"
   assets="$work/assets"

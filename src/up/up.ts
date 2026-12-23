@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { setupStatus } from '../agents/setup-status.ts';
 import { setupFix } from '../agents/skills.ts';
 import {
   describeSavedLogin,
@@ -31,11 +32,12 @@ import {
 } from '../devices/android.ts';
 import { DEVICE_NOUN } from '../devices/backend.ts';
 import { pinBundler } from '../devices/bundler.ts';
-import { requireBooted, requireInstalled } from '../devices/common.ts';
+import { requireInstalled } from '../devices/common.ts';
 import { dialDefaults, writeDialDefaults } from '../devices/dial.ts';
 import { applyHygiene } from '../devices/hygiene.ts';
 import { readIosBundle } from '../devices/variant.ts';
-import { ensureSchemeApproval, launchApp, launchDevClient, rebootDevice } from '../devices/launch.ts';
+import { ensureSchemeApproval, launchApp, launchDevClient } from '../devices/launch.ts';
+import type { FeatureUse, SlimPlan } from '../devices/slim.ts';
 import type { SimTools } from '../devices/tools.ts';
 import {
   BRINGING_UP_ENV,
@@ -49,27 +51,35 @@ import {
 import type { HookRun } from '../hooks/run.ts';
 import { runHook } from '../hooks/run.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
+import { upAgain } from '../printed.ts';
 import { identityOf, type ProcessIdentity } from '../processes.ts';
 import type { HookName, MobileConfig, PlatformConfig, ProjectConfig, ProjectPlatform, ServiceConfig } from '../project/config.ts';
+import { envNotes, type WorkedOut, type WorkedOutIos } from '../project/detect.ts';
+import { expoBuildLack, isExpoBuild } from '../project/expo.ts';
 import { asMobile, findProjectConfig, forPlatform, loadProjectConfig, withoutApp } from '../project/config.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
+import { missingEnvFiles } from '../project/signs.ts';
+import { otherWorktrees } from '../project/worktree.ts';
 import { loadConfig, withProjectBlocks } from '../registry/config.ts';
 import { formatAge, shellQuote } from '../registry/format.ts';
-import { ownerPin, resolveOwner } from '../registry/owner.ts';
+import { resolveOwner, type Owner } from '../registry/owner.ts';
 import { stateDir } from '../registry/paths.ts';
-import { UsageError } from '../registry/refusal.ts';
-import { describeWait, readLaneId, Registry } from '../registry/registry.ts';
-import { keepTouching, recordCall, TOUCH_WAIT_MS } from '../registry/touch.ts';
-import type { Lane, LaneRef, LaneOutcome } from '../registry/types.ts';
+import { Refusal, UsageError } from '../registry/refusal.ts';
+import { describeWait, readLane, readLaneId, Registry } from '../registry/registry.ts';
+import { keepTouching, laneHasEnded, recordCall, TOUCH_WAIT_MS } from '../registry/touch.ts';
+import type { ClaimedDevice, Lane, LaneRef, LaneOutcome } from '../registry/types.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { explainInspection, inspectService } from '../services/services.ts';
 import {
   fileStamp,
   LANE_FILES_KEEP_MS,
   laneDir,
+  isEnding,
+  lastUpFailed,
   hookLog,
   pruneEndedLaneFiles,
   readUpRecord,
+  stillRuns,
   sameStamp,
   upEnded,
   upPlatforms,
@@ -87,14 +97,39 @@ import {
   stopClaimedService,
 } from './lane-services.ts';
 import { rememberAnswers } from './answers.ts';
+import { runSetupHook } from './cut-install.ts';
 import type { EnvDeps } from './deps.ts';
 import type { DoctorReport } from './doctor.ts';
-import { bringUpMark } from './exec-up.ts';
+import { bringUpMark, checkVariables, type LaneSeat } from './exec-up.ts';
 import { bundlerPort, diagnose, dialArguments, reversePorts } from './doctor.ts';
+import { beginFirstUp, firstUpFailure, isIosStart, isWebStart, proveFirstUp, type FirstUp } from './first-up.ts';
+import {
+  buildFailed,
+  builtApp,
+  builtVariable,
+  expoBuildNote,
+  expoVariables,
+  keepApp,
+  leaveExpoBuilds,
+  stopExpoBuild,
+} from './expo-build.ts';
+import { bundleCode, proveApp, takeBundleId } from './first-ios.ts';
 import { driverVariables } from './maestro-env.ts';
+import { whatsNext, type Next } from './next.ts';
 import { androidBuildEnvironment, projectFindings, toolchainFindings, Unmet } from './preflight.ts';
+import { clearDeviceState, type Teardown } from './release.ts';
 import { createResources, tearDownEndedResources } from './resources.ts';
 import { startSharedForLane, type SharedStarted } from './shared.ts';
+import {
+  bootSimulator,
+  describeServices,
+  measureSimulator,
+  readServices,
+  readUses,
+  rememberUses,
+  restartForServices,
+  slimPlan,
+} from './simulator.ts';
 import { settleWake, takeLane, type LaneEntry, type WakeHandle } from './wake.ts';
 
 /** How long `up` queues for a pool device when not told otherwise. */
@@ -138,9 +173,13 @@ export interface UpResult {
   env: Record<string, string>;
   /** Null for the web app, which `up` does not build. */
   build: BuildSummary | null;
+  /** What `up` worked out for a project that had no config, and the notes on it; null when it had one. */
+  workedOut: Pick<WorkedOut, 'guesses' | 'notes' | 'advice'> | null;
   steps: StepTime[];
   totalMs: number;
   doctor: DoctorReport;
+  /** What to do next while the project's setup isn't finished; null once it is, and while doctor fails. */
+  next: Next | null;
 }
 
 function seconds(ms: number): string {
@@ -200,10 +239,22 @@ interface Ctx {
 interface DeviceCtx extends Ctx {
   target: Target;
   config: MobileConfig;
+  /** Set for a first up, whose config takes the app's bundle id from its build. */
+  first?: FirstUp<WorkedOutIos>;
 }
 
-async function hook(ctx: Ctx, name: HookName, extraEnv: Record<string, string> = {}): Promise<HookRun | null> {
-  const command = ctx.config.hooks[name];
+interface HookChange {
+  /** What runs in place of the config's command. */
+  command?: string | undefined;
+  onStart?: (pid: number) => void;
+}
+
+async function hook(
+  ctx: Ctx,
+  name: HookName,
+  extraEnv: Record<string, string> = {},
+  { command = ctx.config.hooks[name], onStart }: HookChange = {},
+): Promise<HookRun | null> {
   if (!command) return null;
   const log = hookLog(ctx.dir, name);
   ctx.deps.log(`${TOOL} ${ctx.command}: ${name}: ${command}   (log: ${log})`);
@@ -215,22 +266,26 @@ async function hook(ctx: Ctx, name: HookName, extraEnv: Record<string, string> =
     ctx.deps.heartbeatMs,
   );
   try {
-    return await runHook(name, command, { cwd: ctx.config.dir, env: { ...ctx.env, ...extraEnv }, log });
+    return await runHook(name, command, {
+      cwd: ctx.config.dir,
+      env: { ...ctx.env, ...extraEnv },
+      log,
+      ...(onStart ? { onStart } : {}),
+    });
   } finally {
     stopTouching();
   }
 }
 
-export async function bootDevice(sim: SimTools, udid: string, reboot: boolean): Promise<string> {
-  const device = await sim.device(udid);
-  if (device?.state === 'Booted') {
-    if (!reboot) return 'already booted';
-    await rebootDevice(sim, udid);
-    return 'rebooted so the scheme approval takes effect';
-  }
-  await sim.boot(udid);
-  await requireBooted(sim, udid);
-  return 'booted';
+/** Refuses to change a device the lane held as `up` began and has lost since: another lane may be using it by now. */
+function requireHeld(ctx: DeviceCtx): void {
+  const { command, lane } = ctx;
+  const held = deviceOf(lane);
+  if (ctx.registry.touch(ctx.ref, `${command}: device`).device?.id === held.id) return;
+  throw new UsageError(
+    `lane ${lane.id} lost ${held.name} while ${command} was at work, so nothing more is done on it`,
+    `${CLI} up   (gives the lane a device again)`,
+  );
 }
 
 function installer(target: Target): (app: string) => Promise<void> {
@@ -290,11 +345,33 @@ function recordApp(ctx: DeviceCtx, installed: { file: string; stamp: FileStamp }
   writeUpRecord(ctx.dir, next);
 }
 
+/** Puts the bundle id of a first up's build in its config and its lane's record. */
+function settleBundleId(ctx: DeviceCtx, first: FirstUp<WorkedOutIos>, file: string): void {
+  takeBundleId(first, file);
+  const config = asMobile(first.config);
+  if (!config) throw new Error('a first up for iOS has an app');
+  ctx.config = config;
+  const record = readUpRecord(ctx.dir);
+  if (record) writeUpRecord(ctx.dir, { ...record, bundleId: config.app.bundleId, updatedAt: ctx.deps.clock.now() });
+}
+
 async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> {
   const { config, target } = ctx;
-  const { bundleId, output } = config.app;
+  const { output } = config.app;
   const install = async (file: string): Promise<void> => {
+    if (target.platform === 'ios') {
+      const restarted = await restartForServices(target.sim, target.udid, planFor(ctx, readUses(file)), () => {
+        requireHeld(ctx);
+      });
+      if (restarted !== null) {
+        ctx.registry.countDevice(target.udid, await measureSimulator(target.sim, target.udid));
+        ctx.deps.log(`${TOOL} ${ctx.command}: background services: ${restarted}`);
+      }
+    }
     const stamp = fileStamp(file);
+    if (ctx.first) settleBundleId(ctx, ctx.first, file);
+    const { bundleId } = ctx.config.app;
+    requireHeld(ctx);
     await installer(target)(file);
     if (stamp === null) recordApp(ctx, null);
     else if (await appOnDevice(target, bundleId)) recordApp(ctx, { file, stamp });
@@ -302,62 +379,103 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
   };
   if (!config.hooks.build) {
     recordApp(ctx, null);
-    await requireAppOnDevice(target, bundleId);
+    await requireAppOnDevice(target, config.app.bundleId);
     return { source: 'installed', reason: 'no-build-hook' };
   }
-  const env = config.app.platform === 'android' ? await androidBuildEnvironment(ctx.env, ctx.deps.toolchain) : ctx.env;
+  const expo = isExpoBuild(config.hooks.build);
+  const laneEnv = expo ? { ...ctx.env, ...expoVariables(config, await ctx.deps.toolchain.xcodeVersion()) } : ctx.env;
+  const env = config.app.platform === 'android' ? await androidBuildEnvironment(laneEnv, ctx.deps.toolchain) : laneEnv;
   const build = async (): Promise<string> => {
-    if (output === null) recordApp(ctx, null);
+    requireHeld(ctx);
+    if (output === null && !expo) recordApp(ctx, null);
+    if (expo) ctx.deps.log(`${TOOL} up: ${expoBuildNote(ctx.dir)}`);
     await hook({ ...ctx, env }, 'build');
-    if (output !== null) {
-      const app = path.resolve(config.dir, output);
-      await install(app);
-      return app;
-    }
-    return installedApp(ctx, bundleId);
+    const app = expo ? builtApp(ctx.dir) : output === null ? null : path.resolve(config.dir, output);
+    if (app === null) return installedApp(ctx, config.app.bundleId);
+    await install(app);
+    return app;
   };
   const cacheConfig = config.buildCache;
   if (!cacheConfig) {
     await build();
+    if (expo) {
+      recordExpoApp(ctx, null);
+      await leaveExpoBuilds(ctx.dir, ctx.deps.log);
+    }
     return { source: 'build', reason: 'no-cache-config' };
   }
   const cache = new BuildCache({ dir: await cacheDirFor(config.dir), config: cacheConfig });
   const builder = identityOf(ctx.deps.processes, process.pid);
   const digests: FileDigests = new Map();
-  return cachedBuild({
-    cache,
-    variant: config.app.variant,
-    worktree: ctx.lane.worktree,
-    mode,
-    key: async () =>
-      computeKey({
-        root: config.dir,
-        inputs: cacheConfig.inputs,
-        platform: config.app.platform,
-        variant: config.app.variant,
-        toolchain:
-          config.app.platform === 'ios'
-            ? await ctx.deps.toolchain.xcodeVersion()
-            : await ctx.deps.toolchain.androidToolchain(config.dir, env),
-        ...(cacheConfig.envFile !== undefined ? { envFile: cacheConfig.envFile } : {}),
-        env: ctx.env,
-        digests,
-      }),
-    install,
-    build,
-    ...(builder
-      ? {
-          wait: {
-            builder,
-            processes: ctx.deps.processes,
-            clock: ctx.deps.clock,
-            log: line => {
-              ctx.deps.log(`${TOOL} up: build: ${line}`);
+  const key = async (variables: Record<string, string> = {}) =>
+    computeKey({
+      root: config.dir,
+      inputs: cacheConfig.inputs,
+      platform: config.app.platform,
+      variant: config.app.variant,
+      toolchain:
+        config.app.platform === 'ios'
+          ? await ctx.deps.toolchain.xcodeVersion()
+          : await ctx.deps.toolchain.androidToolchain(config.dir, env),
+      ...(cacheConfig.envFile !== undefined ? { envFile: cacheConfig.envFile } : {}),
+      env: { ...laneEnv, ...variables },
+      digests,
+    });
+  const builtKey = () => key(builtVariable(ctx.dir));
+  const run = () =>
+    cachedBuild({
+      cache,
+      variant: config.app.variant,
+      worktree: ctx.lane.worktree,
+      mode,
+      key: () => key(),
+      ...(expo ? { builtKey } : {}),
+      install,
+      build,
+      ...(builder
+        ? {
+            wait: {
+              builder,
+              processes: ctx.deps.processes,
+              clock: ctx.deps.clock,
+              log: line => {
+                ctx.deps.log(`${TOOL} up: build: ${line}`);
+              },
             },
-          },
-        }
-      : {}),
-  });
+          }
+        : {}),
+    });
+  if (!expo) return run();
+  const runExpo = async (): Promise<CachedBuildResult> => {
+    const result = await run().catch(async (error: unknown) => {
+      if (buildFailed(ctx.dir)) await leaveExpoBuilds(ctx.dir, ctx.deps.log);
+      throw error;
+    });
+    if (result.source === 'build') {
+      const found = result.storedKey === undefined ? null : await cache.lookup(result.storedKey, config.app.variant);
+      recordExpoApp(ctx, found?.hit ? found.entry.output : null);
+    }
+    return result;
+  };
+  let result = await runExpo();
+  if (result.source === 'build' && (await key()) !== (await builtKey().catch(() => null))) {
+    await leaveExpoBuilds(ctx.dir, ctx.deps.log);
+    ctx.deps.log(
+      `${TOOL} up: the app's native code changed while it was being built, so up builds it again from what is there now`,
+    );
+    result = await runExpo();
+  }
+  await leaveExpoBuilds(ctx.dir, ctx.deps.log);
+  return result;
+}
+
+/** Has the lane's record name an app it can keep, the cache's copy or its own, before the build it was installed from goes. */
+function recordExpoApp(ctx: DeviceCtx, cached: string | null): void {
+  const app = builtApp(ctx.dir);
+  if (readUpRecord(ctx.dir)?.app !== app) return;
+  const file = cached ?? keepApp(ctx.dir, app);
+  const stamp = fileStamp(file);
+  recordApp(ctx, stamp && { file, stamp });
 }
 
 function describeBuild(result: BuildSummary): string {
@@ -550,6 +668,46 @@ async function signIn(ctx: DeviceCtx): Promise<HookRun | null> {
   return hook(ctx, 'signin', await driverVariables(ctx.deps, ctx.config, ctx.lane, ctx.dir));
 }
 
+function deviceOf(lane: Lane): ClaimedDevice {
+  if (!lane.device) throw new Error(`lane ${lane.id} holds no device`);
+  return lane.device;
+}
+
+function planFor(ctx: DeviceCtx, uses?: readonly FeatureUse[]): SlimPlan {
+  const { deps, config, lane } = ctx;
+  return slimPlan({ state: stateDir(deps.env), lane: lane.id, config }, deviceOf(lane).runtime, uses);
+}
+
+/**
+ * Says which background services the simulator goes without, having it keep on those the installed app uses. A build `up`
+ * installs has them on by then; for an app installed another way, this restarts the simulator when one is off.
+ */
+async function backgroundServices(ctx: DeviceCtx, { sim, udid }: Extract<Target, { platform: 'ios' }>): Promise<string> {
+  const { deps, config, lane, registry } = ctx;
+  registry.touch(ctx.ref, 'up: background services');
+  const { bundleId } = config.app;
+  const bundle = await sim.appContainer(udid, bundleId);
+  const uses = readUses(bundle);
+  if (uses) rememberUses(stateDir(deps.env), lane.id, bundleId, uses);
+  const plan = planFor(ctx, uses);
+  const restarted = await restartForServices(
+    sim,
+    udid,
+    plan,
+    () => {
+      requireHeld(ctx);
+    },
+    bundle === undefined ? null : { bundle, scratch: ctx.dir },
+  );
+  const { off, memory } = await readServices(sim, udid);
+  registry.countDevice(udid, memory);
+  return [
+    ...(restarted === null ? [] : [restarted]),
+    ...(bundle !== undefined && uses === undefined ? [`what ${bundleId} uses could not be read from ${bundle}`] : []),
+    describeServices(plan, off, deviceOf(lane).runtimeName),
+  ].join('; ');
+}
+
 interface Booted {
   ok: true;
   detail: string;
@@ -566,16 +724,17 @@ async function deviceSteps(
   approval: { changed: boolean } | null,
   setup: boolean,
 ): Promise<BuildSummary> {
-  const { deps, target, config, registry, lane, dir } = ctx;
+  const { deps, target, registry, lane, dir, first } = ctx;
   const udid = target.platform === 'ios' ? target.udid : target.serial;
   const booted = await booting;
   if (!booted.ok) throw booted.error;
   run.steps.push({ step: 'boot', ms: booted.ms, detail: booted.detail });
   deps.log(
-    `${TOOL} up: boot: ${lane.device?.name ?? udid} ${booted.detail}${approval?.changed ? `, ${config.app.scheme ?? ''}:// approved before boot` : ''} (${seconds(booted.ms)}${setup ? ', alongside setup' : ''})`,
+    `${TOOL} up: boot: ${lane.device?.name ?? udid} ${booted.detail}${approval?.changed ? `, ${ctx.config.app.scheme ?? ''}:// approved before boot` : ''} (${seconds(booted.ms)}${setup ? ', alongside setup' : ''})`,
   );
 
   const build = await run.step('build', () => buildApp(ctx, options.cacheMode), describeBuild);
+  const { config } = ctx;
   if (target.platform === 'ios' && build.source !== 'installed') {
     const container = await target.sim.appContainer(udid, config.app.bundleId);
     const sha256 = container === undefined ? undefined : readIosBundle(container).sha256;
@@ -585,7 +744,23 @@ async function deviceSteps(
     }
   }
 
+  if (target.platform === 'ios') {
+    await run.step(
+      'background services',
+      () => backgroundServices(ctx, target),
+      detail => detail,
+    );
+  }
+
+  if (!first) sayUnfinished(ctx);
   await serviceSteps(ctx, run);
+  if (first) {
+    await run.step(
+      'JavaScript',
+      () => bundleCode(first, bundlerPort(config, lane) ?? 0),
+      detail => detail,
+    );
+  }
 
   const wanted = deviceNetwork(ctx);
   if (target.platform === 'android') {
@@ -640,6 +815,15 @@ async function deviceSteps(
   };
   await relaunchIfDropped('launch');
 
+  if (first && target.platform === 'ios') {
+    await run.step(
+      'app',
+      () => proveApp(deps, first, target.sim, udid),
+      detail => detail,
+    );
+    noteWritten(ctx);
+  }
+
   if (config.hooks.signin) {
     await run.step(
       'signin',
@@ -667,6 +851,104 @@ async function deviceSteps(
     else await relaunchIfDropped('the driver started');
   }
   return build;
+}
+
+function missingEnvNotes({ config, lane }: Ctx): string[] {
+  if (config.setup === null) return [];
+  const dirs = [config.dir, ...config.services.map(s => s.cwd), lane.worktree].map(dir => path.relative(lane.worktree, dir));
+  return envNotes(missingEnvFiles(lane.worktree, dirs, otherWorktrees(lane.worktree)));
+}
+
+/** Says what a project that isn't set up yet may trip over, before its app starts. */
+function sayUnfinished(ctx: Ctx): void {
+  for (const note of missingEnvNotes(ctx)) ctx.deps.log(`${TOOL} up: ${note}`);
+}
+
+/** Notes on the lane that its config is a file now. */
+function noteWritten(ctx: Ctx): void {
+  const record = readUpRecord(ctx.dir);
+  if (!record) return;
+  delete record.unwritten;
+  writeUpRecord(ctx.dir, { ...record, updatedAt: ctx.deps.clock.now() });
+}
+
+/** A first up's one service: started as `up` worked it out, and its config written once it answers. */
+async function firstServiceStep(ctx: Ctx, run: Run, first: FirstUp<WorkedOut>): Promise<void> {
+  const [service] = first.config.services;
+  const port = service && claimedPort(ctx.lane, service.name);
+  if (port === undefined) throw new Error(`lane ${ctx.lane.id} has no port for the web app`);
+  await run.step(
+    `service ${service?.name ?? ''}`,
+    () =>
+      proveFirstUp(first, {
+        deps: ctx.deps,
+        port,
+        dir: ctx.dir,
+        ensure: (declared, system) => ensureService({ ...ctx, deps: { ...ctx.deps, system } }, declared),
+      }),
+    detail => detail,
+  );
+  ctx.config = first.config;
+  noteWritten(ctx);
+}
+
+/** Ends what a first up that failed left in `lane`: its server, and the lane unless another up runs in it or `own` is false. */
+async function dropFirstUp(ctx: Ctx, first: FirstUp, lane: Lane, owner: Owner, own: boolean): Promise<void> {
+  const { registry, deps, ref } = ctx;
+  const say = (line: string) => {
+    deps.log(`${TOOL} up: ${line}`);
+  };
+  say(`wrote no ${CONFIG_FILE}, because the app didn't start with what up worked out`);
+  const by = readUpRecord(ctx.dir)?.unready?.find(u => u.platform === first.plan.platform)?.by;
+  const another = by !== undefined && by.pid !== process.pid && stillRuns(deps.system, by);
+  const release = own && !another;
+  for (const recorded of lane.processes) {
+    if (!release && recorded.pid !== first.leader) continue;
+    try {
+      await stopClaimedService(ctx, recorded);
+    } catch (error) {
+      if (laneHasEnded(error)) break;
+      say(`kept lane ${ref.id}: ${error instanceof Error ? error.message : String(error)}`);
+      return;
+    }
+  }
+  if (release) {
+    const cleared: Teardown = { lane: ref.id, notes: [], problems: [] };
+    await stopExpoBuild(ctx.dir, cleared);
+    await clearDeviceState(deps, registry.dir, lane, readUpRecord(ctx.dir), cleared);
+    for (const line of cleared.problems) say(line);
+  }
+  if (readLane(registry.dir, ref) === null) {
+    say(`lane ${ref.id} has ended meanwhile`);
+    return;
+  }
+  if (release) registry.release(ref, owner);
+  const kept = another ? `another up (pid ${String(by.pid)}) runs in it` : 'this folder had it before this run';
+  say(release ? `released lane ${ref.id}, which this run made` : `kept lane ${ref.id}: ${kept}`);
+}
+
+/** How often an up whose step failed looks whether a release has ended its lane yet. */
+const ENDING_POLL_MS = 100;
+
+/** The lane as a step that failed finds it, once a release that has begun to end it is through; null when it has ended. */
+async function laneAfterFailure({ registry, deps, ref, dir }: Ctx): Promise<Lane | null> {
+  while (readLane(registry.dir, ref) !== null && isEnding(dir, deps.system)) await deps.clock.sleep(ENDING_POLL_MS);
+  return readLane(registry.dir, ref);
+}
+
+/** Ends what a first up left whose lane ended under it, as by a release, and returns the refusal that says who ended it. */
+async function leaveEndedLane({ registry, deps, ref, dir }: Ctx): Promise<Refusal | null> {
+  deps.log(`${TOOL} up: wrote no ${CONFIG_FILE}, because lane ${ref.id} ended while up was starting the app in it`);
+  const cleared: Teardown = { lane: ref.id, notes: [], problems: [] };
+  await stopExpoBuild(dir, cleared);
+  for (const line of cleared.problems) deps.log(`${TOOL} up: ${line}`);
+  try {
+    registry.touch(ref, 'up');
+  } catch (error) {
+    if (error instanceof Refusal && laneHasEnded(error))
+      return new Refusal(error.code, error.summary, error.holders, [`${upAgain()}   (starts the app in a new lane)`]);
+  }
+  return null;
 }
 
 async function serviceSteps(ctx: Ctx, run: Run): Promise<void> {
@@ -732,7 +1014,12 @@ function describeShared(started: readonly SharedStarted[]): string {
   return started.map(s => `${s.name} ${SHARED_OUTCOMES[s.outcome]}`).join(', ');
 }
 
-async function sharedStep(ctx: Ctx, run: Run, platforms: readonly ProjectPlatform[], checkVars: CheckVariables): Promise<void> {
+async function sharedStep(
+  ctx: Ctx,
+  run: Run,
+  platforms: readonly ProjectPlatform[],
+  checkVars: Readonly<Record<string, string>>,
+): Promise<void> {
   const { deps, registry, config } = ctx;
   const needed = sharedNeedsOfPlatforms(config, platforms);
   const bringUp = () => {
@@ -801,26 +1088,41 @@ function refuseAppLane(lane: Lane, record: UpRecord | null): void {
   );
 }
 
-/**
- * What the checks `up` runs while it brings the lane up get, as its hooks do: its mark, and OWNER_PROCESS for an owner
- * that is a process, so an `agentlane exec` in one goes straight into the lane. A shared service's start gets neither,
- * since the server it starts outlives the up.
- */
-type CheckVariables = Readonly<Record<string, string>>;
-
 /** How far an `up` got, for noting how it ended: the process running it, the platform it brings up, and its lane's folder. */
 interface Attempt {
   me: ProcessIdentity | undefined;
   platform: ProjectPlatform | null;
+  /** Until the claim, the folder of the lane the caller held as the up began; null with none. */
   dir: string | null;
+  /** Ends the record that this process is bringing a lane up; null before there is one. */
+  endStart: (() => void) | null;
 }
 
-/** The folder of the caller's lane in the folder `up` runs for, read without the registry's write lock; null with none. */
-function ownLaneDir(deps: EnvDeps, options: UpOptions): string | null {
-  const state = stateDir(deps.env);
-  const owner = resolveOwner(deps.env, deps.processes, deps.selfPid);
-  const id = readLaneId(state, owner, resolveFolder(options.worktree ?? deps.cwd).worktree, TOUCH_WAIT_MS);
-  return id === null ? null : laneDir(state, id);
+/** Records that this process is bringing a lane up, so that no template is made beside it, until the call it returns. */
+function startLane(deps: EnvDeps, me: ProcessIdentity | undefined): () => void {
+  const registry = Registry.open({
+    dir: stateDir(deps.env),
+    processes: deps.processes,
+    ports: deps.ports,
+    devices: {},
+    clock: deps.clock,
+    ...(me ? { self: me } : {}),
+  });
+  const start = registry.beginLaneStart();
+  return () => {
+    registry.endLaneStart(start);
+    registry.close();
+  };
+}
+
+/** The folder of the lane `owner` holds in `worktree`, read without the registry's write lock; null with none, or when it can't be read. */
+function heldLaneDir(state: string, owner: Owner, worktree: string): string | null {
+  try {
+    const id = readLaneId(state, owner, worktree, TOUCH_WAIT_MS);
+    return id === null ? null : laneDir(state, id);
+  } catch {
+    return null;
+  }
 }
 
 export async function up(deps: EnvDeps, options: UpOptions): Promise<UpResult> {
@@ -828,17 +1130,21 @@ export async function up(deps: EnvDeps, options: UpOptions): Promise<UpResult> {
     me: identityOf(deps.processes, process.pid),
     platform: options.app === false ? null : (options.platform ?? null),
     dir: null,
+    endStart: null,
   };
   let result: UpResult;
   try {
     result = await attemptUp(deps, options, attempt);
   } catch (error) {
-    noteFailed(deps, options, attempt);
+    noteFailed(deps, attempt);
     throw error;
+  } finally {
+    attempt.endStart?.();
   }
   if (attempt.dir !== null && attempt.platform !== null) {
     upEnded(attempt.dir, attempt.platform, attempt.me, result.doctor.ok, deps.clock.now());
   }
+  deps.passBy?.();
   return result;
 }
 
@@ -846,12 +1152,10 @@ export async function up(deps: EnvDeps, options: UpOptions): Promise<UpResult> {
  * Notes on the caller's lane that this up for its platform failed, so `exec --platform` brings it up again, also when
  * it failed before its claim. Leaves the lane's record as it is when it can't be read or written.
  */
-function noteFailed(deps: EnvDeps, options: UpOptions, attempt: Attempt): void {
-  const { platform } = attempt;
-  if (platform === null) return;
+function noteFailed(deps: EnvDeps, { platform, dir, me }: Attempt): void {
+  if (platform === null || dir === null) return;
   try {
-    const dir = attempt.dir ?? ownLaneDir(deps, options);
-    if (dir !== null) upEnded(dir, platform, attempt.me, false, deps.clock.now());
+    upEnded(dir, platform, me, false, deps.clock.now());
   } catch {
     return;
   }
@@ -862,8 +1166,21 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
   const started = deps.clock.now();
   const run = new Run(deps);
   const start = options.worktree ?? deps.cwd;
-  const located = locateConfig(start);
+  const folder = resolveFolder(start);
+  const state = stateDir(deps.env);
+  const owner = resolveOwner(deps.env, deps.processes, deps.selfPid);
+  attempt.dir = heldLaneDir(state, owner, folder.worktree);
   const withApp = options.app !== false;
+  const mayWorkOut = withApp && !options.waking;
+  const missing = findProjectConfig(start) === null;
+  if (missing && options.platform === 'android') {
+    throw new UsageError(
+      `no ${CONFIG_FILE} in ${start} or the folders above it in this repository, and up works one out only for a web app or an Expo app on iOS`,
+      setupFix(`write one with an app block for Android ('${CLI} schema' prints its JSON Schema)`),
+    );
+  }
+  const first = mayWorkOut && missing ? await beginFirstUp(deps, start, options.platform) : null;
+  const located = first?.config ?? locateConfig(start);
   if (!withApp && !options.waking && located.resources.length === 0) {
     throw new UsageError(
       `${located.file} declares no resources, so up --no-app has no data to bring up`,
@@ -873,15 +1190,12 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
   const config = withApp ? forPlatform(located, options.platform ?? located.platform) : withoutApp(located);
   attempt.platform = config.platform;
   const mobile = asMobile(config);
-  const folder = resolveFolder(start);
   const backend = mobile ? deps.devices[mobile.platform] : undefined;
-  const state = stateDir(deps.env);
-  const owner = resolveOwner(deps.env, deps.processes, deps.selfPid);
   const { me } = attempt;
-  const marked: Record<string, string> = me
-    ? { [BRINGING_UP_ENV]: bringUpMark({ state, owner, worktree: folder.worktree }, me) }
-    : {};
-  const checkVars: CheckVariables = { ...ownerPin(owner), ...marked };
+  const seat: LaneSeat = { state, owner, worktree: folder.worktree };
+  const marked = bringUpMark(seat, me);
+  const checkVars = checkVariables(seat, me);
+  attempt.endStart = startLane(deps, me);
 
   await run.step(
     'preflight',
@@ -897,6 +1211,8 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       );
       const unmet = project.find(f => !f.ok);
       if (unmet) throw new Unmet(unmet, deps.clock.now() - started);
+      const lack = expoBuildLack(config);
+      if (lack) throw new Unmet({ name: 'iOS build', ok: false, detail: lack.found, fix: lack.fix }, deps.clock.now() - started);
       return [...found.findings, ...project];
     },
     findings => findings.map(f => (DETAILED_FINDINGS.has(f.name) ? f.detail : f.name)).join('; '),
@@ -922,6 +1238,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     },
   });
   let woken: WakeHandle | null = null;
+  let firstLane: { ctx: Ctx; own: boolean } | null = null;
   const entry: LaneEntry = { stateDir: state, processes: deps.processes, clock: deps.clock };
   try {
     const runEnv: NodeJS.ProcessEnv = { ...deps.env, ...marked };
@@ -961,6 +1278,11 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       describeClaim,
     );
     for (const note of outcome.notes) deps.log(`${TOOL} up: ${note}`);
+    if (outcome.created && Object.values(config.setup ?? {}).includes('open')) {
+      deps.log(
+        `${TOOL} up: a first start can take minutes, so give this command time or run it in the background. If it gets cut off, run ${upAgain()} again`,
+      );
+    }
     const browsers = deps.browser ?? realBrowserTools;
     const ended = [
       ...(await stopEndedBrowsers(browsers, registry, state, deps.clock)),
@@ -974,11 +1296,13 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     const target = mobile ? deviceTarget(deps, mobile, lane, options) : null;
     const dir = laneDir(state, lane.id);
     const previous = readUpRecord(dir);
+    const leftover = previous?.unwritten?.madeLane === true;
     const platforms = [...new Set([...upPlatforms(previous), ...(config.platform === null ? [] : [config.platform])])];
     writeUpRecord(dir, {
       version: 1,
       lane: lane.id,
       config: config.file,
+      ...(first ? { unwritten: { madeLane: outcome.created || leftover } } : {}),
       platform: config.platform ?? previous?.platform ?? null,
       platforms,
       bundleId: mobile?.app.bundleId ?? previous?.bundleId ?? null,
@@ -1006,7 +1330,10 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       dir,
       env: laneEnvironment(runEnv, lane, config, dir),
     };
-    const device: DeviceCtx | null = mobile && target ? { ...ctx, config: mobile, target } : null;
+    const own = outcome.created || (leftover && lastUpFailed(previous, config.platform ?? WEB_PLATFORM, deps.system));
+    if (first) firstLane = { ctx, own };
+    const firstApp = first && isIosStart(first) ? { first } : {};
+    const device: DeviceCtx | null = mobile && target ? { ...ctx, config: mobile, target, ...firstApp } : null;
     const beforeResources: Ctx = { ...ctx, env: laneEnvironment(runEnv, { ...lane, resources: [] }, config, dir) };
 
     const approval =
@@ -1017,21 +1344,35 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       const bootStarted = deps.clock.now();
       const booting =
         t.platform === 'ios'
-          ? bootDevice(t.sim, t.udid, approval?.needsReboot ?? false)
+          ? bootSimulator(
+              t.sim,
+              t.udid,
+              slimPlan({ state, lane: lane.id, config }, deviceOf(lane).runtime),
+              approval?.needsReboot ?? false,
+              () => {
+                if (device) requireHeld(device);
+              },
+            ).then(async detail => {
+              registry.countDevice(t.udid, await measureSimulator(t.sim, t.udid));
+              return detail;
+            })
           : requireEmulatorBooted(t.adb).then(() => `booted by the lane as ${t.serial}`);
       return booting.then(
         detail => ({ ok: true as const, detail, ms: deps.clock.now() - bootStarted }),
         (error: unknown) => ({ ok: false as const, error }),
       );
     };
-    const setup = options.setup && config.hooks.setup !== undefined;
-    const bootingWithSetup = setup && target ? startBoot(target) : null;
+    const setup = options.setup ? config.hooks.setup : undefined;
+    const bootingWithSetup = setup !== undefined && target ? startBoot(target) : null;
     try {
-      if (setup) {
+      if (setup !== undefined) {
         await run.step(
           'setup',
-          () => hook(beforeResources, 'setup'),
-          () => 'done',
+          () =>
+            runSetupHook('up', deps, config, setup, (command, onStart) =>
+              hook(beforeResources, 'setup', {}, { command, ...(onStart ? { onStart } : {}) }),
+            ),
+          () => 'the setup hook ran',
         );
       }
       await run.step(
@@ -1075,21 +1416,27 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     }
 
     let build: BuildSummary | null = null;
-    if (device && booting) build = await deviceSteps(device, run, options, booting, approval, setup);
-    else {
-      await serviceSteps(ctx, run);
+    if (device && booting) {
+      build = await deviceSteps(device, run, options, booting, approval, setup !== undefined);
+      ctx.config = device.config;
+    } else {
+      if (first && isWebStart(first)) await firstServiceStep(ctx, run, first);
+      else {
+        sayUnfinished(ctx);
+        await serviceSteps(ctx, run);
+      }
       if (config.platform === WEB_PLATFORM) await browserSteps(ctx, run, browsers, outcome.replacedDriver !== null);
     }
 
-    const fresh = registry.find(owner, folder.worktree);
-    if (!fresh) throw new Error(`lane ${lane.id} ended while up was running`);
-    registry.touch(ctx.ref, 'up: doctor');
+    const fresh = registry.touch(ctx.ref, 'up: doctor');
     forgetDeviceStates();
+    const setUp = setupStatus(ctx.config, state);
     const doctor = await run.step(
       'doctor',
       () =>
         diagnose(deps, {
-          config,
+          config: ctx.config,
+          setup: setUp,
           configProblem: null,
           lane: fresh,
           ownerState: 'alive',
@@ -1103,15 +1450,33 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       lane: fresh,
       created: outcome.created,
       platform: config.platform,
-      url: webUrl(config, fresh),
+      url: webUrl(ctx.config, fresh),
       config: config.file,
       logs: dir,
-      env: laneVariables(fresh, config, dir),
+      env: laneVariables(fresh, ctx.config, dir),
       build,
+      workedOut: first && { guesses: first.plan.guesses, notes: first.plan.notes, advice: first.plan.advice },
       steps: run.steps,
       totalMs: deps.clock.now() - started,
       doctor,
+      next: doctor.ok
+        ? whatsNext(ctx.config, {
+            top: folder.worktree,
+            cwd: start,
+            env: deps.env,
+            setup: setUp,
+            advice: first?.plan.advice ?? null,
+            notes: first?.plan.notes ?? missingEnvNotes(ctx),
+          })
+        : null,
     };
+  } catch (error) {
+    if (!first || first.written || firstLane === null) throw error;
+    const { ctx, own } = firstLane;
+    const held = await laneAfterFailure(ctx);
+    if (held === null) throw (await leaveEndedLane(ctx)) ?? error;
+    await dropFirstUp(ctx, first, held, owner, own);
+    throw firstUpFailure(first, error) ?? error;
   } finally {
     if (woken) settleWake(entry, woken, null);
     registry.close();

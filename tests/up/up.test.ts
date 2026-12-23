@@ -11,11 +11,13 @@ import { realServiceSystem } from '../../src/services/system.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import type { EnvDeps } from '../../src/up/deps.ts';
 import { Unmet } from '../../src/up/preflight.ts';
+import { sweepDue } from '../../src/up/sweep.ts';
 import { up } from '../../src/up/up.ts';
 import { HOOK_LOCALE } from '../../src/hooks/env.ts';
 import { escapeRegex } from '../../src/driver/selector.ts';
 import { diagnose } from '../../src/up/doctor.ts';
 import { loadProjectConfig } from '../../src/project/config.ts';
+import { FakeDevices } from '../support/fakes.ts';
 import {
   alive,
   ANDROID_TOOLCHAIN,
@@ -87,6 +89,7 @@ test("up takes a bare worktree to a ready app: hooks in order with the lane's en
       'build preconditions',
       'boot',
       'build',
+      'background services',
       'service metro',
       'service api',
       'hygiene',
@@ -95,6 +98,39 @@ test("up takes a bare worktree to a ready app: hooks in order with the lane's en
       'doctor',
     ],
   );
+});
+
+test('up asks for the template new simulators are copied from once its lane is up, and no passing command starts one before', async t => {
+  const w = world(t);
+  const ios = new FakeDevices(path.join(w.root, 'devices'));
+  ios.useTemplates('23F77 1');
+  const due = () => sweepDue({ dir: w.state });
+  const early: string[] = [];
+  const asked: boolean[] = [];
+  const bringUp = () =>
+    up(
+      {
+        ...w.deps({
+          log: line => {
+            if (due()) early.push(line);
+          },
+          passBy: () => {
+            asked.push(due() && w.sim.calls.some(c => c.startsWith('boot')));
+          },
+        }),
+        devices: { ios },
+      },
+      OPTIONS,
+    );
+  w.write({ ...CONFIG, hooks: { ...CONFIG.hooks, build: 'exit 1' } });
+  await assert.rejects(bringUp());
+  assert.deepEqual([early, asked], [[], []]);
+  assert.equal(due(), true, 'an up that failed still counts as starting its lane');
+
+  w.write(CONFIG);
+  const result = await bringUp();
+  assert.equal(result.doctor.ok, true, failures(result));
+  assert.deepEqual([early, asked], [[], [true]]);
 });
 
 test('a second up reuses the lane, the running services and the cached build', async t => {
@@ -881,16 +917,26 @@ test("restart gives one service a new process on the same port with this call's 
   assert.equal((await items()).flag, null, 'a variable passed to up but not to restart outlived the restart');
 });
 
-test("on a lane a process owns, up's services and the one restart starts again name that process in AGENTLANE_OWNER_PROCESS", async t => {
+test("on a lane a process owns, up's services, the one restart starts again, and the shared ready checks restart and doctor run name that process in AGENTLANE_OWNER_PROCESS", async t => {
   const w = world(t);
   const api = CONFIG.services.api;
   const noted = { ...api, start: `env | grep '^AGENTLANE_OWNER_PROCESS=' >> owner.env; ${api.start}` };
-  w.write({ ...CONFIG, services: { ...CONFIG.services, api: noted } });
+  const db = {
+    start: 'touch db.log',
+    stop: 'rm -f db.log',
+    ready: "test -f db.log && { env | grep '^AGENTLANE_OWNER_PROCESS=' > ready.env; true; }",
+  };
+  w.write({ ...CONFIG, shared: { db }, services: { ...CONFIG.services, api: { ...noted, needs: ['db'] } } });
   const first = await up(w.deps(), OPTIONS);
   assert.equal(first.doctor.ok, true, failures(first));
-  assert.equal(await runUpCommand('restart', ['api'], w.deps(), () => undefined), 0, w.lines.join('\n'));
   const me = identityOf(systemProcesses, process.pid);
   assert.ok(me);
+  for (const args of [['restart', 'api'], ['doctor']]) {
+    fs.rmSync(path.join(w.project, 'ready.env'));
+    const [command = '', ...rest] = args;
+    assert.equal(await runUpCommand(command, rest, w.deps(), () => undefined), 0, w.lines.join('\n'));
+    assert.equal(w.read('ready.env'), `AGENTLANE_OWNER_PROCESS=${String(me.pid)}:${me.start}\n`, command);
+  }
   assert.equal(first.lane.owner.process?.pid, me.pid);
   assert.deepEqual(
     w.read('owner.env').trim().split('\n'),

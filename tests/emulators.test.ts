@@ -168,6 +168,33 @@ test('the same session claiming again keeps its emulator and port without a rest
   }
 });
 
+test('a claim that names the other platform treats the device its lane already holds as 0.7.2 did: an emulator boots, a simulator only with --boot', async () => {
+  const w = world();
+  try {
+    const prepared: string[] = [];
+    const ios = {
+      device: { platform: 'ios', prepare: ({ id }) => Promise.resolve([String(prepared.push(id))]) },
+    } satisfies Partial<LaneRequest>;
+    const owner = w.procs.owner();
+    const { lane } = await w.registry().claim(android(w, owner, 'a'));
+    const emulator = lane.device?.id ?? '';
+    w.emulators.setBooted(emulator, false);
+    const again = await w.registry().claim(w.request(owner, lane.worktree, ios));
+    assert.equal(again.lane.device?.id, emulator);
+    assert.equal(w.emulators.list()[0]?.booted, true);
+    assert.deepEqual(prepared, [], 'an emulator was prepared as a simulator');
+
+    const other = w.procs.owner();
+    const { lane: second } = await w.registry().claim(w.request(other, w.folder('b')));
+    await w.registry().claim(android(w, other, 'b'));
+    assert.equal(w.devices.list()[0]?.booted, false, 'a claim without --boot booted a simulator');
+    await w.registry().claim(android(w, other, 'b', { boot: true }));
+    assert.deepEqual(w.devices.calls.slice(-1), [`boot ${second.device?.id ?? ''}`]);
+  } finally {
+    w.close();
+  }
+});
+
 test("an idle emulator lane is never taken over; once parked, its emulator boots for the next lane on that lane's console port, and the parked lane keeps its own", async () => {
   const w = world({ emulatorPoolSize: 1 });
   try {
@@ -268,6 +295,46 @@ test('a failed boot of a new Android lane releases it and stops the emulator', a
     await assert.rejects(w.registry().claim(android(w, w.procs.owner(), 'a')), /boot failed/);
     assert.deepEqual(w.registry().status().lanes, []);
     assert.equal(w.emulators.all()[0]?.booted, false);
+  } finally {
+    w.close();
+  }
+});
+
+test('a lane released while its emulator boots gets no more of the boot, and leaves no emulator running', async () => {
+  const w = world();
+  try {
+    const owner = w.procs.owner();
+    w.emulators.onBoot = () => {
+      w.registry().releaseOwn(owner, null);
+    };
+    await assert.rejects(w.registry().claim(android(w, owner, 'a')), /^Refusal: lane \w+ has ended/);
+    assert.deepEqual(
+      w.emulators.all().map(d => d.booted),
+      [false],
+    );
+  } finally {
+    w.close();
+  }
+});
+
+test('a lane parked while its emulator boots keeps the lane, says what became of the emulator, and leaves none running', async () => {
+  const w = world();
+  try {
+    const owner = w.procs.owner();
+    w.emulators.onBoot = () => {
+      const [lane] = w.registry().status().lanes;
+      const found = lane && w.registry().find(owner, lane.worktree);
+      assert.ok(found && parkNow(w.registry(), found));
+    };
+    await assert.rejects(
+      w.registry().claim(android(w, owner, 'a')),
+      /^Refusal: lane \w+ lost agentlane-emu-\w+ while a claim was starting it, because the lane was parked/,
+    );
+    assert.equal(w.registry().status().lanes.length, 1);
+    assert.deepEqual(
+      w.emulators.all().map(d => d.booted),
+      [false],
+    );
   } finally {
     w.close();
   }
