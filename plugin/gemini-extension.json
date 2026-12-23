@@ -1,6 +1,6 @@
 {
   "name": "agentlane",
-  "version": "0.8.0-rc.1",
+  "version": "0.8.0",
   "description": "Give each AI coding agent its own running app and a shared map of how to test it. Run web, iOS and Android side by side with Claude Code, Codex, Grok Build (Cursor), GitHub Copilot, Gemini CLI and Antigravity.",
   "mcpServers": {
     "device": {

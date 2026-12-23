@@ -2,7 +2,7 @@
 
 Newest first.
 
-## Unreleased
+## 0.8.0
 
 One sentence to your coding agent now starts a web or Expo app, test runs that reach another worktree's code are stopped, and an idle iOS simulator needs about a quarter of the memory.
 
