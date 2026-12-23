@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { tryLock, unlock } from '../driver/lock.ts';
 import { TOOL } from '../name.ts';
 import type { ProcessIdentity } from '../processes.ts';
 import type { ServiceSystem } from '../services/system.ts';
@@ -34,7 +35,7 @@ interface Kept {
 
 export interface InstallDeps {
   stateDir: string;
-  system: Pick<ServiceSystem, 'running' | 'descendants'>;
+  system: Pick<ServiceSystem, 'processes' | 'running' | 'descendants'>;
   me: ProcessIdentity;
   log: (line: string) => void;
 }
@@ -57,19 +58,7 @@ function readNote(file: string): Kept | null {
   }
 }
 
-/** Writes a note where there is none, and says whether it did. */
-function addNote(file: string, note: Note): boolean {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  try {
-    fs.writeFileSync(file, JSON.stringify(note), { flag: 'wx', mode: 0o600 });
-    return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
-    throw error;
-  }
-}
-
-function replaceNote(file: string, note: Note): void {
+function writeNote(file: string, note: Note): void {
   const temp = `${file}.${String(process.pid)}.tmp`;
   fs.writeFileSync(temp, JSON.stringify(note), { mode: 0o600 });
   fs.renameSync(temp, file);
@@ -102,6 +91,35 @@ function leftHalfWritten(note: Note, ended: number): boolean {
   }
 }
 
+/** What the next step is for `dir`: to wait for an install that runs, to leave its node_modules alone, or to install. */
+type Turn =
+  | { kind: 'wait'; running: boolean }
+  | { kind: 'leave'; cutOff: boolean }
+  | { kind: 'install'; note: Note; file: string; halfWritten: boolean };
+
+function takeTurn({ stateDir, system, me }: InstallDeps, dir: string, seenRunning: number): Turn {
+  const file = noteFile(stateDir, dir);
+  const lock = `${file}.lock`;
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  if (!tryLock(lock, me, system.processes).acquired) return { kind: 'wait', running: false };
+  try {
+    const kept = readNote(file);
+    const running = kept ? runs(system, kept.note) : false;
+    if (running === undefined) return { kind: 'leave', cutOff: false };
+    if (running) return { kind: 'wait', running };
+    const halfWritten = kept !== null && leftHalfWritten(kept.note, Math.max(kept.beat, seenRunning));
+    if (fs.existsSync(path.join(dir, 'node_modules')) && !halfWritten) {
+      fs.rmSync(file, { force: true });
+      return { kind: 'leave', cutOff: kept !== null };
+    }
+    const note: Note = { dir, started: halfWritten ? kept.note.started : Date.now(), by: me, running: [] };
+    writeNote(file, note);
+    return { kind: 'install', note, file, halfWritten };
+  } finally {
+    unlock(lock, me);
+  }
+}
+
 /**
  * Runs an install that does nothing where `dir` has a node_modules, after any other `up`'s install there has ended. One
  * that an earlier `up` was cut off in is taken away first, so that it runs again, and only when it's still as that left it.
@@ -111,59 +129,54 @@ export async function installPackages<T>(
   dir: string,
   install: (onStart: (pid: number) => void) => Promise<T>,
 ): Promise<T> {
-  const file = noteFile(deps.stateDir, dir);
-  const modules = path.join(dir, 'node_modules');
+  const { system } = deps;
   const say = (line: string) => {
     deps.log(`${TOOL} up: ${line}`);
   };
   const nothing = () => undefined;
-  for (let seenRunning = 0; ;) {
-    const kept = readNote(file);
-    const running = kept ? runs(deps.system, kept.note) : false;
-    if (running === undefined) return install(nothing);
-    if (running) {
+  let seenRunning = 0;
+  let turn = takeTurn(deps, dir, seenRunning);
+  for (; turn.kind === 'wait'; turn = takeTurn(deps, dir, seenRunning)) {
+    if (turn.running) {
       if (seenRunning === 0) say(`an install that another up started still runs in ${dir}, so this one waits for it`);
       seenRunning = Date.now();
-      await new Promise(resolve => setTimeout(resolve, WAIT_MS));
-      continue;
     }
-    const cut = kept !== null && leftHalfWritten(kept.note, Math.max(kept.beat, seenRunning));
-    if (kept) fs.rmSync(file, { force: true });
-    if (fs.existsSync(modules) && !cut) {
-      if (kept)
-        say(
-          `an earlier up was cut off while it installed packages in ${dir}. The node_modules there now ${wholeInstall(dir) ? 'looks finished' : 'has changed since'}, so up leaves it alone. If the app lacks packages, stop what runs from that folder, delete its node_modules and run up again`,
-        );
-      return install(nothing);
+    await new Promise(resolve => setTimeout(resolve, WAIT_MS));
+  }
+  if (turn.kind === 'leave') {
+    if (turn.cutOff)
+      say(
+        `an earlier up was cut off while it installed packages in ${dir}. The node_modules there now ${wholeInstall(dir) ? 'looks finished' : 'has changed since'}, so up leaves it alone. If the app lacks packages, stop what runs from that folder, delete its node_modules and run up again`,
+      );
+    return install(nothing);
+  }
+
+  const { note, file, halfWritten } = turn;
+  let shell: ProcessIdentity | undefined;
+  const beat = setInterval(() => {
+    const below = shell && note.running.length < 2 ? (system.descendants(shell.pid) ?? []) : [];
+    if (shell && below.length > 0) {
+      note.running = [shell, ...identities(system, below)];
+      writeNote(file, note);
+      return;
     }
-    const note: Note = { dir, started: cut ? kept.note.started : Date.now(), by: deps.me, running: [] };
-    if (!addNote(file, note)) continue;
-    let shell: ProcessIdentity | undefined;
-    const beat = setInterval(() => {
-      const below = shell && note.running.length < 2 ? (deps.system.descendants(shell.pid) ?? []) : [];
-      if (shell && below.length > 0) {
-        note.running = [shell, ...identities(deps.system, below)];
-        replaceNote(file, note);
-        return;
-      }
-      const now = new Date();
-      fs.utimes(file, now, now, nothing);
-    }, BEAT_MS);
-    try {
-      if (cut) {
-        say(
-          `an earlier up was cut off while it installed packages in ${dir}, so up deletes the half-written node_modules it left and installs again`,
-        );
-        await fs.promises.rm(modules, { recursive: true, force: true, maxRetries: 3 });
-      }
-      return await install(pid => {
-        [shell] = identities(deps.system, [{ pid }]);
-        note.running = shell ? [shell] : [];
-        replaceNote(file, note);
-      });
-    } finally {
-      clearInterval(beat);
-      fs.rmSync(file, { force: true });
+    const now = new Date();
+    fs.utimes(file, now, now, nothing);
+  }, BEAT_MS);
+  try {
+    if (halfWritten) {
+      say(
+        `an earlier up was cut off while it installed packages in ${dir}, so up deletes the half-written node_modules it left and installs again`,
+      );
+      await fs.promises.rm(path.join(dir, 'node_modules'), { recursive: true, force: true, maxRetries: 3 });
     }
+    return await install(pid => {
+      [shell] = identities(system, [{ pid }]);
+      note.running = shell ? [shell] : [];
+      writeNote(file, note);
+    });
+  } finally {
+    clearInterval(beat);
+    fs.rmSync(file, { force: true });
   }
 }
