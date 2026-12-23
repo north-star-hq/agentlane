@@ -18,6 +18,7 @@ import { laneHasEnded, laneLastCall } from '../registry/touch.ts';
 import type { Lane } from '../registry/types.ts';
 import { describeStop, judgeLeader, stopService } from '../services/services.ts';
 import type { ServiceSystem } from '../services/system.ts';
+import { stopExpoBuild } from './expo-build.ts';
 import { laneDir, readUpRecord } from './lane-files.ts';
 import { browserControl, clearDeviceState } from './release.ts';
 
@@ -120,6 +121,7 @@ async function stopEverything(deps: ParkDeps, registry: Registry, dir: string, l
     if (outcome.kind === 'stopped' || outcome.kind === 'already-gone') notes.push(line);
     else problems.push(line);
   }
+  await stopExpoBuild(laneDir(dir, lane.id), into);
   await clearDeviceState(
     { env: deps.env, sim: deps.sim ?? null, ...(deps.adb ? { adb: deps.adb } : {}) },
     lane,

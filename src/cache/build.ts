@@ -18,6 +18,8 @@ export interface CachedBuildOptions {
   key: () => Promise<string>;
   install: (output: string) => Promise<void>;
   build: () => Promise<string>;
+  /** The key of what the build was made from, for a build that knows it; without it, of what is there once it is done. */
+  builtKey?: () => Promise<string>;
   /** Lets a miss wait for another process already building the same key, instead of building it twice. */
   wait?: BuildWait;
 }
@@ -197,7 +199,7 @@ async function buildAndStore(
   };
   let storedKey: string;
   try {
-    storedKey = await options.key();
+    storedKey = await (options.builtKey ?? options.key)();
   } catch (error) {
     problems.push(`the key could not be recomputed after the build, so nothing was stored: ${message(error)}`);
     return result;

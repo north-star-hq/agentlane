@@ -52,7 +52,7 @@ import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { identityOf, type ProcessIdentity } from '../processes.ts';
 import type { HookName, MobileConfig, PlatformConfig, ProjectConfig, ProjectPlatform, ServiceConfig } from '../project/config.ts';
 import { envNotes, type Guess, type WorkedOut, type WorkedOutIos } from '../project/detect.ts';
-import { EXPO_IOS_ENV, EXPO_IOS_SCRIPT, isExpoBuild } from '../project/expo.ts';
+import { expoBuildLack, isExpoBuild } from '../project/expo.ts';
 import { asMobile, findProjectConfig, forPlatform, loadProjectConfig, withoutApp } from '../project/config.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
 import { installHookFolder } from '../project/install.ts';
@@ -99,7 +99,16 @@ import type { DoctorReport } from './doctor.ts';
 import { bringUpMark } from './exec-up.ts';
 import { bundlerPort, diagnose, dialArguments, reversePorts, SHARED_DATABASE } from './doctor.ts';
 import { beginFirstUp, firstUpFailure, isIosStart, isWebStart, proveFirstUp, type FirstUp } from './first-up.ts';
-import { expoBuildNote, stopExpoBuild } from './expo-build.ts';
+import {
+  buildFailed,
+  builtApp,
+  builtCodeVariable,
+  expoBuildNote,
+  expoVariables,
+  keepApp,
+  leaveExpoBuilds,
+  stopExpoBuild,
+} from './expo-build.ts';
 import { bundleCode, proveApp, takeBundleId } from './first-ios.ts';
 import { driverVariables } from './maestro-env.ts';
 import { androidBuildEnvironment, projectFindings, toolchainFindings, Unmet } from './preflight.ts';
@@ -353,61 +362,93 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
     return { source: 'installed', reason: 'no-build-hook' };
   }
   const expo = isExpoBuild(config.hooks.build);
-  const laneEnv = expo ? { ...ctx.env, [EXPO_IOS_ENV]: EXPO_IOS_SCRIPT } : ctx.env;
+  const laneEnv = expo ? { ...ctx.env, ...expoVariables(config) } : ctx.env;
   const env = config.app.platform === 'android' ? await androidBuildEnvironment(laneEnv, ctx.deps.toolchain) : laneEnv;
   const build = async (): Promise<string> => {
     if (output === null) recordApp(ctx, null);
     if (expo) ctx.deps.log(`${TOOL} up: ${expoBuildNote(ctx.dir)}`);
     await hook({ ...ctx, env }, 'build');
-    if (output !== null) {
-      const app = path.resolve(config.dir, output);
-      await install(app);
-      return app;
-    }
-    return installedApp(ctx, config.app.bundleId);
+    const app = expo ? builtApp(ctx.dir) : output === null ? null : path.resolve(config.dir, output);
+    if (app === null) return installedApp(ctx, config.app.bundleId);
+    await install(app);
+    return app;
   };
   const cacheConfig = config.buildCache;
   if (!cacheConfig) {
     await build();
+    if (expo) {
+      recordExpoApp(ctx, null);
+      await leaveExpoBuilds(ctx.dir, ctx.deps.log);
+    }
     return { source: 'build', reason: 'no-cache-config' };
   }
   const cache = new BuildCache({ dir: await cacheDirFor(config.dir), config: cacheConfig });
   const builder = identityOf(ctx.deps.processes, process.pid);
   const digests: FileDigests = new Map();
-  return cachedBuild({
-    cache,
-    variant: config.app.variant,
-    worktree: ctx.lane.worktree,
-    mode,
-    key: async () =>
-      computeKey({
-        root: config.dir,
-        inputs: cacheConfig.inputs,
-        platform: config.app.platform,
-        variant: config.app.variant,
-        toolchain:
-          config.app.platform === 'ios'
-            ? await ctx.deps.toolchain.xcodeVersion()
-            : await ctx.deps.toolchain.androidToolchain(config.dir, env),
-        ...(cacheConfig.envFile !== undefined ? { envFile: cacheConfig.envFile } : {}),
-        env: laneEnv,
-        digests,
-      }),
-    install,
-    build,
-    ...(builder
-      ? {
-          wait: {
-            builder,
-            processes: ctx.deps.processes,
-            clock: ctx.deps.clock,
-            log: line => {
-              ctx.deps.log(`${TOOL} up: build: ${line}`);
+  const key = async (variables: Record<string, string> = {}) =>
+    computeKey({
+      root: config.dir,
+      inputs: cacheConfig.inputs,
+      platform: config.app.platform,
+      variant: config.app.variant,
+      toolchain:
+        config.app.platform === 'ios'
+          ? await ctx.deps.toolchain.xcodeVersion()
+          : await ctx.deps.toolchain.androidToolchain(config.dir, env),
+      ...(cacheConfig.envFile !== undefined ? { envFile: cacheConfig.envFile } : {}),
+      env: { ...laneEnv, ...variables },
+      digests,
+    });
+  const builtKey = () => key(builtCodeVariable(ctx.dir));
+  const run = () =>
+    cachedBuild({
+      cache,
+      variant: config.app.variant,
+      worktree: ctx.lane.worktree,
+      mode,
+      key: () => key(),
+      ...(expo ? { builtKey } : {}),
+      install,
+      build,
+      ...(builder
+        ? {
+            wait: {
+              builder,
+              processes: ctx.deps.processes,
+              clock: ctx.deps.clock,
+              log: line => {
+                ctx.deps.log(`${TOOL} up: build: ${line}`);
+              },
             },
-          },
-        }
-      : {}),
-  });
+          }
+        : {}),
+    });
+  if (!expo) return run();
+  for (;;) {
+    const result = await run().catch(async (error: unknown) => {
+      if (buildFailed(ctx.dir)) await leaveExpoBuilds(ctx.dir, ctx.deps.log);
+      throw error;
+    });
+    const changed = result.source === 'build' && (await key()) !== (await builtKey());
+    if (result.source === 'build') {
+      const found = result.storedKey === undefined ? null : await cache.lookup(result.storedKey, config.app.variant);
+      recordExpoApp(ctx, found?.hit ? found.entry.output : null);
+    }
+    await leaveExpoBuilds(ctx.dir, ctx.deps.log);
+    if (!changed) return result;
+    ctx.deps.log(
+      `${TOOL} up: the app's native code changed while it was being built, so up builds it again from what is there now`,
+    );
+  }
+}
+
+/** Has the lane's record name an app it can keep, the cache's copy or its own, before the build it was installed from goes. */
+function recordExpoApp(ctx: DeviceCtx, cached: string | null): void {
+  const app = builtApp(ctx.dir);
+  if (readUpRecord(ctx.dir)?.app !== app) return;
+  const file = cached ?? keepApp(ctx.dir, app);
+  const stamp = fileStamp(file);
+  recordApp(ctx, stamp && { file, stamp });
 }
 
 function describeBuild(result: BuildSummary): string {
@@ -1042,6 +1083,8 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       );
       const unmet = project.find(f => !f.ok);
       if (unmet) throw new Unmet(unmet, deps.clock.now() - started);
+      const lack = expoBuildLack(config);
+      if (lack) throw new Unmet({ name: 'iOS build', ok: false, detail: lack.found, fix: lack.fix }, deps.clock.now() - started);
       return [...found.findings, ...project];
     },
     findings => findings.map(f => (DETAILED_FINDINGS.has(f.name) ? f.detail : f.name)).join('; '),

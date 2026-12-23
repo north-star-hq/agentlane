@@ -37,6 +37,7 @@
   "files": [
     "dist",
     "schema",
+    "scripts/expo-ios.mjs",
     "scripts/expo-ios.sh",
     "skills",
     "CHANGELOG.md",

@@ -1,15 +1,25 @@
 #!/bin/sh
 # Builds the iOS app of an Expo project that has no ios folder of its own, for the hooks `agentlane up` writes.
 # Run in the project's folder with a lane's variables:
-#   expo-ios.sh key                   prints what the app's native code depends on
-#   expo-ios.sh build <lane folder>   builds it for the lane's simulator into .expo/agentlane/App.app
-#   expo-ios.sh stop <lane folder>    ends a build that was left running, and removes what it made
+#   expo-ios.sh key                             prints a key of what the app's native code is made from
+#   expo-ios.sh build <lane folder>             builds the app, or waits for the build of the same native code there is
+#   expo-ios.sh leave <lane folder> <up's pid>  drops what that up, or one that is gone, came for with the lane
+#   expo-ios.sh stop <lane folder>              drops everything the lane came for
+# A build is a folder in .expo/agentlane named by its key. It holds the copy of the project it is made from, then App.app
+# or failed, and in for/ a link to each up that came for it. A build no lane is there for ends, and its folder goes.
 # Xcode keeps nothing of a build that is killed, and an agent may kill the command that started this one after two
-# minutes. So the build runs in a session of its own, and the next `expo-ios.sh build` for the lane waits for it.
+# minutes. So the build runs in a session of its own.
 set -eu
 
-out=.expo/agentlane
-app=$out/App.app
+if [ -n "${AGENTLANE_EXPO_IOS_SETS-}" ]; then
+  set -a
+  eval "$AGENTLANE_EXPO_IOS_SETS"
+  set +a
+fi
+
+tools=$(cd "$(dirname "$0")" && pwd -P)
+project=$(pwd -P)
+builds=$project/.expo/agentlane
 
 die() {
   echo "error: $*" >&2
@@ -21,15 +31,70 @@ package_file() {
 }
 
 native_key() {
-  sources=$(node "$(package_file expo/bin/fingerprint)" fingerprint:generate --platform ios)
-  hash=$(printf '%s' "$sources" | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).hash')
-  if [ -z "$hash" ] || [ "$hash" = undefined ]; then die "Expo's fingerprint gave no hash"; fi
-  echo "$hash cocoapods $(pod --version) script $(cksum <"$0" | cut -d ' ' -f 1)"
+  node "$tools/expo-ios.mjs" key "$1" "$(pod --version)"
+}
+
+take_copy() {
+  new=$builds/new.$$
+  trap 'rm -rf "${new:?}"' EXIT
+  rm -rf "${new:?}"
+  mkdir -p "$new"
+  node "$tools/expo-ios.mjs" copy "$new/app"
+  key=$(native_key "$new/app")
+}
+
+alive() {
+  kill -0 "$1" 2>/dev/null
+}
+
+# The process groups that build $1.
+workers() {
+  # shellcheck disable=SC2009
+  ps -Aww -o pgid=,command= | BUILD=$1 awk 'index($0, "expo-ios.sh work " ENVIRON["BUILD"]) { print $1 }' | sort -u
+}
+
+finished() {
+  [ -d "$1/App.app" ] || [ -e "$1/failed" ]
+}
+
+wanted() {
+  for link in "$1"/for/*; do
+    if [ "$(readlink "$(readlink "$link" || echo gone)")" = "$1" ]; then return 0; fi
+  done
+  return 1
+}
+
+end_build() {
+  for signal in TERM KILL; do
+    for group in $(workers "$1"); do kill -"$signal" "-$group" 2>/dev/null || true; done
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      if [ -z "$(workers "$1")" ]; then break 2; fi
+      sleep 1
+    done
+  done
+  # Compilers that outlive xcodebuild for a moment may still write there.
+  if ! rm -rf "${1:?}"; then
+    sleep 3
+    rm -rf "${1:?}"
+  fi
+}
+
+end_unwanted() {
+  case $1 in
+    */new.*) if alive "${1##*.}"; then return 0; fi ;;
+  esac
+  if ! wanted "$1"; then end_build "$1"; fi
+}
+
+let_go() {
+  came_for=$(readlink "$1") || return 0
+  rm -f "${1:?}"
+  end_unwanted "$came_for"
 }
 
 # Expo's developer menu opens over an app at its first launch, unless the app's Info.plist says otherwise.
 keep_dev_menu_closed() {
-  for plist in "$work"/ios/*/Info.plist; do
+  for plist in ios/*/Info.plist; do
     for setting in IsOnboardingFinished:true ShowsAtLaunch:false ShowFloatingActionButton:false; do
       name=EXDevMenu${setting%:*}
       if ! plutil -extract "$name" raw -o - "$plist" >/dev/null 2>&1; then
@@ -39,129 +104,130 @@ keep_dev_menu_closed() {
   done
 }
 
-# Expo's prebuild writes to package.json and app.json as well as to ios, so it runs on a copy.
-generate() {
-  rm -rf "$work"
-  mkdir -p "$work" "$state/home"
-  # shellcheck disable=SC2016
-  find . -mindepth 1 -maxdepth 1 \
-    ! -name node_modules ! -name .expo ! -name .git ! -name android ! -name ios \
-    -exec sh -c 'cp -R "$@" "$0"' "$work" {} +
-  expo=$(package_file expo/bin/cli)
-  # Expo names an app that has no bundle id after the Expo account signed in on this Mac, unless it finds none.
-  (cd "$work" && CI=1 __UNSAFE_EXPO_HOME_DIRECTORY="$state/home" node "$expo" prebuild --platform ios --no-install)
-  if package_file expo-dev-client/package.json >/dev/null 2>&1; then keep_dev_menu_closed; fi
-  cd "$work/ios"
-  if ! pod install; then pod install --repo-update; fi
-  cd "$project"
+drop_working_files() {
+  rm -rf "${build:?}/work" "${build:?}/xcode" "${build:?}/home"
 }
 
-compile() {
-  workspace=$(find "$work/ios" -maxdepth 1 -name '*.xcworkspace')
+# Expo's prebuild writes to package.json and app.json as well as to ios, so it runs on a copy of the copy.
+make_app() {
+  mkdir "$build/home"
+  node "$tools/expo-ios.mjs" clone "$build/app" "$build/work"
+  expo=$(package_file expo/bin/cli)
+  menu=$(package_file expo-dev-client/package.json 2>/dev/null) || menu=
+  cd "$build/work"
+  # Expo names an app that has no bundle id after the Expo account signed in on this Mac, unless it finds none.
+  CI=1 __UNSAFE_EXPO_HOME_DIRECTORY="$build/home" node "$expo" prebuild --platform ios --no-install ||
+    die "Expo's prebuild failed on the copy of $project that up builds from. If the error above names a file the project has, a config plugin reads it from outside that folder, or git ignores it"
+  if [ -n "$menu" ]; then keep_dev_menu_closed; fi
+  cd ios
+  pod install || pod install --repo-update
+  workspace=$(find . -maxdepth 1 -name '*.xcworkspace')
   [ -d "$workspace" ] || die "Expo's prebuild made no Xcode workspace"
   scheme=$(basename "$workspace" .xcworkspace)
   xcodebuild \
-    -workspace "$workspace" \
+    -workspace "$build/work/ios/$scheme.xcworkspace" \
     -scheme "$scheme" \
     -configuration Debug \
     -sdk iphonesimulator \
     -destination "platform=iOS Simulator,id=$AGENTLANE_DEVICE" \
-    -derivedDataPath "$state/xcode" \
+    -derivedDataPath "$build/xcode" \
     -quiet \
     COMPILER_INDEX_STORE_ENABLE=NO \
     build
-  mv "$state/xcode/Build/Products/Debug-iphonesimulator/$scheme.app" "$app"
+  cd "$project"
+  [ "$(native_key "$build/app")" = "${build##*/}" ] ||
+    die "something the app is built from outside its own folder, such as an installed package, changed while it was being built. Run up again to build it from what is there now"
+  mv "$build/xcode/Build/Products/Debug-iphonesimulator/$scheme.app" "$build/App.app"
 }
 
-make_app() {
-  mkdir -p "$out"
-  rm -rf "$app"
-  key=$(cat "$state/key")
-  if [ -z "$key" ] || [ "$(cat "$work/ios/.agentlane" 2>/dev/null)" != "$key" ]; then
-    generate
-    printf '%s' "$key" >"$work/ios/.agentlane"
-  fi
-  compile
-}
+usage="usage: expo-ios.sh key | build <lane folder> | leave <lane folder> <up's pid> | stop <lane folder>"
 
-running() {
-  pid=$(cat "$state/pid" 2>/dev/null) && ps -ww -o command= -p "$pid" | grep -qF "expo-ios.sh work $lane"
-}
+case ${1-} in
+  key)
+    if [ -z "${AGENTLANE_EXPO_IOS_KEY-}" ]; then take_copy; fi
+    echo "${AGENTLANE_EXPO_IOS_KEY:-$key}"
+    ;;
 
-start() {
-  mkdir -p "$state"
-  rm -f "$state/code"
-  printf '%s' "$1" >"$state/key"
-  printf '%s' "$project" >"$state/project"
-  PID_FILE="$state/pid" node -e '
-    const { spawn } = require("node:child_process");
-    const worker = spawn("sh", process.argv.slice(1), { detached: true, stdio: ["ignore", "inherit", "inherit"] });
-    require("node:fs").writeFileSync(process.env.PID_FILE, String(worker.pid));
-    worker.unref();
-  ' "$0" work "$lane"
-}
-
-wait_for_build() {
-  while [ ! -e "$state/code" ] && running; do sleep 1; done
-}
-
-stop() {
-  if running; then kill -TERM "-$pid"; fi
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    if ! running; then break; fi
-    sleep 1
-  done
-  if running; then kill -KILL "-$pid"; fi
-  if [ -e "$state/project" ] && cd "$(cat "$state/project")" 2>/dev/null; then remove "$work"; fi
-  remove "$state"
-}
-
-# Compilers that outlive xcodebuild for a moment may still write there.
-remove() {
-  if ! rm -rf "$1"; then
-    sleep 3
-    rm -rf "$1"
-  fi
-}
-
-usage="usage: expo-ios.sh key | build <lane folder> | stop <lane folder>"
-if [ "${1-}" = key ]; then
-  native_key
-  exit
-fi
-lane=${2:?"$usage"}
-project=$PWD
-state=${lane:?}/expo-ios
-work=$out/build-$(basename "$lane")
-
-case $1 in
   build)
+    lane=${2:?"$usage"}
+    up=${AGENTLANE_EXPO_IOS_UP:-$PPID}
+    mine=$lane/expo-ios/$up
     [ "${AGENTLANE_PLATFORM-}" = ios ] ||
       die "this hook builds only the iOS app: add a build for ${AGENTLANE_PLATFORM-another platform} to hooks.build in agentlane.json"
-    trap 'stop; exit 130' INT
-    key=$(native_key) || key=
-    if running || [ -e "$state/code" ]; then
-      echo "waiting for the iOS build that an earlier up started for this lane"
-      wait_for_build
+    trap 'let_go "$mine"; exit 130' INT
+    take_copy
+    build=$builds/$key
+    mkdir -p "$lane/expo-ios" "$new/for"
+    ln -sfn "$build" "$mine"
+    link_to_me=for/$(basename "$lane").$up
+    if [ ! -e "$build" ]; then
+      [ "$(native_key "$new/app")" = "$key" ] ||
+        die "the app config gives another result each time it is read, so up can't tell which code a build is of. Take out what changes by itself, such as the time, and run up again"
+      ln -s "$mine" "$new/$link_to_me"
+      : >"$new/worker.0"
+      # A rename fails where there is a folder with files in it, so of two that come at once one makes the build.
+      node -e 'require("node:fs").renameSync(process.argv[1], process.argv[2])' "$new" "$build" 2>/dev/null || true
     fi
-    if [ ! -e "$state/code" ] || [ "$(cat "$state/key")" != "$key" ]; then start "$key"; fi
-    wait_for_build
-    [ -e "$state/code" ] || die "the iOS build was killed"
-    code=$(cat "$state/code")
-    rm -rf "$state"
-    exit "$code"
+    ln -sfn "$mine" "$build/$link_to_me"
+    for other in "$lane"/expo-ios/*; do
+      if ! alive "${other##*/}"; then let_go "$other"; fi
+    done
+    for other in "$builds"/*; do end_unwanted "$other"; done
+
+    if finished "$build" || [ -n "$(workers "$build")" ]; then
+      echo "taking the build of this native code that an earlier up started"
+    else
+      node -e '
+        const { spawn } = require("node:child_process");
+        const [build, script] = process.argv.slice(1);
+        spawn("sh", [script, "work", build], { detached: true, stdio: "ignore" }).unref();
+      ' "$build" "$tools/expo-ios.sh"
+    fi
+    echo "the build writes its output to $build/log"
+    until finished "$build"; do
+      if [ -z "$(workers "$build")" ] && ! finished "$build"; then
+        die "the iOS build was ended before it was done, as when its lane is released. Run up again to build the app"
+      fi
+      sleep 1
+    done
+    cat "$build/log"
+    if [ -e "$build/failed" ]; then exit "$(cat "$build/failed")"; fi
     ;;
+
   work)
+    build=${2:?"$usage"}
     trap 'exit 143' TERM
+    for mark in "$build"/worker.*; do last=${mark##*.}; done
+    if workers "$build" | grep -qx "$last"; then exit; fi
+    mv "$mark" "$build/worker.$$" 2>/dev/null || exit 0
+    if finished "$build"; then exit; fi
+    drop_working_files
     set +e
     (
       set -e
       make_app
-    )
+    ) >"$build/log" 2>&1
     code=$?
-    rm -rf "$work" "${state:?}/xcode" "${state:?}/home"
-    echo "$code" >"$state/code"
+    if [ "$code" != 0 ]; then
+      echo "$code" >"$build/code"
+      mv "$build/code" "$build/failed"
+    fi
+    drop_working_files
     ;;
-  stop) stop ;;
+
+  leave)
+    lane=${2:?"$usage"}
+    up=${3:?"$usage"}
+    if [ -e "$lane/expo-ios/$up/failed" ]; then end_build "$(readlink "$lane/expo-ios/$up")"; fi
+    for link in "$lane"/expo-ios/*; do
+      if [ "${link##*/}" = "$up" ] || ! alive "${link##*/}"; then let_go "$link"; fi
+    done
+    ;;
+
+  stop)
+    lane=${2:?"$usage"}
+    for link in "$lane"/expo-ios/*; do let_go "$link"; done
+    ;;
+
   *) die "$usage" ;;
 esac

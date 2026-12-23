@@ -412,7 +412,7 @@ const EXPO = {
 
 const iosOf = (p: Project): WorkedOutIos => workOutIos(readProject(p.dir, p.env, p.state));
 
-test("an Expo app in a workspace builds and starts in its own folder, with its start script's variables, id, scheme and development client", t => {
+test('an Expo app in a workspace builds and starts in its own folder, with its id, scheme and development client', t => {
   const p = project(t, {
     'package.json': { private: true, scripts: { dev: 'turbo run start' }, devDependencies: { turbo: '2' } },
     'pnpm-lock.yaml': '',
@@ -428,10 +428,9 @@ test("an Expo app in a workspace builds and starts in its own folder, with its s
     bundleId: 'com.example.built',
     scheme: 'shop',
     launch: 'dev-client',
-    output: 'apps/mobile/.expo/agentlane/App.app',
   });
   assert.equal(config.web, undefined);
-  assert.equal(config.hooks?.build, 'cd apps/mobile && APP_VARIANT=development sh "$AGENTLANE_EXPO_IOS" build "$AGENTLANE_LOGS"');
+  assert.equal(config.hooks?.build, 'cd apps/mobile && sh "$AGENTLANE_EXPO_IOS" build "$AGENTLANE_LOGS"');
   const { metro } = config.services as { metro: { start: string; cwd: string } };
   assert.equal(metro.cwd, 'apps/mobile');
   assert.equal(metro.start, 'EXPO_NO_TYPESCRIPT_SETUP=1 exec pnpm run start --port "$AGENTLANE_METRO_PORT"');
@@ -448,6 +447,21 @@ const NOT_ON_IOS: [string, Record<string, unknown>, RegExp][] = [
     'loads variables the build may need',
     { 'package.json': { ...EXPO, scripts: { start: 'dotenv -e .env.development -- expo start' } } },
     /the start script gets its variables through dotenv, and the iOS build may need them too/,
+  ],
+  [
+    'asks for an Expo with no fingerprint',
+    { 'package.json': { ...EXPO, dependencies: { expo: '~51.0.39' } } },
+    /Expo 51 has no fingerprint[\s\S]*to fix: upgrade the project to Expo 52 or later/,
+  ],
+  [
+    'has an Expo with no fingerprint installed',
+    { 'package.json': { ...EXPO, dependencies: { expo: 'latest' } }, 'node_modules/expo/package.json': { version: '50.0.2' } },
+    /Expo 50 has no fingerprint/,
+  ],
+  [
+    'leaves iOS out of its platforms',
+    { 'package.json': EXPO, 'app.json': { expo: { platforms: ['web'] } } },
+    /app\.json leaves iOS out of its platforms\nto fix: add ios to platforms in app\.json/,
   ],
   ["isn't Expo's", { 'package.json': VITE }, /up works out a mobile app only from Expo's dev server/],
 ];

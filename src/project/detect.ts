@@ -6,7 +6,7 @@ import { setupFix } from '../agents/skills.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { shellQuote } from '../registry/format.ts';
 import { UsageError } from '../registry/refusal.ts';
-import { saysProduction, scriptsOf, shellLine } from './commands.ts';
+import { saysProduction, scriptsOf } from './commands.ts';
 import { configElsewhere, unseenDefaultBranch } from './other-configs.ts';
 import { expoFolderSeen, iosLack, iosParts, readExpoApp, webLack } from './expo.ts';
 import { installHook, unknownInInstall, type PlacedPackage } from './install.ts';
@@ -617,7 +617,7 @@ export function workOutWeb(project: Project): WorkedOut {
 
 /** The config of an Expo project that has none, for its iOS app. */
 export function workOutIos(project: Project): WorkedOutIos {
-  const { server, start, files } = project;
+  const { server, start, top } = project;
   const { pkg } = server;
   if (!isExpo(project)) {
     throw new CantWorkOut(
@@ -628,12 +628,11 @@ export function workOutIos(project: Project): WorkedOutIos {
   }
   const { plan, command, cwd, hooks, setup } = common(project, METRO_SERVICE, server.start.env);
   const own = byHand(`write ${CONFIG_FILE} with an app block and the project's own build in its build hook`);
-  const lack = iosLack(pkg, server.start, files, own);
+  const lack = iosLack(top, pkg, server.start, own);
   if (lack) throw new CantWorkOut(start, lack.found, lack.fix);
   const app = readExpoApp(pkg);
   const web = webLack(pkg) === null;
-  const sets = shellLine(server.start.expo?.sets ?? []);
-  const parts = (bundleId: string) => iosParts(app, { bundleId, start: command, sets, cwd, readySeconds: READY_SECONDS });
+  const parts = (bundleId: string) => iosParts(app, { bundleId, start: command, cwd, readySeconds: READY_SECONDS });
   const appJson = path.posix.join(pkg.folder, 'app.json');
   const [first, ...rest] = plan.guesses;
   return {
