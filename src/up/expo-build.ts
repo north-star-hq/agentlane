@@ -12,7 +12,7 @@ const execFileAsync = promisify(execFile);
 /** Where the script links each build that an `up` of the lane whose files are in `dir` came for, by that up's pid. */
 const buildsOf = (dir: string) => path.join(dir, 'expo-ios');
 const buildOfThisUp = (dir: string) => fs.readlinkSync(path.join(buildsOf(dir), String(process.pid)));
-const leftBuild = (dir: string) => fs.existsSync(buildsOf(dir)) && fs.readdirSync(buildsOf(dir)).length > 0;
+const leftBuilds = (dir: string) => (fs.existsSync(buildsOf(dir)) ? fs.readdirSync(buildsOf(dir)).length : 0);
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -50,14 +50,14 @@ export function keepApp(dir: string, app: string): string {
 
 /** What to say as Expo's iOS app starts to build for a lane whose files are in `dir`. */
 export function expoBuildNote(dir: string): string {
-  return leftBuild(dir)
-    ? "an earlier up was cut off in this lane's iOS build, so this one goes on with it, or builds again if the native code has changed"
-    : 'building the iOS app, which takes minutes. Later lanes reuse the build until the native code changes';
+  return leftBuilds(dir) > 0
+    ? "an earlier up was cut off in this lane's iOS build, so this one goes on with it, or builds again if the native code has changed. If this one is cut off too, run it again"
+    : 'building the iOS app, which takes minutes. If this command is cut off, the build goes on: run it again. Later lanes reuse the build until the native code changes';
 }
 
 /** Drops the build this `up` came for and those of ups that were cut off, once the lane has its app or the build has failed. */
 export async function leaveExpoBuilds(dir: string, log: (line: string) => void): Promise<void> {
-  if (!leftBuild(dir)) return;
+  if (leftBuilds(dir) === 0) return;
   try {
     await execFileAsync('sh', [EXPO_IOS_SCRIPT, 'leave', dir, String(process.pid)], { cwd: dir });
   } catch (error) {
@@ -65,11 +65,20 @@ export async function leaveExpoBuilds(dir: string, log: (line: string) => void):
   }
 }
 
-/** Ends an iOS build that an `up` which was cut off left in the lane whose files are in `dir`, and says so in `into`. */
-export async function stopExpoBuild(dir: string, into: Pick<Teardown, 'notes' | 'problems'>): Promise<void> {
-  if (!leftBuild(dir)) return;
+/**
+ * Ends an iOS build that an `up` which was cut off left in the lane whose files are in `dir`, and says so in `into`. A
+ * lane that is parked keeps one that is done, for the `up` that wakes it.
+ */
+export async function stopExpoBuild(
+  dir: string,
+  into: Pick<Teardown, 'notes' | 'problems'>,
+  lane: 'ended' | 'parked' = 'ended',
+): Promise<void> {
+  const left = leftBuilds(dir);
+  if (left === 0) return;
   try {
-    await execFileAsync('sh', [EXPO_IOS_SCRIPT, 'stop', dir], { cwd: dir });
+    await execFileAsync('sh', [EXPO_IOS_SCRIPT, lane === 'parked' ? 'park' : 'stop', dir], { cwd: dir });
+    if (leftBuilds(dir) === left) return;
     into.notes.push('ended the iOS build that an up which was cut off had left, and removed its files');
   } catch (error) {
     into.problems.push(`could not end the iOS build in ${dir}: ${message(error)}`);

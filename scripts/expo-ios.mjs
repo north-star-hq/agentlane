@@ -28,6 +28,8 @@ const NATIVE = new RegExp(
 const NO_FINGERPRINT =
   'this version of Expo has no fingerprint of the native code, which up tells one build from another by. Upgrade to Expo 52 or later';
 
+const SHOWN_LINES = 8;
+
 class Problem extends Error {}
 
 /** @type {(text: string) => unknown} */
@@ -41,7 +43,7 @@ function walk(dir, folder = '') {
   return fs.readdirSync(path.join(dir, folder), { withFileTypes: true }).flatMap(entry => {
     const at = path.posix.join(folder, entry.name);
     if (!entry.isDirectory()) return [at];
-    return entry.name === 'node_modules' || entry.name === '.git' ? [] : walk(dir, at);
+    return ['node_modules', '.git', '.expo'].includes(entry.name) ? [] : walk(dir, at);
   });
 }
 
@@ -87,6 +89,8 @@ function ownFiles(dir) {
 /** @param {string} to */
 function copy(to) {
   const files = ownFiles('.').filter(file => !/^(?:android|\.expo)\//.test(file));
+  if (files.length === 0)
+    throw new Problem(`git lists no files in ${process.cwd()}, and up builds from a copy of the files it lists`);
   if (files.some(file => file.startsWith('ios/')))
     throw new Problem(
       'the project has an ios folder of its own now, and up builds only an app that Expo generates. Run up again: it says what to do',
@@ -184,15 +188,20 @@ function pluginFolders(app, sources, config) {
   return [...folders].sort();
 }
 
-/** What to say when Expo's fingerprint left the app config out, as it does when it can't read it. @param {string} app */
+/**
+ * Says why Expo's fingerprint left the app config out, as it does without a word when it can't read it.
+ * @param {string} app
+ */
 function unreadConfig(app) {
   const cli = resolve(app, ['expo/bin/cli']) ?? '';
-  const reads = (/** @type {string} */ dir) =>
-    spawnSync(process.execPath, [cli, 'config', '--json'], { cwd: dir, stdio: 'ignore' }).status === 0;
+  const read = (/** @type {string} */ dir) =>
+    spawnSync(process.execPath, [cli, 'config', '--json'], { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 28 });
   const project = process.cwd();
+  const inCopy = read(app);
+  console.error(inCopy.stderr.trim().split('\n').slice(0, SHOWN_LINES).join('\n'));
   return new Problem(
-    reads(project) && !reads(app)
-      ? `up builds from a copy of ${project}, and the app config reads something that isn't in the copy: a file outside that folder, or one git ignores. The error above names it. Keep what the app config reads in that folder, where git sees it, or write agentlane.json with the project's own build in its build hook`
+    inCopy.status !== 0 && read(project).status === 0
+      ? `up builds from a copy of ${project}, and the app config reads something that isn't in the copy, which the error above names: a file outside that folder, or one git ignores. Keep what the app config reads in that folder, where git sees it, or write agentlane.json with the project's own build in its build hook`
       : `Expo can't read the app config in ${project}, as the error above says`,
   );
 }

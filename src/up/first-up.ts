@@ -114,10 +114,8 @@ async function chooseExpoApp(deps: EnvDeps, project: Project): Promise<WorkedOut
     );
   }
   const instead = `up starts this Expo app in the browser, since it can't build it for iOS here (${lack.found})`;
-  const then = lack.fix.includes(CONFIG_FILE)
-    ? `For iOS: ${lack.fix}`
-    : `For iOS, delete the ${CONFIG_FILE} that up writes for the browser, and run ${CLI} up again once this is done: ${lack.fix}`;
-  return { ...web, notes: [`${instead}. ${then}`, ...web.notes] };
+  const then = `Then delete the ${CONFIG_FILE} that up writes for the browser, unless you put iOS in it, and run ${CLI} up again`;
+  return { ...web, notes: [`${instead}. For iOS: ${lack.fix}. ${then}`, ...web.notes] };
 }
 
 export async function beginFirstUp(deps: EnvDeps, start: string, platform: ProjectPlatform | undefined): Promise<FirstUp> {

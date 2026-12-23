@@ -305,7 +305,7 @@ test('up opens an Expo project outside git in the browser, and says what iOS nee
   fs.renameSync(path.join(expo.w.project, '.git'), path.join(expo.w.root, 'git'));
   const ran = await run(expo);
   assert.equal(ran.code, 0, ran.text);
-  assert.match(ran.text, /is in no git repository[\s\S]*once this is done: run git init in/);
+  assert.match(ran.text, /is in no git repository[\s\S]*For iOS: run git init in/);
   assert.deepEqual(expo.trace(), []);
 });
 
@@ -412,7 +412,7 @@ const compiling = (expo: Expo, times: number) => until(() => builtTimes(expo) ==
 
 /** The processes that build an iOS app for this project, which outlive the `up` that started them. */
 function workers({ w }: Expo): number[] {
-  const listed = spawnSync('ps', ['-Aww', '-o', 'pid=,command='], { encoding: 'utf8' }).stdout.split('\n');
+  const listed = spawnSync('ps', ['-Aww', '-o', 'pid=', '-o', 'command='], { encoding: 'utf8' }).stdout.split('\n');
   return listed.filter(line => line.includes('expo-ios.sh work') && line.includes(w.root)).map(line => Number.parseInt(line, 10));
 }
 
@@ -466,17 +466,16 @@ function heldLane(w: World): Lane {
   return lane;
 }
 
+async function parked(w: World, lane: Lane): Promise<void> {
+  const registry = openRegistry(w);
+  const outcome = await parkLane(w.deps(), registry, { ref: lane, park: null }, Date.now() + 60_000);
+  registry.close();
+  assert.equal(outcome.kind, 'parked');
+}
+
 const ENDS: [string, (expo: Expo, lane: Lane) => Promise<unknown>][] = [
   ['its lane is released', ({ w }, lane) => tearDownLane(w.deps(), w.state, lane)],
-  [
-    'its lane is parked',
-    async ({ w }, lane) => {
-      const registry = openRegistry(w);
-      const parked = await parkLane(w.deps(), registry, { ref: lane, park: null }, Date.now() + 60_000);
-      registry.close();
-      assert.equal(parked.kind, 'parked');
-    },
-  ],
+  ['its lane is parked', ({ w }, lane) => parked(w, lane)],
   [
     'the cache has what up needs now',
     async expo => {
@@ -503,6 +502,20 @@ for (const [when, end] of ENDS) {
     assert.deepEqual(inExpo(w), []);
   });
 }
+
+test('an iOS build that was done when its lane was parked is there for the up that wakes the lane', LIMIT, async t => {
+  const expo = bare(t);
+  const { w } = expo;
+  assert.equal((await run(expo)).code, 0);
+  const lane = heldLane(w);
+  expo.put(WIDGET, 'two');
+  assert.equal(await builds(t, expo, laneDir(w.state, lane.id)).build().code, 0);
+  await parked(w, lane);
+  const woken = await run(expo);
+  assert.equal(woken.code, 0, woken.text);
+  assert.equal(installed(expo), 'two');
+  assert.equal(builtTimes(expo), 2);
+});
 
 test(
   'an iOS build that failed after its up was cut off is told to the next up, and the one after builds again',

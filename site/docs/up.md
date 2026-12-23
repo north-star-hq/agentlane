@@ -98,21 +98,25 @@ agentlane up:   start: EXPO_NO_TYPESCRIPT_SETUP=1 exec npm run start -- --port "
 agentlane up:   bundle id: read from the build   (app.json names none)
 ```
 
-It builds the app itself and doesn't use Expo Go, so a project with config plugins or native packages starts the same way as a new one. Expo's prebuild changes `package.json` and `app.json`, so it runs on a copy in `.expo/agentlane`, which `up` deletes after the build. `up` writes `agentlane.json` once Metro has bundled the app's JavaScript and the app keeps running on the simulator.
+It builds the app itself and doesn't use Expo Go, so a project with config plugins or native packages starts the same way as a new one. Expo's prebuild changes `package.json` and `app.json`, so it runs on a copy in `.expo/agentlane`, which `up` deletes after the build. The copy has the files git lists, plus env files and native files such as `GoogleService-Info.plist` that git ignores beside them. `up` writes `agentlane.json` once Metro has bundled the app's JavaScript and the app keeps running on the simulator.
 
-The first build takes minutes. If your agent's time limit cuts `up` off, the build goes on without it. Run `up` again: it says that it goes on with that build, waits for it and carries on. `agentlane release` ends a build left running. The finished build goes into the [build cache](build-cache.md), under a key from Expo's own fingerprint of the native code, so the next worktree installs it in seconds.
+The first build takes minutes. If your agent's time limit cuts `up` off, the build goes on without it. Run `up` again: it waits for that build, or takes it when it's done. A build that still runs when its lane is released or parked ends with it, and so does one that a later `up` of the lane has no use for, since the cache has what it needs.
 
-If the project has a web app too, `npx agentlane up --platform web` opens it from the same Metro server. `up` starts the web app by itself on a machine that can't build for iOS, such as one with no Xcode, no simulator runtime or no CocoaPods, and on Linux. It then says what iOS needs.
+The finished build goes into the [build cache](build-cache.md), so the next worktree with the same native code installs it in seconds. Its key is Expo's own fingerprint, plus what that misses: native files such as Swift in the app and in the workspace packages it needs, and everything in the folder of a config plugin of your own. A change to other JavaScript builds nothing. If the native code changes while `up` is building it, `up` says so and builds it again before it opens the app.
+
+If the project has a web app too, `npx agentlane up --platform web` opens it from the same Metro server. `up` starts the web app by itself on a machine that can't build for iOS, such as one with no Xcode, no simulator runtime or no CocoaPods, and on Linux. It does the same for a project it can't build for iOS: one outside git, one on an Expo before 52, which has no fingerprint, or one whose `platforms` in `app.json` leaves iOS out. It then says what iOS needs.
 
 `up` leaves these to you, and says so before it starts anything:
 
 | What it finds | What to do |
 | --- | --- |
-| An `ios` folder in git | Write `agentlane.json` with your own build in the `build` hook, since `up` can't tell which scheme to build. |
-| A start script that loads its variables with a tool such as `dotenv` | The same, with those variables in the build. |
+| An `ios` folder that git doesn't ignore, also one added after `up` wrote `agentlane.json` | If Expo generated it, add `/ios` to `.gitignore`. If it's your own code, put your build in the `build` hook, since `up` can't tell which scheme to build. |
+| A start script that loads its variables with a tool such as `dotenv` | Write `agentlane.json` with your own build in the `build` hook, and give it those variables. |
 | `expo start --ios`, `--android` or `--web` as the only start script | Add a script that runs `expo start` alone. Those flags open a simulator or browser that no lane owns. |
 | A `.expo` folder that git doesn't ignore | Add `.expo/` to `.gitignore`. |
 | An app that needs Android, or a React Native app without Expo | Write `agentlane.json` with an `app` block, or [ask your agent to](getting-started.md). |
+
+Two more show once the packages are installed, and `up` then stops before the build. An app config that reads a file outside the app's folder can't be read in the copy, so move that file into the folder. An app config that gives another result each time, such as the time of day, leaves `up` unable to tell which code a build is of, so take that part out while you develop.
 
 ### Files and data
 

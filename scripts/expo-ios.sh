@@ -4,6 +4,7 @@
 #   expo-ios.sh key                             prints a key of what the app's native code is made from
 #   expo-ios.sh build <lane folder>             builds the app, or waits for the build of the same native code there is
 #   expo-ios.sh leave <lane folder> <up's pid>  drops what that up, or one that is gone, came for with the lane
+#   expo-ios.sh park <lane folder>              drops what the lane came for that isn't finished
 #   expo-ios.sh stop <lane folder>              drops everything the lane came for
 # A build is a folder in .expo/agentlane named by its key. It holds the copy of the project it is made from, then App.app
 # or failed, and in for/ a link to each up that came for it. A build no lane is there for ends, and its folder goes.
@@ -50,7 +51,7 @@ alive() {
 # The process groups that build $1.
 workers() {
   # shellcheck disable=SC2009
-  ps -Aww -o pgid=,command= | BUILD=$1 awk 'index($0, "expo-ios.sh work " ENVIRON["BUILD"]) { print $1 }' | sort -u
+  ps -Aww -o pgid= -o command= | BUILD=$1 awk 'index($0, "expo-ios.sh work " ENVIRON["BUILD"]) { print $1 }' | sort -u
 }
 
 finished() {
@@ -140,7 +141,7 @@ make_app() {
   mv "$build/xcode/Build/Products/Debug-iphonesimulator/$scheme.app" "$build/App.app"
 }
 
-usage="usage: expo-ios.sh key | build <lane folder> | leave <lane folder> <up's pid> | stop <lane folder>"
+usage="usage: expo-ios.sh key | build <lane folder> | leave <lane folder> <up's pid> | park <lane folder> | stop <lane folder>"
 
 case ${1-} in
   key)
@@ -175,7 +176,7 @@ case ${1-} in
     for other in "$builds"/*; do end_unwanted "$other"; done
 
     if finished "$build" || [ -n "$(workers "$build")" ]; then
-      echo "taking the build of this native code that an earlier up started"
+      echo "waiting for the iOS build of this native code that an earlier up started"
     else
       node -e '
         const { spawn } = require("node:child_process");
@@ -224,9 +225,11 @@ case ${1-} in
     done
     ;;
 
-  stop)
+  park | stop)
     lane=${2:?"$usage"}
-    for link in "$lane"/expo-ios/*; do let_go "$link"; done
+    for link in "$lane"/expo-ios/*; do
+      if [ "$1" = stop ] || ! finished "$link"; then let_go "$link"; fi
+    done
     ;;
 
   *) die "$usage" ;;

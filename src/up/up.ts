@@ -365,7 +365,7 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
   const laneEnv = expo ? { ...ctx.env, ...expoVariables(config) } : ctx.env;
   const env = config.app.platform === 'android' ? await androidBuildEnvironment(laneEnv, ctx.deps.toolchain) : laneEnv;
   const build = async (): Promise<string> => {
-    if (output === null) recordApp(ctx, null);
+    if (output === null && !expo) recordApp(ctx, null);
     if (expo) ctx.deps.log(`${TOOL} up: ${expoBuildNote(ctx.dir)}`);
     await hook({ ...ctx, env }, 'build');
     const app = expo ? builtApp(ctx.dir) : output === null ? null : path.resolve(config.dir, output);

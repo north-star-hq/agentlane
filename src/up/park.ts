@@ -121,7 +121,7 @@ async function stopEverything(deps: ParkDeps, registry: Registry, dir: string, l
     if (outcome.kind === 'stopped' || outcome.kind === 'already-gone') notes.push(line);
     else problems.push(line);
   }
-  await stopExpoBuild(laneDir(dir, lane.id), into);
+  await stopExpoBuild(laneDir(dir, lane.id), into, 'parked');
   await clearDeviceState(
     { env: deps.env, sim: deps.sim ?? null, ...(deps.adb ? { adb: deps.adb } : {}) },
     lane,
