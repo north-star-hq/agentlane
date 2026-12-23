@@ -13,6 +13,10 @@ const LOOK_MS = 50;
 const WAIT_MS = 500;
 /** How long after an `up` last noted that it runs its install may still have written, on a machine too busy to note it in time. */
 const LATE_MS = 2000;
+/** How long after its last look an `up` may have been killed, on a machine too busy to look in time. */
+const UNSEEN_MS = 500;
+/** How far behind the clock a file system may stamp a new folder. */
+const STAMP_MS = 100;
 
 /** The files npm, pnpm and Yarn write into node_modules once its packages are there, before the project's own scripts run. */
 const LAST_WRITTEN = ['.package-lock.json', '.modules.yaml', '.yarn-integrity', '.yarn-state.yml'];
@@ -33,8 +37,10 @@ interface Made {
  */
 interface Note {
   dir: string;
+  started: number;
   /** The `up`, the shell its install runs in and what that runs, any of which may outlive the others. */
   running: ProcessIdentity[];
+  /** Empty until the `up` saw it, at one of its looks. */
   made: Made[];
 }
 
@@ -91,6 +97,12 @@ function runs(system: InstallDeps['system'], { running }: Note): boolean | undef
   return starts && running.some(p => starts.get(p.pid) === p.start);
 }
 
+/** Whether what stands in the folder is what the install made, which a look may have come too early to see. */
+function isMadeBy({ note, beat }: Kept, now: readonly Made[]): boolean {
+  if (note.made.length > 0) return isDeepStrictEqual(now, note.made);
+  return now.every(({ born }) => born >= note.started - STAMP_MS && born <= beat + UNSEEN_MS);
+}
+
 /** Whether nothing at the top of what an install made in `dir` has changed since `ended`. */
 function untouched(dir: string, made: readonly Made[], ended: number): boolean {
   try {
@@ -126,12 +138,12 @@ function takeTurn({ stateDir, system, me }: InstallDeps, dir: string, seenRunnin
     if (running === undefined) return { kind: 'leave', cutOff: false };
     if (running) return { kind: 'wait', running };
     const made = madeIn(dir);
-    if (made.length > 0 && (!kept || !isDeepStrictEqual(made, kept.note.made))) {
+    if (made.length > 0 && !(kept && isMadeBy(kept, made))) {
       fs.rmSync(file, { force: true });
       return { kind: 'leave', cutOff: kept !== null };
     }
     const asItWas = kept !== null && untouched(dir, made, Math.max(kept.beat, seenRunning));
-    const note: Note = { dir, running: [me], made };
+    const note: Note = { dir, started: Date.now(), running: [me], made };
     writeNote(file, note);
     return { kind: 'install', note, file, left: made.length === 0 ? 'nothing' : asItWas ? 'as it was' : 'changed' };
   } finally {
@@ -180,7 +192,10 @@ export async function installPackages<T>(
     writeNote(file, note);
   };
   const look = setInterval(() => {
-    if (note.made.length === 0) lookAround();
+    if (note.made.length > 0) return;
+    const now = new Date();
+    fs.utimes(file, now, now, nothing);
+    lookAround();
   }, LOOK_MS);
   const beat = setInterval(() => {
     lookAround();

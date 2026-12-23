@@ -86,6 +86,7 @@ test(
       /start: PORT="\$AGENTLANE_WEB_PORT" exec npm run dev {3}\(the dev script in package\.json: node web\.mjs\)/,
     );
     assert.match(first.text, /database: lanes may share one {3}\(DATABASE_URL in web\.mjs\)/);
+    assert.match(first.text, /this does what `npm install` and `npm run dev` would do here, and nothing worse\n/);
     assert.match(first.text, WARNING);
     assert.deepEqual(JSON.parse(w.read('agentlane.json')), {
       web: { service: 'web' },
@@ -122,10 +123,10 @@ test(
     assert.equal(claimed.code, 0, claimed.text);
     assert.match(
       claimed.text,
-      /warn {2}database: open; agentlane\.json no longer has setup\.database, .* the lanes still share DATABASE_URL \(in web\.mjs\)/,
+      /warn {2}database: open; agentlane\.json has no setup\.database, .* the lanes still share DATABASE_URL \(in web\.mjs\)/,
     );
     assert.match(claimed.text, /ok {4}sign-in: not needed; setup\.signin is "none"/);
-    assert.match(claimed.text, /warn {2}verification skill: open; agentlane\.json no longer has setup\.guide, .* no run skill/);
+    assert.match(claimed.text, /warn {2}verification skill: open; agentlane\.json has no setup\.guide, .* no run skill/);
 
     w.write({ ...unmarked, setup: { database: 'none', signin: 'none', guide: 'none' } });
     const finished = await run(w, 'up');
@@ -299,6 +300,11 @@ test('up waits for a server that starts again because its folder got the config'
 const PORT_OF_ITS_OWN = `http://localhost:${String(WEB + 42)}`;
 
 const FAILS: [string, string, RegExp][] = [
+  [
+    'sends the browser to a page of an address of its own that a token opens',
+    `import { createServer } from 'node:http';\ncreateServer((q, r) => { if (q.url === '/') r.writeHead(307, { location: '${PORT_OF_ITS_OWN}/login/8f3kQzT1' }); r.end('page'); }).listen(process.env.PORT);\n`,
+    new RegExp(`the app sends the browser to ${PORT_OF_ITS_OWN}/… and not to port \\d+(?![\\s\\S]*8f3kQzT1)`),
+  ],
   [
     'sends every page to an address of its own',
     `import { createServer } from 'node:http';\ncreateServer((q, r) => { r.writeHead(308, { location: '${PORT_OF_ITS_OWN}' + q.url }); r.end(); }).listen(process.env.PORT);\n`,

@@ -444,6 +444,26 @@ const USES_DATA: [string, Record<string, unknown>][] = [
   ['code that reads its URL', { 'package.json': VITE, 'src/db.ts': 'connect(process.env.DATABASE_URL)' }],
   ['a compose file', { 'package.json': VITE, 'compose.yaml': 'services:\n  db:\n    image: "postgres:17"\n' }],
   ['a server the app sends its requests to', { 'package.json': VITE, 'vite.config.ts': 'target: "http://localhost:8080"' }],
+  [
+    'an env file in a folder of the app that its script names',
+    { 'package.json': { ...VITE, scripts: { dev: 'dotenv -e config/.env -- vite' } }, 'config/.env': 'JOBS=redis://localhost' },
+  ],
+  [
+    "an env file outside the app's folder that its script names",
+    { 'package.json': { ...VITE, scripts: { dev: 'dotenv -e ../shared/.env -- vite' } } },
+  ],
+  [
+    'a server on another machine that its proxy sends requests to',
+    { 'package.json': VITE, 'vite.config.ts': "export default { server: { proxy: { '/api': 'https://api.example.org' } } }" },
+  ],
+  [
+    'a server on another machine that its rewrites name by a constant',
+    {
+      'package.json': VITE,
+      'next.config.js':
+        "const API = 'https://api.example.org';\nconst rewrites = () => [{ source: '/api/:path*', destination: API }];",
+    },
+  ],
   ['an API whose address it reads', { 'package.json': VITE, 'src/api.ts': 'fetch(import.meta.env.VITE_API_URL)' }],
 ];
 
@@ -453,11 +473,29 @@ for (const [what, files] of USES_DATA) {
   });
 }
 
+test('up reads the code of an app in a folder of examples, and not the examples beside an app', t => {
+  const p = project(t, { 'examples/web/package.json': VITE, 'examples/web/db.ts': 'connect(process.env.DATABASE_URL)' });
+  assert.equal(configOf(p.workOut(path.join(p.dir, 'examples/web'))).open.database, 'open');
+  p.write({ 'package.json': VITE });
+  assert.equal(configOf(p.workOut()).open.database, undefined);
+});
+
+test("an env file that can't be read counts as a database that lanes may share, and a redirect to the project's docs doesn't", t => {
+  const p = project(t, {
+    'package.json': VITE,
+    'next.config.js': "const redirects = () => [{ source: '/docs', destination: 'https://docs.example.org' }];",
+  });
+  assert.equal(configOf(p.workOut()).open.database, undefined);
+  fs.symlinkSync('not/mounted', path.join(p.dir, '.env'));
+  assert.equal(configOf(p.workOut()).open.database, 'open');
+});
+
 test('an env file is read for its names and never its values, also the one only the main checkout has, which up names and leaves there', t => {
   const p = project(t, { 'package.json': VITE });
   const bare = p.workOut();
-  assert.deepEqual(configOf(bare).open, { database: 'none', signin: 'none', guide: 'open' });
-  assert.match(bare.notes.join('\n'), /found none\. If the project has one, set setup\.database to "open" in agentlane\.json/);
+  assert.deepEqual(configOf(bare).open, { signin: 'none', guide: 'open' });
+  assert.equal(bare.guesses.find(({ what }) => what === 'database')?.value, 'agentlane found no data the lanes share');
+  assert.match(bare.notes.join('\n'), /if the lanes do share data, set setup\.database to "open" in agentlane\.json/);
   p.write({
     '.env.local': 'POSTGRES_URL=postgres://hidden-value\nexport AUTH_SECRET="hidden-value"\n',
     '.env.production': 'A=1',
@@ -569,7 +607,7 @@ test('up works out a project in no repository, its database and the install scri
 
 test("a search of the code that git doesn't finish counts as a database that lanes may share", t => {
   const p = project(t, { 'package.json': VITE });
-  assert.equal(configOf(p.workOut()).open.database, 'none');
+  assert.equal(configOf(p.workOut()).open.database, undefined);
   p.git('config', 'grep.threads', 'not a number');
   assert.equal(configOf(p.workOut()).open.database, 'open');
 });

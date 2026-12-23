@@ -2,23 +2,39 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { CONFIG_FILE } from '../name.ts';
-import type { Manifest } from './scripts.ts';
-import { CODE, COMPOSE_FILE, ENV_EXAMPLE, envFilesIn, saysData, TEST_FILE } from './signs.ts';
-import { foldersInRepository, GIT_TIMEOUT_MS, lines, otherWorktrees, readText } from './worktree.ts';
+import { scriptsOf, type Manifest } from './commands.ts';
+import { CODE, COMPOSE_FILE, ENV_EXAMPLE, envFilesIn, isTestFile, proxiedServers, saysData } from './signs.ts';
+import { foldersInRepository, GIT_TIMEOUT_MS, isUnreadable, lines, otherWorktrees, readText } from './worktree.ts';
 
 /** Where data is, seen from two lanes: in each one's worktree, in one place, or in a place the files don't tell. */
 export type Reach = 'own' | 'shared' | 'unclear';
 
-/** Something that leads the app to data: a variable, a SQLite file its code names, or a Cloudflare Worker's binding. */
+/**
+ * Something that leads the app to data: a variable, a SQLite file its code names, a Cloudflare Worker's binding, a server
+ * its requests are sent on to, or an env file that wasn't read.
+ */
 export interface DataLead {
-  kind: 'variable' | 'file' | 'binding';
+  kind: 'variable' | 'file' | 'binding' | 'server' | 'env file';
   /** A file that reads, sets or names it. */
   file: string;
   reach: Reach;
 }
 
-/** What leads an app to its data, by name. No variable's value is in it. */
-export type AppData = Map<string, DataLead>;
+/** What leads an app to its data. No variable's value is in it. */
+export interface AppData {
+  leads: Leads;
+  /** Whether all of the app's code was read for them. */
+  whole: boolean;
+}
+
+/** The leads by the name of the variable, file, binding or host. */
+type Leads = Map<string, DataLead>;
+
+/** A service's start command, and the folder it runs in, relative to the top of the repository. */
+export interface Running {
+  folder: string;
+  start: string;
+}
 
 export interface DataSource {
   top: string;
@@ -31,9 +47,8 @@ export interface DataSource {
   without: readonly string[];
   /** Files, relative to `top`, that make and reset a lane's data and aren't the app. */
   scripts: ReadonlySet<string>;
-  /** The commands that start the app's services, from the project's config. */
-  starts: readonly string[];
-  packages: readonly { manifest: Manifest }[];
+  runs: readonly Running[];
+  packages: readonly { folder: string; manifest: Manifest }[];
 }
 
 const MORE_DATA = /(?:^|_)(?:PG|PGVECTOR|KV|RABBITMQ|AMQP|KAFKA|REPLICA)(?:_|$)/;
@@ -158,21 +173,60 @@ interface Setting {
 const ENTRY = /^[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)[ \t]*=[ \t]*(?:"([^"\n]*)"|'([^'\n]*)'|([^\n]*))/gm;
 
 /** What the env files set, by name; those of an example only where no real one sets it. */
-function settingsIn(envDirs: readonly string[]): Map<string, Setting[]> {
+function settingsIn(envFiles: readonly string[]): Map<string, Setting[]> {
   const real = new Map<string, Setting[]>();
   const examples = new Map<string, Setting[]>();
-  for (const dir of envDirs) {
-    const files = envFilesIn(dir);
-    const root = files.length === 0 ? dir : (foldersInRepository(dir).at(-1) ?? dir);
-    for (const file of files) {
-      const into = ENV_EXAMPLE.test(file) ? examples : real;
-      for (const [, name = '', double, single, bare = ''] of readText(path.join(dir, file)).matchAll(ENTRY)) {
-        const value = double ?? single ?? bare.replace(/(?:^|\s)#.*$/, '').trim();
-        into.set(name, [...(into.get(name) ?? []), { value, file, dir, root }]);
-      }
+  for (const at of envFiles) {
+    const [dir, file] = [path.dirname(at), path.basename(at)];
+    const root = foldersInRepository(dir).at(-1) ?? dir;
+    const into = ENV_EXAMPLE.test(file) ? examples : real;
+    for (const [, name = '', double, single, bare = ''] of readText(at).matchAll(ENTRY)) {
+      const value = double ?? single ?? bare.replace(/(?:^|\s)#.*$/, '').trim();
+      into.set(name, [...(into.get(name) ?? []), { value, file, dir, root }]);
     }
   }
   return new Map([...examples, ...real]);
+}
+
+const ENV_LOADER = /\b(?:dotenvx?|env-cmd)\b/;
+const LOADER_FILE = /(?:^|\s)(?:-e|-f|--file|-r|--rc-file)(?:=|\s+)["']?([^\s"'=]*[./][^\s"'=]*)/g;
+const ENV_FILE_SET =
+  /(?:^|\s)(?:--(?:env-file(?:-if-exists)?|dotenv)(?:=|\s+)|\w*(?:env_(?:file|path)|dotenv_config_path)=)["']?([^\s"']+)/gi;
+
+/** The env files that a command names for what it runs, also through the scripts of its package. */
+function envFilesNamed(command: string, scripts: ReadonlyMap<string, string>): Set<string> {
+  const named = new Set<string>();
+  const commands = new Set([command]);
+  for (const one of commands) {
+    for (const part of one.split(/[;&|\n]+/)) {
+      const patterns = ENV_LOADER.test(part) ? [LOADER_FILE, ENV_FILE_SET] : [ENV_FILE_SET];
+      for (const [, file = ''] of patterns.flatMap(pattern => [...part.matchAll(pattern)])) named.add(file);
+      const words = part.split(/[\s"']+/);
+      for (const [name, script] of scripts)
+        if (words.some((word, i) => word === name && /^(?:run|run-script|npm|pnpm|yarn|bun)$/.test(words[i - 1] ?? '')))
+          commands.add(script);
+    }
+  }
+  return named;
+}
+
+/** The env files the app's commands name: those to read, and those of the rest that no lane has a copy of its own of. */
+function loadedFiles({ top, runs, packages }: DataSource, envDirs: readonly string[]): { read: string[]; not: string[] } {
+  const read: string[] = [];
+  const not: string[] = [];
+  const roots = [top, ...otherWorktrees(top)];
+  for (const { folder, start } of runs) {
+    const manifest = packages.find(p => p.folder === folder)?.manifest ?? {};
+    for (const file of envFilesNamed(start, scriptsOf(manifest))) {
+      const at = path.resolve(top, folder, file);
+      if (envDirs.includes(path.dirname(at))) continue;
+      const inApp = !path.relative(path.join(top, folder), at).startsWith('..');
+      const found = inApp ? roots.map(root => path.join(root, path.relative(top, at))).filter(copy => fs.existsSync(copy)) : [];
+      if (found.length > 0) read.push(...found);
+      else not.push(/^~|\$/.test(file) ? file : path.relative(top, at));
+    }
+  }
+  return { read, not };
 }
 
 const OTHER_CODE = ['py', 'rb', 'go', 'rs', 'php', 'ex', 'exs', 'java', 'kt', 'cs'].map(ext => `.${ext}`);
@@ -301,11 +355,11 @@ function filesNamedIn(file: string, code: string, { top, home }: DataSource): [s
 }
 
 /** The D1 databases and KV namespaces of the project's Workers, which `wrangler dev` keeps in the worktree unless told not to. */
-function bindingsOf({ top, files, starts, packages }: DataSource): [string, DataLead][] {
+function bindingsOf({ top, home, files, runs, packages }: DataSource): [string, DataLead][] {
   const scripts = packages.flatMap(({ manifest }) => Object.values((manifest.scripts as object | undefined) ?? {}).map(String));
-  const elsewhere = [...starts, ...scripts].some(command => KEPT_ELSEWHERE.test(command));
+  const elsewhere = [...runs.map(({ start }) => start), ...scripts].some(command => KEPT_ELSEWHERE.test(command));
   return files
-    .filter(file => WRANGLER.test(file) && !TEST_FILE.test(file))
+    .filter(file => WRANGLER.test(file) && !isTestFile(file, home))
     .flatMap(file =>
       [
         ...readText(path.join(top, file))
@@ -326,7 +380,7 @@ function bindingsOf({ top, files, starts, packages }: DataSource): [string, Data
 const REACHES: readonly Reach[] = ['own', 'unclear', 'shared'];
 
 /** Notes a lead, keeping the worse of two by one name. */
-function add(leads: AppData, [name, lead]: readonly [string, DataLead]): void {
+function add(leads: Leads, [name, lead]: readonly [string, DataLead]): void {
   const known = leads.get(name);
   if (known === undefined || REACHES.indexOf(lead.reach) > REACHES.indexOf(known.reach)) leads.set(name, lead);
 }
@@ -337,6 +391,8 @@ function isSchema(file: string): boolean {
 
 /** The code of an app's own: what its lanes run, less its tests and the scripts that make a lane's data. */
 class AppCode {
+  /** Whether git finished every search of it. */
+  whole = true;
   private readonly source: DataSource;
   private readonly inGit: boolean;
 
@@ -348,7 +404,7 @@ class AppCode {
   private has(file: string): boolean {
     const { home, scripts, without } = this.source;
     const shown = home !== '' && file.startsWith(`${home}/`) ? file.slice(home.length + 1) : file;
-    if (TEST_FILE.test(shown) || TEST_CODE.test(`/${shown}`) || /(?:^|\/)\.[^/]+\//.test(shown)) return false;
+    if (isTestFile(file, home) || TEST_CODE.test(`/${shown}`) || /(?:^|\/)\.[^/]+\//.test(shown)) return false;
     return (isSchema(file) || !scripts.has(file)) && !without.some(dir => file.startsWith(`${dir}/`));
   }
 
@@ -361,6 +417,7 @@ class AppCode {
       ],
       { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] },
     );
+    if (found.status !== 0 && found.status !== 1) this.whole = false;
     return found.stdout;
   }
 
@@ -399,19 +456,22 @@ class AppCode {
 
 /** What leads the app to its data. */
 export function appData(source: DataSource): AppData {
-  const { top, home } = source;
+  const { top, home, files, packages } = source;
   const code = new AppCode(source);
-  const set = settingsIn(code.envDirs());
+  const envDirs = code.envDirs();
+  const loaded = loadedFiles(source, envDirs);
+  const envFiles = [...envDirs.flatMap(dir => envFilesIn(dir).map(file => path.join(dir, file))), ...loaded.read];
+  const set = settingsIn(envFiles);
   const read = new Map<string, Read>();
-  for (const start of source.starts) {
+  for (const { start } of source.runs) {
     for (const [, name = ''] of start.matchAll(TAKEN_AT_START)) read.set(name, { file: CONFIG_FILE });
     for (const [, name = '', double, single, bare = ''] of start.matchAll(GIVEN_AT_START)) {
       const given = { value: double ?? single ?? bare, file: CONFIG_FILE, dir: path.join(top, home), root: top };
       set.set(name, [...(set.get(name) ?? []), given]);
     }
   }
-  const leads: AppData = new Map();
-  const bindings: AppData = new Map();
+  const leads: Leads = new Map();
+  const bindings: Leads = new Map();
   for (const binding of bindingsOf(source)) add(bindings, binding);
   for (const file of code.files()) {
     const text = code.text(file);
@@ -471,5 +531,10 @@ export function appData(source: DataSource): AppData {
     const restated = addresses.some(address => said.every(value => address.includes(value)));
     if (!restated) names.forEach(note);
   }
-  return leads;
+  for (const file of [...envFiles.filter(isUnreadable).map(at => path.relative(top, at)), ...loaded.not])
+    add(leads, [path.basename(file), { kind: 'env file', file, reach: 'unclear' }]);
+  const manifests = new Map(packages.map(p => [path.posix.join(p.folder, 'package.json'), p.manifest]));
+  for (const [host, file] of proxiedServers({ top, home, files, manifests }))
+    add(leads, [host, { kind: 'server', file, reach: 'unclear' }]);
+  return { leads, whole: code.whole };
 }

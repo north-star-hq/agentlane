@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
 import { scriptsOf, type Manifest } from './commands.ts';
-import { GIT_TIMEOUT_MS, lines, readText } from './worktree.ts';
+import { GIT_TIMEOUT_MS, lines, readText, withoutComments } from './worktree.ts';
 
 /** Where a project shows that it uses a database, or that people sign in to it, each as a clause naming the file. */
 export interface Signs {
@@ -12,6 +12,8 @@ export interface Signs {
 
 export interface SignSource {
   top: string;
+  /** The app's folder, relative to `top`. */
+  home: string;
   files: readonly string[];
   /** Every package.json of the project by its path from the top. */
   manifests: ReadonlyMap<string, Manifest>;
@@ -54,10 +56,47 @@ const FOUND_IN_CODE = new RegExp(`^(.*?):([A-Z0-9_]+|${DATA_ADDRESS})$`);
 const APP_IMAGE =
   /^(?:[\w.-]+\/)*(?:node|bun|deno|nginx|caddy|traefik|httpd|alpine|busybox|mailhog|mailpit|maildev|storybook)(?::|$)/;
 const COMPOSE_FILE = /(?:^|\/)(?:docker-)?compose(?:\.[\w-]+)?\.ya?ml$/;
-const APP_CONFIG =
-  /(?:^|\/)(?:(?:vite|next|nuxt|astro|svelte|react-router|webpack|rsbuild|vue)\.config\.[cm]?[jt]s|proxy\.conf\.\w+)$/;
-const LOCAL_SERVER = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d+/;
-const TEST_FILE = /(?:^|\/)(?:tests?|__tests__|e2e|fixtures|examples?|docs)\//;
+/** The files that say where a dev server sends the requests it doesn't answer itself. */
+const PROXY_CONFIG =
+  /(?:^|\/)(?:(?:vite|next|nuxt|astro|svelte|react-router|webpack|rspack|rsbuild|vue)\.config\.[cm]?[jt]s|proxy\.conf\.\w+|setupProxy\.[cm]?[jt]s)$/;
+/** What follows a proxy's target, or a path that a shorter form gives one. */
+const PROXIED = /\b(?:target|destination|proxy)["']?\s*[:=]\s*([^,\n]*)|["'`]\^?\/[^"'`\n]*["'`]\s*:\s*(["'`]https?:[^,\n]*)/g;
+const SERVER = /https?:\/\/([^\s"'`/,;)}]+)/;
+const THIS_MACHINE = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::|$)/;
+const TESTS = /(?:^|\/)(?:tests?|__tests__|e2e|fixtures|examples?|docs)\//;
+
+/** Whether a file is a test, an example or a page of the docs, and no part of the app, which may be in such a folder itself. */
+export function isTestFile(file: string, home: string): boolean {
+  return TESTS.test(home !== '' && file.startsWith(`${home}/`) ? file.slice(home.length + 1) : file);
+}
+
+/** The servers that `file`, with this text, has the dev server send requests to, by host. */
+function serversIn(file: string, text: string): string[] {
+  const code = withoutComments(text);
+  const rewrites = /\brewrites\b[\s\S]*?(?=\b(?:redirects|headers|webpack)\b|$)/.exec(code)?.[0] ?? '';
+  const targets = [...(/(?:^|\/)next\.config\./.test(file) ? rewrites : code).matchAll(PROXIED)].map(m => m[1] ?? m[2] ?? '');
+  const setTo = (name: string) => new RegExp(`\\b${name.replaceAll('$', '\\$')}\\s*=\\s*([^;\\n]*)`).exec(code)?.[1] ?? '';
+  const hosts = targets.flatMap(target => {
+    const value = [target, ...[...target.matchAll(/[A-Za-z_$][\w$]*/g)].map(([name]) => setTo(name))].find(one =>
+      SERVER.test(one),
+    );
+    const host = SERVER.exec(value ?? '')?.[1]?.replace(/^.*@/, '') ?? '';
+    const isLanes = THIS_MACHINE.test(host) && /\benv\b/.test(value ?? '');
+    return host === '' || host.includes('$') || isLanes ? [] : [host];
+  });
+  return [...new Set(hosts)];
+}
+
+/** The servers the app's dev server sends requests to, each as `[host, file]`: every lane's app sends them to the same ones. */
+export function proxiedServers({ top, home, files, manifests }: Omit<SignSource, 'envDirs' | 'code'>): [string, string][] {
+  const inConfigs = files
+    .filter(file => PROXY_CONFIG.test(file) && !isTestFile(file, home))
+    .flatMap(file => serversIn(file, readText(path.join(top, file))).map((host): [string, string] => [host, file]));
+  const inManifests = [...manifests].flatMap(([file, { proxy }]) =>
+    typeof proxy === 'string' ? serversIn(file, `proxy: ${proxy}`).map((host): [string, string] => [host, file]) : [],
+  );
+  return [...inConfigs, ...inManifests];
+}
 const CODE = ['js', 'mjs', 'cjs', 'jsx', 'ts', 'mts', 'cts', 'tsx', 'vue', 'svelte', 'astro', 'prisma'].map(ext => `.${ext}`);
 
 const ENV_FILE = /^\.(?:env(?:\..+)?|dev\.vars)$/;
@@ -96,10 +135,10 @@ const NAMES = `${DATA_NAME}|${SIGNIN_NAME}`;
  * Every variable name in the project's code that says it is about data or sign-in, and each kind of database address,
  * with a file that has it; and whether all the code was read.
  */
-function namesInCode(top: string, files: readonly string[]): { names: Map<string, string>; whole: boolean } {
+function namesInCode({ top, home, files }: CodeSource): { names: Map<string, string>; whole: boolean } {
   const names = new Map<string, string>();
   const note = (file: string, name: string) => {
-    if (!names.has(name) && !TEST_FILE.test(file)) names.set(name, file);
+    if (!names.has(name) && !isTestFile(file, home)) names.set(name, file);
   };
   if (!fs.existsSync(path.join(top, '.git'))) {
     const word = new RegExp(`\\b(?:${NAMES})\\b|\\b(?:${DATA_ADDRESS})`, 'g');
@@ -123,10 +162,19 @@ function namesInCode(top: string, files: readonly string[]): { names: Map<string
   return { names, whole: found.status === 0 || found.status === 1 };
 }
 
+type CodeSource = Pick<SignSource, 'top' | 'home' | 'files'>;
+
+/** The kinds of address of a database that its code has, but for a file's, each with where it is. */
+export function addressesInCode(source: CodeSource): string[] {
+  const { names } = namesInCode(source);
+  const others = [...names].filter(([name]) => IS_ADDRESS.test(name) && !/sqlite|DatabaseSync/i.test(name));
+  return others.map(([name, file]) => `${asAddress(name)} in ${file}`);
+}
+
 const asAddress = (sign: string) => sign.replace(/:\/$/, '://');
 
 export function projectSigns(source: SignSource): Signs {
-  const { top, files, manifests } = source;
+  const { top, home, files, manifests } = source;
   const signs: Signs = { database: [], signin: [] };
   for (const [file, manifest] of manifests) {
     for (const name of dependencies(manifest)) {
@@ -141,7 +189,7 @@ export function projectSigns(source: SignSource): Signs {
     }
   }
   for (const file of files) {
-    if (TEST_FILE.test(file)) continue;
+    if (isTestFile(file, home)) continue;
     if (DATA_FILE.test(file)) signs.database.push(file);
     if (SIGNIN_FILE.test(file)) signs.signin.push(file);
     if (COMPOSE_FILE.test(file)) {
@@ -151,17 +199,14 @@ export function projectSigns(source: SignSource): Signs {
       const image = images.find(name => !APP_IMAGE.test(name));
       if (image !== undefined) signs.database.push(`${image} in ${file}`);
     }
-    if (APP_CONFIG.test(file)) {
-      const server = LOCAL_SERVER.exec(readText(path.join(top, file)))?.[0];
-      if (server !== undefined) signs.database.push(`requests to ${server} in ${file}`);
-    }
   }
+  for (const [host, file] of proxiedServers(source)) signs.database.push(`requests to ${host} in ${file}`);
   const named = new Map<string, string>();
   for (const dir of source.envDirs) {
     for (const file of allEnvFilesIn(dir))
       for (const name of envNames(path.join(dir, file))) if (!named.has(name)) named.set(name, file);
   }
-  const code = source.code ? namesInCode(top, files) : { names: new Map<string, string>(), whole: true };
+  const code = source.code ? namesInCode(source) : { names: new Map<string, string>(), whole: true };
   for (const [name, file] of code.names) if (!named.has(name)) named.set(name, file);
   for (const [name, file] of named) {
     if (READS_DATA.test(name) || IS_ADDRESS.test(name)) signs.database.push(`${asAddress(name)} in ${file}`);
@@ -214,4 +259,4 @@ export function saysData(name: string): boolean {
   return READS_DATA.test(name) && !NAMES_API.test(name);
 }
 
-export { CODE, COMPOSE_FILE, ENV_EXAMPLE, envFilesIn, TEST_FILE };
+export { CODE, COMPOSE_FILE, ENV_EXAMPLE, envFilesIn };

@@ -4,7 +4,7 @@ import { jsonObjectAt } from '../agents/claude-plugin.ts';
 import { lockfilesIn, nearestPackage, packageManagerOf, type PackageManager } from '../agents/package.ts';
 import { setupFix } from '../agents/skills.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
-import { shellQuote } from '../registry/format.ts';
+import { shellQuote, some } from '../registry/format.ts';
 import { UsageError } from '../registry/refusal.ts';
 import { saysProduction, scriptsOf, type Manifest } from './commands.ts';
 import { configElsewhere, unseenDefaultBranch } from './other-configs.ts';
@@ -19,8 +19,19 @@ import {
   type StartScript,
 } from './scripts.ts';
 import { scrubbed } from './shell.ts';
-import { missingEnvFiles, projectSigns, type MissingEnvFile, type Signs } from './signs.ts';
-import { git, otherWorktrees, readText, repositoryFiles, nestedRepositoryFiles, walkedFiles, WALK_LIMIT } from './worktree.ts';
+import { type AppFiles, guessData, signsOf } from './lane-data.ts';
+import { missingEnvFiles, type MissingEnvFile } from './signs.ts';
+import type { Running } from './data-variables.ts';
+import {
+  git,
+  nestedRepositoryFiles,
+  otherWorktrees,
+  readText,
+  repositoryFiles,
+  WALK_LIMIT,
+  walkedFiles,
+  withoutComments,
+} from './worktree.ts';
 
 /** One thing `up` worked out, and the file that says so. */
 export interface Guess {
@@ -56,7 +67,7 @@ export interface WorkedOut {
   restarts: boolean;
   missingEnv: MissingEnvFile[];
   /** What installs the project's packages, and the folder it does that in; the command is null when there are none. */
-  installs: { command: string | null; dir: string };
+  installs: { manager: PackageManager; command: string | null; dir: string };
   /** `text` without what the project's scripts have that may be a credential, for output that repeats a script. */
   scrub: (text: string) => string;
 }
@@ -79,7 +90,6 @@ export class CantWorkOut extends UsageError {
 const READY_SECONDS = 120;
 const SHOWN = 3;
 const LISTED = 6;
-const LOOKED_IN = 'the dependencies, scripts, env files, compose files and code';
 
 /** The files that start or make up a web app in another language. */
 const OTHER_APPS: readonly [RegExp, string][] = [
@@ -140,11 +150,6 @@ function describe(p: PlacedPackage, start: StartScript, why: string | null = nul
 
 function saysOf(p: PlacedPackage, start: StartScript): string {
   return `the ${start.script} script in ${path.posix.join(p.folder, 'package.json')} is \`${start.command}\``;
-}
-
-export function some(all: readonly string[], shown: number): string {
-  const rest = all.length - shown;
-  return `${all.slice(0, shown).join(', ')}${rest > 0 ? ` and ${String(rest)} more` : ''}`;
 }
 
 function packagesOf(top: string, files: readonly string[]): PlacedPackage[] {
@@ -416,10 +421,6 @@ function resolveEntry(base: string): string | null {
   return tries.find(file => fs.statSync(file, { throwIfNoEntry: false })?.isFile()) ?? null;
 }
 
-function withoutComments(text: string): string {
-  return text.replace(/^\s*\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
-}
-
 /** The port a server's file listens on when it's a number in its code and not one from the environment. */
 export function portInCode(text: string): string | null {
   const code = withoutComments(text);
@@ -649,71 +650,46 @@ function repositoryAbove(start: string): string | null {
   }
 }
 
-function signsIn(
-  top: string,
-  files: readonly string[],
-  packages: readonly PlacedPackage[],
-  envDirs: readonly string[],
-  code: boolean,
-): Signs {
-  return projectSigns({
-    top,
-    files,
-    manifests: new Map(packages.map(p => [path.posix.join(p.folder, 'package.json'), p.manifest])),
-    envDirs,
-    code,
-  });
-}
-
-/** The files that make up the app some services run, in the repository their config is in. */
-export interface AppFiles {
-  top: string;
-  /** The config's folder, relative to `top`. */
-  home: string;
-  files: readonly string[];
-  packages: readonly PlacedPackage[];
-  /** The repository's other apps, relative to `top`, which no lane of this config starts. */
-  without: readonly string[];
-  /** The folders whose env files the app reads, in this worktree and in the others. */
-  envDirs: readonly string[];
-}
-
-interface Running {
-  cwd: string;
-  start: string;
-}
-
-/** The folders of apps with a server of their own that `services` don't run; none unless each of `services` is such an app. */
-function otherApps(top: string, packages: readonly PlacedPackage[], services: readonly Running[]): string[] {
+/** The folders of apps with a server of their own that `runs` don't start; none unless each of `runs` is such an app. */
+function otherApps(packages: readonly PlacedPackage[], runs: readonly Running[]): string[] {
   const apps = packages.filter(p => startOf(p)?.kind === 'server');
-  const folders = services.map(service => path.relative(top, service.cwd));
-  if (folders.length === 0 || !folders.every(folder => apps.some(p => p.folder === folder))) return [];
-  const runs = ({ folder, manifest: { name } }: PlacedPackage) =>
-    folders.includes(folder) ||
-    services.some(({ start }) => start.includes(folder) || (typeof name === 'string' && start.includes(name)));
-  return apps.filter(p => !runs(p)).map(p => p.folder);
+  if (runs.length === 0 || !runs.every(({ folder }) => apps.some(p => p.folder === folder))) return [];
+  const isRun = ({ folder, manifest: { name } }: PlacedPackage) =>
+    runs.some(
+      run => run.folder === folder || run.start.includes(folder) || (typeof name === 'string' && run.start.includes(name)),
+    );
+  return apps.filter(p => !isRun(p)).map(p => p.folder);
 }
 
-export function appFiles(dir: string, services: readonly Running[]): AppFiles {
-  const top = repositoryAbove(dir) ?? dir;
-  const listed = repositoryFiles(top) ?? walkedFiles(top) ?? [];
-  const all = packagesOf(top, listed);
-  const without = otherApps(top, all, services);
+/** The app that a config in the folder `home` runs, among the files and packages of its repository. */
+function appIn(
+  { top, files, packages }: Pick<Project, 'top' | 'files' | 'packages'>,
+  home: string,
+  runs: readonly Running[],
+  whole = true,
+): AppFiles {
+  const without = otherApps(packages, runs);
   const isApp = (file: string) => !without.some(folder => file.startsWith(`${folder}/`));
-  const envFolders = [...new Set(['', ...[dir, ...services.map(s => s.cwd)].map(folder => path.relative(top, folder))])];
+  const envFolders = [...new Set(['', home, ...runs.map(({ folder }) => folder)])];
   return {
     top,
-    home: path.relative(top, dir),
-    files: listed.filter(isApp),
-    packages: all.filter(p => isApp(`${p.folder}/`)),
+    home,
+    files: files.filter(isApp),
+    whole,
+    packages: packages.filter(p => isApp(`${p.folder}/`)),
+    runs,
     without,
     envDirs: [top, ...otherWorktrees(top)].flatMap(root => envFolders.map(folder => path.join(root, folder))),
   };
 }
 
-/** The signs an app shows outside its code. */
-export function signsOf({ top, files, packages, envDirs }: AppFiles): Signs {
-  return signsIn(top, files, packages, envDirs, false);
+/** The app that `services` run from the config in `dir`. */
+export function appFiles(dir: string, services: readonly { cwd: string; start: string }[]): AppFiles {
+  const top = repositoryAbove(dir) ?? dir;
+  const listed = repositoryFiles(top) ?? walkedFiles(top);
+  const files = listed ?? [];
+  const runs = services.map(({ cwd, start }) => ({ folder: path.relative(top, cwd), start }));
+  return appIn({ top, files, packages: packagesOf(top, files) }, path.relative(top, dir), runs, listed !== null);
 }
 
 /**
@@ -776,25 +752,24 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
   const installFrom = path.relative(configDir, install.dir);
   const others = otherWorktrees(top);
   const envFolders = [...new Set([pkg.folder, ''])];
-  const envDirs = [top, ...others].flatMap(root => envFolders.map(folder => path.join(root, folder)));
-  const signs = signsIn(top, files, packages, envDirs, true);
-
   const command = startCommand(install.manager, server.start, serverEnv);
+  const app = appIn(project, path.relative(top, configDir), [{ folder: pkg.folder, start: command }]);
+  const signs = signsOf(app, true);
+  const data = guessData(app, signs);
   const cwd = path.relative(configDir, appDir);
   const manifest = path.posix.join(pkg.folder, 'package.json');
   const setup = {
-    database: signs.database.length > 0 ? 'open' : 'none',
+    ...(data.mark === undefined ? {} : { database: data.mark }),
     signin: signs.signin.length > 0 ? 'open' : 'none',
     guide: 'open',
   };
+  const missing = install.plugAndPlay ? 'node_modules and .pnp.cjs are' : 'node_modules is';
   const guesses: Guess[] = [
     { what: 'start', value: command, from: `the ${server.start.script} script in ${manifest}: ${server.start.command}` },
     ...(install.command === null
       ? []
-      : [{ what: 'install', value: `${install.command}, only when node_modules is missing`, from: install.source }]),
-    signs.database.length > 0
-      ? { what: 'database', value: 'lanes may share one', from: some(signs.database, SHOWN) }
-      : { what: 'database', value: 'none', from: `no sign of one in ${LOOKED_IN}` },
+      : [{ what: 'install', value: `${install.command}, only when ${missing} missing`, from: install.source }]),
+    { what: 'database', value: data.value, from: data.from },
     signs.signin.length > 0
       ? { what: 'sign-in', value: 'the app has one', from: some(signs.signin, SHOWN) }
       : { what: 'sign-in', value: 'none', from: 'no sign of one in the dependencies, env files or code' },
@@ -836,11 +811,9 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
     guesses,
     notes: [
       ...(unseen === null ? [] : [unseen]),
-      ...(signs.database.length > 0
+      ...(data.mark !== undefined
         ? []
-        : [
-            `up looked for a database in ${LOOKED_IN}, and found none. If the project has one, set setup.database to "open" in ${CONFIG_FILE}, so up and doctor say that lanes may share it`,
-          ]),
+        : [`if the lanes do share data, set setup.database to "open" in ${CONFIG_FILE}, so up and doctor say so every time`]),
       ...(around && around.kind !== 'server' && !('delegate' in around)
         ? [
             `up starts only this app. The ${around.script} script in the top folder's package.json is \`${around.command}\`, and up doesn't run it`,
@@ -856,7 +829,7 @@ export function workOutConfig(from: string, env: NodeJS.ProcessEnv, stateDir: st
     entry: server.start.entry,
     restarts: server.start.restarts,
     missingEnv,
-    installs: { command: install.command, dir: install.dir },
+    installs: { manager: install.manager, command: install.command, dir: install.dir },
     scrub: text => scrubbed(text, commands),
   };
 }

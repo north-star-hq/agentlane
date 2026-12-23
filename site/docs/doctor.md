@@ -88,7 +88,7 @@ The marks under [`setup`](config.md#setup) in `agentlane.json` say what the proj
 `doctor` names the variables each lane has its own of and the ones the lanes still share, so a lane with its own `DATABASE_URL` beside a shared `DIRECT_URL` is still open:
 
 ```text
-warn  database: open; agentlane.json no longer has setup.database, but the lanes still share DIRECT_URL (in prisma/schema.prisma), though each lane gets its own DATABASE_URL (resource db)
+warn  database: open; agentlane.json has no setup.database, but the lanes still share DIRECT_URL (in prisma/schema.prisma), though each lane gets its own DATABASE_URL (resource db)
 ```
 
 A variable counts when its value in an env file is the address of a database, a cache or a queue, such as `postgres://` or `redis://`, or a SQLite file. `doctor` looks at the value to tell that and never prints or keeps it. Where there is no value to go by, a variable counts when the app reads it from its environment and its name says it is about data. A variable a Prisma schema or a Drizzle config opens the database with counts under any name. The ones only tests read are left out. One piece of an address is enough: a resource that exports `DB_NAME` covers `DB_HOST` too.
@@ -103,13 +103,25 @@ Some data is each worktree's own without a resource:
 A path put together from another value, as in `path.join(dir, 'app.db')`, could lead anywhere, so `doctor` says it can't tell:
 
 ```text
-warn  database: open; agentlane.json no longer has setup.database, but agentlane can't tell whether the lanes share app.db (in src/db.ts)
+warn  database: open; agentlane.json has no setup.database, but agentlane can't tell whether the lanes share app.db (in src/db.ts)
 ```
 
-It says the same when the project names no variable it knows as data. Any one of these settles it:
+It says the same of what it can't look into, each by its name:
+
+- an env file it couldn't read, or one outside the app's folder that the start script loads;
+- a server that the dev server sends requests to, by its host, as Vite's `proxy` or Next.js's `rewrites` do;
+- in a project whose lanes get nothing of their own from a resource, any other sign of a database, such as `pg` in `package.json` or a `redis://` address in the code.
+
+In a project with none of these, the line is:
+
+```text
+ok    database: agentlane found no data the lanes share
+```
+
+Any one of these settles what `doctor` can't tell:
 
 - Export the variable from a resource. For a SQLite file, have the app open it by a variable such as `DATABASE_PATH` first.
-- List the variable, or the file by its name, under `setup.database`, as below.
+- List the variable, the host, or the file by its name, under `setup.database`, as below.
 - Set `setup.database` to `"none"` when the lanes share no data, for example because each already has its own.
 
 When the lanes share some data on purpose, or `doctor` names something that isn't the app's data, list it in `agentlane.json`:
@@ -126,14 +138,14 @@ The marks can also say that a part stays as it is:
 
 | Mark | What `doctor` says |
 | --- | --- |
-| A list of variables and SQLite files, for the database only | The lanes share the data behind these on purpose. `up` and `doctor` name them every time, since what one lane writes can change what another sees. |
+| A list of variables, hosts and files, for the database only | The lanes share the data behind these on purpose. `up` and `doctor` name them every time, since what one lane writes can change what another sees. |
 | `"shared"`, for the database only | The same, for all of the project's data. |
 | `"later"` | The part is put off, with no warning. For the database, `up` and `doctor` still say that lanes may share one. |
 | `"none"` | The project needs none, or its lanes share no data. `up` and `doctor` say that this is the project's word and what they found all the same. The line warns that it is in doubt only when `doctor` sees data the lanes share, or a sign-in. |
 
 `doctor` reads the project's files and runs none of its code, so what it says about data is what it found and no more. These it misses or gets wrong:
 
-- A database whose address is written in the code, or one the app reaches through an API, isn't named.
+- Beside a resource, a database whose address is written in the code isn't named. Neither is one the app reaches through an API whose address only its code has.
 - A variable that no env file gives an address isn't named when its name doesn't say database, as with `CACHE_URL` or `QUEUE_HOST`. Neither is one whose value is in backticks, runs over several lines or is set in `.envrc`.
 - A Worker's other bindings, such as Hyperdrive, aren't named.
 - A path that your own function or class called `Database` moves out of the worktree counts as in the worktree.

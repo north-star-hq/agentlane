@@ -54,6 +54,11 @@ function webConfig(plan: WorkedOut, answered: Answered): PlatformConfig {
   return forPlatform(parseProjectConfig(plan.config(answered), plan.file), WEB_PLATFORM);
 }
 
+/** What a person would run in place of what `up` worked out. */
+function asByHand({ runs, installs: { manager, command } }: WorkedOut): string {
+  return command === null ? `\`${runs}\`` : `\`${manager} install\` and \`${runs}\``;
+}
+
 export function beginFirstUp(deps: EnvDeps, start: string): FirstUp {
   const plan = workOutConfig(start, deps.env, stateDir(deps.env));
   const say = (line: string) => {
@@ -61,6 +66,7 @@ export function beginFirstUp(deps: EnvDeps, start: string): FirstUp {
   };
   say(`no ${CONFIG_FILE} here, so up worked out how to start this project:`);
   for (const guess of plan.guesses) say(`  ${guess.what}: ${guess.value}   (${guess.from})`);
+  say(`  this does what ${asByHand(plan)} would do here, and nothing worse`);
   for (const note of plan.notes) say(note);
   return { plan, config: webConfig(plan, { path: '/', status: 200, host: null, again: true }), written: false, leader: null };
 }
@@ -84,6 +90,16 @@ interface Page {
 
 const LOOPBACK = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|.+\.localhost)$/;
 const REDIRECTS = 10;
+
+/** A path of ordinary words, such as /en-US/sign-in. Any other may hold a token, as a sign-in link does. */
+const WORD = '(?:[A-Z]?[a-z]{1,15}|[A-Z]{2})';
+const PLAIN_PATH = new RegExp(`^(?:/${WORD}(?:[-_.]${WORD})*)*/?$`);
+
+/** An address as `up` may print it. */
+function shownAddress(address: string): string {
+  const { origin, pathname } = new URL(address);
+  return `${origin}${PLAIN_PATH.test(pathname) ? pathname : '/…'}`;
+}
 
 const onThisMachine = (address: string) => LOOPBACK.test(new URL(address).hostname);
 
@@ -132,10 +148,13 @@ type FirstAnswer =
 
 /**
  * The page to open in the lane for an app whose `/` redirects to another server on this machine: an app that has its own
- * address written down names that and not the lane's, and the page it means is here too. Null when this server hasn't it.
+ * address written down names that and not the lane's, and the page it means is here too. Null when this server hasn't it,
+ * or when its path may hold a token, which has no place in the config.
  */
 async function pageMeantBy(leads: string, port: number, timeoutMs: number): Promise<Page | null> {
-  const here = await pageAt(port, new URL(leads).pathname, timeoutMs);
+  const { pathname } = new URL(leads);
+  if (!PLAIN_PATH.test(pathname)) return null;
+  const here = await pageAt(port, pathname, timeoutMs);
   return here !== null && here.leads === null && here.status < 400 ? here : null;
 }
 
@@ -321,7 +340,7 @@ export async function proveFirstUp(first: FirstUp, starting: Starting): Promise<
   const answer = await firstAnswer(port, service.timeoutMs, deps.clock);
   if (answer.kind === 'leaves') {
     throw new FirstUpFailed(
-      `the app sends the browser to ${answer.leads} and not to port ${String(port)}, the lane's, so two lanes can't each show their own`,
+      `the app sends the browser to ${shownAddress(answer.leads)} and not to port ${String(port)}, the lane's, so two lanes can't each show their own`,
       `make the app take its own address from a variable, and write ${CONFIG_FILE} with a start command that sets it to "$${WEB_URL_ENV}" ('${CLI} schema' prints its JSON Schema)`,
     );
   }
@@ -353,7 +372,7 @@ function describePage({ path: opens, status }: Answered, leads: string | null): 
     const own = onThisMachine(leads)
       ? `, which isn't this lane's address, so up opens ${opens} here. If the app takes its own address from a variable, such as APP_URL, set it to "$${WEB_URL_ENV}" in that file's start command, or its links leave the lane`
       : '';
-    return `. Its first page sends the browser to ${leads}${own}`;
+    return `. Its first page sends the browser to ${shownAddress(leads)}${own}`;
   }
   if (status === 200) return '';
   return status >= 500

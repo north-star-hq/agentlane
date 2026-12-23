@@ -109,7 +109,7 @@ Lets `up` skip the native build when its inputs haven't changed. [The build cach
 
 ## setup
 
-What is left to set up. `up` writes it when it [works out a config](up.md#in-a-project-with-no-config-yet) for a web project that has none. Take a part out once it's finished and keep `setup` itself, even empty: [`doctor`](doctor.md#what-is-left-to-set-up) looks for the work behind each part. Set a part to `"none"` when the project needs none (for the database, when the lanes share no data), or to `"later"` when you don't want it now, so agents stop asking. When your lanes share some data on purpose, list its variables, as in `"database": ["KV_REST_API_URL"]`, or set `database` to `"shared"` when they share all of it. As long as they share any or may, `up` and `doctor` say so.
+What is left to set up. `up` writes it when it [works out a config](up.md#in-a-project-with-no-config-yet) for a web project that has none, and leaves `database` out when it finds no data the lanes share. Take a part out once it's finished and keep `setup` itself, even empty: [`doctor`](doctor.md#what-is-left-to-set-up) looks for the work behind each part. Set a part to `"none"` when the project needs none (for the database, when the lanes share no data), or to `"later"` when you don't want it now, so agents stop asking. When your lanes share some data on purpose, list its variables, as in `"database": ["KV_REST_API_URL"]`, or set `database` to `"shared"` when they share all of it. As long as they share any or may, `up` and `doctor` say so.
 
 <!-- generated: config setup -->
 

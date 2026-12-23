@@ -1,22 +1,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { CONFIG_FILE, ENV_PREFIX, TOOL } from '../name.ts';
+import { CONFIG_FILE, TOOL } from '../name.ts';
 import type { ProjectConfig, SetupMarks, SetupPart } from '../project/config.ts';
-import { appData, type AppData, type DataLead, pieceOf } from '../project/data-variables.ts';
-import { type AppFiles, appFiles, signsOf, some } from '../project/detect.ts';
+import type { AppData } from '../project/data-variables.ts';
+import { appFiles } from '../project/detect.ts';
+import { type AppFiles, dataOf, type DataProject, type Evidence, ownData, place, signsOf, split } from '../project/lane-data.ts';
 import { workedOutHere } from '../project/other-configs.ts';
 import { SETUP_PARTS } from '../project/schema.ts';
 import { foldersInRepository, readText } from '../project/worktree.ts';
-import { jsonObjectAt } from './claude-plugin.ts';
+import { listed, some } from '../registry/format.ts';
 import { fetchCommand, parseSkill, SETUP_SKILL, VERIFICATION_SKILL } from './skills.ts';
 
 const CHANGES_SEEN = 'so what one lane writes can change what another sees';
 const MAY_SHARE = `this project's lanes may use one development database together, ${CHANGES_SEEN}`;
 const SHARED = `this project's lanes use one database together, as ${CONFIG_FILE} says, ${CHANGES_SEEN}`;
-
-function listed(items: readonly string[]): string {
-  return new Intl.ListFormat('en', { type: 'conjunction' }).format(items);
-}
 
 /** What to say of a database the config marks, for as long as lanes share one or may; null when nothing says they do. */
 export function sharingNotice({ database }: SetupMarks): string | null {
@@ -38,9 +35,6 @@ export interface PartStatus {
   stale?: true;
 }
 
-/** What the project's files show for a part: the work itself, or what is missing from it and, where it is known, the fix. */
-type Evidence = { finished: string } | { missing: string; finish?: string; otherwise?: string };
-
 interface Part {
   name: string;
   /** What marks a part open that the evidence doesn't say. */
@@ -55,10 +49,8 @@ interface Part {
 }
 
 /** A project's config, and the files of its app and the data they name, read when a part first asks for them. */
-interface Project {
+interface Project extends DataProject {
   config: ProjectConfig;
-  app: () => AppFiles;
-  data: () => AppData;
 }
 
 const RUN_SKILLS = ['.agents/skills/run', '.claude/skills/run'];
@@ -75,113 +67,6 @@ function laneScripts({ dir, hooks, resources, shared }: ProjectConfig, top: stri
   return new Set(
     commands.flatMap(({ cwd, run }) => run.split(/[\s;&|()"']+/).map(word => path.relative(top, path.resolve(cwd, word)))),
   );
-}
-
-/** The folders of apps no lane runs, less those whose package goes into an app the lanes do run. */
-function notRun({ top, packages, without }: AppFiles): string[] {
-  const names = new Map(without.map(folder => [folder, jsonObjectAt(path.join(top, folder, 'package.json'))]));
-  const uses = (manifest: Record<string, unknown> | null, name: unknown) =>
-    typeof name === 'string' && Object.keys((manifest?.dependencies as object | undefined) ?? {}).includes(name);
-  const run = packages.map(({ manifest }) => manifest as Record<string, unknown>);
-  for (const manifest of run) {
-    for (const [folder, other] of names) {
-      if (other === null || !uses(manifest, other.name)) continue;
-      run.push(other);
-      names.delete(folder);
-    }
-  }
-  return [...names.keys()];
-}
-
-function dataOf(config: ProjectConfig, files: AppFiles): AppData {
-  const leads = appData({
-    ...files,
-    without: notRun(files),
-    scripts: laneScripts(config, files.top),
-    starts: config.allServices.map(({ start }) => start),
-  });
-  return new Map([...leads].filter(([name]) => !name.startsWith(`${ENV_PREFIX}_`)));
-}
-
-/** What leads each lane to data of its own, by where it gets it, and what doesn't, or can't be seen to. */
-interface Split {
-  /** Clauses such as `each lane gets its own DATABASE_URL (resource db)`. */
-  own: string[];
-  ownNames: ReadonlySet<string>;
-  left: [string, DataLead][];
-}
-
-function place([name, { kind, file }]: readonly [string, DataLead]): string {
-  return `${name} (${kind === 'binding' ? 'a Cloudflare binding ' : ''}in ${file})`;
-}
-
-function split({ config, data }: Project): Split {
-  const leads = [...data()];
-  const isVariable = (name: string) => data().get(name)?.kind === 'variable';
-  const given = config.resources.flatMap(({ name, exports }) => exports.filter(isVariable).map(e => [e, name] as const));
-  const names = new Set<string>(given.map(([name]) => name));
-  const pieces = new Set([...names].map(pieceOf));
-  const here = leads.filter(([name, { reach }]) => reach === 'own' && !names.has(name));
-  const byResource = given.map(([name, resource]) => `${name} (resource ${resource})`);
-  const inWorktree = here.map(lead => `${lead[1].kind === 'variable' ? 'SQLite file for ' : ''}${place(lead)}`);
-  return {
-    own: [
-      ...(byResource.length === 0 ? [] : [`each lane gets its own ${listed(byResource)}`]),
-      ...(inWorktree.length === 0 ? [] : [`each worktree has its own ${listed(inWorktree)}`]),
-    ],
-    ownNames: new Set([...names, ...here.map(([name]) => name)]),
-    left: leads.filter(([name, { kind, reach }]) => {
-      const piece = kind === 'variable' ? pieceOf(name) : null;
-      return reach !== 'own' && !names.has(name) && (piece === null || !pieces.has(piece));
-    }),
-  };
-}
-
-/** Whether a sign of a database can be one of SQLite, by its first word. */
-const MAY_BE_SQLITE =
-  /^(?!\S*(?:pg|postgres|mysql|maria|mongo|redis|neon|planetscale|mssql))\S*(?:sqlite|libsql|prisma|drizzle|knex|typeorm|sequelize|kysely|mikro-orm|objection|migrat|\.sql|\.db)/i;
-
-/** What gives each lane its own of what `open` leads to. */
-function separate(open: readonly (readonly [string, DataLead])[]): string {
-  const of = (kind: DataLead['kind']) => listed(open.flatMap(([name, lead]) => (lead.kind === kind ? [name] : [])));
-  const [variables, files, bindings] = [of('variable'), of('file'), of('binding')];
-  return [
-    ...(variables === '' ? [] : [`give each lane its own with a resource that exports ${variables}`]),
-    ...(files === '' ? [] : [`have the app open ${files} by a variable such as DATABASE_PATH, which a resource exports`]),
-    ...(bindings === '' ? [] : [`run ${bindings} in the worktree, as wrangler dev does without "remote" and --persist-to`]),
-  ].join(', and ');
-}
-
-function ownDatabase(project: Project): Evidence {
-  const mark = project.config.setup?.database;
-  const agreed = Array.isArray(mark) ? mark : [];
-  const { own, left } = split(project);
-  const though = own.length === 0 ? '' : `, though ${own.join(', and ')}`;
-  const open = left.filter(([name]) => !agreed.includes(name));
-  if (open.length > 0) {
-    const [shared, unclear] = [true, false].map(known =>
-      open.filter(([, { reach }]) => (reach === 'shared') === known).map(place),
-    );
-    const list = JSON.stringify([...agreed, ...open.map(([name]) => name)]);
-    return {
-      missing: `${[
-        ...(shared?.length ? [`the lanes still share ${listed(shared)}`] : []),
-        ...(unclear?.length ? [`${TOOL} can't tell whether the lanes share ${listed(unclear)}`] : []),
-      ].join(', and ')}${though}`,
-      finish: separate(open),
-      otherwise: `list what the lanes share on purpose, and what isn't the app's data, as setup.database: ${list}, which up and doctor then say every time${shared?.length ? '' : `; or set it to "none" if the lanes share no data`}`,
-    };
-  }
-  const seen = [...project.data().values()].some(({ kind }) => kind === 'variable');
-  if (seen || (own.length > 0 && signsOf(project.app()).database.every(sign => MAY_BE_SQLITE.test(sign))))
-    return { finished: `${own.join(', and ')}; ${TOOL} found no other data the lanes share` };
-  const exporting = project.config.resources.filter(resource => resource.exports.length > 0);
-  const resources = listed(exporting.map(({ name, exports }) => `${name} (${exports.join(', ')})`));
-  const unsure = exporting.length === 0 ? '' : `, so not whether ${resources} is it`;
-  return {
-    missing: `${TOOL} can't tell which variable the app reads for its data${unsure}: no env file or code of the app names one it knows${though}`,
-    otherwise: `set setup.database to "none" if the lanes share no data, as when each has its own already, or to the variables whose data they share on purpose, as in ["DATABASE_URL"]`,
-  };
 }
 
 /** What the config's list of data the lanes share on purpose comes to: a status of its own, or null when more is left. */
@@ -202,7 +87,7 @@ function sharedByName(project: Project, names: readonly string[]): Judged | null
 
 /** A database marked "none" is the project's word that its lanes share no data, unless they are seen to share some. */
 function dataAgainstNone(project: Project, key: string): Judged | null {
-  const evidence = ownDatabase(project);
+  const evidence = ownData(project);
   if ('missing' in evidence && split(project).left.some(([, { reach }]) => reach === 'shared')) {
     return {
       status: 'in doubt',
@@ -210,8 +95,8 @@ function dataAgainstNone(project: Project, key: string): Judged | null {
       fix: `${evidence.finish ?? ''}; or ${evidence.otherwise ?? ''}`,
     };
   }
-  const signs = signsOf(project.app()).database;
-  const leads = [...project.data()].filter(([name]) => !signs.some(sign => sign.split(' ')[0] === name)).map(place);
+  const signs = project.signs(false).database;
+  const leads = [...project.data().leads].filter(([name]) => !signs.some(sign => sign.split(' ')[0] === name)).map(place);
   const found = [...signs, ...leads];
   if (found.length === 0) return null;
   const detail = `the lanes share no data, as ${CONFIG_FILE} says with ${key}: "none"; ${TOOL} goes by that, though it found ${some(found, SIGNS_SHOWN)}`;
@@ -257,7 +142,7 @@ function runSkill({ config }: Project): Evidence {
 const PARTS: Record<SetupPart, Part> = {
   database: {
     name: 'database',
-    evidence: ownDatabase,
+    evidence: ownData,
     against: dataAgainstNone,
     finish: 'give each lane its own with a resource that exports the variable the app reads, such as DATABASE_URL',
     otherwise: key => `set ${key} to "shared" if the lanes use one together on purpose, or to "none" if the app has no database`,
@@ -267,8 +152,8 @@ const PARTS: Record<SetupPart, Part> = {
     name: 'sign-in',
     open: 'the app seems to have a sign-in, and ',
     evidence: signedIn,
-    against: ({ app }, key) => {
-      const found = signsOf(app()).signin;
+    against: ({ signs }, key) => {
+      const found = signs(false).signin;
       if (found.length === 0) return null;
       return {
         status: 'in doubt',
@@ -321,7 +206,7 @@ function judge(part: SetupPart, marks: SetupMarks, project: Project): Judged {
   if (mark === 'later') return { status: 'put off', detail, fix: '' };
   return {
     status: 'open',
-    detail: mark === undefined ? `${CONFIG_FILE} no longer has ${key}, but ${found.missing}` : detail,
+    detail: mark === undefined ? `${CONFIG_FILE} has no ${key}, but ${found.missing}` : detail,
     fix: `${found.finish ?? finish}${typeof mark === 'string' ? `, then ${takeOut}` : ''}; or ${found.otherwise ?? otherwise(key)}. The ${skill} skill says how: ${fetchCommand(skill)}`,
   };
 }
@@ -336,6 +221,11 @@ export function setupStatus(config: ProjectConfig, stateDir: string): PartStatus
   let files: AppFiles | undefined;
   let data: AppData | undefined;
   const app = () => (files ??= appFiles(config.dir, config.allServices));
-  const project: Project = { config, app, data: () => (data ??= dataOf(config, app())) };
+  const project: Project = {
+    config,
+    app,
+    data: () => (data ??= dataOf(app(), laneScripts(config, app().top))),
+    signs: code => signsOf(app(), code),
+  };
   return SETUP_PARTS.map(part => ({ part, name: PARTS[part].name, ...judge(part, marks, project) }));
 }

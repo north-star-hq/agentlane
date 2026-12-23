@@ -87,6 +87,20 @@ export function otherWorktrees(top: string): string[] {
   return listed.filter(dir => fs.existsSync(path.join(dir, '.git')) && fs.realpathSync(dir) !== top);
 }
 
+export function withoutComments(code: string): string {
+  return code.replace(/^\s*\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+}
+
+/** Whether something is there by this name that can't be read. */
+export function isUnreadable(file: string): boolean {
+  try {
+    fs.accessSync(file, fs.constants.R_OK);
+    return false;
+  } catch {
+    return fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined;
+  }
+}
+
 export function readText(file: string): string {
   try {
     return fs.readFileSync(file, 'utf8');

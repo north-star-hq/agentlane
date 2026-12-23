@@ -21,7 +21,7 @@ const SECRET = 'app:hunter2@db.internal';
 
 interface Case {
   what: string;
-  config: { setup: object; resources?: object; hooks?: object; cwd?: string };
+  config: { setup: object; resources?: object; hooks?: object; cwd?: string; start?: string };
   files?: Record<string, string>;
   part: 'database' | 'signin' | 'guide';
   expected: [string, RegExp];
@@ -43,7 +43,7 @@ const CASES: Case[] = [
     config: { setup: {} },
     files: { '.env': `DATABASE_URL=postgres://${SECRET}/dev\n` },
     part: 'database',
-    expected: ['open', /^agentlane\.json no longer has setup\.database, .* still share DATABASE_URL \(in \.env\)$/],
+    expected: ['open', /^agentlane\.json has no setup\.database, .* still share DATABASE_URL \(in \.env\)$/],
   },
   {
     what: 'an uploads folder, and a database all lanes share',
@@ -265,6 +265,53 @@ const CASES: Case[] = [
     ],
   },
   {
+    what: 'no sign of data',
+    config: { setup: {} },
+    part: 'database',
+    expected: ['finished', /^agentlane found no data the lanes share$/],
+  },
+  {
+    what: 'a database that only its package tells of',
+    config: { setup: {} },
+    files: { 'package.json': '{"dependencies": {"pg": "8"}}' },
+    part: 'database',
+    expected: ['open', /has no setup\.database, but agentlane can't tell whether .* the data behind pg in package\.json$/],
+  },
+  {
+    what: 'a SQLite file of each worktree’s own, beside an address in the code',
+    config: { setup: {} },
+    files: { 'src/data.ts': `new Database('./app.db');\nconnect('redis://${SECRET}');\n` },
+    part: 'database',
+    expected: [
+      'open',
+      /can't tell whether .* the data behind redis:\/\/ in src\/data\.ts, though each worktree has its own app\.db/,
+    ],
+  },
+  {
+    what: 'a database of each lane’s own, beside a server that every lane’s requests go to',
+    config: { setup: {}, resources: DB },
+    files: { ...READS, 'vite.config.ts': `proxy: { '/api': { target: 'https://user:hunter2@api.example.org/v1' } }` },
+    part: 'database',
+    expected: [
+      'open',
+      /can't tell whether the lanes share what api\.example\.org keeps \(vite\.config\.ts sends requests there\), though each/,
+    ],
+  },
+  {
+    what: 'an env file outside the app’s folder that its start script loads',
+    config: { setup: {}, start: 'exec npm run dev' },
+    files: { 'package.json': '{"scripts": {"dev": "dotenv -e ../shared/.env -- node web.mjs"}}' },
+    part: 'database',
+    expected: ['open', /can't tell whether the lanes share what \.\.\/shared\/\.env sets \(agentlane hasn't read it\)$/],
+  },
+  {
+    what: 'the same file, whose data the lanes share on purpose',
+    config: { setup: { database: ['.env'] }, start: 'exec npm run dev' },
+    files: { 'package.json': '{"scripts": {"dev": "dotenv -e ../shared/.env -- node web.mjs"}}' },
+    part: 'database',
+    expected: ['shared', /^this project's lanes use \.env together/],
+  },
+  {
     what: 'a database of each lane’s own, still marked open',
     config: { setup: { database: 'open' }, resources: DB },
     files: READS,
@@ -361,7 +408,7 @@ const CASES: Case[] = [
     what: 'a sign-in whose mark was deleted without a hook',
     config: { setup: {} },
     part: 'signin',
-    expected: ['open', /^agentlane\.json no longer has setup\.signin, .* no signin hook signs a lane in$/],
+    expected: ['open', /^agentlane\.json has no setup\.signin, .* no signin hook signs a lane in$/],
   },
   {
     what: 'a sign-in with its hook',
@@ -387,7 +434,7 @@ const CASES: Case[] = [
     config: { setup: {} },
     files: { '.agents/skills/setup/SKILL.md': SKILL },
     part: 'guide',
-    expected: ['open', /^agentlane\.json no longer has setup\.guide, .* no run skill says how to check the app$/],
+    expected: ['open', /^agentlane\.json has no setup\.guide, .* no run skill says how to check the app$/],
   },
   {
     what: 'the run skill the project had before agentlane',
@@ -419,8 +466,8 @@ test('setup is judged by the project’s files and hooks, not by its marks alone
   });
   for (const [i, { what, config: written, files, part, expected }] of CASES.entries()) {
     const dir = path.join(root, String(i));
-    const { cwd, ...config } = written;
-    const web = { type: 'web', start: 'node web.mjs', ready: { kind: 'tcp' }, ...(cwd === undefined ? {} : { cwd }) };
+    const { cwd, start = 'node web.mjs', ...config } = written;
+    const web = { type: 'web', start, ready: { kind: 'tcp' }, ...(cwd === undefined ? {} : { cwd }) };
     const all = {
       'agentlane.json': JSON.stringify({ web: { service: 'web' }, services: { web }, ...config }),
       'package.json': '{}',

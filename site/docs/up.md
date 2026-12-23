@@ -68,13 +68,14 @@ agentlane up:   start: exec npm run dev -- --port "$AGENTLANE_WEB_PORT" --strict
 agentlane up:   install: npm ci --no-audit --no-fund, only when node_modules is missing   (package-lock.json is its lockfile)
 agentlane up:   database: lanes may share one   (DATABASE_URL in .env.example, pg in package.json)
 agentlane up:   sign-in: none   (no sign of one in the dependencies, env files or code)
+agentlane up:   this does what `npm install` and `npm run dev` would do here, and nothing worse
 ```
 
-Then it starts the server on the lane's port. Once the server answers there, `up` writes `agentlane.json`, the only file it writes in the project. Change a wrong guess in that file, and commit it so other worktrees start from it. If the server fails or never answers, `up` writes nothing, releases the lane it made and prints the end of the server's log.
+Then it starts the server on the lane's port. Once the server answers there, `up` writes `agentlane.json`, the only file of its own in the project. Change a wrong guess in that file, and commit it so other worktrees start from it. If the server fails or never answers, `up` writes nothing, releases the lane it made and prints the end of the server's log.
 
 It starts Next.js, Vite, SvelteKit, Astro, React Router, Nuxt and other common dev servers, and a Node server of your own that takes its port from the environment.
 
-Nobody has approved these commands yet, so `up` runs one only when it knows that it's harmless. Before it starts anything, it reads each command that the start would run: the script with its `pre` and `post` scripts, what nodemon executes, the install scripts of every package in the repository, and what a monorepo's root script does around the app. Generating code, such as `prisma generate`, is fine. When it doesn't know a command, or can't tell what to start, it stops before it claims anything, names what it found and says what to do next:
+**`up` does what `npm install` and `npm run dev`, or your package manager's own two, would do there, and nothing worse.** It also refuses what your scripts visibly do to data or to production. Before it starts anything, it reads each command that the start would run: the script with its `pre` and `post` scripts, what nodemon executes, the config `wrangler dev` uses, the install scripts of every package in the repository, and what a monorepo's root script does around the app. Generating code, such as `prisma generate`, is fine. When it doesn't know a command, or can't tell what to start, it stops before it claims anything, names what it found and says what to do next:
 
 | What it finds | What to do |
 | --- | --- |
@@ -87,6 +88,12 @@ Nobody has approved these commands yet, so `up` runs one only when it knows that
 | A server that speaks HTTPS, such as `next dev --experimental-https` | Take the flag out, or write `agentlane.json` with a start command without it. A lane opens its web app over HTTP. |
 | No start script, or an app in another language, also when Vite serves its styles and scripts | Write `agentlane.json`, or [ask your agent to set the project up](getting-started.md). |
 | A config on the default branch, or one somebody wrote in another worktree | Bring that one here with the command `up` prints. |
+
+`up` reads the scripts and not all that they lead to. It doesn't stop or warn you for these:
+
+- What the server's own code does when it starts, such as a migration it runs itself, or production settings it takes from an env file.
+- Git hooks that an install sets up, as `husky` does. In a git worktree, they can be the ones your other worktrees use too.
+- An app in a folder below a lockfile it has nothing to do with. `up` installs what that lockfile lists, so the app's own packages may be missing.
 
 A clone made for one branch, as cloud agents often get, may not have the default branch. `up` then starts the app, says that it couldn't look for a config there, and prints the command that does.
 
@@ -107,7 +114,7 @@ The tests line shows when `package.json` has a script whose name says it runs th
 
 An env file that git ignores isn't in a fresh worktree. When another worktree has one, `up` names it and leaves the copying to you, since it may hold secrets. It leaves out what may be a credential when it prints a script.
 
-**Until each lane has a database of its own, your lanes may share one.** `up` says so each time it starts the app, and so does `doctor`. [Setup](setup.md) gives each lane its own. When `up` finds no sign of a database, it says that too: if the project has one, set [`setup.database`](config.md#setup) to `"open"`.
+**Until each lane has a database of its own, your lanes may share one.** `up` says so each time it starts the app, and so does `doctor`. [Setup](setup.md) gives each lane its own. An env file `up` couldn't read, one outside the app's folder that a script loads, and a dev server that sends requests to another machine count as data the lanes may share. When `up` finds none of these and no sign of a database, it says that it found no data the lanes share, and `doctor` [looks again](doctor.md#what-is-left-to-set-up) each time. That is what it found and no more: if they do share some, set [`setup.database`](config.md#setup) to `"open"`.
 
 ## Choosing a platform
 
@@ -124,7 +131,7 @@ A service limited by `platforms`, such as Metro for the mobile app, is left out 
 
 Run `up` again in the same folder and it reuses the lane. It keeps every healthy service. A service that fails its check is replaced, and the line names the old pid and the check that failed. `--no-setup` skips the setup hook when it already ran in this worktree.
 
-When a step fails, the lane stays, so the next `up` picks up where it stopped. If an `up` was cut off while the install it worked out ran, as by an agent's time limit, the next one deletes the half-written `node_modules` and installs again. It deletes only a folder that such an install made and nothing has changed since. `up` releases the lane only when it made the lane in this run and a precondition refused before anything started, or when a project with no config didn't start.
+When a step fails, the lane stays, so the next `up` picks up where it stopped. If an `up` was cut off while the install it worked out ran, as by an agent's time limit, the next one deletes what that install left and installs again, also when only your project's own install scripts were still to run. It deletes only a `node_modules` it saw that install make. One that something has changed since stays, and `up` installs again over it. One it can't tell the maker of stays as it is, and `up` says so. `up` releases the lane only when it made the lane in this run and a precondition refused before anything started, or when a project with no config didn't start.
 
 ## Only the data: `--no-app`
 
