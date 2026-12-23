@@ -66,7 +66,7 @@ const FLAGS = new Set([
 ]);
 
 const OPTION = /^--?[A-Za-z][\w.-]*$/;
-const SHORT_OPTION = /^-(?:[A-Za-z]{1,3}|[A-Za-z]\d{1,4})$/;
+const SHORT_OPTION = /^-(?:[A-Za-z]{1,3}|[A-Za-z]?\d{1,4})$/;
 const ASSIGNED = /^(-{0,2}[A-Za-z_][\w.-]*)=([^]*)$/;
 const TELLING_WORD = /^[A-Za-z@.*][\w./:@*?,+[\]-]*$/;
 const NUMBER = /^\d{1,5}(?:\.\d+)?(?:%|ms|s|m|h|\/\d{1,5})?$/;

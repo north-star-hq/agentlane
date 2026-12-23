@@ -10,6 +10,20 @@ export interface TreeState {
   commit: string | null;
   /** Whether the tree had uncommitted changes, untracked files included. */
   dirty: boolean | null;
+  /** The branch checked out, null when none is; absent from records made before it was kept. */
+  branch?: string | null;
+}
+
+/** What Playwright reported of its tests as it ended, added up when the command ran it more than once. */
+export interface PlaywrightResult {
+  status: 'passed' | 'failed' | 'timedout' | 'interrupted';
+  passed: number;
+  failed: number;
+  flaky: number;
+  /** Tests marked to be skipped. */
+  skipped: number;
+  /** Tests that were due and never ran to an end, as when an earlier failure ended the run. */
+  notRun: number;
 }
 
 /** One command `exec` ran in a lane, or refused to. */
@@ -31,6 +45,8 @@ export interface RunRecord {
   endedAt: number;
   /** What ran the tests, such as Playwright; null for a command that runs none. */
   tests: string | null;
+  /** Absent when no Playwright ran to its end, or one of several didn't. */
+  playwright?: PlaywrightResult;
   verdict: Verdict;
   reason: string;
   before: TreeState;

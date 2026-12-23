@@ -10,6 +10,7 @@ import { Refusal } from '../registry/refusal.ts';
 import type { LaneInfo } from '../registry/types.ts';
 import type { EnvDeps } from './deps.ts';
 import {
+  addResults,
   BASE_URL_ENV,
   FACTS_FILE,
   JUDGEMENT_SUFFIX,
@@ -33,7 +34,7 @@ import {
   type ServicePort,
   type ServicesSeen,
 } from './right-code.ts';
-import { newRunId, runsDir, withoutSecrets, writeRun, type TreeState } from './runs.ts';
+import { newRunId, runsDir, withoutSecrets, writeRun, type PlaywrightResult, type TreeState } from './runs.ts';
 import { readCommand, type CommandTests } from './test-command.ts';
 import { treeState, UNKNOWN_TREE } from './tree-state.ts';
 
@@ -266,13 +267,13 @@ export class RunCheck {
     const reported = readReports(this.open);
     const tests = this.expected(reported.length > 0);
     const finding: Finding = started
-      ? await this.judge(seen, reported, tests)
+      ? await this.judge(seen, reported, tests, code)
       : { verdict: 'unverified', reason: 'the command did not start', fix: null };
     fs.rmSync(this.open, { recursive: true, force: true });
     const wrong = finding.verdict === 'wrong-code';
     if (!quiet && started && (wrong || tests !== null)) this.tell(finding, code);
     const exit = wrong ? EXIT_WRONG_CODE : code;
-    await this.record(started ? code : null, exit, finding, tests, after);
+    await this.record(started ? code : null, exit, finding, tests, after, addResults(reported.map(r => r.report)));
     return { exit, wrong };
   }
 
@@ -299,7 +300,7 @@ export class RunCheck {
     return names.length > 0 ? names.join(' and ') : opaque;
   }
 
-  private async judge(seen: ServicesSeen, reported: readonly Reported[], tests: string | null): Promise<Finding> {
+  private async judge(seen: ServicesSeen, reported: readonly Reported[], tests: string | null, code: number): Promise<Finding> {
     const { deps, lane, before } = this;
     const service = wrongService(deps.processes, seen, lane.worktree);
     if (service) {
@@ -310,6 +311,11 @@ export class RunCheck {
     for (const { report, judgement } of reported) findings.push(await this.judgeReported(report, judgement));
     const wrong = findings.find(f => f.verdict === 'wrong-code');
     if (wrong) return wrong;
+    const failure = reported.map(r => r.report.result).find(result => result !== null && result.status !== 'passed');
+    if (failure && code === 0) {
+      const said = failure.failed > 0 ? `${String(failure.failed)} failed` : `the run as ${failure.status}`;
+      return { verdict: 'unverified', reason: `Playwright reported ${said}, and the command exited 0`, fix: null, failed: true };
+    }
     if (tests === null) return { verdict: 'unverified', reason: `not a test run ${TOOL} knows`, fix: null };
     const { playwright, unreadable, opaque } = this.tests;
     const unseen = unreadable.length > 0 ? unreadable.join(' and ') : reported.length === 0 && !playwright ? opaque : null;
@@ -353,10 +359,12 @@ export class RunCheck {
     return finding;
   }
 
-  private tell({ verdict, reason, fix, stopped, unseen }: Finding, code: number): void {
+  private tell({ verdict, reason, fix, stopped, unseen, failed }: Finding, code: number): void {
     const { log } = this.deps;
     if (verdict === 'unverified') {
-      const doubt = `${unseen ? 'if its tests open the app, their' : 'this'} result doesn't prove that this worktree's code ran`;
+      const doubt = failed
+        ? "that exit doesn't mean that the tests passed"
+        : `${unseen ? 'if its tests open the app, their' : 'this'} result doesn't prove that this worktree's code ran`;
       log(`${TOOL} exec: unverified: ${reason}, so ${doubt}${fix === null ? '' : `. To verify it, ${fix}`}`);
     } else if (verdict === 'wrong-code') {
       log(
@@ -372,6 +380,7 @@ export class RunCheck {
     finding: Finding,
     tests: string | null,
     after: TreeState,
+    playwright: PlaywrightResult | null = null,
   ): Promise<void> {
     const { deps, lane } = this;
     const before = await this.tree;
@@ -389,6 +398,7 @@ export class RunCheck {
         startedAt: this.startedAt,
         endedAt: deps.clock.now(),
         tests,
+        ...(playwright === null ? {} : { playwright }),
         verdict: finding.verdict,
         reason: withoutSecrets([finding.reason], this.env).join(''),
         before,

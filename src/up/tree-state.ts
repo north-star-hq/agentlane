@@ -1,10 +1,10 @@
 import { runCommand } from '../driver/exec.ts';
 import type { TreeState } from './runs.ts';
 
-export const UNKNOWN_TREE: TreeState = { commit: null, dirty: null };
+export const UNKNOWN_TREE: TreeState = { commit: null, dirty: null, branch: null };
 
 /**
- * The worktree's commit and whether anything in it is uncommitted, untracked files included, from one `git status`;
+ * The worktree's commit and branch, and whether anything in it is uncommitted, untracked files included, from one `git status`;
  * unknown when that takes longer than `timeoutMs`.
  */
 export async function treeState(worktree: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<TreeState> {
@@ -16,5 +16,6 @@ export async function treeState(worktree: string, env: NodeJS.ProcessEnv, timeou
   );
   if (ran.code !== 0) return UNKNOWN_TREE;
   const commit = /^# branch\.oid ([0-9a-f]{40,64})$/m.exec(ran.stdout)?.[1] ?? null;
-  return { commit, dirty: ran.stdout.split('\n').some(line => line !== '' && !line.startsWith('#')) };
+  const branch = /^# branch\.head (?!\(detached\)$)(.+)$/m.exec(ran.stdout)?.[1] ?? null;
+  return { commit, branch, dirty: ran.stdout.split('\n').some(line => line !== '' && !line.startsWith('#')) };
 }

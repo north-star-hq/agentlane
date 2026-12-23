@@ -197,7 +197,10 @@ function filled(template: string, source: string, env: NodeJS.ProcessEnv, depth:
 
 type Address = Pick<Mention, 'url' | 'away'>;
 
-/** An address by what is written of its host and port, and what the source adds to it, if it does; null for no address. */
+/**
+ * An address by what is written of its host and port, and what follows when the text ends there, where the source may add
+ * a port; null for no address.
+ */
 function addressOf(
   scheme: string,
   written: string,
@@ -241,7 +244,8 @@ function mentionsIn(file: string, source: string, env: NodeJS.ProcessEnv): Menti
       if (variable && isSet(variable[1] ?? variable[2])) continue;
       const name = AFTER_NAME.exec(before)?.[1];
       if (name !== undefined && named.has(name) && isSet(name)) continue;
-      const added = match[3] === undefined ? null : text.slice(match.index + match[0].length);
+      const after = text.slice(match.index + match[0].length);
+      const added = match[3] !== undefined || (match[2] !== '' && /^['"`]/.test(after)) ? after : null;
       const address = addressOf(match[1] ?? '', match[2] ?? '', added, source, env);
       if (address) add(address);
     }

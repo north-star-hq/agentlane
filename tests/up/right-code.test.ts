@@ -25,7 +25,8 @@ const CONFIG = {
 
 /**
  * Plays Playwright Test's part: it gives the reporter the environment names the config's projects, runs a test for each
- * and reports the pages it opens, as version 1.64 does or, with FAKE_VERSION=1.58.0, as that version does.
+ * and reports the pages it opens, as version 1.64 does or, with FAKE_VERSION=1.58.0, as that version does. Its tests end
+ * as FAKE_OUTCOMES says, or pass.
  */
 const PLAYWRIGHT = `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -39,7 +40,12 @@ const projects = urls.map((baseURL, i) => ({ name: 'p' + i, use: { baseURL } }))
 const file = path.join(process.cwd(), 'tests', 'a.spec.ts');
 const version = process.env.FAKE_VERSION ?? '1.64.0';
 reporter.onConfigure({ version, configFile, projects, webServer: null });
-reporter.onBegin({ suites: projects.map(project => ({ project: () => project })), allTests: () => [{ location: { file } }] });
+const outcomes = (process.env.FAKE_OUTCOMES ?? 'expected').split(',');
+const tests = outcomes.map(outcome => {
+  const status = outcome === 'expected' ? 'passed' : outcome === 'skipped' ? 'skipped' : 'failed';
+  return { location: { file }, outcome: () => outcome, expectedStatus: outcome === 'skipped' ? 'skipped' : 'passed', results: [{ status }] };
+});
+reporter.onBegin({ suites: projects.map(project => ({ project: () => project })), allTests: () => tests });
 for (const project of projects) {
   fs.appendFileSync('tests-ran', project.use.baseURL + '\\n');
   const test = { location: { file, line: 1 }, parent: { project: () => project } };
@@ -52,8 +58,9 @@ for (const project of projects) {
     reporter.onStepBegin(test, {}, { category: 'pw:api', location: { file, line: i + 1 }, ...step });
   });
 }
-reporter.onEnd({ status: 'passed' });
-console.log('1 passed');
+const failed = outcomes.includes('unexpected');
+reporter.onEnd({ status: failed ? 'failed' : 'passed' });
+process.exitCode = failed ? 1 : 0;
 `;
 
 interface Site {
@@ -205,6 +212,11 @@ test(
       spawnSync('git', ['-C', s.w.project, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim(),
     );
     assert.deepEqual([run.before.dirty, run.after.dirty], [true, true]);
+    assert.equal(
+      run.after.branch,
+      spawnSync('git', ['-C', s.w.project, 'branch', '--show-current'], { encoding: 'utf8' }).stdout.trim(),
+    );
+    assert.deepEqual(run.playwright, { status: 'passed', passed: 1, failed: 0, flaky: 0, skipped: 0, notRun: 0 });
     const doctor: string[] = [];
     assert.equal(await runUpCommand('doctor', [], s.w.deps(), text => doctor.push(text)), 0, doctor.join(''));
     assert.match(doctor.join(''), /^ok {4}tests playwright\.config\.ts: /m);
@@ -261,6 +273,34 @@ test(
     playwrightConfig(s.w.project, 'process.env.PLAYWRIGHT_TEST_BASE_URL');
     assert.deepEqual(await s.exec(['node_modules/.bin/playwright', 'test']), { code: 0, said: [] });
     assert.equal(s.runs()[0]?.verdict, 'verified');
+  },
+);
+
+test(
+  "a run whose tests failed behind a command that exits 0, or never ran, isn't verified, and its counts are kept",
+  LIMIT,
+  async t => {
+    const s = await site(t);
+    playwrightConfig(s.w.project, 'process.env.PLAYWRIGHT_TEST_BASE_URL');
+    for (const [outcomes, tail, exit, verdict, line, counts] of [
+      [
+        'expected,unexpected',
+        '| cat',
+        0,
+        'unverified',
+        /unverified: Playwright reported 1 failed, and the command exited 0/,
+        [1, 1, 0],
+      ],
+      ['expected,unexpected', '', 1, 'verified', /^$/, [1, 1, 0]],
+      ['skipped', '', 0, 'unverified', /unverified: Playwright ran no test/, [0, 0, 1]],
+    ] as const) {
+      const over = { env: { ...s.w.deps().env, FAKE_OUTCOMES: outcomes } };
+      const { code, said } = await s.exec(['sh', '-c', `node_modules/.bin/playwright test ${tail}`], over);
+      const [run] = s.runs();
+      assert.deepEqual([code, run?.verdict], [exit, verdict], outcomes);
+      assert.match(said.filter(text => !text.includes('kept the lane')).join(''), line);
+      assert.deepEqual([run?.playwright?.passed, run?.playwright?.failed, run?.playwright?.skipped], counts);
+    }
   },
 );
 

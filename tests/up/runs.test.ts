@@ -18,6 +18,7 @@ test('a run record shows which tests a command ran, and hides every word that ma
     [['npm', 'run', 'e2e', '--', '--shard=1/3', '-g', 'sign in'], ''],
     [['xcodebuild', 'test', '-scheme', 'App', '-destination', 'platform=iOS Simulator,name=iPhone 17'], ''],
     [['env', 'PORT=3000', 'CI=1', 'NODE_ENV=test', 'npx', 'cypress', 'run'], ''],
+    [['sh', '-c', 'npx playwright test --reporter=line | tail -3'], ''],
     [['npm', 'run', 'seed', '--', 'admin', 'hunter2'], 'npm run seed -- [secret] [secret]'],
     [['seed', '--password', 'hunter2', '--user', 'ada'], 'seed --password [secret] --user [secret]'],
     [['env', 'DB_PASS=hunter2', 'E2E_USER=ada', 'npm', 'test'], 'env DB_PASS=[secret] E2E_USER=[secret] npm test'],

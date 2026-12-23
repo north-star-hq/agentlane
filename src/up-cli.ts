@@ -99,9 +99,9 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
                                      borrowed ones, and says on stderr how many it got and why not
                                      more. When the command ends, however it ends, exec shuts
                                      them down and puts them back in the pool
-             When another folder's code answers on one of the lane's ports, exec runs nothing and
+             When another worktree's code answers on one of the lane's ports, exec runs nothing and
              exits 3, and exits 3 too when that happens while the command runs. It stops Playwright
-             before its first test when the config points at another folder's server, and names the
+             before its first test when the config points at another worktree's server, and names the
              line to change. Tests it can't follow, such as Cypress or a shell script, keep their exit
              code and get one stderr line that starts with 'unverified:'.
              With a driver block, 'maestro' there is the toolkit's build on this lane's device,

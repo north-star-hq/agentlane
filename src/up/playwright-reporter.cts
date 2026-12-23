@@ -1,4 +1,5 @@
 import type { Judgement, LaneFacts, PlaywrightReport } from './playwright.ts' with { 'resolution-mode': 'import' };
+import type { PlaywrightResult } from './runs.ts' with { 'resolution-mode': 'import' };
 import type { AddressCode } from './right-code.ts' with { 'resolution-mode': 'import' };
 
 const childProcess = require('node:child_process') as typeof import('node:child_process');
@@ -20,14 +21,20 @@ interface Project {
 interface Config {
   version?: string;
   configFile?: string;
-  rootDir?: string;
   projects?: Project[];
   webServer?: unknown;
 }
 
+interface TestCase {
+  location: { file: string };
+  expectedStatus?: string;
+  results?: { status?: string }[];
+  outcome?: () => 'expected' | 'unexpected' | 'flaky' | 'skipped';
+}
+
 interface Suite {
   suites: { project?: () => Project | undefined }[];
-  allTests: () => { location: { file: string } }[];
+  allTests: () => TestCase[];
 }
 
 interface Location {
@@ -74,6 +81,7 @@ class LaneReporter {
   private facts: LaneFacts | null = null;
   private config: Config = {};
   private report: PlaywrightReport | null = null;
+  private suite: Suite | null = null;
   private readonly judged = new Set<string>();
 
   constructor() {
@@ -102,6 +110,7 @@ class LaneReporter {
 
   onBegin(first: Config | Suite, second?: Suite): void {
     const suite = second ?? (first as Suite);
+    this.suite = suite;
     if (second) this.config = first as Config;
     const projects = suite.suites.map(s => s.project?.()).filter(p => p !== undefined);
     const files = [...new Set(suite.allTests().map(test => test.location.file))];
@@ -123,9 +132,19 @@ class LaneReporter {
     }
   }
 
-  onEnd(): void {
+  onEnd({ status }: Pick<PlaywrightResult, 'status'>): void {
     if (this.report?.phase !== 'tests') return;
+    const result = { status, passed: 0, failed: 0, flaky: 0, skipped: 0, notRun: 0 };
+    for (const test of this.suite?.allTests() ?? []) {
+      const outcome = test.outcome?.();
+      if (outcome === 'expected') result.passed++;
+      else if (outcome === 'unexpected') result.failed++;
+      else if (outcome === 'flaky') result.flaky++;
+      else if (test.expectedStatus === 'skipped' && test.results?.some(r => r.status === 'skipped')) result.skipped++;
+      else result.notRun++;
+    }
     this.report.phase = 'ended';
+    this.report.result = result;
     this.write(this.report);
   }
 
@@ -211,7 +230,6 @@ class LaneReporter {
       phase,
       version: config.version ?? 'unknown',
       configFile: text(config.configFile),
-      configDir: text(config.configFile) === null ? text(config.rootDir) : path.dirname(config.configFile ?? ''),
       projects: projects.map(p => ({ name: p.name ?? '', baseURL: text(p.use?.baseURL) })),
       environmentURL,
       servers: servers.map(s => {
@@ -222,6 +240,7 @@ class LaneReporter {
       opens: false,
       opened: [],
       paths: [],
+      result: null,
     };
     const file = this.write(this.report);
     if (facts.judge === null) process.exit(0);

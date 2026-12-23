@@ -3,6 +3,7 @@ import path from 'node:path';
 import { CLI, envName, TOOL } from '../name.ts';
 import type { ServiceSystem } from '../services/system.ts';
 import { judgeAddress, type AddressCode, type AddressSite, type ServicePort, type UnsureService } from './right-code.ts';
+import type { PlaywrightResult } from './runs.ts';
 import { readSources } from './test-sources.ts';
 
 /** The variable Playwright reads the path of one more reporter from. */
@@ -40,7 +41,6 @@ export interface PlaywrightReport {
   phase: 'config' | 'tests' | 'ended';
   version: string;
   configFile: string | null;
-  configDir: string | null;
   projects: { name: string; baseURL: string | null }[];
   /** Playwright's base address for a project that sets none. */
   environmentURL: string | null;
@@ -52,6 +52,8 @@ export interface PlaywrightReport {
   opened: { url: string; at: string; code: AddressCode | null }[];
   /** What steps opened that name no server, as Playwright 1.53 to 1.62 leave it out of every address: the path, by line. */
   paths: { path: string; at: string }[];
+  /** How the run ended; null until it does. */
+  result: PlaywrightResult | null;
 }
 
 export interface Judgement {
@@ -77,6 +79,8 @@ export interface Finding {
   stopped?: boolean;
   /** Nothing is known of the tests, not even whether they open the app. */
   unseen?: boolean;
+  /** Playwright reported that its tests didn't pass, and the command exited 0. */
+  failed?: boolean;
 }
 
 interface Setting {
@@ -190,7 +194,7 @@ function mayReplaceServers(report: PlaywrightReport): boolean {
   return report.servers.some(s => s.url === null && s.port === null);
 }
 
-type SourceDoubts = Pick<Judgement, 'watch' | 'others'> & { doubt: string | null };
+type SourceDoubts = Pick<Judgement, 'watch' | 'others'> & { doubt: Pick<Judgement, 'reason' | 'fix'> | null };
 
 async function judgeSources(system: ServiceSystem, facts: RunFacts, report: PlaywrightReport): Promise<SourceDoubts> {
   const env = { ...process.env, ...(report.environmentURL === null ? {} : { [BASE_URL_ENV]: report.environmentURL }) };
@@ -205,7 +209,7 @@ async function judgeSources(system: ServiceSystem, facts: RunFacts, report: Play
       continue;
     }
     if (url === null) {
-      found.doubt ??= `${names} an address ${TOOL} can't read`;
+      found.doubt ??= { reason: `${names} an address ${TOOL} can't read`, fix: base ? null : OPEN_A_PATH };
       continue;
     }
     const code = codes.get(url) ?? (await judgeAddress(system, facts, url));
@@ -215,11 +219,16 @@ async function judgeSources(system: ServiceSystem, facts: RunFacts, report: Play
     if (code.kind === 'elsewhere') {
       for (const at of [line, line - 1]) found.watch.push({ at: `${file}:${String(at)}`, reason });
     }
-    if (base || code.kind === 'elsewhere' || (code.kind === 'cant-tell' && code.of !== 'machine')) found.doubt ??= reason;
-    else found.others.push(url);
+    const copy = code.kind === 'elsewhere';
+    if (base || copy || (code.kind === 'cant-tell' && code.of !== 'machine')) {
+      found.doubt ??= { reason, fix: copy && !base ? OPEN_A_PATH : null };
+    } else found.others.push(url);
   }
   const [lost] = unfollowed;
-  if (lost) found.doubt ??= `${placeOf(lost.file, lost.line)} imports ${lost.name}, which ${TOOL} can't find to read`;
+  if (lost) {
+    const reason = `${placeOf(lost.file, lost.line)} imports ${lost.name}, which ${TOOL} can't find to read`;
+    found.doubt ??= { reason, fix: null };
+  }
   return found;
 }
 
@@ -258,7 +267,7 @@ export async function judgeReport(system: ServiceSystem, facts: RunFacts, report
         : `set use: { baseURL: process.env.${facts.urlVariable} } in it, and open paths such as '/'`;
     return { ...judged, reason: `${config}, so ${TOOL} can't see which server the tests open`, fix };
   }
-  if (doubt !== null) return { ...judged, reason: doubt, fix: null };
+  if (doubt !== null) return { ...judged, ...doubt };
   const [first] = targets;
   const by =
     first?.code.kind === 'here' && first.code.service !== null
@@ -306,9 +315,29 @@ export function settle(report: PlaywrightReport, judgement: Judgement, worktree:
     const why = `Playwright ${report.version} doesn't say which server ${placed(hidden.at)} opened`;
     return { verdict: 'unverified', reason: why, fix: 'update it to 1.63 or later, which does' };
   }
+  if (report.result === null) return { verdict: 'unverified', reason: 'Playwright ended before its tests did', fix: null };
+  const { passed, failed, flaky } = report.result;
+  if (passed + failed + flaky === 0) return { verdict: 'unverified', reason: 'Playwright ran no test', fix: null };
   if (!report.opens)
     return { verdict: 'unverified', reason: 'Playwright reported no page or request that a test opened', fix: null };
   return { verdict, reason, fix };
+}
+
+const STATUSES = ['interrupted', 'timedout', 'failed', 'passed'] as const;
+
+/** The results of a command's Playwright runs as one, with the worst status; null unless each ran to its end. */
+export function addResults(reports: readonly PlaywrightReport[]): PlaywrightResult | null {
+  const results = reports.flatMap(r => r.result ?? []);
+  if (results.length === 0 || results.length < reports.length) return null;
+  const sum = (count: Exclude<keyof PlaywrightResult, 'status'>) => results.reduce((total, r) => total + r[count], 0);
+  return {
+    status: STATUSES.find(status => results.some(r => r.status === status)) ?? 'failed',
+    passed: sum('passed'),
+    failed: sum('failed'),
+    flaky: sum('flaky'),
+    skipped: sum('skipped'),
+    notRun: sum('notRun'),
+  };
 }
 
 /** The ports that a run's tests opened. */

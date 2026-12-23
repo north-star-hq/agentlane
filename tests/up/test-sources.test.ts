@@ -80,6 +80,7 @@ test('an address a source builds is read or reported as unreadable, and tests th
     "const PORT = 5; go('http://localhost:' + PORT);": ['http://localhost:5'],
     "go('http://localhost:' + (await port()));": [null],
     "go('http://' + host);": [null],
+    "go(['http://localhost', port].join(':'));": [null],
     'const host = "localhost", port = 5; go(`http://${host}:${port}/`);': [null],
     "let port = 5; go('http://localhost:' + port);": [null],
     'http.get({ port: 5 }, done);': [null],
