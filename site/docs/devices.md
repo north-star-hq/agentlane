@@ -22,16 +22,20 @@ A simulator's first boot takes far longer than its later ones, because iOS sets 
 
 |                                           | Without a template       | From a template        |
 | ----------------------------------------- | ------------------------ | ---------------------- |
-| `claim --boot` that creates its simulator | 34 to 77 s, median 41 s  | 5 to 16 s, median 6 s  |
+| `claim --boot` that creates its simulator | 34 to 89 s, median 41 s  | 5 to 11 s, median 7 s  |
 
-These are eight pairs of runs on iOS 26.5, one after the other, on a Mac that other builds kept busy. On iOS 26.1 a copy gains less, about 25 s against 37 to 44 s, because that version builds its list of installed apps again in each copy.
+These are seven pairs of runs on iOS 26.5, one after the other, on a Mac that other builds kept busy. On iOS 26.1 a copy gains less, about 20 s against 24 to 39 s, because that version builds its list of installed apps again in each copy.
 
-After a lane takes a simulator, agentlane makes the template for its type and runtime in the background. It boots a simulator named `agentlane-template-<id>-setup` for as long as a first boot takes, keeps what that left in a simulator named `agentlane-template-<id>`, and deletes the first. `xcrun simctl list` and `status` show the template. No lane gets it, and agentlane never boots it.
+agentlane makes the template in the background, once the lane that asked for it is up and no other lane is starting. It boots a simulator named `agentlane-template-<id>-setup` for as long as a first boot takes, keeps what that left in a simulator named `agentlane-template-<id>`, and deletes the first. `xcrun simctl list` and `status` show the template. No lane gets it, and agentlane never boots it.
 
-- **What a copy shares.** Nothing a person or a lane did, because the template was made before anyone used it. agentlane leaves out the clipboard, which Simulator puts into every simulator that boots, and the keychain, the permissions, the log and the identifiers iOS makes up once per device. Each copy makes its own, so two copies have different push tokens and vendor identifiers. They do share the ids of Apple's own app folders and home screen icons.
+agentlane makes one template at a time. Until the `-setup` simulator has shut down, it takes a place in the pool and counts for 4 GB of the memory budget. A lane, or a run under `exec --devices`, that needs either gets it: agentlane deletes the half-made template first, says so, and tries again an hour later at the earliest.
+
+- **What a copy shares.** Nothing a person or a lane did, because the template was made before anyone used it. agentlane leaves out the clipboard, which Simulator puts into every simulator that boots, and the keychain, the permissions, the log and the identifiers iOS makes up once per device. Each copy makes its own, so two copies have different push tokens and vendor identifiers. They do share ids that Apple's own parts keep to themselves, such as those of its app folders and home screen icons.
 - **When it is made again.** When the runtime or Xcode's simulator software changes, when the Mac's language, region or clock format changes, and when someone boots, erases or deletes the template. The simulator that finds the template out of date goes through a full first boot.
-- **When there is none.** On a runtime before iOS 18.5, while the pool or the memory budget has no room for one more simulator, and where `CI` is set, since that Mac is often used once. If a copy fails, `claim` and `up` say why, and the new simulator goes through a full first boot. If a template can't be made, `status` says why, and agentlane tries again a day later.
-- **Disk.** A template takes about 170 MB. A copy shares the template's disk blocks until it changes them: after a first boot, 25 to 75 MB were its own.
+- **When it is deleted.** When no lane on this Mac can use it any more and nothing has used it for a week. A version of agentlane that leaves out other things makes a template of its own beside it.
+- **When there is none.** On a runtime before iOS 18.5, until a moment comes when no lane is starting and the pool and the memory budget have room for one more simulator, and where `CI` is set, since that Mac is often used once. If a copy fails, `claim` and `up` say why, and the new simulator goes through a full first boot. If a template can't be made, `status` says why, and agentlane tries again a day later.
+- **Disk.** A template takes about 160 MB. A copy shares the template's disk blocks until it changes them: after a first boot, 24 to 30 MB were its own.
+- **Known limits.** While a template is made, a lane whose owner has exited can wait up to 2 minutes to be parked. On a disk formatted as HFS+, which can't copy a folder this way, the template fails after its simulator has booted, and agentlane tries again a day later.
 
 ## Device types and runtimes
 
@@ -293,7 +297,7 @@ npx agentlane prune --yes
 ```
 
 - The pool simulators and emulators no lane holds. One that is booted, starting or stopping is shut down first.
-- The [templates](#how-a-new-simulator-starts-fast) new simulators are copied from. The next lane that takes a simulator has them made again.
+- The [templates](#how-a-new-simulator-starts-fast) new simulators are copied from. The next lane that takes a simulator has them made again. prune also deletes what is left of one when the process making it has ended.
 - Simulators and emulators named like pool devices or templates (`agentlane-pool-*`, `agentlane-template-*`, `agentlane-emu-*`, `agent-env-pool-*`, `agent-env-emu-*`) that no registry records. prune deletes one of these only while it is shut down, and never shuts one down to delete it.
 - What 0.2.x left: its Maestro and browser downloads in `~/.local/share/agent-env`, and its build cache in `.git/agent-env` of this repository and of every folder a registry names. prune deletes them only while no registry 0.2.x may use has a lane or a waiting claim.
 
