@@ -16,6 +16,14 @@ Pool devices belong to agentlane, not to a project: simulators named `agentlane-
 
 The pool never touches a simulator or emulator you made yourself. Emulators run headless, without a window, audio or boot animation, and keep Android's Quick Boot snapshot, so a pool emulator that has booted once comes back in seconds. A lane releases its device by shutting it down, and so does a lane that parks after 30 minutes without a call; the next call gets it, or another pool device, back.
 
+On a Mac, emulators draw on the Mac's GPU, with the Android emulator's own `-gpu host`. Without it, an emulator with no window draws on the processor. An emulator that exits or hangs when it starts this way is started again without it, in the same claim, and the claim says so. An emulator counts as hung when its Android has never answered `adb` 2 minutes 30 seconds after it started, not counting time the Mac slept. When the claim that started it was cut short, the next claim for the lane does the same. Releasing the lane ends a hung emulator too, which takes about a minute.
+
+Emulators on that Mac then start without the GPU until you update the Android emulator. They also do once an emulator's Android has answered `adb` but not booted within the 5 minutes a claim waits, which fails that claim. To try the GPU sooner, delete `emulators/no-gpu.json` in the registry's folder, which `status` names on its first line.
+
+A claim says so when its emulator hasn't booted after 30 seconds.
+
+An emulator can't load a snapshot it saved with the other setting. The first start of each pool emulator after you update agentlane is therefore a cold one, and so is each start where projects on agentlane 0.7.2 or older and projects on a newer version take turns with one emulator. Update agentlane in every project on the Mac to avoid that.
+
 ## How a new simulator starts fast
 
 A simulator's first boot takes far longer than its later ones, because iOS sets itself up. agentlane goes through that once per device type and runtime, and copies the result into each new simulator:

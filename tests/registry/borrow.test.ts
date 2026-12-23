@@ -368,7 +368,12 @@ test('a lane that claims after a borrow took the spares waits, its wait line and
     const waits: PoolWait[] = [];
     const waiting = waitForStep('claim:waiting');
     const claim = w
-      .registry({ onStep: waiting.onStep, onWait: wait => waits.push(wait) })
+      .registry({
+        onStep: waiting.onStep,
+        onWait: wait => {
+          if ('holders' in wait) waits.push(wait);
+        },
+      })
       .claim(w.request(w.procs.owner(), w.folder('c'), { waitMs: 60_000 }));
     await waiting.reached;
     await w.clock.advance(500);

@@ -141,6 +141,8 @@ test('a look from the CLI and from MCP on a parked device lane gets its simulato
 
     const out: string[] = [];
     const err: string[] = [];
+    const woken: string[] = [];
+    w.devices.bootNote = 'started another way';
     const deps: DriverCliDeps = {
       env: callerEnv(w),
       cwd: w.worktree,
@@ -149,7 +151,7 @@ test('a look from the CLI and from MCP on a parked device lane gets its simulato
       stdin: new PassThrough(),
       output: new PassThrough(),
       processes: systemProcesses,
-      wake: upWaker(wakeDeps(w)),
+      wake: upWaker({ ...wakeDeps(w), log: line => woken.push(line) }),
     };
     assert.equal(await runDriverCommand('look', [], deps), 0, err.join(''));
     assert.match(
@@ -158,6 +160,7 @@ test('a look from the CLI and from MCP on a parked device lane gets its simulato
         `lane ${w.lane.id} was parked \\d+s ago; bringing back an iOS simulator agentlane-pool-\\w+ \\(iPhone 17, iOS 26\\.5\\)`,
       ),
     );
+    assert.deepEqual(woken, ['agentlane: started another way']);
     assert.match(out.join(''), /General/);
     const awake = laneOf(w);
     assert.equal(awake.park, null);

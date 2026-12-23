@@ -202,9 +202,10 @@ export interface RegistryOptions {
   sweepSoon?: () => void;
   /**
    * Called when a claim that will wait for a pool device begins to, and again whenever what it waits on changes; a
-   * claim that gives up at once, with no time left to wait, is not called.
+   * claim that gives up at once, with no time left to wait, is not called. Called once more when the lane's emulator is
+   * taking a while to boot.
    */
-  onWait?: (wait: PoolWait) => void;
+  onWait?: (wait: PoolWait | SlowBoot) => void;
 }
 
 /** What a claim waiting for a pool device waits on: who holds the pool, and the pool's counts. */
@@ -216,8 +217,14 @@ export interface PoolWait {
   pool: string;
 }
 
-/** The lines a claim prints when it begins to wait for a pool device. */
-export function describeWait(wait: PoolWait): string {
+/** What a claim waiting for its lane's emulator to boot says of it. */
+export interface SlowBoot {
+  slowBoot: string;
+}
+
+/** The lines a claim prints when it begins to wait for a pool device, or finds that its emulator is slow to boot. */
+export function describeWait(wait: PoolWait | SlowBoot): string {
+  if ('slowBoot' in wait) return wait.slowBoot;
   const ahead = wait.queuedAhead;
   const why =
     ahead > 0
@@ -447,7 +454,7 @@ export class Registry {
   private readonly pollMs: number;
   private readonly onStep: (step: Step) => void;
   private readonly sweepSoon: () => void;
-  private readonly onWait: (wait: PoolWait) => void;
+  private readonly onWait: (wait: PoolWait | SlowBoot) => void;
   private selfIdentity: ProcessIdentity | undefined;
   private keeperIdentity: ProcessIdentity | null | undefined;
   private claiming = false;
@@ -1115,14 +1122,24 @@ export class Registry {
     progress: Progress,
   ): Promise<void> {
     if (!lane.device) return;
+    const { id } = lane.device;
     let start: number | null = null;
     try {
       if (boots) start = this.beginLaneStart();
       if (prepare) progress.notes.push(...(await prepare(lane)));
       if (!boots) return;
-      await backend.boot(lane.device.id, lane.ports.find(p => p.service === EMULATOR_SERVICE)?.port);
+      const tell = (note: string) => {
+        progress.notes.push(note);
+      };
+      await backend.boot(id, lane.ports.find(p => p.service === EMULATOR_SERVICE)?.port, tell, {
+        slow: slowBoot => {
+          this.onWait({ slowBoot });
+        },
+        held: () =>
+          this.store.db.prepare('SELECT 1 FROM devices WHERE device_id = ? AND claim_id = ?').get(id, lane.id) !== undefined,
+      });
       this.step('claim:booted');
-      if (measure) this.countDevice(lane.device.id, await measure(lane.device.id));
+      if (measure) this.countDevice(id, await measure(id));
     } catch (error) {
       if (created) {
         const work = this.store.write(() => {

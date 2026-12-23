@@ -300,6 +300,23 @@ test('a failed boot of a new Android lane releases it and stops the emulator', a
   }
 });
 
+test('a lane released while its emulator boots gets no more of the boot, and leaves no emulator running', async () => {
+  const w = world();
+  try {
+    const owner = w.procs.owner();
+    w.emulators.onBoot = () => {
+      w.registry().releaseOwn(owner, null);
+    };
+    await assert.rejects(w.registry().claim(android(w, owner, 'a')), /the lane ended/);
+    assert.deepEqual(
+      w.emulators.all().map(d => d.booted),
+      [false],
+    );
+  } finally {
+    w.close();
+  }
+});
+
 test("the 'emulator' service name is reserved, and port blocks may not overlap the emulator ports", async () => {
   const w = world();
   try {

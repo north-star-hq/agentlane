@@ -1,0 +1,103 @@
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { Clock } from '../clock.ts';
+import { startMs, systemProcesses, type ProcessIdentity } from '../processes.ts';
+
+/** Without a window the emulator draws on the processor unless it is told to use the Mac's GPU. */
+export const MAC_GPU_FLAGS = ['-gpu', 'host'] as const;
+
+/** An emulator started on the Mac's GPU that no claim has seen boot yet. */
+export interface GpuStart extends ProcessIdentity {
+  /** Whether a claim has heard its Android answer adb. */
+  answered: boolean;
+  /** Whether its file holds it, so that other claims know of it too. */
+  shared: boolean;
+}
+
+/** The starts on the GPU that have not booted, a file each beside the emulators' logs, for whichever claim waits next. */
+export interface GpuStarts {
+  read(id: string): GpuStart | null;
+  write(id: string, start: Omit<GpuStart, 'shared'>): GpuStart;
+  /** Takes the start away from every other claim that waits for it; false when another took it first, or heard it answer. */
+  take(id: string, start: GpuStart): boolean;
+  forget(id: string): void;
+}
+
+export function gpuStarts(dir: string): GpuStarts {
+  const fileOf = (id: string): string => path.join(dir, `${id}.starting.json`);
+  return {
+    read(id) {
+      try {
+        const { pid, start, answered } = JSON.parse(fs.readFileSync(fileOf(id), 'utf8')) as Record<string, unknown>;
+        if (typeof pid !== 'number' || pid <= 1 || typeof start !== 'string') return null;
+        return { pid, start, answered: answered !== false, shared: true };
+      } catch {
+        return null;
+      }
+    },
+    write(id, { pid, start, answered }) {
+      const temp = `${fileOf(id)}.${String(process.pid)}.tmp`;
+      try {
+        fs.writeFileSync(temp, `${JSON.stringify({ pid, start, answered })}\n`, { mode: 0o600 });
+        fs.renameSync(temp, fileOf(id));
+        return { pid, start, answered, shared: true };
+      } catch {
+        return { pid, start, answered, shared: false };
+      }
+    },
+    take(id, start) {
+      if (!start.shared) return true;
+      if (this.read(id)?.answered === true) return false;
+      try {
+        fs.unlinkSync(fileOf(id));
+        return true;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+      }
+    },
+    forget(id) {
+      try {
+        fs.rmSync(fileOf(id), { force: true });
+      } catch {
+        return;
+      }
+    },
+  };
+}
+
+/** Whether the start's process still runs: the same pid, started at the same time, for this AVD and on the GPU. */
+export function stillRuns(id: string, start: ProcessIdentity): boolean {
+  const info = systemProcesses.info(start.pid);
+  if (info?.start !== start.start) return false;
+  const args = info.command.split(/\s+/);
+  return args[args.indexOf('-avd') + 1] === id && args[args.indexOf(MAC_GPU_FLAGS[0]) + 1] === MAC_GPU_FLAGS[1];
+}
+
+/** When the Mac last woke from sleep, in milliseconds since the epoch, 0 when it hasn't slept; null when it can't be read. */
+export function macWokeAt(): number | null {
+  const read = spawnSync('/usr/sbin/sysctl', ['-n', 'kern.waketime'], { encoding: 'utf8', timeout: 10_000 });
+  const seconds = read.status === 0 ? /sec = (\d+)/.exec(read.stdout)?.[1] : undefined;
+  return seconds === undefined ? null : Number(seconds) * 1000;
+}
+
+/** How long a process has run without the Mac sleeping, counted from the last wake, or from now when that can't be read. */
+export function awakeAge(start: string, now: number, wokeAt: number | null): number {
+  const from = Math.max(startMs(start), wokeAt ?? now);
+  return Number.isNaN(from) ? 0 : Math.max(0, now - from);
+}
+
+/** The most one turn of a wait counts for: a longer one is the Mac asleep. */
+const LONGEST_TURN_MS = 30_000;
+
+/** Milliseconds passed since it was made, less what the Mac slept, as long as it is asked on every turn of a wait. */
+export function awakeTimer(clock: Clock): () => number {
+  let last = clock.now();
+  let passed = 0;
+  return () => {
+    const now = clock.now();
+    passed += Math.min(Math.max(0, now - last), LONGEST_TURN_MS);
+    last = now;
+    return passed;
+  };
+}

@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { Clock } from '../../src/clock.ts';
 import type {
   BackendDevice,
+  BootWatch,
   DeviceBackend,
   DeviceSpec,
   DeviceTemplate,
@@ -196,6 +197,10 @@ export class FakeDevices implements DeviceBackend {
   during: ((call: SlowCall, target: string) => void) | null = null;
   /** Runs as each boot starts; a boot waits for it, and fails when it throws. */
   onBoot: ((id: string) => Promise<void> | void) | null = null;
+  /** What each boot tells its caller about how the device started. */
+  bootNote: string | null = null;
+  /** What each boot tells its caller while the caller waits. */
+  slowBootNote: string | null = null;
   /** Set by `useTemplates`, with the build the Mac's runtimes have now. */
   templates?: TemplateMaker;
   build: string | null = null;
@@ -337,11 +342,14 @@ export class FakeDevices implements DeviceBackend {
     }
   }
 
-  async boot(id: string, consolePort?: number): Promise<void> {
+  async boot(id: string, consolePort?: number, tell?: (note: string) => void, watch?: BootWatch): Promise<void> {
     this.record(consolePort === undefined ? `boot ${id}` : `boot ${id} on ${String(consolePort)}`);
     await Promise.resolve();
     await this.onBoot?.(id);
     if (this.failBoot) throw new DeviceBackendError('boot failed (fake)');
+    if (watch?.held?.() === false) throw new DeviceBackendError('the lane ended (fake)');
+    if (this.slowBootNote !== null) watch?.slow?.(this.slowBootNote);
+    if (this.bootNote !== null) tell?.(this.bootNote);
     const device = this.read(id);
     if (!device) throw new DeviceBackendError(`no device ${id}`);
     if (this.platform === 'android') {
