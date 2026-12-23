@@ -315,7 +315,7 @@ const turnAfter = (seconds: number) => (seconds < 30 ? 10 : 20);
 
 /**
  * An SDK whose emulators take one course on the Mac's GPU and another without it.
- * Time passes only while the last emulator started is up, so a slow machine can't run a boot out of it, and it passes in
+ * Time passes only while the last emulator started is up and hasn't booted, so a slow machine can't run a boot out of it, and it passes in
  * steps that end where a course or a lane does, so that a claim of minutes takes few of them.
  */
 function emulators(t: TestContext, onGpu: Course, without: Course = { boots: 0 }): Emulators {
@@ -382,13 +382,20 @@ function emulators(t: TestContext, onGpu: Course, without: Course = { boots: 0 }
     });
     return Math.min(turnAfter(awake - claimed), ...[...courses, endsAt].filter(at => at > awake).map(at => at - awake));
   };
+  /** Whether the last emulator started has booted, so that its claim only has to look again. */
+  const booted = () => {
+    const [start = '', pid = 0] = [starts().at(-1), pids().at(-1)];
+    const { boots = Infinity } = start.includes('-gpu host') ? onGpu : without;
+    const from = startedAt.get(pid);
+    return from !== undefined && awake > from && awake - from >= boots;
+  };
   const clock: Clock = {
     now: () => began + (awake + slept) * 1000,
     async sleep(ms) {
       await new Promise(resolve => setTimeout(resolve, 2));
       const last = pids().at(-1) ?? 0;
       if (ms < 1000) awake += ms / 1000;
-      else if (up.has(last) || isEmulator(last)) {
+      else if (isThere(last) && !booted() && (up.has(last) || isEmulator(last))) {
         up.add(last);
         pass(untilNext());
       }
@@ -544,7 +551,7 @@ test('a hung emulator whose claim was cut short is killed by the next claim that
   await assert.rejects(e.boot(name, 5584, { heldFor: 80 }), LANE_ENDED);
   assert.deepEqual([e.starts().length, alive(e.pids()[0] ?? 0)], [1, true], 'a claim whose lane has ended starts nothing more');
   const { told } = await e.boot(name, 5584);
-  assert.match(told.join('\n'), /did not answer adb in the 1[56]\d s after it started\..*started again without it/);
+  assert.match(told.join('\n'), /did not answer adb in the 1[5-7]\d s after it started\..*started again without it/);
   assert.ok(e.passed() < 200, `the two claims took ${String(e.passed())} s`);
   assert.equal(alive(e.pids()[0] ?? 0), false);
   assert.deepEqual(e.starts(), [drawn(name, 5584), plain(name, 5584)]);

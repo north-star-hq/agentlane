@@ -46,6 +46,9 @@ One sentence to your coding agent now starts a web or Expo app, test runs that r
 
 ### Fixed
 
+- **A command whose lane ended while it worked leaves the session's next lane alone.** It could stop that lane's server, or install on or restart its simulator.
+- **`agentlane exec` in a `teardown` hook runs in the lane that is ending and leaves no new one behind.**
+- **`restart` says what to do when the lane's `agentlane.json` is gone** instead of printing a stack trace.
 - **`up` and `doctor` no longer take a healthy server for a broken one when the Mac is busy.** `up` used to restart it.
 - **`up` no longer installs an app on a device its lane has lost.** When a lane was released or parked while its app was building, the build went onto a simulator or emulator that another lane could have by then. `up` now stops there and says so.
 - **A claim no longer fails on a Mac that runs very many processes.** It ended with "ps could not list the running emulators" once the process list passed 1 MB.
