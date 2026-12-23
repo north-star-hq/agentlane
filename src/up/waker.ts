@@ -45,7 +45,7 @@ export function upWaker(deps: EnvDeps): LaneWaker {
       },
     });
     try {
-      await registry.claim({
+      const { notes } = await registry.claim({
         owner: lane.owner,
         worktree: lane.worktree,
         projectRoot: lane.projectRoot,
@@ -63,6 +63,7 @@ export function upWaker(deps: EnvDeps): LaneWaker {
         boot: device.booted,
         action: 'wake',
       });
+      for (const note of notes) deps.log(`${TOOL}: ${note}`);
     } finally {
       registry.close();
     }
