@@ -2,7 +2,7 @@ This is a modified version of Maestro (https://github.com/mobile-dev-inc/Maestro
 by mobile.dev inc., licensed under the Apache License, Version 2.0. The license
 text is in LICENSE-maestro.
 
-Files changed from Maestro cli-2.11.0:
+Files changed from Maestro cli-2.14.0:
 gradle/libs.versions.toml
 maestro-cli/build.gradle.kts
 maestro-cli/src/main/java/maestro/cli/App.kt
@@ -20,14 +20,15 @@ maestro-cli/src/main/java/maestro/cli/session/MaestroSessionManager.kt
 maestro-cli/src/main/java/maestro/cli/update/Updates.kt
 maestro-cli/src/main/java/maestro/cli/util/ChangeLogUtils.kt
 maestro-cli/src/main/java/maestro/cli/util/EnvUtils.kt
-maestro-cli/src/main/java/maestro/cli/util/ErrorReporter.kt
-maestro-cli/src/main/java/maestro/cli/util/ScreenReporter.kt
+maestro-cli/src/test/kotlin/maestro/cli/analytics/EventDispatcherTest.kt
 maestro-cli/src/test/kotlin/maestro/cli/mcp/McpMaestroSessionManagerTest.kt
 maestro-cli/src/test/kotlin/maestro/cli/mcp/McpSessionRunnerTakenTest.kt
 maestro-cli/src/test/kotlin/maestro/cli/mcp/tools/OpenMaestroViewerToolTest.kt
 maestro-cli/src/test/kotlin/maestro/cli/mcp/tools/RunToolTest.kt
 maestro-cli/src/test/kotlin/maestro/cli/mcp/tools/ViewHierarchyFormattersTest.kt
 maestro-cli/src/test/kotlin/maestro/cli/session/MaestroSessionManagerTest.kt
+maestro-cli/src/test/kotlin/maestro/cli/update/UpdatesTest.kt
+maestro-client/src/main/java/maestro/Driver.kt
 maestro-client/src/main/java/maestro/Maestro.kt
 maestro-client/src/main/java/maestro/android/AdbServerDevices.kt
 maestro-client/src/main/java/maestro/android/AndroidAppFiles.kt
@@ -35,6 +36,8 @@ maestro-client/src/main/java/maestro/android/AndroidDeviceConnection.kt
 maestro-client/src/main/java/maestro/device/DeviceService.kt
 maestro-client/src/main/java/maestro/drivers/AndroidDriver.kt
 maestro-client/src/main/java/maestro/drivers/IOSDriver.kt
+maestro-client/src/main/java/maestro/utils/ScreenshotUtils.kt
+maestro-client/src/test/java/maestro/DeviceGoneTest.kt
 maestro-client/src/test/java/maestro/TapRetryTest.kt
 maestro-client/src/test/java/maestro/android/AndroidDeviceConnectionByIdTest.kt
 maestro-client/src/test/java/maestro/drivers/AndroidDriverPermissionsTest.kt
@@ -62,3 +65,5 @@ maestro-ios-xctest-runner/maestro-driver-iosUITests/Routes/XCTestHTTPServer.swif
 maestro-orchestra-models/build.gradle.kts
 maestro-orchestra-models/src/main/java/maestro/orchestra/util/Env.kt
 maestro-orchestra-models/src/test/kotlin/maestro/orchestra/util/EnvTest.kt
+maestro-orchestra/src/main/java/maestro/orchestra/Orchestra.kt
+maestro-test/src/test/kotlin/maestro/test/IntegrationTest.kt

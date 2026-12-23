@@ -23,10 +23,10 @@ positive timeout, or none, runs the loop as before.
  create mode 100644 maestro-client/src/test/java/maestro/drivers/AndroidDriverWindowSettleTest.kt
 
 diff --git a/maestro-client/src/main/java/maestro/drivers/AndroidDriver.kt b/maestro-client/src/main/java/maestro/drivers/AndroidDriver.kt
-index 8211337..6ad0f78 100644
+index 8876977..91b77f6 100644
 --- a/maestro-client/src/main/java/maestro/drivers/AndroidDriver.kt
 +++ b/maestro-client/src/main/java/maestro/drivers/AndroidDriver.kt
-@@ -715,7 +715,12 @@ class AndroidDriver(
+@@ -720,7 +720,12 @@ class AndroidDriver(
  
      override fun waitForAppToSettle(initialHierarchy: ViewHierarchy?, appId: String?, timeoutMs: Int?): ViewHierarchy? {
          return metrics.measured("operation", mapOf("command" to "waitForAppToSettle", "appId" to appId, "timeoutMs" to timeoutMs.toString())) {
