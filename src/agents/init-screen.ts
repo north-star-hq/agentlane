@@ -89,7 +89,7 @@ export function terminalScreen(terminal: Terminal): InitScreen {
       const chosen = await multiselect<Agent>({
         ...io,
         signal: idle.signal,
-        message: 'Which agents do you use in this project?',
+        message: `Which agents do you use in this project? ${styleText('dim', `(closes in ${String(SECONDS_WITHOUT_A_KEY)} seconds unless you press a key)`)}`,
         options: AGENTS.map(agent => {
           const where = found.get(agent);
           return { value: agent, label: where ? `${AGENT_NAMES[agent]} ${styleText('dim', `(${where})`)}` : AGENT_NAMES[agent] };

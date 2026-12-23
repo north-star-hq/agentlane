@@ -253,6 +253,38 @@ export function planFile(root: string, file: string, group: Edit[]): FilePlan[] 
   return cleanupOnly && plan.status === 'unchanged' ? [] : [plan];
 }
 
+/** The file that writing to `at` changes: the one behind its links, which may not exist yet. */
+function landing(at: string): string {
+  try {
+    return fs.realpathSync(at);
+  } catch {
+    const link = fs.lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink() === true ? fs.readlinkSync(at) : null;
+    return link === null ? at : path.resolve(path.dirname(at), link);
+  }
+}
+
+function beside(at: string): string {
+  return path.join(path.dirname(at), `.${path.basename(at)}.${TOOL}-${String(process.pid)}`);
+}
+
+/** Replaces a file's text, whole or not at all: the text goes into a file beside it, which then takes its place. */
+function swapIn(at: string, text: string): void {
+  const file = landing(at);
+  const aside = beside(file);
+  const old = fs.statSync(file, { throwIfNoEntry: false });
+  try {
+    fs.writeFileSync(aside, text, { flag: 'wx', flush: true });
+    if (old) {
+      if (process.getuid?.() === 0) fs.chownSync(aside, old.uid, old.gid);
+      fs.chmodSync(aside, old.mode & 0o7777);
+    }
+    fs.renameSync(aside, file);
+  } catch (error) {
+    fs.rmSync(aside, { force: true });
+    throw error;
+  }
+}
+
 /** Creates and removes a file, with the folders it needs, or opens the one that is there; throws where that isn't allowed. */
 function tryToWrite(at: string): void {
   const made: string[] = [];
@@ -267,13 +299,16 @@ function tryToWrite(at: string): void {
   }
 }
 
-/** What to try for a change: the file itself, or a new one beside and inside a link or folder that goes away. */
+/** What to try for a change: a file beside the one that changes, and that file itself, or one inside a folder that goes away. */
 function trials(root: string, { file, status, desired }: FilePlan): string[] {
   const at = path.join(root, file);
-  if (status !== 'remove' && desired?.kind !== 'link') return [at];
-  const name = `.${TOOL}-${String(process.pid)}`;
+  if (status !== 'remove' && desired?.kind !== 'link') return [landing(at), beside(landing(at))];
   const folder = fs.lstatSync(at, { throwIfNoEntry: false })?.isDirectory() === true;
-  return [path.join(path.dirname(at), name), ...(folder ? [path.join(at, name)] : [])];
+  return [beside(at), ...(folder ? [beside(path.join(at, 'SKILL.md'))] : [])];
+}
+
+function problemOf(error: unknown): string {
+  return (error as Error).message.split(',')[0] ?? '';
 }
 
 export interface Unwritable {
@@ -292,7 +327,7 @@ export function unwritable({ root, files }: InitPlan, beside: readonly string[])
       tries.forEach(tryToWrite);
       return [];
     } catch (error) {
-      return [{ file, problem: (error as Error).message.split(',')[0] ?? '' }];
+      return [{ file, problem: problemOf(error) }];
     }
   });
 }
@@ -313,28 +348,54 @@ function backup(root: string, file: string, into: string): void {
   fs.cpSync(from, to, { recursive: true, verbatimSymlinks: true });
 }
 
+/** A file init couldn't change after it had tried every one, as on a disk that fills up meanwhile; it is as it was. */
+export class StoppedAt extends Error {
+  readonly file: string;
+  readonly problem: string;
+  /** The files changed before it. */
+  readonly written: string[];
+  readonly backups: string | null;
+
+  constructor(file: string, cause: unknown, written: string[], backups: string | null) {
+    const problem = problemOf(cause);
+    super(`${file}: ${problem}`, { cause });
+    this.name = 'StoppedAt';
+    this.file = file;
+    this.problem = problem;
+    this.written = written;
+    this.backups = backups;
+  }
+}
+
+function applyFile(at: string, { status, desired }: FilePlan): void {
+  if (status === 'remove') {
+    fs.rmSync(at, { recursive: true, force: true });
+    return;
+  }
+  fs.mkdirSync(path.dirname(at), { recursive: true });
+  if (desired?.kind === 'text') swapIn(at, desired.text);
+  if (desired?.kind !== 'link') return;
+  fs.symlinkSync(desired.target, beside(at));
+  fs.rmSync(at, { recursive: true, force: true });
+  fs.renameSync(beside(at), at);
+}
+
 export function applyInit(plan: InitPlan, backupDir: string): { written: FilePlan[]; backups: string | null } {
   if (plan.files.some(f => f.status === 'refused')) throw new Error('a refused plan is never applied');
-  const written = plan.files.filter(changed);
-  let backed = false;
-  for (const file of written) {
-    if (file.status !== 'create') {
-      backup(plan.root, file.file, backupDir);
-      backed = true;
+  const written: FilePlan[] = [];
+  let backups: string | null = null;
+  for (const file of plan.files.filter(changed)) {
+    try {
+      if (file.status !== 'create') {
+        backup(plan.root, file.file, backupDir);
+        backups = backupDir;
+      }
+      applyFile(path.join(plan.root, file.file), file);
+    } catch (error) {
+      const done = written.map(({ file }) => file);
+      throw new StoppedAt(file.file, error, done, backups);
     }
-    const at = path.join(plan.root, file.file);
-    if (file.status === 'remove') {
-      fs.rmSync(at, { recursive: true, force: true });
-      continue;
-    }
-    fs.mkdirSync(path.dirname(at), { recursive: true });
-    const desired = file.desired;
-    if (desired?.kind === 'link') {
-      fs.rmSync(at, { recursive: true, force: true });
-      fs.symlinkSync(desired.target, at);
-    } else if (desired?.kind === 'text') {
-      fs.writeFileSync(at, desired.text);
-    }
+    written.push(file);
   }
-  return { written, backups: backed ? backupDir : null };
+  return { written, backups };
 }

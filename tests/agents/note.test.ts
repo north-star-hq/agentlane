@@ -10,6 +10,7 @@ import { tempDir } from '../support/fakes.ts';
 import { recordingInstaller } from '../support/installer.ts';
 
 const OWN = '# My project\n\nMy own rules.';
+const CLI = path.join(import.meta.dirname, '..', '..', 'src', 'cli.ts');
 
 interface Project {
   dir: string;
@@ -113,14 +114,15 @@ const CASES: Case[] = [
     files: { 'CLAUDE.md': OWN },
     agents: 'claude,codex,copilot,cursor',
     after: { 'CLAUDE.md': true },
-    without: /Codex doesn't read the project's CLAUDE\.md, .* so Codex gets the skills and no note\.\nGrok Build's .* its app/i,
+    without:
+      /Codex doesn't read the project's CLAUDE\.md, .* Codex gets the skills and no note, .* mv CLAUDE\.md AGENTS\.md && ln -s AGENTS\.md CLAUDE\.md, .*\nGrok Build's .* its app .* no note/i,
   },
   {
     what: 'GEMINI.md alone, which Zed reads only while there is neither AGENTS.md nor CLAUDE.md',
     files: { 'GEMINI.md': OWN },
     agents: 'claude,copilot,antigravity',
     after: { 'GEMINI.md': true },
-    without: /Claude Code doesn't read the project's GEMINI\.md, .* so Claude Code gets the skills and no note\./,
+    without: /Claude Code doesn't read the project's GEMINI\.md, .* Claude Code gets the skills and no note, .* mv GEMINI\.md/,
   },
   {
     what: 'a CLAUDE.md that holds the note and nothing else',
@@ -205,6 +207,35 @@ test('init leaves every byte of the person’s own text, and puts a changed or r
     assert.equal(run.code, 0, run.out);
     assert.equal(p.read('AGENTS.md'), after);
   }
+});
+
+test('a write that fails halfway leaves the person’s file whole, and one that works keeps its link and its mode', async t => {
+  const p = project(t, { 'docs/rules.md': OWN, 'AGENTS.md': { link: 'docs/rules.md' } });
+  assert.equal((await p.init('--agents', 'codex')).code, 0);
+  const rules = `${OWN}\n`.padEnd(4090, 'Never push to main.\n');
+  const file = path.join(p.dir, 'docs', 'rules.md');
+  fs.writeFileSync(file, rules);
+  fs.chmodSync(file, 0o640);
+
+  const blockBytes = process.platform === 'darwin' ? 1024 : 512;
+  const upTo4096Bytes = ['-c', `ulimit -f ${String(4096 / blockBytes)}; exec "$@"`, 'sh'];
+  const run = spawnSync('sh', [...upTo4096Bytes, process.execPath, CLI, 'init', '--dir', p.dir, '--agents', 'codex'], {
+    encoding: 'utf8',
+    env: { ...p.env, PATH: process.env.PATH },
+  });
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.stderr, /couldn't write docs\/rules\.md \(EFBIG.*that file is as it was/);
+  assert.match(run.stderr, /backed up in \S+init-backups/);
+  assert.doesNotMatch(run.stdout, /updated/);
+  assert.equal(p.read('AGENTS.md'), rules);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), ['rules.md']);
+
+  const again = await p.init('--agents', 'codex');
+  assert.equal(again.code, 0, again.out);
+  assert.equal(p.read('docs/rules.md').startsWith(rules), true);
+  assert.equal(notes(p.read('AGENTS.md')), 1);
+  assert.ok(fs.lstatSync(path.join(p.dir, 'AGENTS.md')).isSymbolicLink());
+  assert.equal(fs.statSync(file).mode & 0o777, 0o640);
 });
 
 test('a note init takes out leaves every line around it whole', async t => {

@@ -18,7 +18,7 @@ import { describePluginSource } from './claude-plugin.ts';
 import type { Terminal } from './detect.ts';
 import { describeDetections, detectAgents, initCommand, runsUnattended } from './detect.ts';
 import type { FilePlan, InitPlan, Unwritable } from './init.ts';
-import { applyInit, changed, planInit, unwritable } from './init.ts';
+import { applyInit, changed, planInit, StoppedAt, unwritable } from './init.ts';
 import type { InitScreen, InstallStep, ToSetUp } from './init-screen.ts';
 import { NobodyThere, terminalScreen } from './init-screen.ts';
 import type { InstallResult, Installer } from './package.ts';
@@ -276,7 +276,15 @@ const FILES_SHOWN = 3;
 function cantWrite(files: readonly Unwritable[], again: string): string {
   const names = files.map(({ file }) => file);
   const why = [...new Set(files.map(({ problem }) => problem))].join('; ');
-  return `can't write ${some(names, FILES_SHOWN)} (${why}), so it changed nothing\nto fix: if you are an agent whose commands run in a sandbox, ask the person you work for to let you run this outside it: ${again}\nif there is no sandbox, make ${files.length === 1 ? 'that file' : 'those files'} writable and run it again`;
+  const says = `can't write ${some(names, FILES_SHOWN)} (${why}), so it changed nothing`;
+  if (/^(?:ENOSPC|EDQUOT)\b/.test(why)) return `${says}\nto fix: free some disk space and run it again: ${again}`;
+  return `${says}\nto fix: if you are an agent whose commands run in a sandbox, ask the person you work for to let you run this outside it: ${again}\nif there is no sandbox, make ${files.length === 1 ? 'that file' : 'those files'} writable and run it again`;
+}
+
+function stoppedHalfway({ file, problem, written, backups }: StoppedAt, again: string): string {
+  const before = written.length === 0 ? 'no other file changed' : `it had already written ${written.join(', ')}`;
+  const originals = backups === null ? '' : `\nthe files it changes are backed up in ${backups}`;
+  return `couldn't write ${file} (${problem}), so it stopped; that file is as it was, and ${before}${originals}\nto fix: clear what stops it, such as a full disk, and run it again: ${again}`;
 }
 
 async function init(args: string[], deps: AgentCliDeps): Promise<number> {
@@ -314,6 +322,7 @@ async function init(args: string[], deps: AgentCliDeps): Promise<number> {
   const backupsDir = path.join(stateDir(deps.env), 'init-backups');
   const project = backupProject(root);
   const backup = `${stamp}-${project}`;
+  const again = `${CLI} init --agents ${agents.join(',')}${inFolder}`;
   if (!values.check && !plan.files.some(f => f.status === 'refused')) {
     const packages = folderToChange(root);
     const blocked = unwritable(plan, [
@@ -321,15 +330,25 @@ async function init(args: string[], deps: AgentCliDeps): Promise<number> {
       ...(packages === null ? [] : [path.join(packages, 'package.json'), path.join(packages, 'node_modules', `.${TOOL}`)]),
     ]);
     if (blocked.length > 0) {
-      const says = cantWrite(blocked, `${CLI} init --agents ${agents.join(',')}${inFolder}`);
       screen?.stop('Wrote nothing.');
-      deps.stderr(`${TOOL} init: ${says}\n`);
+      deps.stderr(`${TOOL} init: ${cantWrite(blocked, again)}\n`);
+      return 1;
+    }
+  }
+  const refusals = plan.files.filter(f => f.status === 'refused');
+  let backups: string | null = null;
+  if (!values.check && refusals.length === 0) {
+    try {
+      ({ backups } = applyInit(plan, path.join(backupsDir, backup)));
+    } catch (error) {
+      if (!(error instanceof StoppedAt)) throw error;
+      screen?.stop('Stopped before it was done.');
+      deps.stderr(`${TOOL} init: ${stoppedHalfway(error, again)}\n`);
       return 1;
     }
   }
   if (screen) screen.files(plan, values.check);
   else deps.stdout(report(plan, values.check));
-  const refusals = plan.files.filter(f => f.status === 'refused');
   if (refusals.length > 0) {
     if (screen) screen.refused(refusals);
     else {
@@ -345,7 +364,6 @@ async function init(args: string[], deps: AgentCliDeps): Promise<number> {
     else if (changes.length > 0) deps.stderr(`${TOOL} init --check: ${String(changes.length)} file(s) would change\n`);
     return changes.length > 0 ? 1 : 0;
   }
-  const { backups } = applyInit(plan, path.join(backupsDir, backup));
   if (backups !== null) keepNewestBackups(backupsDir, project, INIT_BACKUPS_KEPT, backup);
   const toolkit = await provideToolkit(
     root,
@@ -358,7 +376,7 @@ async function init(args: string[], deps: AgentCliDeps): Promise<number> {
   if (screen) {
     screen.end({
       notes,
-      backups: backups ?? null,
+      backups,
       changed: changes.length > 0,
       next: agents.map(agent => ({ agent, text: NEXT[agent](plan.claudePlugin) })),
       toSetUp,

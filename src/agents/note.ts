@@ -203,7 +203,10 @@ function follow(root: string, file: string): { file: string } | { left: string }
   return { file: inside };
 }
 
-const NO_NOTE = 'gets the skills and no note';
+/** What an agent without the note misses, and how its person can give it one: `file` becomes a link to `into`, which agents share. */
+function withoutNote(who: string, file: string, into: string): string {
+  return `gets the skills and no note, so a new session of ${who} won't know to run the app through ${TOOL} until someone tells it. To change that, if the person you work for agrees: mv ${file} ${into} && ln -s ${into} ${file}, then run init again.`;
+}
 
 export function notePlaces(root: string, agents: readonly Agent[], env: NodeJS.ProcessEnv): NotePlaces {
   const places: NotePlace[] = [];
@@ -213,13 +216,13 @@ export function notePlaces(root: string, agents: readonly Agent[], env: NodeJS.P
     const hidden = exists(root, home.file) ? null : hiddenBy(home.file, root, env);
     if (hidden !== null) {
       left.add(
-        `${AGENT_NAMES[agent]} doesn't read the project's ${hidden}, and a new ${home.file} would hide that file from other agents, so ${AGENT_NAMES[agent]} ${NO_NOTE}.`,
+        `${AGENT_NAMES[agent]} doesn't read the project's ${hidden}, and a new ${home.file} would hide that file from other agents. ${AGENT_NAMES[agent]} ${withoutNote('it', hidden, home.file)}`,
       );
       continue;
     }
     if (agent === 'cursor' && home.file !== SHARED)
       left.add(
-        `Grok Build's terminal program reads the note in ${home.file}. Its app doesn't read that file, so the app ${NO_NOTE}.`,
+        `Grok Build's terminal program reads the note in ${home.file}. Its app doesn't read that file: it ${withoutNote('the app', home.file, SHARED)}`,
       );
     for (const [file, wanted] of [[home.file, true] as const, ...home.without.map(f => [f, false] as const)]) {
       const followed = follow(root, file);
