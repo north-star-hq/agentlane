@@ -118,7 +118,7 @@ async function stopEverything(deps: ParkDeps, registry: Registry, dir: string, l
       outcome.kind === 'stopped' ||
       outcome.kind === 'already-gone' ||
       (outcome.kind === 'not-ours' && judgeLeader(deps.system, { ...proc, cwd: null }) === 'pid-reused');
-    if (down) registry.forgetProcess(ref, proc.service);
+    if (down) registry.forgetProcess(ref, proc);
     if (outcome.kind === 'stopped' || outcome.kind === 'already-gone') notes.push(line);
     else problems.push(line);
   }

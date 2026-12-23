@@ -3241,11 +3241,15 @@ export class Registry {
       });
   }
 
-  forgetProcess(ref: LaneRef, service: string): void {
+  /** Forgets the lane's record of `proc`; one of another process, which a later start of the service recorded, stays. */
+  forgetProcess(ref: LaneRef, proc: ServiceProcess): void {
     this.store.write(() => {
       this.requireLane(ref);
-      this.store.db.prepare('DELETE FROM processes WHERE claim_id = ? AND service = ?').run(ref.id, service);
-      this.store.db.prepare('DELETE FROM process_alive WHERE claim_id = ? AND service = ?').run(ref.id, service);
+      for (const table of ['processes', 'process_alive']) {
+        this.store.db
+          .prepare(`DELETE FROM ${table} WHERE claim_id = ? AND service = ? AND pid = ? AND start = ?`)
+          .run(ref.id, proc.service, proc.pid, proc.start);
+      }
     });
   }
 
