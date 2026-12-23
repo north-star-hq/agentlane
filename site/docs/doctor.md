@@ -66,7 +66,7 @@ Do the fix it names, not a workaround. Most fixes are `up` again, which keeps wh
 An app that `up` started from its `package.json` runs, but its lanes may share a database, start signed out and have no guide for checking a change. `doctor` lists those three parts, and an open one doesn't make the lane unready:
 
 ```text
-ok    database: done; each lane gets its own resource db (DATABASE_URL)
+ok    database: done; each lane gets its own DATABASE_URL (resource db)
 warn  sign-in: open; the app seems to have a sign-in, and no signin hook signs a lane in
         fix: add a signin hook that signs each lane in, then take setup.signin out of agentlane.json; or set setup.signin to "none" if nobody signs in to the app. The setup skill says how: node_modules/.bin/agentlane skills get setup
 warn  verification skill: open; no run skill says how to check the app
@@ -77,21 +77,38 @@ The marks under [`setup`](config.md#setup) in `agentlane.json` say what the proj
 
 | Part | Done when |
 | --- | --- |
-| `database` | A [resource](resources.md) exports every variable the app finds its data by, such as `DATABASE_URL`. |
+| `database` | No lane shares data with another: a [resource](resources.md) exports each variable the app finds its data by, such as `DATABASE_URL`, or the variable names a SQLite file inside the worktree. |
 | `sign-in` | `agentlane.json` has a `signin` hook. |
 | `verification skill` | `.agents/skills/run/SKILL.md`, or the one in `.claude/skills/run/`, runs the app through agentlane and has at least one page in `features/`. |
 
-`doctor` finds those variables by their names, in the app's code and in its env files, and leaves out the ones only tests read. One piece of an address is enough: a resource that exports `DB_NAME` covers `DB_HOST` too. When the app names no such variable, `doctor` says it can't tell and the part stays open. Name the variable for its data, as `DATABASE_URL` is, and export it from the resource.
+`doctor` names the variables each lane has its own of and the ones the lanes still share, so a lane with its own `DATABASE_URL` beside a shared `DIRECT_URL` is still open:
+
+```text
+warn  database: open; agentlane.json no longer has setup.database, which says it's done, but the lanes still share DIRECT_URL (in prisma/schema.prisma), though each lane gets its own DATABASE_URL (resource db)
+```
+
+A variable counts when its value in an env file is the address of a database, a cache or a queue, such as `postgres://` or `redis://`, or a SQLite file. `doctor` looks at the value to tell that and never prints or keeps it. Where there is no value to go by, a variable counts when the app reads it from its environment and its name says it is about data. A variable a Prisma schema or a Drizzle config opens the database with counts under any name. The ones only tests read are left out. One piece of an address is enough: a resource that exports `DB_NAME` covers `DB_HOST` too. When the app names no such variable, `doctor` says it can't tell and the part stays open until an env file, such as `.env.example`, names it.
+
+When the lanes share some data on purpose, or `doctor` takes a variable for data that isn't, list it in `agentlane.json`:
+
+```json title="agentlane.json"
+{
+  "setup": { "database": ["KV_REST_API_URL"] }
+}
+```
+
+`up` and `doctor` then name what is listed every time, and the rest still has to be each lane's own.
 
 The marks can also say that a part won't be done:
 
 | Mark | What `doctor` says |
 | --- | --- |
-| `"shared"`, for the database only | The lanes use one database together, on purpose. `up` and `doctor` say so every time, since what one lane writes can change what another sees. |
+| A list of variables, for the database only | The lanes share the data behind these on purpose. `up` and `doctor` name them every time, since what one lane writes can change what another sees. |
+| `"shared"`, for the database only | The same, for all of the project's data. |
 | `"later"` | The part is put off, with no warning. For the database, `up` and `doctor` still say that lanes may share one. |
 | `"none"` | The project needs none. When its files show a database or a sign-in, the line warns that this is in doubt and names what it found. |
 
-Some things `doctor` can't see from the files: a database whose address is written in the code, one the app reaches through an API, whether a mobile app's `signin` hook really signs it in, and whether the guide is right. On the web, `up` stops when the hook saves no login that fits the app.
+Some things `doctor` can't see from the files: a database whose address is written in the code, one the app reads from a variable that no env file sets and whose name says nothing about data, one the app reaches through an API, whether a mobile app's `signin` hook really signs it in, and whether the guide is right. On the web, `up` stops when the hook saves no login that fits the app.
 
 A config with no `setup` that `up` didn't write on this machine gets none of these lines.
 
