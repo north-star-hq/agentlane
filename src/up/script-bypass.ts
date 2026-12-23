@@ -11,7 +11,7 @@ import { shellQuote } from '../registry/format.ts';
 import type { LaneInfo } from '../registry/types.ts';
 import { SCRIPT_CHECK, type DoctorCheck } from './doctor.ts';
 import { splitExecArgs } from './exec-args.ts';
-import { lanePackages, type LanePackage, type PackageScript } from './lane-packages.ts';
+import { inside, lanePackages, type LanePackage, type PackageScript } from './lane-packages.ts';
 import { MAESTRO_VALUE_OPTIONS } from './maestro-env.ts';
 import {
   ASSIGNMENT,
@@ -40,6 +40,8 @@ const CLIENTS = new Set([
 ]);
 /** Programs that only print, compare or search for the addresses they are given. */
 const PRINTERS = new Set(['echo', 'printf', 'test', '[', '[[', ':', 'grep', 'rg', 'sed', 'awk', 'set', 'cat', 'git', 'true']);
+/** Programs whose arguments run in a container or on another machine, where localhost is not this one. */
+const AWAY = new Set(['docker', 'docker-compose', 'podman', 'podman-compose', 'kubectl', 'ssh']);
 /** `expo start`'s options that open the app on a device. */
 const EXPO_OPENS: Record<string, Platform> = { '-i': 'ios', '--ios': 'ios', '-a': 'android', '--android': 'android' };
 const TEST_NAME = /(^|[^a-z])(e2e|tests?|specs?|smoke|integration|acceptance|verify)([^a-z]|$)/i;
@@ -150,6 +152,7 @@ class ScriptReading {
   private file(word: string, shell: boolean, conditional: boolean, scope: Scope, depth: number): void {
     if (scope.cwd === null || word.includes('$')) return;
     const file = path.resolve(scope.cwd, word);
+    if (!inside(file, this.site.lane.worktree)) return;
     const text = this.files.has(file) ? null : shellScript(file, shell);
     if (text === null) return;
     this.files.add(file);
@@ -241,7 +244,7 @@ class ScriptReading {
       }
     }
     if (/[./]/.test(first) && !first.includes('node_modules')) this.file(first, false, conditional, scope, depth);
-    if (conditional) return;
+    if (conditional || (scope.cwd !== null && !inside(scope.cwd, this.site.lane.worktree))) return;
     this.maestro(first, args, at, scope);
     this.ownDevice(program, args, at);
     this.deviceTools(words, args, at, scope);
@@ -290,7 +293,7 @@ class ScriptReading {
     while (args[sub]?.startsWith('-')) sub += MAESTRO_VALUE_OPTIONS.includes(args[sub] ?? '') ? 2 : 1;
     if (!MAESTRO_ON_DEVICE.has(args[sub] ?? '') || optionValue(args, ['-p', '--platform']) === 'web') return;
     const named = optionValue(args, ['--device', '--udid']);
-    if (first.includes('/') && !first.includes('node_modules')) {
+    if (named === null && first.includes('/') && !first.includes('node_modules')) {
       const reaches = `runs ${first}, which is not the lane's maestro and drives whichever device it finds`;
       this.add(at, reaches, 'call it as plain maestro', this.inLane(platform));
     } else if (named === null) {
@@ -374,7 +377,7 @@ class ScriptReading {
   }
 
   private addresses(program: string, words: readonly (Word & { set?: Place })[], at: Place, scope: Scope): void {
-    if (PRINTERS.has(program)) return;
+    if (PRINTERS.has(program) || AWAY.has(program)) return;
     const args = words.slice(1);
     const given = args.flatMap((word, i) => {
       const address = this.fixedAddress(word.text);

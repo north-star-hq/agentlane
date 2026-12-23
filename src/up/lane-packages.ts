@@ -60,7 +60,7 @@ const DEFAULT_PORTS = new Map([
 ]);
 const RUNS_A_FILE = new Set(['node', 'nodemon', 'tsx', 'ts-node', 'bun', 'deno', 'python', 'python3', 'ruby']);
 
-function inside(dir: string, top: string): boolean {
+export function inside(dir: string, top: string): boolean {
   return dir === top || dir.startsWith(`${top}${path.sep}`);
 }
 
@@ -121,6 +121,7 @@ function readPackage(dir: string): LanePackage | null {
 class StartReading {
   readonly found: StartCommand[] = [];
   private readonly top: string;
+  private readonly open = new Set<string>();
 
   constructor(top: string) {
     this.top = top;
@@ -171,8 +172,12 @@ class StartReading {
         this.command(args.slice(at), runs, port, depth + 1);
       return;
     }
+    const key = `${home ?? runs} ${name}`;
+    if (this.open.has(key)) return;
+    this.open.add(key);
     const passed = args.slice(at + 1).filter(arg => arg !== '--');
     this.text(port === null ? text : `PORT=${String(port)} ${text}`, home ?? runs, depth + 1);
+    this.open.delete(key);
     const last = this.found.at(-1);
     if (last && passed.length > 0) last.words = [...last.words, ...passed];
   }
