@@ -246,15 +246,17 @@ test(
     await withProcessEnv({ ...isolatedEnv(root), PATH: root }, async () => {
       const setups = () => fs.readdirSync(set).filter(udid => fs.existsSync(path.join(set, udid, 'booted')));
       const migrated = 'data/Library/Preferences/com.apple.migration.plist';
+      const givenBackBeside: string[][] = [];
       const template = await templates.make('agentlane-template-aaaaaa', spec, {
         goesOn: () => {
           for (const udid of setups()) fs.writeFileSync(path.join(set, udid, migrated), 'LastSystemVersion');
           return true;
         },
         shutDown: () => {
-          assert.deepEqual(fs.readdirSync(set), setups(), 'the place is kept while the template is filled');
+          givenBackBeside.push(fs.readdirSync(set).map(udid => fs.readFileSync(path.join(set, udid, 'name'), 'utf8')));
         },
       });
+      assert.deepEqual(givenBackBeside, [['agentlane-template-aaaaaa-setup']], 'the place is held while the template is filled');
       await assert.rejects(
         templates.make('agentlane-template-bbbbbb', spec, { goesOn: () => false, shutDown: () => undefined }),
         /no longer wanted/,
