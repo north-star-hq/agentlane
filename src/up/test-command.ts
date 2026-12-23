@@ -90,6 +90,8 @@ const INTERPRETERS = new Set(['node', 'tsx', 'ts-node', 'bun', 'deno', 'python',
 export const TASK_RUNNERS: ReadonlySet<string> = new Set([
   ...['turbo', 'nx', 'lerna', 'moon', 'make', 'gmake', 'just', 'task', 'rake', 'gulp', 'mise', 'poe', 'invoke', 'composer'],
 ]);
+/** Task runners that name a task as `project:task`. */
+const PROJECT_FIRST = new Set(['nx', 'moon']);
 /** Programs whose arguments are names of the package's scripts, or commands. */
 const SCRIPT_RUNNERS = new Set([...COMBINERS, 'npm-run-all', 'run-s', 'run-p']);
 /** Programs that run a command in a container, where Playwright can't reach the reporter. */
@@ -106,6 +108,9 @@ const ASSIGNMENT = /^\w+=/;
 const TEST_NAME = /(^|[^a-z])(e2e|tests?|specs?|smoke|integration|acceptance|verify)([^a-z]|$)/i;
 /** Names of runners in the name of a script, a container or a task whose steps aren't here to read. */
 const RUNNER_NAME = /(^|[^a-z])(cy|cypress|playwright|pw|vitest|jest|pytest|rspec|wdio|detox|maestro)([^a-z]|$)/i;
+/** Words of a name that say it gets something ready for tests, or checks the code without running it. */
+const PREPARES =
+  /(^|[^a-z])((pre|re)?build|compile|bundle|codegen|gen(erate)?|seed(s|ing)?|fixtures?|reset|set-?up|teardown|prep(are)?|clean(up)?|migrat(e|ions?)|install|start|stop|serve|dev|wait|lint|eslint|format|prettier|type-?check|types|tsc)([^a-z]|$)|:(up|down)$/i;
 const PLAIN_NAME = /^[\w@][\w@.-]*(\/[\w.-]+)?(:[\w.-]+)*$/;
 const MAX_DEPTH = 8;
 
@@ -114,9 +119,21 @@ function runnerName(word: string): string {
   return /^@playwright\/test(@|$)/.test(word) ? 'playwright' : programName(word).replace(/\.(cmd|exe|[cm]?js)$/, '');
 }
 
-function namesTests(name: string): boolean {
-  return TEST_NAME.test(name) || RUNNER_NAME.test(name);
+/** Whether the name of a script, a file or a task says it runs tests; the folders above the first that says so don't count. */
+function namesTests(
+  name: string,
+  says: (part: string) => boolean = part => TEST_NAME.test(part) || RUNNER_NAME.test(part),
+): boolean {
+  const parts = name.split('/');
+  const from = parts.findIndex(says);
+  const words = parts
+    .slice(from)
+    .join('/')
+    .replace(/([a-z])([A-Z])/g, '$1-$2');
+  return from >= 0 && !PREPARES.test(words);
 }
+
+const saysTest = (part: string) => TEST_NAME.test(part);
 
 /** Whether what follows a word is a secret, as the value of an option that is given one. */
 export function hidesNext(word = ''): boolean {
@@ -124,8 +141,8 @@ export function hidesNext(word = ''): boolean {
 }
 
 /** The first word that names a test run and isn't a secret option's value. */
-function testNamedIn(args: Args): string | undefined {
-  return args.find((arg, index) => PLAIN_NAME.test(arg) && namesTests(arg) && !hidesNext(args[index - 1]));
+function testNamedIn(args: Args, taskOf = (arg: string) => arg): string | undefined {
+  return args.find((arg, index) => PLAIN_NAME.test(arg) && namesTests(taskOf(arg)) && !hidesNext(args[index - 1]));
 }
 
 /** The test runner a word names, as `readCommand` calls it; null for any other word. */
@@ -235,7 +252,7 @@ class Reading {
       if (isScript) this.script(name, home, depth);
       else if (program !== 'npm') this.command(rest, depth + 1);
     });
-    const mayTest = isScript ? TEST_NAME.test(name) : namesTests(name) && !isKnownProgram(name);
+    const mayTest = isScript ? namesTests(name, saysTest) : namesTests(name) && !isKnownProgram(name);
     if (mayTest && (everywhere || !shows)) this.found.opaque ??= `the ${name} script`;
   }
 
@@ -272,7 +289,7 @@ class Reading {
     }
     if (readStart(file) === null) return;
     const inside = path.relative(this.cwd, file);
-    if (TEST_NAME.test(inside.startsWith('..') ? path.basename(file) : inside)) this.found.opaque ??= word;
+    if (namesTests(inside.startsWith('..') ? path.basename(file) : inside, saysTest)) this.found.opaque ??= word;
   }
 
   command(words: Args, depth: number): void {
@@ -340,7 +357,7 @@ class Reading {
       return;
     }
     if (TASK_RUNNERS.has(program) && args[0] !== 'exec') {
-      const task = testNamedIn(args);
+      const task = testNamedIn(args, PROJECT_FIRST.has(program) ? arg => /^[^:]+:([^:]+)/.exec(arg)?.[1] ?? arg : undefined);
       if (task !== undefined) this.found.opaque ??= `${program} ${task}`;
       return;
     }

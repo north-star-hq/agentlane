@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { createRequire, isBuiltin } from 'node:module';
 import path from 'node:path';
 import { isLoopback, originOf } from './address.ts';
+import { BINDS, bindingOf, givenTo, openingOf, timesGiven, usesOf, type Binding, type GivenTo, type Holder } from './given-to.ts';
 
 /** An address that a test's source names. */
 export interface Mention {
@@ -37,9 +38,8 @@ export interface Sources {
 
 /** What reading the files of one run may take: files, characters of one file, and milliseconds of the processor. */
 const MOST = { files: 2000, characters: 4_000_000, ms: 5000 };
-/** How far from a match the expression it is part of is looked for, and how far the bracket that opens around it. */
+/** How far from a match the expression it is part of is looked for. */
 const NEAR = 300;
-const FAR = 5000;
 const EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.json'];
 const IMPORTED = /(?:\bfrom|\bimport|\brequire\s*\(|\bimport\s*\()\s*(['"])([^'"\n]+)\1/g;
 const TYPES_ONLY = /\b(?:import|export)\s+type\s[^'"`;]{0,3000}?\bfrom\s*(['"])[^'"\n]+\1/g;
@@ -51,8 +51,9 @@ const BASE = /(['"`]?)\bbaseURL\b\1/g;
 /** What follows that name where a source gives it a type alone, or a value: a parameter's default, a property's or a variable's. */
 const GIVEN =
   /^\s*\]?[?!]?\s*(?::\s*(?:string|undefined|any|unknown)\b[^=,;(){}\n]*(?:=(?![=>])\s*([^;\n]+))?|:\s*((?:`[^`]*`|[^,}`\n])+)|(?:\?\?|\|\||(?<!!))=(?![=>])\s*([^;\n]+))/;
-/** What stands before an object that sets up a context or the tests. */
-const SETS_UP = /(?:\b(?:newContext|newPage|launchPersistentContext)|\.use|\.extend(?:<[^()]*>)?)\(\s*(?:[^(){}]*,\s*)?$/;
+/** What stands before a name given a value there that a caller, or the object it is taken from, may replace. */
+const DEFAULT = /(?:[(,]|(?:^|[^>)\s])\s*\{)\s*$/;
+const DECLARATION = /\bclass\b[^{}]*\{\s*$|\b(?:const|let|var)\s[^;{}()\n]*$/;
 const FROM_FIXTURE = /\(\s*\{[^{}()]{0,1000}\bbaseURL\b[^{}()]{0,1000}\}[^()]{0,300}\)\s*(?::[^={]{0,300})?(?:=>|\{)/;
 const FROM_CALLER =
   /\bbaseURL\??\s*:\s*(?:string|any|unknown)\b(?![^=;,)\n]*=)|\((?:[^(){}]*,)?\s*baseURL\s*(?:,[^(){}]*)?\)\s*=>|\bfunction\b[^(){}]{0,300}\([^(){}]{0,1000}\bbaseURL\b|\bbaseURL\s*=>/;
@@ -212,6 +213,8 @@ interface Source {
   placeOf: (index: number) => { line: number; column: number };
   /** The expression a constant is declared as; null for a name that isn't one, or is declared twice. */
   constant: (name: string) => string | null;
+  /** Where the file gives the variables asked for so far. */
+  uses: Map<string, Set<GivenTo>>;
 }
 
 function sourceOf(file: string, text: string, env: NodeJS.ProcessEnv, spend: () => void): Source {
@@ -227,7 +230,7 @@ function sourceOf(file: string, text: string, env: NodeJS.ProcessEnv, spend: () 
   for (let at = code.indexOf('\n'); at >= 0; at = code.indexOf('\n', at + 1)) starts.push(at + 1);
   let constants: Map<string, string | null> | undefined;
   return {
-    ...{ file, code, env, matches },
+    ...{ file, code, env, matches, uses: new Map<string, Set<GivenTo>>() },
     placeOf: index => {
       let [low, high] = [0, starts.length];
       while (high - low > 1) {
@@ -293,35 +296,70 @@ function addressOf(scheme: string, written: string, added: string | null, source
   return { url: whole || away ? originOf(`${scheme}://${place}`) : null, away };
 }
 
-/** Where the bracket opens that holds `index`; -1 when none near it does. */
-function openingOf(code: string, index: number, open: '{' | '[', close: '}' | ']'): number {
-  let depth = 0;
-  for (let at = index; at >= 0 && index - at < FAR; at--) {
-    if (code[at] === close) depth++;
-    else if (code[at] === open && depth-- === 0) return at;
-  }
-  return -1;
+/** A mention as one file shows it. */
+interface Found extends Mention {
+  /** The variable that holds a base. */
+  holder?: Holder;
+  /** The variable whose baseURL a base is. */
+  from?: string;
+  /** Only another file can give it to the tests, as its own gives it to other calls. */
+  spare?: boolean;
+  /** Not an address to judge, but known all the same: the config's own base, a path with no server, or `from`'s again. */
+  known?: boolean;
 }
 
-/** A mention as one file shows it: a base may be `set` for others to take, or `handedOn` from where it was set. */
-type Found = Mention & { how?: 'set' | 'handedOn' };
+/** Where a file gives the value of a variable, by each of its uses. */
+function usedFor({ name }: Holder, holdsObject: boolean, source: Source, depth = 0): Set<GivenTo> {
+  const key = `${name} ${String(holdsObject)}`;
+  const known = source.uses.get(key);
+  if (known) return known;
+  const goes = new Set<GivenTo>();
+  source.uses.set(key, goes);
+  if (name === 'default') return goes;
+  for (const { 0: use, index } of source.matches(usesOf(name))) {
+    const isWhole = holdsObject && !/^\??\./.test(source.code.slice(index + use.length, index + use.length + 2));
+    const to = givenTo(source.code, index, isWhole);
+    if (typeof to === 'string') goes.add(to);
+    else if (depth === 3 || to.exported) goes.add('unsaid');
+    else for (const further of usedFor(to, true, source, depth + 1)) goes.add(further);
+  }
+  return goes;
+}
+
+/** Whether the tests may take the base that a variable holds; null when only another file could give it to them. */
+function reachesTests(holder: Holder, holdsObject: boolean, isRead: boolean, source: Source): boolean | null {
+  const goes = usedFor(holder, holdsObject, source);
+  if (goes.has('playwright') || goes.has('unsaid')) return true;
+  const isOthers = goes.has('other') && !goes.has('argument');
+  if (holder.exported) return isOthers ? null : true;
+  return !isRead && !isOthers;
+}
+
+/** The variable that an assignment to a baseURL sets; null for the defaults of another client, as axios has them. */
+function assigned(before: string, index: number): { holder: Holder; isObject: boolean } | null {
+  const [, root, path = ''] = /([\w$]+)((?:\??\.[\w$]+)*)\??[.[]$/.exec(before) ?? [];
+  if (path.endsWith('.defaults')) return null;
+  const isExports = root === 'exports' || root === 'module';
+  const exported = isExports || /\bexport\s+(?:const|let|var)\s+$/.test(before);
+  const name = root === undefined || isExports ? 'baseURL' : root;
+  return { holder: { name, exported, at: index }, isObject: name !== 'baseURL' };
+}
 
 /** The bases a source sets for contexts or tests of its own, over the config's. */
 function basesIn(source: Source): Found[] {
   const { file, code, matches, placeOf } = source;
   const found: Found[] = [];
-  const add = (index: number, value: string | null, how?: Found['how']) => {
+  const add = (index: number, value: string | null, more: Partial<Found> = {}) => {
     const url = value === null ? null : originOf(value);
-    found.push({ file, line: placeOf(index).line, url, base: true, away: false, ...(how && { how }) });
+    found.push({ file, line: placeOf(index).line, url, base: true, away: false, ...more });
   };
   const fromCaller = FROM_CALLER.test(code);
   const fromFixture = FROM_FIXTURE.test(code);
-  const setsUp = (index: number) => {
-    const object = openingOf(code, index - 1, '{', '}');
-    return SETS_UP.test(code.slice(Math.max(object - NEAR, 0), Math.max(object, 0)));
-  };
   const byName = (index: number) => {
-    if ((fromCaller || !fromFixture) && setsUp(index)) add(index, null, fromCaller ? undefined : 'handedOn');
+    const to = givenTo(code, index, true);
+    if (typeof to !== 'string') add(index, null, { holder: to, from: 'baseURL', known: true });
+    else if (to === 'playwright' && fromCaller) add(index, null);
+    else if (to === 'playwright' && !fromFixture) add(index, null, { from: 'baseURL' });
   };
   for (const { 0: name, 1: quote, index } of matches(BASE)) {
     const before = code.slice(Math.max(index - NEAR, 0), index);
@@ -331,12 +369,105 @@ function basesIn(source: Source): Found[] {
     if (value === undefined) {
       if (given === null && (quote !== '' || /^\s*\(\s*\{/.test(after))) add(index, null);
       else if (/[{,]\s*$/.test(before) && /^\s*[,}]/.test(after)) byName(index);
-    } else if (/(?:\bthis\.|[^?]\?\s*)$/.test(before) || /\buse\??\.baseURL\b/.test(value)) continue;
-    else if (/\.baseURL\b/.test(value)) add(index, null, 'handedOn');
-    else if (/\bbaseURL\b/.test(value)) byName(index);
-    else add(index, valueOf(value.replace(/[)\]]+\s*;?\s*$/, ''), source), setsUp(index) ? undefined : 'set');
+      continue;
+    }
+    if (/(?:\bthis\.|[^?]\?\s*)$/.test(before)) continue;
+    const inherits = /\.baseURL\b/.test(value);
+    if (!inherits && /\bbaseURL\b/.test(value)) {
+      byName(index);
+      continue;
+    }
+    const isProperty = given?.[2] !== undefined;
+    const set = isProperty ? null : assigned(before, index);
+    const to = isProperty ? givenTo(code, index, true) : (set?.holder ?? 'other');
+    if (to === 'other') continue;
+    const written = inherits ? null : valueOf(value.replace(/[)\]]+\s*;?\s*$/, ''), source);
+    const known = /\buse\??\.baseURL\b/.test(value) || written?.startsWith('/') === true;
+    const from = inherits ? (/([\w$]+)[\w$.?![\]'"]*\.baseURL\b/.exec(value)?.[1] ?? '') : undefined;
+    const more = { known, ...(from !== undefined && !known && { from }) };
+    if (typeof to === 'string') {
+      add(index, written, more);
+      continue;
+    }
+    const reaches = reachesTests(to, set?.isObject ?? true, written !== null && originOf(written) !== null, source);
+    const isDefault = !isProperty && DEFAULT.test(before) && !DECLARATION.test(before);
+    if (reaches !== false) add(index, written, { ...more, spare: reaches === null, ...(!isDefault && { holder: to }) });
   }
   return found;
+}
+
+/** A binding with the file it leads to; null for a value of its own file's. */
+type Bound = Binding & { target: string | null };
+
+/** The bases of a run's files by the variables that hold them, through the files that import them. */
+class Bases {
+  private readonly bindings = new Map<string, Bound[]>();
+  private readonly held = new Map<string, boolean>();
+  private readonly found: readonly Found[];
+  private readonly codes: ReadonlyMap<string, string>;
+  private readonly imports: Imports;
+
+  constructor(found: readonly Found[], codes: ReadonlyMap<string, string>, imports: Imports) {
+    this.found = found.filter(each => each.base);
+    this.codes = codes;
+    this.imports = imports;
+  }
+
+  /** The mentions to judge: a base that another variable holds is left to that one's mention, once it is found. */
+  judged(all: readonly Found[]): Mention[] {
+    return all
+      .filter(each => !each.known && !(each.spare && !this.isTaken(each)))
+      .filter(({ file, from }) => from === undefined || !this.settles(file, from))
+      .map(({ file, line, url, base, away }) => ({ file, line, url, base, away }));
+  }
+
+  private bindingsOf(file: string): Bound[] {
+    const known = this.bindings.get(file);
+    if (known) return known;
+    const bound = [...(this.codes.get(file) ?? '').matchAll(BINDS)].flatMap(bindingOf).flatMap((binding): Bound[] => {
+      if (binding.from === null) return [{ ...binding, target: null }];
+      const target = this.imports.resolve(file, binding.from);
+      return typeof target === 'string' ? [] : [{ ...binding, target: target.file }];
+    });
+    this.bindings.set(file, bound);
+    return bound;
+  }
+
+  private isTaken({ file, holder }: Found): boolean {
+    return [...this.codes.keys()].some(other =>
+      this.bindingsOf(other).some(({ target, name }) => target === file && (name === '*' || name === holder?.name)),
+    );
+  }
+
+  private settles(file: string, name: string): boolean {
+    const key = `${file}\n${name}`;
+    const known = this.held.get(key) ?? this.holds(file, name);
+    this.held.set(key, known);
+    return known;
+  }
+
+  /** Whether each value that `name` has in a file is among the bases found. */
+  private holds(file: string, name: string, seen = new Set<string>()): boolean {
+    const key = `${file}\n${name}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    const code = this.codes.get(file) ?? '';
+    if (file.endsWith('.json')) return this.found.some(each => each.file === file);
+    if (name === 'this') return !/\bthis\.baseURL\s*=(?!=)/.test(code) && this.holds(file, 'baseURL', seen);
+    const own = this.found.filter(each => each.file === file && each.holder?.name === name);
+    if (own.length > 0) {
+      const given = new Set(own.map(each => each.holder?.at)).size;
+      const isWhole = name === 'default' || given >= timesGiven(name, code);
+      return isWhole && own.every(({ known, from }) => !known || from === undefined || this.holds(file, from, seen));
+    }
+    return this.bindingsOf(file).some(({ local, target, name: there }) => {
+      if (local !== name && local !== '*') return false;
+      if (there === null) return true;
+      if (target === null) return this.holds(file, there, seen);
+      if (there !== '*') return this.holds(target, there, seen);
+      return (local === '*' ? [name] : ['baseURL', 'default']).some(each => this.holds(target, each, seen));
+    });
+  }
 }
 
 function pathsOpenedIn({ file, matches, placeOf }: Source): OpenedPath[] {
@@ -353,7 +484,7 @@ function pathsOpenedIn({ file, matches, placeOf }: Source): OpenedPath[] {
 function boxedIn({ file, code, matches, placeOf }: Source): Sources['boxed'] {
   const found: Sources['boxed'] = [];
   for (const { index } of matches(BOXED)) {
-    const fixture = code.slice(Math.max(openingOf(code, index, '[', ']'), 0), index);
+    const fixture = code.slice(Math.max(openingOf(code, index, '['), 0), index);
     if (DOES_MORE.test(fixture)) found.push({ file, line: placeOf(index).line });
   }
   return found;
@@ -398,6 +529,7 @@ function mentionsIn(source: Source): Mention[] {
 export function readSources(places: readonly string[], configFile: string | null, env: NodeJS.ProcessEnv): Sources {
   const due = new Set(places);
   const imports = new Imports();
+  const codes = new Map<string, string>();
   let found: Found[] = [];
   const read: Omit<Sources, 'mentions'> = { opens: [], boxed: [], unfollowed: [], cutAt: null };
   const started = process.cpuUsage();
@@ -419,6 +551,7 @@ export function readSources(places: readonly string[], configFile: string | null
       if (!stat?.isFile() || at === configFile) continue;
       if (stat.size > MOST.characters) throw new TooMuch();
       const source = sourceOf(at, fs.readFileSync(at, 'utf8'), env, spend);
+      codes.set(at, source.code);
       found = found.concat([...mentionsIn(source), ...basesIn(source)].sort((a, b) => a.line - b.line));
       if (at.endsWith('.json')) continue;
       read.opens = read.opens.concat(pathsOpenedIn(source));
@@ -434,6 +567,5 @@ export function readSources(places: readonly string[], configFile: string | null
     if (!(error instanceof TooMuch)) throw error;
     read.cutAt = at;
   }
-  const isSet = found.some(mention => mention.how === 'set');
-  return { ...read, mentions: found.filter(mention => !(mention.how === 'handedOn' && isSet)) };
+  return { ...read, mentions: new Bases(found, codes, imports).judged(found) };
 }
