@@ -102,8 +102,12 @@ interface Setting {
   name: 'baseURL' | 'webServer';
   /** What stands before the value there. */
   before: string;
+  /** What to repeat of the value; null for one that is long, or an address with more than its server. */
   value: string | null;
 }
+
+const NAMES_A_VALUE = /^[\w.]+$/;
+const NAMES_A_SERVER = /^(['"`])[a-z][a-z\d+.-]*:\/\/(?:\$\{[^{}'"`@?#]*\}|[^\s'"`/?#@$\\])+\/?\1$/i;
 
 function configLines(report: PlaywrightReport): string[] {
   try {
@@ -126,7 +130,7 @@ function configLine(report: PlaywrightReport, worktree: string, url: string, nam
   });
   const best = set.find(s => s.exact) ?? (set.length === 1 ? set[0] : undefined);
   if (!best) return { where: file, name, before: `${name}:`, value: null };
-  const simple = /^(['"])[^'"]*\1$|^`[^`]*`$|^[\w.]+$/.test(best.value);
+  const simple = NAMES_A_VALUE.test(best.value) || NAMES_A_SERVER.test(best.value);
   return { where: `${file}:${String(best.line)}`, name, before: best.before, value: simple ? best.value : null };
 }
 
@@ -141,7 +145,7 @@ function fixFor(setting: Setting, report: PlaywrightReport, facts: LaneFacts): s
 }
 
 interface Target {
-  /** Its origin, or a file's whole address. */
+  /** Its origin, or a file's address without a query. */
   url: string;
   /** The first project that uses it, named when the config has several. */
   project: string | null;
@@ -157,7 +161,9 @@ function targetsOf(report: PlaywrightReport): { targets: Target[]; without: stri
       without.push(project.name);
       continue;
     }
-    const url = address.startsWith('file:') ? address : (originOf(address) ?? 'an address with no server');
+    const url = address.startsWith('file:')
+      ? address.replace(/[?#].*$/s, '')
+      : (originOf(address) ?? 'an address with no server');
     if (targets.some(t => t.url === url)) continue;
     const served = project.baseURL === null && report.servers.some(s => s.port !== null && url.endsWith(`:${String(s.port)}`));
     targets.push({
