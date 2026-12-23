@@ -17,6 +17,8 @@ export interface SignSource {
   manifests: ReadonlyMap<string, Manifest>;
   /** The folders whose env files the app reads, in this worktree and in the others. */
   envDirs: readonly string[];
+  /** Whether to read the project's code for variable names too, which takes seconds of CPU in a large repository. */
+  code: boolean;
 }
 
 const DATA_WORDS =
@@ -130,7 +132,7 @@ export function projectSigns(source: SignSource): Signs {
     for (const file of envFilesIn(dir))
       for (const name of envNames(path.join(dir, file))) if (!named.has(name)) named.set(name, file);
   }
-  for (const [name, file] of namesInCode(top, files)) if (!named.has(name)) named.set(name, file);
+  if (source.code) for (const [name, file] of namesInCode(top, files)) if (!named.has(name)) named.set(name, file);
   for (const [name, file] of named) {
     if (READS_DATA.test(name)) signs.database.push(`${name} in ${file}`);
     if (READS_SIGNIN.test(name) && !name.endsWith('_AUTH_TOKEN')) signs.signin.push(`${name} in ${file}`);

@@ -137,17 +137,14 @@ function planNote(root: string, file: string, edits: Edit[]): FilePlan[] {
   const wanted = edits.some(edit => edit.kind === 'note' && edit.wanted);
   const bytes = fs.existsSync(path.join(root, file)) ? fs.readFileSync(path.join(root, file)) : null;
   const text = bytes?.toString('utf8') ?? '';
-  if (bytes !== null && !Buffer.from(text).equals(bytes)) return wanted ? [refused(file, edits, "it isn't UTF-8 text")] : [];
   const next = withNote(text, wanted);
-  if (next === null)
-    return [
-      refused(
-        file,
-        edits,
-        `it holds only one of the two <!-- ${TOOL}:start --> and <!-- ${TOOL}:end --> lines; delete that line`,
-      ),
-    ];
-  if (bytes !== null && next === text) return wanted ? [{ file, status: 'unchanged', reason: null, desired: null, edits }] : [];
+  if (!wanted && (next === null || next === text)) return [];
+  if (bytes !== null && !Buffer.from(text).equals(bytes)) return [refused(file, edits, "it isn't UTF-8 text")];
+  if (next === null) {
+    const markers = `<!-- ${TOOL}:start --> and <!-- ${TOOL}:end -->`;
+    return [refused(file, edits, `it holds only one of the two ${markers} lines; delete that line`)];
+  }
+  if (bytes !== null && next === text) return [{ file, status: 'unchanged', reason: null, desired: null, edits }];
   return [{ file, status: bytes === null ? 'create' : 'update', reason: null, desired: { kind: 'text', text: next }, edits }];
 }
 

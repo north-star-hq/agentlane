@@ -43,10 +43,10 @@ export function rememberWorkedOut(stateDir: string, file: string, config: unknow
   fs.writeFileSync(record, `${JSON.stringify({ file, config } satisfies Written, null, 2)}\n`);
 }
 
-/** Whether an `up` on this machine wrote the config at `file`, changed since or not. */
-export function workedOutHere(stateDir: string, file: string): boolean {
+/** The config an `up` on this machine wrote to `file`, whether or not someone has changed it since. */
+export function workedOutHere(stateDir: string, file: string): unknown {
   const written = readJson(recordOf(stateDir, file)) as Partial<Written> | null | undefined;
-  return written?.file === file;
+  return written?.file === file ? written.config : undefined;
 }
 
 function asWorkedOut(stateDir: string, file: string): boolean {

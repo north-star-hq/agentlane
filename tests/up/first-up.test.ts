@@ -106,15 +106,15 @@ test(
     w.write(unmarked);
     const claimed = await run(w, 'doctor');
     assert.equal(claimed.code, 0, claimed.text);
-    assert.match(claimed.text, /warn {2}database: open; setup\.database is gone from agentlane\.json, but this project's lanes/);
-    assert.match(claimed.text, /ok {4}sign-in: not needed; nothing in the project shows one/);
-    assert.match(claimed.text, /warn {2}verification skill: open; setup\.guide is gone from agentlane\.json, but no run skill/);
+    assert.match(
+      claimed.text,
+      /warn {2}database: open; agentlane\.json no longer has setup\.database, .* no resource gives a lane a database of its own/,
+    );
+    assert.match(claimed.text, /ok {4}sign-in: not needed; setup\.signin is "none"/);
+    assert.match(claimed.text, /warn {2}verification skill: open; agentlane\.json no longer has setup\.guide, .* no run skill/);
 
     w.write({ ...unmarked, setup: { database: 'none' } });
-    assert.match(
-      (await run(w, 'doctor')).text,
-      /ok {4}database: not needed; setup\.database is "none" in agentlane\.json, though the project shows DATABASE_URL in web\.mjs/,
-    );
+    assert.match((await run(w, 'doctor')).text, /ok {4}database: not needed; setup\.database is "none"/);
   },
 );
 

@@ -68,7 +68,7 @@ An app that `up` started from its `package.json` runs, but its lanes may share a
 ```text
 ok    database: done; each lane gets its own resource db (DATABASE_URL)
 warn  sign-in: open; the app seems to have a sign-in, and no signin hook signs a lane in
-        fix: add a signin hook that signs each lane in, then remove setup.signin from agentlane.json, or set it to "none" if nobody signs in to the app; the setup skill says how: node_modules/.bin/agentlane skills get setup
+        fix: add a signin hook that signs each lane in, then take setup.signin out of agentlane.json, or set it to "none" if nobody signs in to the app; the setup skill says how: node_modules/.bin/agentlane skills get setup
 warn  verification skill: open; no run skill says how to check the app
 ```
 
@@ -80,7 +80,7 @@ The marks under [`setup`](config.md#setup) in `agentlane.json` say what the proj
 | `sign-in` | `agentlane.json` has a `signin` hook. |
 | `verification skill` | `.agents/skills/run/SKILL.md`, or the one in `.claude/skills/run/`, runs the app through agentlane and has at least one page in `features/`. |
 
-Some things `doctor` can't see from the files: whether a resource holds every database the app uses, whether a mobile app's `signin` hook really signs it in, and whether the guide is right. On the web, `up` stops when the hook saves no login that fits the app. A part set to `"none"` counts as your decision. `doctor` still names what it found in the project, such as a database package.
+Some things `doctor` can't see from the files: whether a resource holds every database the app uses, whether a mobile app's `signin` hook really signs it in, and whether the guide is right. On the web, `up` stops when the hook saves no login that fits the app. A part set to `"none"` counts as your decision, and `doctor` then names a database or sign-in package it finds in the project.
 
 A config with no `setup` that `up` didn't write on this machine gets none of these lines.
 

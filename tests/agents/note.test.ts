@@ -89,8 +89,8 @@ const CASES: Case[] = [
     after: { 'AGENTS.md': true, '.claude/CLAUDE.md': false },
   },
   {
-    what: 'CLAUDE.md that only mentions AGENTS.md',
-    files: { 'AGENTS.md': OWN, 'CLAUDE.md': 'Codex reads `@AGENTS.md`.\n' },
+    what: 'CLAUDE.md that only shows the import in a code block',
+    files: { 'AGENTS.md': OWN, 'CLAUDE.md': 'To share rules, write:\n\n```\n@AGENTS.md\n```\n' },
     agents: 'claude,codex',
     after: { 'AGENTS.md': true, 'CLAUDE.md': true },
   },

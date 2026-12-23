@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { CLI, TOOL } from '../name.ts';
-import { readText } from '../project/worktree.ts';
+import { foldersInRepository, readText } from '../project/worktree.ts';
 import type { Agent } from '../registry/owner.ts';
 import { codexHome } from '../registry/owner.ts';
 import { jsonObjectAt } from './claude-plugin.ts';
@@ -86,11 +86,9 @@ function codexFallback(root: string, env: NodeJS.ProcessEnv): string | null {
 
 /** Whether a folder above `root` in its repository has a CLAUDE.md. */
 function claudeFileAbove(root: string): boolean {
-  for (let dir = root; !exists(dir, '.git') && path.dirname(dir) !== dir;) {
-    dir = path.dirname(dir);
-    if (CLAUDE_FILES.some(file => exists(dir, file))) return true;
-  }
-  return false;
+  return foldersInRepository(root)
+    .slice(1)
+    .some(dir => CLAUDE_FILES.some(file => exists(dir, file)));
 }
 
 /** The files Gemini CLI reads in a project: GEMINI.md, unless the project's settings name others. */

@@ -51,6 +51,16 @@ export function projectFiles(top: string): string[] {
   return [...new Set(own)].filter(file => fs.existsSync(path.join(top, file)));
 }
 
+/** `dir` and the folders above it, up to the top of the repository it's in; `dir` alone outside one. */
+export function foldersInRepository(dir: string): string[] {
+  const folders = [dir];
+  for (let at = dir; !fs.existsSync(path.join(at, '.git')); folders.push(at)) {
+    if (path.dirname(at) === at) return [dir];
+    at = path.dirname(at);
+  }
+  return folders;
+}
+
 /** The other worktrees of `top`'s repository that have files on disk, its main checkout first. */
 export function otherWorktrees(top: string): string[] {
   const listed = lines(git(top, ['worktree', 'list', '--porcelain']))
