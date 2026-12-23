@@ -3278,12 +3278,12 @@ function browserServices(request: LaneRequest): ServiceRequest[] {
  * Lane `ref` as the registry has it, read without taking its write lock, so a writer holding the lock doesn't hold the
  * read back; null once the lane has ended, or when there is no registry of this format to read.
  */
-export function readLane(dir: string, ref: LaneRef, lockWaitMs = DEFAULT_LOCK_WAIT_MS): Lane | null {
+export function readLane(dir: string, ref: { id: string; token?: string }, lockWaitMs = DEFAULT_LOCK_WAIT_MS): Lane | null {
   const store = Store.openToRead(dir, lockWaitMs);
   if (!store) return null;
   try {
     const lane = loadLane(store.db, ref.id);
-    return lane?.token === ref.token ? lane : null;
+    return ref.token === undefined || lane?.token === ref.token ? lane : null;
   } finally {
     store.close();
   }

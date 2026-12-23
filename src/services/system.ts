@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isAlive } from '../driver/exec.ts';
@@ -19,6 +19,8 @@ export interface ServiceSystem {
   /** Whether `pid` names a process, asked with signal 0, which starts no process; a zombie still names one. */
   exists(pid: number): boolean;
   spawnGroup(command: string, options: { cwd: string; env: NodeJS.ProcessEnv; log: string }): number;
+  /** The exit status of a command `spawnGroup` started in this process; undefined until it exits and is reaped. */
+  exitStatus(pid: number): number | undefined;
   listeners(port: number): number[] | undefined;
   groups(pids: readonly number[]): ReadonlyMap<number, number> | undefined;
   groupMembers(pgid: number): number[] | undefined;
@@ -116,6 +118,8 @@ function deliver(target: number, signal: NodeJS.Signals): boolean {
   }
 }
 
+const spawned = new Map<number, ChildProcess>();
+
 export const realServiceSystem: ServiceSystem = {
   processes: systemProcesses,
   running: runningStartTimes,
@@ -136,10 +140,16 @@ export const realServiceSystem: ServiceSystem = {
       child.on('error', () => undefined);
       child.unref();
       if (child.pid === undefined) throw new Error(`could not start '${command}' in ${options.cwd}`);
+      spawned.set(child.pid, child);
       return child.pid;
     } finally {
       fs.closeSync(fd);
     }
+  },
+
+  exitStatus(pid) {
+    const child = spawned.get(pid);
+    return child?.exitCode ?? (child?.signalCode ? 1 : undefined);
   },
 
   listeners(port) {

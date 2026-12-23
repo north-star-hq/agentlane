@@ -19,6 +19,7 @@ import type { Lane } from '../registry/types.ts';
 import { describeStop, judgeLeader, stopService } from '../services/services.ts';
 import type { ServiceSystem } from '../services/system.ts';
 import { laneDir, readUpRecord } from './lane-files.ts';
+import { leftServers } from './lane-services.ts';
 import { browserControl, clearDeviceState } from './release.ts';
 
 /** How long a park or wake may stand unfinished before the sweep looks at it again, and between its tries at a lane it could not park in full. */
@@ -86,7 +87,7 @@ function restartsOf(deps: ParkDeps, registry: Registry, lane: Lane): ParkRestart
   };
 }
 
-async function stopEverything(deps: ParkDeps, registry: Registry, dir: string, lane: Lane): Promise<string[]> {
+async function stopEverything(deps: ParkDeps, registry: Registry, dir: string, lane: Lane, left: string[]): Promise<string[]> {
   const notes: string[] = [];
   const problems: string[] = [];
   try {
@@ -120,6 +121,7 @@ async function stopEverything(deps: ParkDeps, registry: Registry, dir: string, l
     if (outcome.kind === 'stopped' || outcome.kind === 'already-gone') notes.push(line);
     else problems.push(line);
   }
+  await leftServers(deps, dir, lane, { notes: left, problems });
   await clearDeviceState(
     { env: deps.env, sim: deps.sim ?? null, ...(deps.adb ? { adb: deps.adb } : {}) },
     lane,
@@ -166,7 +168,7 @@ export async function parkLane(
   const restarts = mergeRestarts(candidate.park?.restarts ?? current, current);
   const notes: string[] = [];
   try {
-    const problems = await stopEverything(deps, registry, dir, lane);
+    const problems = await stopEverything(deps, registry, dir, lane, notes);
     if (!registry.finishPark(ref, attempt, restarts, problems, notes)) {
       return { kind: 'left', lane: ref.id, reason: 'another call took it while it was being parked' };
     }
