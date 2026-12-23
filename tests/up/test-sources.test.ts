@@ -116,6 +116,47 @@ test('an address a source builds is read or reported as unreadable, and tests th
   for (const [line, expected] of Object.entries(cases)) assert.deepEqual(read(line), expected, line);
 });
 
+test("a baseURL is the tests' own only where Playwright may be given it, and is settled only by the one it stands for", () => {
+  const read = (spec: string, env = '') => {
+    const dir = tempDir('given');
+    write(dir, 'a.spec.ts', [spec]);
+    write(dir, 'env.ts', [env]);
+    const { mentions } = readSources([path.join(dir, 'a.spec.ts')], null, { PLAYWRIGHT_TEST_BASE_URL: LANE });
+    return mentions.filter(m => m.base).map(m => m.url);
+  };
+  const lane = 'process.env.PLAYWRIGHT_TEST_BASE_URL';
+  const cases: [string, (string | null)[], string?][] = [
+    ["axios.create({ baseURL: 'https://api.example.com' });", []],
+    ['const ai = new OpenAI({ apiKey, baseURL: config.baseURL });', []],
+    ['const baseURL = await start(); const api = axios.create({ baseURL });', []],
+    ['const options = { baseURL: link }; const api = axios.create(options);', []],
+    ['base.extend({ api: async ({}, use) => { await use(axios.create({ baseURL: link })); } });', []],
+    ['axios.defaults.baseURL = link;', []],
+    ["export const options = { baseURL: '/api' };", []],
+    ["import { api } from './env';", [], 'export const baseURL = link; export const api = axios.create({ baseURL });'],
+    ['const options = { baseURL: link }; const context = await browser.newContext({ ...options });', [null]],
+    ['const context = await chromium.launchPersistentContext(dir, { baseURL: link });', [null]],
+    ['const baseURL = await start(); axios.create({ baseURL }); test.use({ baseURL });', [null]],
+    ['const baseURL = await start(); await page.goto(baseURL);', [null]],
+    ["import { options } from './env';", [null], 'export const options = { baseURL: link };'],
+    [`const baseURL = ${lane};\nrequest.newContext({ baseURL });`, [LANE]],
+    [`const baseURL = ${lane};\nrequest.newContext({ baseURL });\nrequest.newContext({ baseURL: cfg.baseURL });`, [LANE, null]],
+    [`let cfg = { baseURL: ${lane} };\ncfg = load();\nrequest.newContext({ baseURL: cfg.baseURL });`, [LANE, null]],
+    ["import { baseURL } from './env'; request.newContext({ baseURL });", [LANE], `export const baseURL = ${lane};`],
+    [
+      "import env from './env'; request.newContext({ baseURL: env.baseURL });",
+      [LANE],
+      `const baseURL = ${lane};\nexport default { baseURL };`,
+    ],
+    [
+      "import { remote } from './env'; request.newContext({ baseURL: remote.baseURL });",
+      [null, LANE],
+      `export const local = { baseURL: ${lane} };\nexport const remote = load();`,
+    ],
+  ];
+  for (const [spec, expected, env] of cases) assert.deepEqual(read(spec, env), expected, `${spec} ${env ?? ''}`);
+});
+
 test('a path is known to open baseURL only where a call writes it out, at the place Playwright gives that call', () => {
   const dir = tempDir('opened');
   const file = path.join(dir, 'a.spec.ts');

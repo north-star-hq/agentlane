@@ -142,7 +142,7 @@ agentlane exec: stopped before any test ran: playwright.config.ts:4 sets baseURL
 to fix: change playwright.config.ts:4 to baseURL: process.env.PLAYWRIGHT_TEST_BASE_URL ?? 'http://localhost:3000'
 ```
 
-Test files can send their tests somewhere else than the config does: they set a `baseURL` of their own, or they write no path and name one of this worktree's servers. Then the config's address stops nothing. The tests run, and what they open settles the result.
+Test files can send their tests somewhere else than the config does: they set a `baseURL` of their own, or they write no path and name one of this worktree's servers. Then the config's address stops nothing. The tests run, and what they open settles the result. A `baseURL` counts as the tests' own when it is given to Playwright, as in `test.use` or `newContext`, or when a file exports it and doesn't show who takes it. One given to another client, such as `axios.create({ baseURL })`, doesn't count.
 
 A test that opens another worktree's copy past `baseURL` makes `exec` exit 3 once the run ends. agentlane takes that address from the steps Playwright reports. An address that is only written in a test file never stops a run, though it can leave it unverified. Playwright 1.53 to 1.62 leaves the server out of its steps, so there such a run is unverified.
 
@@ -153,7 +153,7 @@ What `verified` means depends on what Playwright reports:
 - **Up to 1.52, and from 1.63:** every page and request that Playwright reported reached this worktree's code, and nothing agentlane read in the test files leads anywhere else.
 - **From 1.53 to 1.62:** `baseURL` leads to this worktree's code, and the test files write out the path of every page and request they open, as `page.goto('/login')` does. A path from a variable, a template or a link leaves the run unverified there. So does a full address, even the lane's own. An update to Playwright 1.63 or later settles these.
 
-It covers the whole command. One that also runs tests agentlane can't follow, such as `npx playwright test && node tests/smoke.js` or `make e2e`, is unverified, and `exec` names them. Run Playwright in an `exec` of its own to have it verified.
+It covers the whole command. One that also runs tests agentlane can't follow, such as `npx playwright test && node tests/smoke.js` or `make e2e`, is unverified, and `exec` names them. Run Playwright in an `exec` of its own to have it verified. A script, file or task whose name says that it prepares something, such as `build:e2e`, `db:test:reset` or `tests/seed.js`, doesn't count as a test unless agentlane finds a test runner in it.
 
 When agentlane can't tell, the command runs and keeps its exit code, and `exec` adds one line on stderr that says why:
 
@@ -177,6 +177,8 @@ Treat such a pass as unproven. A command that runs no tests gets no such line. A
 - The Playwright config or its global setup opened another server.
 - A proxy that runs in this worktree passed requests on to another worktree's server.
 - A test read a whole set of options from a file and gave it to `newContext`, or to `test.use` before Playwright 1.55, with a `baseURL` among them.
+- A test gave a `baseURL` that agentlane can't read to a function of the project's own, which passed it on to Playwright.
+- A script whose name says that it prepares something ran tests in a way agentlane doesn't recognise.
 
 An `exec` that a command under `exec` runs belongs to that command, so it checks nothing again and leaves no record of its own.
 
