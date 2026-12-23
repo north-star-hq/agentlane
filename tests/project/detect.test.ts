@@ -444,6 +444,10 @@ const USES_DATA: [string, Record<string, unknown>][] = [
   ['code that reads its URL', { 'package.json': VITE, 'src/db.ts': 'connect(process.env.DATABASE_URL)' }],
   ['a compose file', { 'package.json': VITE, 'compose.yaml': 'services:\n  db:\n    image: "postgres:17"\n' }],
   ['a server the app sends its requests to', { 'package.json': VITE, 'vite.config.ts': 'target: "http://localhost:8080"' }],
+  [
+    'a server on this machine that nothing in the lane replaces',
+    { 'package.json': VITE, 'vite.config.ts': 'proxy: { "/api": { target: process.env.API ?? "http://localhost:4000" } }' },
+  ],
   ['a variable its env example writes with a colon', { 'package.json': VITE, '.env.example': 'DATABASE_URL: \n' }],
   [
     'an env file in a folder of the app that its script names',

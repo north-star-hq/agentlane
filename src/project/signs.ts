@@ -10,6 +10,12 @@ export interface Signs {
   signin: string[];
 }
 
+/** A service's start command, and the folder it runs in, relative to the top of the repository. */
+export interface Running {
+  folder: string;
+  start: string;
+}
+
 export interface SignSource {
   top: string;
   /** The app's folder, relative to `top`. */
@@ -17,6 +23,7 @@ export interface SignSource {
   files: readonly string[];
   /** Every package.json of the project by its path from the top. */
   manifests: ReadonlyMap<string, Manifest>;
+  runs: readonly Running[];
   /** The folders whose env files the app reads, in this worktree and in the others. */
   envDirs: readonly string[];
   /** Whether to read the project's code for variable names too, which takes seconds of CPU in a large repository. */
@@ -70,8 +77,8 @@ export function isTestFile(file: string, home: string): boolean {
   return TESTS.test(home !== '' && file.startsWith(`${home}/`) ? file.slice(home.length + 1) : file);
 }
 
-/** The servers that `file`, with this text, has the dev server send requests to, by host. */
-function serversIn(file: string, text: string): string[] {
+/** The servers that `file`, with this text, has the dev server of one of `runs` send requests to, by host. */
+function serversIn(file: string, text: string, runs: readonly Running[]): string[] {
   const code = withoutComments(text);
   const rewrites = /\brewrites\b[\s\S]*?(?=\b(?:redirects|headers|webpack)\b|$)/.exec(code)?.[0] ?? '';
   const targets = [...(/(?:^|\/)next\.config\./.test(file) ? rewrites : code).matchAll(PROXIED)].map(m => m[1] ?? m[2] ?? '');
@@ -81,19 +88,21 @@ function serversIn(file: string, text: string): string[] {
       SERVER.test(one),
     );
     const host = SERVER.exec(value ?? '')?.[1]?.replace(/^.*@/, '') ?? '';
-    const isLanes = THIS_MACHINE.test(host) && /\benv\b/.test(value ?? '');
+    const variable = /\benv(?:\.|\[["'])(\w+)/.exec(value ?? '')?.[1];
+    const isGiven = variable !== undefined && (runs.length > 1 || runs.some(({ start }) => start.includes(variable)));
+    const isLanes = THIS_MACHINE.test(host) && isGiven;
     return host === '' || host.includes('$') || isLanes ? [] : [host];
   });
   return [...new Set(hosts)];
 }
 
 /** The servers the app's dev server sends requests to, each as `[host, file]`: every lane's app sends them to the same ones. */
-export function proxiedServers({ top, home, files, manifests }: Omit<SignSource, 'envDirs' | 'code'>): [string, string][] {
+export function proxiedServers({ top, home, files, manifests, runs }: Omit<SignSource, 'envDirs' | 'code'>): [string, string][] {
   const inConfigs = files
     .filter(file => PROXY_CONFIG.test(file) && !isTestFile(file, home))
-    .flatMap(file => serversIn(file, readText(path.join(top, file))).map((host): [string, string] => [host, file]));
+    .flatMap(file => serversIn(file, readText(path.join(top, file)), runs).map((host): [string, string] => [host, file]));
   const inManifests = [...manifests].flatMap(([file, { proxy }]) =>
-    typeof proxy === 'string' ? serversIn(file, `proxy: ${proxy}`).map((host): [string, string] => [host, file]) : [],
+    typeof proxy === 'string' ? serversIn(file, `proxy: ${proxy}`, runs).map((host): [string, string] => [host, file]) : [],
   );
   return [...inConfigs, ...inManifests];
 }

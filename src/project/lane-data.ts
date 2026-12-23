@@ -3,9 +3,9 @@ import { jsonObjectAt } from '../agents/claude-plugin.ts';
 import { ENV_PREFIX, TOOL } from '../name.ts';
 import { listed, some } from '../registry/format.ts';
 import type { ProjectConfig, SetupMarks } from './config.ts';
-import { appData, pieceOf, type AppData, type DataLead, type Running } from './data-variables.ts';
+import { appData, pieceOf, type AppData, type DataLead } from './data-variables.ts';
 import type { PlacedPackage } from './install.ts';
-import { addressesInCode, projectSigns, type Signs } from './signs.ts';
+import { addressesInCode, projectSigns, type Running, type Signs } from './signs.ts';
 
 /** The files that make up the app some services run, in the repository their config is in. */
 export interface AppFiles {
@@ -24,9 +24,9 @@ export interface AppFiles {
 }
 
 /** The signs of data and of a sign-in an app shows, also in its code where `code` says so, which takes seconds in a large one. */
-export function signsOf({ top, home, files, packages, envDirs }: AppFiles, code = false): Signs {
+export function signsOf({ top, home, files, packages, runs, envDirs }: AppFiles, code = false): Signs {
   const manifests = new Map(packages.map(p => [path.posix.join(p.folder, 'package.json'), p.manifest]));
-  return projectSigns({ top, home, files, manifests, envDirs, code });
+  return projectSigns({ top, home, files, manifests, runs, envDirs, code });
 }
 
 /** The folders of apps no lane runs, less those whose package goes into an app the lanes do run. */

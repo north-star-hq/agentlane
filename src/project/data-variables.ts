@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { CONFIG_FILE } from '../name.ts';
 import { scriptsOf, type Manifest } from './commands.ts';
-import { CODE, COMPOSE_FILE, ENV_EXAMPLE, envFilesIn, isTestFile, proxiedServers, saysData } from './signs.ts';
+import { CODE, COMPOSE_FILE, ENV_EXAMPLE, envFilesIn, isTestFile, proxiedServers, type Running, saysData } from './signs.ts';
 import { foldersInRepository, GIT_TIMEOUT_MS, isUnreadable, lines, otherWorktrees, readText } from './worktree.ts';
 
 /** Where data is, seen from two lanes: in each one's worktree, in one place, or in a place the files don't tell. */
@@ -29,12 +29,6 @@ export interface AppData {
 
 /** The leads by the name of the variable, file, binding or host. */
 type Leads = Map<string, DataLead>;
-
-/** A service's start command, and the folder it runs in, relative to the top of the repository. */
-export interface Running {
-  folder: string;
-  start: string;
-}
 
 export interface DataSource {
   top: string;
@@ -457,7 +451,7 @@ class AppCode {
 
 /** What leads the app to its data. */
 export function appData(source: DataSource): AppData {
-  const { top, home, files, packages } = source;
+  const { top, home, files, packages, runs } = source;
   const code = new AppCode(source);
   const envDirs = code.envDirs();
   const loaded = loadedFiles(source, envDirs);
@@ -535,7 +529,7 @@ export function appData(source: DataSource): AppData {
   for (const file of [...envFiles.filter(isUnreadable).map(at => path.relative(top, at)), ...loaded.not])
     add(leads, [path.basename(file), { kind: 'env file', file, reach: 'unclear' }]);
   const manifests = new Map(packages.map(p => [path.posix.join(p.folder, 'package.json'), p.manifest]));
-  for (const [host, file] of proxiedServers({ top, home, files, manifests }))
+  for (const [host, file] of proxiedServers({ top, home, files, manifests, runs }))
     add(leads, [host, { kind: 'server', file, reach: 'unclear' }]);
   return { leads, whole: code.whole };
 }

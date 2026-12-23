@@ -305,6 +305,13 @@ const CASES: Case[] = [
     ],
   },
   {
+    what: 'a database of each lane’s own, beside a proxy whose server the start command names',
+    config: { setup: {}, resources: DB, start: 'API="http://localhost:$AGENTLANE_WEB_PORT" exec node web.mjs' },
+    files: { ...READS, 'vite.config.ts': `proxy: { '/api': { target: process.env.API ?? 'http://localhost:4000' } }` },
+    part: 'database',
+    expected: ['finished', /found no other data the lanes share$/],
+  },
+  {
     what: 'an env file outside the app’s folder that its start script loads',
     config: { setup: {}, start: 'exec npm run dev' },
     files: { 'package.json': '{"scripts": {"dev": "dotenv -e ../shared/.env -- node web.mjs"}}' },

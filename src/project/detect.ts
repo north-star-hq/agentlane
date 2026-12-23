@@ -20,8 +20,7 @@ import {
 } from './scripts.ts';
 import { scrubbed } from './shell.ts';
 import { type AppFiles, guessData, signsOf } from './lane-data.ts';
-import { missingEnvFiles, type MissingEnvFile } from './signs.ts';
-import type { Running } from './data-variables.ts';
+import { missingEnvFiles, type MissingEnvFile, type Running } from './signs.ts';
 import {
   git,
   nestedRepositoryFiles,
