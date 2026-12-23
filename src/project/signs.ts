@@ -117,7 +117,7 @@ function envFilesIn(dir: string): string[] {
 
 /** The variables an env file sets. Its values are never kept. */
 function envNames(file: string): string[] {
-  return [...readText(file).matchAll(/^[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)[ \t]*=/gm)].flatMap(m =>
+  return [...readText(file).matchAll(/^[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)(?:[ \t]*=|:[ \t])/gm)].flatMap(m =>
     m[1] === undefined ? [] : [m[1]],
   );
 }

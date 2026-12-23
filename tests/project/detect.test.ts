@@ -444,6 +444,7 @@ const USES_DATA: [string, Record<string, unknown>][] = [
   ['code that reads its URL', { 'package.json': VITE, 'src/db.ts': 'connect(process.env.DATABASE_URL)' }],
   ['a compose file', { 'package.json': VITE, 'compose.yaml': 'services:\n  db:\n    image: "postgres:17"\n' }],
   ['a server the app sends its requests to', { 'package.json': VITE, 'vite.config.ts': 'target: "http://localhost:8080"' }],
+  ['a variable its env example writes with a colon', { 'package.json': VITE, '.env.example': 'DATABASE_URL: \n' }],
   [
     'an env file in a folder of the app that its script names',
     { 'package.json': { ...VITE, scripts: { dev: 'dotenv -e config/.env -- vite' } }, 'config/.env': 'JOBS=redis://localhost' },

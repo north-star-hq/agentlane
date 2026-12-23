@@ -271,6 +271,13 @@ const CASES: Case[] = [
     expected: ['finished', /^agentlane found no data the lanes share$/],
   },
   {
+    what: 'an env file written with colons, which dotenv reads too',
+    config: { setup: {} },
+    files: { '.env': `JOBS: redis://${SECRET}\n` },
+    part: 'database',
+    expected: ['open', /the lanes still share JOBS \(in \.env\)$/],
+  },
+  {
     what: 'a database that only its package tells of',
     config: { setup: {} },
     files: { 'package.json': '{"dependencies": {"pg": "8"}}' },

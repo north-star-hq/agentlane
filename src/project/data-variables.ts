@@ -170,7 +170,7 @@ interface Setting {
   root: string;
 }
 
-const ENTRY = /^[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)[ \t]*=[ \t]*(?:"([^"\n]*)"|'([^'\n]*)'|([^\n]*))/gm;
+const ENTRY = /^[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)(?:[ \t]*=|:[ \t])[ \t]*(?:"([^"\n]*)"|'([^'\n]*)'|([^\n]*))/gm;
 
 /** What the env files set, by name; those of an example only where no real one sets it. */
 function settingsIn(envFiles: readonly string[]): Map<string, Setting[]> {
