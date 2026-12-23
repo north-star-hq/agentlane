@@ -996,7 +996,9 @@ export class Registry {
     try {
       if (prepare) progress.notes.push(...(await prepare(lane)));
       if (!boots) return;
-      await backend.boot(lane.device.id, lane.ports.find(p => p.service === EMULATOR_SERVICE)?.port);
+      await backend.boot(lane.device.id, lane.ports.find(p => p.service === EMULATOR_SERVICE)?.port, note => {
+        progress.notes.push(note);
+      });
       this.step('claim:booted');
       if (measure) this.countDevice(lane.device.id, await measure(lane.device.id));
     } catch (error) {

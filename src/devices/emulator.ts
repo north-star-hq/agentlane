@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { systemClock, type Clock } from '../clock.ts';
 import { rotateLog } from '../disk-limits.ts';
 import { JAVA_HOME_ENV } from '../hooks/env.ts';
 import { EMULATOR_NAME_PREFIX, FORMER } from '../name.ts';
@@ -15,8 +16,11 @@ import { DeviceBackendError, DeviceRunningError } from './backend.ts';
 export const MAESTRO_DRIVER_PACKAGE = 'dev.mobile.maestro';
 export const DEFAULT_DEVICE_PROFILE = 'pixel_8';
 export const EMULATOR_FLAGS = ['-no-window', '-no-audio', '-no-boot-anim'] as const;
+/** Without a window the emulator draws on the processor unless it is told to use the Mac's GPU. */
+export const MAC_GPU_FLAGS = ['-gpu', 'host'] as const;
 
 const BOOT_TIMEOUT_MS = 300_000;
+const GPU_BOOT_TIMEOUT_MS = 100_000;
 const STOP_TIMEOUT_MS = 60_000;
 export const EMULATOR_LOG_MAX_BYTES = 5 * 1024 * 1024;
 const execFileAsync = promisify(execFile);
@@ -267,6 +271,22 @@ export interface EmulatorBackendOptions {
   env: NodeJS.ProcessEnv;
   logDir: string;
   sdk?: AndroidSdk | null;
+  host?: NodeJS.Platform;
+  clock?: Clock;
+}
+
+interface EmulatorChild {
+  pid: number | undefined;
+  /** How the process ended; null while it runs. */
+  exited: string | null;
+  /** Whether it ended as an emulator does that something else stopped, such as a release of its lane. */
+  toldToStop: boolean;
+}
+
+const STOP_SIGNALS: readonly (NodeJS.Signals | null)[] = ['SIGTERM', 'SIGINT', 'SIGHUP', 'SIGKILL'];
+
+function firstLine(text: string): string {
+  return text.split('\n')[0] ?? '';
 }
 
 function assertPoolAvd(id: string): void {
@@ -278,6 +298,7 @@ function assertPoolAvd(id: string): void {
 }
 
 export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBackend {
+  const clock = options.clock ?? systemClock;
   let found = options.sdk;
   const sdk = (): AndroidSdk => {
     found ??= findAndroidSdk(options.env);
@@ -330,6 +351,106 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
   };
 
   const stopped = (id: string): boolean => !runningByProcess().has(id);
+
+  const gpuFile = path.join(options.logDir, 'no-gpu.json');
+  const emulatorVersion = (): string =>
+    readProperties(path.join(sdk().root, 'emulator', 'source.properties')).get('Pkg.Revision') ?? 'unknown';
+
+  const usesMacGpu = (): boolean => {
+    if ((options.host ?? process.platform) !== 'darwin') return false;
+    try {
+      return (JSON.parse(fs.readFileSync(gpuFile, 'utf8')) as { emulator?: unknown }).emulator !== emulatorVersion();
+    } catch {
+      return true;
+    }
+  };
+
+  const rememberNoGpu = (why: string): void => {
+    fs.writeFileSync(gpuFile, `${JSON.stringify({ emulator: emulatorVersion(), why }, null, 2)}\n`, { mode: 0o600 });
+  };
+
+  /** Ends an emulator that never booted, which may not answer adb. SIGKILL also keeps it from saving a snapshot of that start. */
+  const kill = async (id: string, child: EmulatorChild): Promise<void> => {
+    const deadline = clock.now() + STOP_TIMEOUT_MS;
+    if (child.exited === null && child.pid !== undefined) process.kill(child.pid, 'SIGKILL');
+    while (child.exited === null) {
+      if (clock.now() >= deadline) throw new DeviceBackendError(`emulator ${id} hung as it started and could not be killed`);
+      await clock.sleep(200);
+    }
+  };
+
+  const logOf = (id: string): string => path.join(options.logDir, `${id}.log`);
+
+  const start = (id: string, consolePort: number, flags: readonly string[]): EmulatorChild => {
+    const log = logOf(id);
+    fs.mkdirSync(options.logDir, { recursive: true, mode: 0o700 });
+    rotateLog(log, EMULATOR_LOG_MAX_BYTES);
+    const out = fs.openSync(log, 'a');
+    const started = spawn(sdk().emulator, ['-avd', id, '-port', String(consolePort), ...EMULATOR_FLAGS, ...flags], {
+      detached: true,
+      stdio: ['ignore', out, out],
+      env: toolEnv(),
+    });
+    fs.closeSync(out);
+    const child: EmulatorChild = { pid: started.pid, exited: null, toldToStop: false };
+    started.once('error', error => (child.exited = error.message));
+    started.once('exit', (code, signal) => {
+      child.exited = signal ? `signal ${signal}` : `exit code ${String(code)}`;
+      child.toldToStop = code === 0 || STOP_SIGNALS.includes(signal);
+    });
+    started.unref();
+    return child;
+  };
+
+  const booted = async (id: string, serial: string, child: EmulatorChild | null, deadline: number): Promise<void> => {
+    const began = clock.now();
+    for (;;) {
+      if (child?.exited != null) {
+        throw new DeviceBackendError(
+          `emulator ${id} exited before it booted (${child.exited}); its log, ${logOf(id)}:\n${tail(logOf(id))}`,
+        );
+      }
+      const done = await adbAsync(['-s', serial, 'shell', 'getprop', 'sys.boot_completed']);
+      if (done?.trim() === '1') return;
+      if (clock.now() >= deadline) {
+        const waited = Math.round((clock.now() - began) / 1000);
+        throw new DeviceBackendError(
+          `emulator ${id} did not finish booting as ${serial} within ${String(waited)} s; its log is ${logOf(id)}`,
+        );
+      }
+      await clock.sleep(1000);
+    }
+  };
+
+  /** Starts the emulator on the Mac's GPU, and once more without it when that start exits or hangs. */
+  const startOnGpu = async (id: string, consolePort: number, deadline: number, tell?: (note: string) => void): Promise<void> => {
+    const serial = emulatorSerial(consolePort);
+    const onGpu = start(id, consolePort, MAC_GPU_FLAGS);
+    try {
+      await booted(id, serial, onGpu, Math.min(deadline, clock.now() + GPU_BOOT_TIMEOUT_MS));
+      return;
+    } catch (error) {
+      if (onGpu.toldToStop) throw error;
+      const hung = onGpu.exited === null;
+      await kill(id, onGpu);
+      if (!stopped(id)) throw error;
+      const why = firstLine((error as Error).message).replace(/:$/, '');
+      const again = clock.now();
+      try {
+        await booted(id, serial, start(id, consolePort, []), deadline);
+      } catch (second) {
+        throw new DeviceBackendError(`${(second as Error).message}\nBefore that, on the Mac's GPU: ${why}`);
+      }
+      const slowMac = hung && clock.now() - again >= GPU_BOOT_TIMEOUT_MS;
+      if (!slowMac) rememberNoGpu(why);
+      tell?.(
+        `${why}. That start drew on the Mac's GPU, so ${id} was started again without it, which uses more processor time. ` +
+          (slowMac
+            ? 'That took as long, so the next start tries the GPU again'
+            : `Emulators here start without the GPU until the Android emulator is updated or ${gpuFile} is deleted`),
+      );
+    }
+  };
 
   const backend: DeviceBackend = {
     platform: 'android',
@@ -414,44 +535,17 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
       }
     },
 
-    async boot(id, consolePort) {
+    async boot(id, consolePort, tell) {
       assertPoolAvd(id);
       if (consolePort === undefined) throw new DeviceBackendError(`emulator ${id} has no claimed console port to boot on`);
       const serial = emulatorSerial(consolePort);
       const live = running();
-      const log = path.join(options.logDir, `${id}.log`);
-      const child: { exited: string | null } = { exited: null };
-      if (live.get(id) !== serial) {
-        if (live.has(id)) backend.shutdown(id);
-        fs.mkdirSync(options.logDir, { recursive: true, mode: 0o700 });
-        rotateLog(log, EMULATOR_LOG_MAX_BYTES);
-        const out = fs.openSync(log, 'a');
-        const started = spawn(sdk().emulator, ['-avd', id, '-port', String(consolePort), ...EMULATOR_FLAGS], {
-          detached: true,
-          stdio: ['ignore', out, out],
-          env: toolEnv(),
-        });
-        fs.closeSync(out);
-        started.once('error', error => (child.exited = error.message));
-        started.once('exit', (code, signal) => (child.exited = signal ? `signal ${signal}` : `exit code ${String(code)}`));
-        started.unref();
-      }
-      const deadline = Date.now() + BOOT_TIMEOUT_MS;
-      for (;;) {
-        if (child.exited !== null) {
-          throw new DeviceBackendError(
-            `emulator ${id} exited before it booted (${child.exited}); its log, ${log}:\n${tail(log)}`,
-          );
-        }
-        const booted = await adbAsync(['-s', serial, 'shell', 'getprop', 'sys.boot_completed']);
-        if (booted?.trim() === '1') break;
-        if (Date.now() >= deadline) {
-          throw new DeviceBackendError(
-            `emulator ${id} did not finish booting as ${serial} within ${String(BOOT_TIMEOUT_MS / 1000)} s; its log is ${log}`,
-          );
-        }
-        await new Promise(resolve => setTimeout(resolve, 1000));
-      }
+      const runs = live.get(id) === serial;
+      if (!runs && live.has(id)) backend.shutdown(id);
+      const deadline = clock.now() + BOOT_TIMEOUT_MS;
+      if (runs) await booted(id, serial, null, deadline);
+      else if (usesMacGpu()) await startOnGpu(id, consolePort, deadline, tell);
+      else await booted(id, serial, start(id, consolePort, []), deadline);
       const name = ((await adbAsync(['-s', serial, 'emu', 'avd', 'name'])) ?? '').split(/\r?\n/)[0]?.trim();
       if (name !== id) throw new DeviceBackendError(`${serial} is the emulator '${name ?? ''}', not ${id}`);
     },

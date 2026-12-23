@@ -41,7 +41,8 @@ export interface DeviceBackend {
   create(name: string, spec: DeviceSpec): string;
   delete(id: string, whenRunning?: WhenRunning): void;
   shutdown(id: string): void;
-  boot(id: string, consolePort?: number): Promise<void>;
+  /** Resolves once the device has booted; `tell` hears what the caller should know about how it started. */
+  boot(id: string, consolePort?: number, tell?: (note: string) => void): Promise<void>;
 }
 
 export class DeviceBackendError extends Error {

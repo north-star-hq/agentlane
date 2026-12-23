@@ -253,7 +253,9 @@ async function prepareEmulators(
       const port = consolePortOf(device.serial);
       if (device.serial === null || port === null) throw new Error(`${device.name} was lent with no console port to boot on`);
       try {
-        await backend.boot(device.id, port);
+        await backend.boot(device.id, port, note => {
+          deps.log(`${TOOL} exec: ${note}`);
+        });
       } catch (error) {
         throw new Error(`${labelOf(device)} did not boot (${firstLine(error)})`, { cause: error });
       }

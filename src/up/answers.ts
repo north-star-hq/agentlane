@@ -70,7 +70,7 @@ function rememberBackend(backend: DeviceBackend, changed: () => void): DeviceBac
     shutdown: changing((id: string) => {
       backend.shutdown(id);
     }),
-    boot: changing((id: string, consolePort?: number) => backend.boot(id, consolePort)),
+    boot: changing((id: string, consolePort?: number, tell?: (note: string) => void) => backend.boot(id, consolePort, tell)),
   };
   return new Proxy(backend, {
     get(target, property) {
