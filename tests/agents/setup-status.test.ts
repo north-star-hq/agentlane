@@ -145,14 +145,17 @@ const CASES: Case[] = [
       '.env': 'DATABASE_POOL_SIZE=5\nPOSTGRES_DB=app\nPOSTGRES_PASSWORD=x\n',
     },
     part: 'database',
-    expected: ['done', /^each lane gets its own DATABASE_URL \(resource db\); agentlane found no other data the lanes share$/],
+    expected: [
+      'finished',
+      /^each lane gets its own DATABASE_URL \(resource db\); agentlane found no other data the lanes share$/,
+    ],
   },
   {
     what: 'a database of its own by name, on a server all lanes use',
     config: { setup: {}, resources: resource('db', 'DB_NAME') },
     files: { 'src/data.ts': 'const { DB_HOST, DB_NAME, DB_USER } = process.env;\n' },
     part: 'database',
-    expected: ['done', /^each lane gets its own DB_NAME \(resource db\); agentlane found no other data/],
+    expected: ['finished', /^each lane gets its own DB_NAME \(resource db\); agentlane found no other data/],
   },
   {
     what: 'a database of its own, beside error codes and settings named after databases',
@@ -162,21 +165,30 @@ const CASES: Case[] = [
       '.env': 'DB_SYNCHRONIZE=true\nDB_SSL_REJECT_UNAUTHORIZED=0\nDB_CONNECTION=mysql\n',
     },
     part: 'database',
-    expected: ['done', /^each lane gets its own DATABASE_URL \(resource db\); agentlane found no other data the lanes share$/],
+    expected: [
+      'finished',
+      /^each lane gets its own DATABASE_URL \(resource db\); agentlane found no other data the lanes share$/,
+    ],
   },
   {
     what: 'a database of its own, read from a copy of the environment',
     config: { setup: {}, resources: DB },
     files: { 'src/data.ts': 'const config = schema.parse(process.env);\nconnect(config.DATABASE_URL);\n' },
     part: 'database',
-    expected: ['done', /^each lane gets its own DATABASE_URL \(resource db\); agentlane found no other data the lanes share$/],
+    expected: [
+      'finished',
+      /^each lane gets its own DATABASE_URL \(resource db\); agentlane found no other data the lanes share$/,
+    ],
   },
   {
     what: 'a database of its own, beside the pieces of the address a hosting provider writes out again',
     config: { setup: {}, resources: DB },
     files: { ...READS, '.env': `DATABASE_URL=postgres://${SECRET}/dev\nPGHOST=db.internal\nPGDATABASE=dev\nPGPORT=5432\n` },
     part: 'database',
-    expected: ['done', /^each lane gets its own DATABASE_URL \(resource db\); agentlane found no other data the lanes share$/],
+    expected: [
+      'finished',
+      /^each lane gets its own DATABASE_URL \(resource db\); agentlane found no other data the lanes share$/,
+    ],
   },
   {
     what: 'a SQLite file inside each worktree',
@@ -184,7 +196,7 @@ const CASES: Case[] = [
     files: { ...READS, '.env': 'DATABASE_URL="file:./hunter2.db"\n' },
     part: 'database',
     expected: [
-      'done',
+      'finished',
       /^each worktree has its own SQLite file for DATABASE_URL \(in src\/data\.ts\); agentlane found no other data/,
     ],
   },
@@ -200,7 +212,7 @@ const CASES: Case[] = [
     config: { setup: {} },
     files: { 'src/data.ts': "new Database('./data/app.db');\n", 'package.json': '{"dependencies": {"better-sqlite3": "12"}}' },
     part: 'database',
-    expected: ['done', /^each worktree has its own app\.db \(in src\/data\.ts\); agentlane found no other data/],
+    expected: ['finished', /^each worktree has its own app\.db \(in src\/data\.ts\); agentlane found no other data/],
   },
   {
     what: 'a SQLite file in the home folder',
@@ -224,7 +236,7 @@ const CASES: Case[] = [
     config: { setup: {}, resources: resource('db', 'DATABASE_PATH') },
     files: { 'src/data.ts': "new Database(process.env.DATABASE_PATH ?? path.join(os.homedir(), 'app.db'));\n" },
     part: 'database',
-    expected: ['done', /^each lane gets its own DATABASE_PATH \(resource db\); agentlane found no other data/],
+    expected: ['finished', /^each lane gets its own DATABASE_PATH \(resource db\); agentlane found no other data/],
   },
   {
     what: 'a Worker’s D1 database, which wrangler keeps in the worktree',
@@ -235,7 +247,7 @@ const CASES: Case[] = [
     },
     part: 'database',
     expected: [
-      'done',
+      'finished',
       /^each worktree has its own DB \(a Cloudflare binding in wrangler\.jsonc\); agentlane found no other data/,
     ],
   },
@@ -253,7 +265,7 @@ const CASES: Case[] = [
     ],
   },
   {
-    what: 'a database done and still marked open',
+    what: 'a database of each lane’s own, still marked open',
     config: { setup: { database: 'open' }, resources: DB },
     files: READS,
     part: 'database',
@@ -355,7 +367,7 @@ const CASES: Case[] = [
     what: 'a sign-in with its hook',
     config: { setup: {}, hooks: { signin: 'node signin.mjs' } },
     part: 'signin',
-    expected: ['done', /signin hook/],
+    expected: ['finished', /signin hook/],
   },
   {
     what: 'a sign-in the person put off',
@@ -396,7 +408,7 @@ const CASES: Case[] = [
     config: { setup: {} },
     files: { [`${RUN}/SKILL.md`]: SKILL.replaceAll('\n', '\r\n'), [`${RUN}/features/places.md`]: PAGE },
     part: 'guide',
-    expected: ['done', /^\.agents\/skills\/run\/SKILL\.md says how to check the app$/],
+    expected: ['finished', /^\.agents\/skills\/run\/SKILL\.md says how to check the app$/],
   },
 ];
 

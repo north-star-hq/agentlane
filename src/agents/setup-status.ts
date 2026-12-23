@@ -30,14 +30,14 @@ export interface PartStatus {
   part: SetupPart;
   name: string;
   /** `in doubt` for a part the config says the project doesn't need, though its files show one. */
-  status: 'done' | 'open' | 'put off' | 'shared' | 'in doubt' | 'not needed';
+  status: 'finished' | 'open' | 'put off' | 'shared' | 'in doubt' | 'not needed';
   detail: string;
   /** What finishes an open part, or settles one in doubt. */
   fix: string;
 }
 
 /** What the project's files show for a part: the work itself, or what is missing from it and, where it is known, the fix. */
-type Evidence = { done: string } | { missing: string; finish?: string; otherwise?: string };
+type Evidence = { finished: string } | { missing: string; finish?: string; otherwise?: string };
 
 interface Part {
   name: string;
@@ -172,7 +172,7 @@ function ownDatabase(project: Project): Evidence {
   }
   const seen = [...project.data().values()].some(({ kind }) => kind === 'variable');
   if (seen || (own.length > 0 && signsOf(project.app()).database.every(sign => MAY_BE_SQLITE.test(sign))))
-    return { done: `${own.join(', and ')}; ${TOOL} found no other data the lanes share` };
+    return { finished: `${own.join(', and ')}; ${TOOL} found no other data the lanes share` };
   const exporting = project.config.resources.filter(resource => resource.exports.length > 0);
   const resources = listed(exporting.map(({ name, exports }) => `${name} (${exports.join(', ')})`));
   const unsure = exporting.length === 0 ? '' : `, so not whether ${resources} is it`;
@@ -218,7 +218,7 @@ function dataAgainstNone(project: Project, key: string): Judged | null {
 function signedIn({ config }: Project): Evidence {
   return config.hooks.signin === undefined
     ? { missing: 'no signin hook signs a lane in' }
-    : { done: 'the signin hook signs each lane in' };
+    : { finished: 'the signin hook signs each lane in' };
 }
 
 /** Why a run skill can't tell an agent how to check the app in a lane; null when it can. */
@@ -247,7 +247,7 @@ function runSkill({ config }: Project): Evidence {
       return { shown, shortfall: shortfall(folder, shown) };
     });
   const whole = found.find(skill => skill.shortfall === null);
-  if (whole) return { done: `${whole.shown}/SKILL.md says how to check the app` };
+  if (whole) return { finished: `${whole.shown}/SKILL.md says how to check the app` };
   return { missing: found[0]?.shortfall ?? 'no run skill says how to check the app' };
 }
 
@@ -306,10 +306,10 @@ function judge(part: SetupPart, marks: SetupMarks, project: Project): Judged {
   const named = Array.isArray(mark) ? sharedByName(project, mark) : null;
   if (named !== null) return named;
   const found = evidence(project);
-  if ('done' in found) {
-    if (typeof mark !== 'string') return { status: 'done', detail: found.done, fix: '' };
-    if (mark === 'shared') return { status: 'shared', detail: `${SHARED}, though ${found.done}`, fix: '' };
-    const detail = `${key} is still "${mark}" in ${CONFIG_FILE}, though ${found.done}`;
+  if ('finished' in found) {
+    if (typeof mark !== 'string') return { status: 'finished', detail: found.finished, fix: '' };
+    if (mark === 'shared') return { status: 'shared', detail: `${SHARED}, though ${found.finished}`, fix: '' };
+    const detail = `${key} is still "${mark}" in ${CONFIG_FILE}, though ${found.finished}`;
     return { status: 'open', detail, fix: `if that finishes it, ${takeOut}` };
   }
   const notice = part === 'database' ? sharingNotice(marks) : null;

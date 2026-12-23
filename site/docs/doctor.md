@@ -118,7 +118,7 @@ When the lanes share some data on purpose, or `doctor` names something that isn'
 
 `up` and `doctor` then name what is listed every time, and the rest still has to be each lane's own.
 
-The marks can also say that a part won't be done:
+The marks can also say that a part stays as it is:
 
 | Mark | What `doctor` says |
 | --- | --- |
@@ -135,6 +135,7 @@ The marks can also say that a part won't be done:
 - A path that your own function or class called `Database` moves out of the worktree counts as in the worktree.
 - When each lane has its own database on one server, by a variable such as `MONGODB_DB`, the server's address still counts as shared. List it.
 - In a file that hands on the whole environment, a constant such as `Errors.DATABASE_CONNECTION` can count as a variable. List it.
+- A line of a value that runs over several lines counts as a variable of its own when it looks like one, such as `X_DB=`, and what stands before the `=` is printed.
 - A misspelled name under `setup.database` isn't pointed out when nothing else is shared.
 
 It also can't tell whether a mobile app's `signin` hook really signs it in, or whether the guide is right. On the web, `up` stops when the hook saves no login that fits the app.
