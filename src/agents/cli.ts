@@ -17,7 +17,7 @@ import { describePluginSource } from './claude-plugin.ts';
 import type { Terminal } from './detect.ts';
 import { describeDetections, detectAgents, initCommand, runsUnattended } from './detect.ts';
 import type { FilePlan, InitPlan, Unwritable } from './init.ts';
-import { applyInit, changed, planInit, StoppedAt, unwritable } from './init.ts';
+import { applyInit, changed, planInit, StoppedAt, swapIn, unwritable } from './init.ts';
 import type { InitScreen, InstallStep, ToSetUp } from './init-screen.ts';
 import { NobodyThere, terminalScreen } from './init-screen.ts';
 import type { InstallResult, Installer } from './package.ts';
@@ -193,7 +193,7 @@ async function provideToolkit(
       return { notes, added: null, failed: null };
     }
   } else {
-    fs.writeFileSync(path.join(dir, 'package.json'), '{\n  "private": true\n}\n');
+    swapIn(path.join(dir, 'package.json'), '{\n  "private": true\n}\n');
     notes.push(`Created ${manifest}, private, to hold ${TOOL} as a dev dependency.`);
     if (!folderIgnoredByGit(dir, 'node_modules')) notes.push('node_modules/ is not in .gitignore: add it before you commit.');
   }
@@ -281,7 +281,9 @@ function cantWrite(files: readonly Unwritable[], again: string): string {
 }
 
 function stoppedHalfway({ file, problem, written, backups }: StoppedAt, again: string): string {
-  const before = written.length === 0 ? 'no other file changed' : `it had already written ${written.join(', ')}`;
+  if (written.length === 0 && /^(?:EPERM|EACCES|EROFS)\b/.test(problem)) return cantWrite([{ file, problem }], again);
+  const before =
+    written.length === 0 ? 'no other file changed' : `it had already written ${written.join(', ')}, which it couldn't put back`;
   const originals = backups === null ? '' : `\nthe files it changes are backed up in ${backups}`;
   return `couldn't write ${file} (${problem}), so it stopped; that file is as it was, and ${before}${originals}\nto fix: clear what stops it, such as a full disk, and run it again: ${again}`;
 }

@@ -86,7 +86,7 @@ Each skill file is a short stub that runs `node_modules/.bin/agentlane skills ge
 
 `init` edits a file it shares with you, such as `.claude/settings.json`, in place: it adds or replaces only its own entries. Running it again changes nothing. A file it changes is backed up first, and a file it can't parse is refused, with nothing written.
 
-Before it writes, `init` tries every file it is about to change. When it can't write one, it names the file, changes nothing and exits 1. Each file is then replaced whole or not at all, so a disk that fills up halfway leaves your text as it was. Codex's own sandbox stops it this way, because it keeps `.agents/` and `.codex/` read-only: the agent then asks you to let it run `init` outside the sandbox.
+Before it writes, `init` tries what it is about to change. When it can't write a file, then or later, it names the file, puts back any it had changed and exits 1. Each file is replaced whole or not at all, so a disk that fills up halfway leaves your text as it was. Codex's own sandbox stops it this way, because it keeps `.agents/` and `.codex/` read-only: the agent then asks you to let it run `init` outside the sandbox.
 
 ### The note in your instructions file
 
@@ -101,10 +101,10 @@ An agent in a new session reads the project's instructions file before anything 
 | Claude Code | `CLAUDE.md` or `.claude/CLAUDE.md` when the project has one, else `AGENTS.md`, which Claude Code reads when there is no `CLAUDE.md` |
 | Gemini CLI | `GEMINI.md`, or the file `context.fileName` names in the project's `.gemini/settings.json` |
 
-When `CLAUDE.md` or `GEMINI.md` imports `AGENTS.md` or links to it, `AGENTS.md` gets the only note. `init` creates the file when there is none, unless the new file would hide one the project has. Some agents read only the first instructions file they find, so in a project with only a `CLAUDE.md`, a new `AGENTS.md` would take its place for them. `init` then says which agent gets the skills and no note: a new session of it won't know to run the app through agentlane until you tell it. To give every agent the note, make `AGENTS.md` the file and the other one a link to it, and run `init` again:
+When `CLAUDE.md` or `GEMINI.md` imports `AGENTS.md` or links to it, `AGENTS.md` gets the only note. `init` creates the file when there is none, unless the new file would hide one the project has. Some agents read only the first instructions file they find, so in a project with only a `CLAUDE.md`, a new `AGENTS.md` would take its place for them. `init` then says which agent gets the skills and no note: a new session of it won't know to run the app through agentlane until you tell it. To give every agent the note, make `AGENTS.md` a link to the file the project has, and run `init` again. `init` prints the command with the project's own paths, which runs from any folder. In the project's folder it is:
 
 ```sh
-mv CLAUDE.md AGENTS.md && ln -s AGENTS.md CLAUDE.md
+ln -s CLAUDE.md AGENTS.md
 ```
 
 The note stands between two `agentlane` comments. Running `init` again updates it where it is, and touches nothing outside them even when it takes a note out, so write your own text outside. When one of the two comments is missing, `init` refuses the file.

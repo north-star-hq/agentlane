@@ -3,14 +3,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import {
-  CantWorkOut,
-  readProject,
-  workOutIos,
-  workOutWeb,
-  type WorkedOut,
-  type WorkedOutIos,
-} from '../../src/project/detect.ts';
+import { CantWorkOut, readProject, workOutIos, workOutWeb, type WorkedOut, type WorkedOutIos } from '../../src/project/detect.ts';
 import { rememberWorkedOut } from '../../src/project/other-configs.ts';
 import { tempDir } from '../support/fakes.ts';
 

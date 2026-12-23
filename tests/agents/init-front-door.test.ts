@@ -372,6 +372,94 @@ test('init that can’t write one of its files writes none, names it, and says w
   }
 });
 
+/** Every file under a folder with its text, and every link with where it leads. */
+function contents(dir: string): Record<string, string> {
+  return Object.fromEntries(
+    filesUnder(dir).map(file => {
+      const at = path.join(dir, file);
+      const stat = fs.lstatSync(at);
+      if (stat.isSymbolicLink()) return [file, `link to ${fs.readlinkSync(at)}`];
+      return [file, stat.isFile() ? fs.readFileSync(at, 'utf8') : 'folder'];
+    }),
+  );
+}
+
+test('init that is refused a file after it changed others puts each of them back', async t => {
+  const p = project({ 'package.json': PACKAGE, 'AGENTS.md': '# Mine\n' });
+  const agents = ['--agents', 'claude,codex'];
+  const refuse = (name: string) => {
+    const real = fs.renameSync;
+    return t.mock.method(fs, 'renameSync', (from: string, to: string) => {
+      if (to.endsWith(name)) throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' });
+      real(from, to);
+    });
+  };
+  const refused = async (name: string) => {
+    const before = contents(p.dir);
+    const mock = refuse(name);
+    const run = await init(p, agents);
+    assert.ok(mock.mock.callCount() > 1, 'nothing was changed before');
+    mock.mock.restore();
+    assert.equal(run.code, 1);
+    assert.match(run.stderr, /can't write \S+ \(EPERM[^)]*\), so it changed nothing\nto fix: if you are an agent .* sandbox/);
+    assert.deepEqual(contents(p.dir), before);
+  };
+  try {
+    await refused('.mcp.json');
+    assert.equal((await init(p, agents)).code, 0);
+    const skill = path.join(p.dir, '.claude', 'skills', 'drive');
+    const text = fs.readFileSync(path.join(skill, 'SKILL.md'), 'utf8');
+    fs.rmSync(skill);
+    p.write('.claude/skills/drive/SKILL.md', text);
+    p.write('AGENTS.md', '# Mine\n');
+    p.write('.codex/hooks.json', '{}\n');
+    await refused('AGENTS.md');
+  } finally {
+    p.cleanup();
+  }
+});
+
+test('init killed while it tries what it can write leaves nothing the next init, or up, trips over', async () => {
+  const p = project();
+  const root = path.dirname(p.dir);
+  try {
+    const killed = path.join(root, 'killed.mjs');
+    fs.writeFileSync(killed, "import fs from 'node:fs';\nfs.rmSync = () => process.kill(process.pid, 'SIGKILL');\n");
+    const cli = path.join(import.meta.dirname, '..', '..', 'src', 'cli.ts');
+    const run = spawnSync(process.execPath, ['--import', killed, cli, 'init', '--dir', p.dir, '--agents', 'claude,codex'], {
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, HOME: root, ...p.env },
+    });
+    assert.equal(run.signal, 'SIGKILL', run.stderr);
+    const left = filesUnder(p.dir).filter(file => file !== '.git');
+    assert.equal(left.length, 1);
+    assert.match(left[0] ?? '', /^\.\S+\.agentlane-\d+$/);
+    const next = await init(p, ['--agents', 'claude,codex']);
+    assert.equal(next.code, 0, next.stderr);
+  } finally {
+    p.cleanup();
+  }
+});
+
+test('the copy init makes of a private file on its way to change it is never readable by others', async t => {
+  const p = project({ 'package.json': PACKAGE, '.mcp.json': '{"mcpServers": {"own": {"env": {"TOKEN": "mine"}}}}\n' });
+  const file = path.join(p.dir, '.mcp.json');
+  fs.chmodSync(file, 0o600);
+  const modes: number[] = [];
+  const real = fs.chmodSync;
+  t.mock.method(fs, 'chmodSync', (at: string, mode: number) => {
+    if (at.includes('.mcp.json')) modes.push(fs.statSync(at).mode & 0o777);
+    real(at, mode);
+  });
+  try {
+    assert.equal((await init(p, ['--agents', 'claude'])).code, 0);
+    assert.deepEqual(modes, [0o600]);
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  } finally {
+    p.cleanup();
+  }
+});
+
 test('init names the parts of setup that are open, and nothing for a project that is set up or keeps no such list', async () => {
   const config = (setup?: object) =>
     JSON.stringify({

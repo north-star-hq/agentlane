@@ -149,7 +149,7 @@ function planNote(root: string, file: string, edits: Edit[]): FilePlan[] {
 }
 
 function onlySkillFile(dir: string): string | null {
-  const entries = fs.readdirSync(dir);
+  const entries = fs.readdirSync(dir).filter(name => !name.startsWith(asideOf('SKILL.md')));
   if (entries.length !== 1 || entries[0] !== 'SKILL.md') return null;
   return readText(path.join(dir, 'SKILL.md'));
 }
@@ -263,17 +263,23 @@ function landing(at: string): string {
   }
 }
 
+/** How the name of a file that init makes beside another starts; one is left there only when init is killed. */
+const asideOf = (name: string) => `.${name}.${TOOL}-`;
+
 function beside(at: string): string {
-  return path.join(path.dirname(at), `.${path.basename(at)}.${TOOL}-${String(process.pid)}`);
+  return path.join(path.dirname(at), `${asideOf(path.basename(at))}${String(process.pid)}`);
 }
 
-/** Replaces a file's text, whole or not at all: the text goes into a file beside it, which then takes its place. */
-function swapIn(at: string, text: string): void {
+/**
+ * Writes a file whole or not at all: the text goes into a file beside it, which then takes its place. That one is only
+ * the user's to read until it has the mode of the file it replaces.
+ */
+export function swapIn(at: string, text: string | Buffer): void {
   const file = landing(at);
   const aside = beside(file);
   const old = fs.statSync(file, { throwIfNoEntry: false });
   try {
-    fs.writeFileSync(aside, text, { flag: 'wx', flush: true });
+    fs.writeFileSync(aside, text, { flag: 'wx', flush: true, mode: old ? 0o600 : 0o666 });
     if (old) {
       if (process.getuid?.() === 0) fs.chownSync(aside, old.uid, old.gid);
       fs.chmodSync(aside, old.mode & 0o7777);
@@ -285,18 +291,25 @@ function swapIn(at: string, text: string): void {
   }
 }
 
-/** Creates and removes a file, with the folders it needs, or opens the one that is there; throws where that isn't allowed. */
+/** The folders on the way to a path that don't exist, the deepest first. */
+function missingFolders(at: string): string[] {
+  const missing: string[] = [];
+  for (let dir = path.dirname(at); !fs.existsSync(dir); dir = path.dirname(dir)) missing.push(dir);
+  return missing;
+}
+
+/**
+ * Opens the file that is there, or creates and removes one beside it, or beside the first folder it lacks; throws where
+ * that isn't allowed. An init killed here leaves nothing under a name that something reads.
+ */
 function tryToWrite(at: string): void {
-  const made: string[] = [];
-  try {
-    for (let dir = path.dirname(at); !fs.existsSync(dir); dir = path.dirname(dir)) made.unshift(dir);
-    for (const dir of made) fs.mkdirSync(dir);
-    const there = fs.existsSync(at);
-    fs.closeSync(fs.openSync(at, there ? 'r+' : 'wx'));
-    if (!there) fs.rmSync(at);
-  } finally {
-    for (const dir of made.reverse()) if (fs.existsSync(dir)) fs.rmdirSync(dir);
+  if (fs.existsSync(at)) {
+    fs.closeSync(fs.openSync(at, 'r+'));
+    return;
   }
+  const probe = beside(missingFolders(at).at(-1) ?? at);
+  fs.closeSync(fs.openSync(probe, 'wx'));
+  fs.rmSync(probe);
 }
 
 /** What to try for a change: a file beside the one that changes, and that file itself, or one inside a folder that goes away. */
@@ -317,8 +330,9 @@ export interface Unwritable {
 }
 
 /**
- * The files init can't write here, found by trying each and leaving nothing behind, since a sandbox can refuse a path
- * whose folder it lets others write. `beside` are paths init needs besides the plan's own files.
+ * The files init can't write here, found by trying each and leaving nothing behind. A sandbox can still refuse a file that
+ * doesn't exist yet in a folder it lets others write. `applyInit` finds that out and takes back what it changed.
+ * `beside` are paths init needs besides the plan's own files.
  */
 export function unwritable({ root, files }: InitPlan, beside: readonly string[]): Unwritable[] {
   const changes = files.filter(changed).map(plan => ({ file: plan.file, tries: trials(root, plan) }));
@@ -348,11 +362,11 @@ function backup(root: string, file: string, into: string): void {
   fs.cpSync(from, to, { recursive: true, verbatimSymlinks: true });
 }
 
-/** A file init couldn't change after it had tried every one, as on a disk that fills up meanwhile; it is as it was. */
+/** A file init couldn't change after it had tried every one, as on a disk that fills up meanwhile; it is as it was, and so are the others. */
 export class StoppedAt extends Error {
   readonly file: string;
   readonly problem: string;
-  /** The files changed before it. */
+  /** The files changed before it that couldn't be put back. */
   readonly written: string[];
   readonly backups: string | null;
 
@@ -367,22 +381,54 @@ export class StoppedAt extends Error {
   }
 }
 
-function applyFile(at: string, { status, desired }: FilePlan): void {
-  if (status === 'remove') {
-    fs.rmSync(at, { recursive: true, force: true });
-    return;
+/** Makes one change, whole or not at all, and gives back what undoes it; `saved` is the copy of what was there. */
+function applyFile(at: string, { status, desired }: FilePlan, saved: string): () => void {
+  const made = missingFolders(at);
+  const removeMade = () => {
+    for (const dir of made) if (fs.existsSync(dir) && fs.readdirSync(dir).length === 0) fs.rmdirSync(dir);
+  };
+  const remove = (file: string) => {
+    fs.rmSync(file, { recursive: true, force: true });
+  };
+  const undo = () => {
+    remove(at);
+    if (status === 'create') removeMade();
+    else fs.cpSync(saved, at, { recursive: true, verbatimSymlinks: true });
+  };
+  try {
+    fs.mkdirSync(path.dirname(at), { recursive: true });
+    if (desired?.kind === 'text') {
+      const file = landing(at);
+      const old = status === 'create' ? null : fs.readFileSync(file);
+      swapIn(file, desired.text);
+      return () => {
+        if (old !== null) swapIn(file, old);
+        else {
+          remove(file);
+          removeMade();
+        }
+      };
+    }
+    if (desired?.kind === 'link') fs.symlinkSync(desired.target, beside(at));
+  } catch (error) {
+    removeMade();
+    throw error;
   }
-  fs.mkdirSync(path.dirname(at), { recursive: true });
-  if (desired?.kind === 'text') swapIn(at, desired.text);
-  if (desired?.kind !== 'link') return;
-  fs.symlinkSync(desired.target, beside(at));
-  fs.rmSync(at, { recursive: true, force: true });
-  fs.renameSync(beside(at), at);
+  try {
+    remove(at);
+    if (desired?.kind === 'link') fs.renameSync(beside(at), at);
+  } catch (error) {
+    remove(beside(at));
+    undo();
+    throw error;
+  }
+  return undo;
 }
 
 export function applyInit(plan: InitPlan, backupDir: string): { written: FilePlan[]; backups: string | null } {
   if (plan.files.some(f => f.status === 'refused')) throw new Error('a refused plan is never applied');
   const written: FilePlan[] = [];
+  const undoing: { file: string; undo: () => void }[] = [];
   let backups: string | null = null;
   for (const file of plan.files.filter(changed)) {
     try {
@@ -390,10 +436,23 @@ export function applyInit(plan: InitPlan, backupDir: string): { written: FilePla
         backup(plan.root, file.file, backupDir);
         backups = backupDir;
       }
-      applyFile(path.join(plan.root, file.file), file);
+      const undo = applyFile(path.join(plan.root, file.file), file, path.join(backupDir, file.file));
+      undoing.push({ file: file.file, undo });
     } catch (error) {
-      const done = written.map(({ file }) => file);
-      throw new StoppedAt(file.file, error, done, backups);
+      const left = undoing.reverse().filter(({ undo }) => {
+        try {
+          undo();
+          return false;
+        } catch {
+          return true;
+        }
+      });
+      throw new StoppedAt(
+        file.file,
+        error,
+        left.map(({ file }) => file),
+        backups,
+      );
     }
     written.push(file);
   }

@@ -115,14 +115,15 @@ const CASES: Case[] = [
     agents: 'claude,codex,copilot,cursor',
     after: { 'CLAUDE.md': true },
     without:
-      /Codex doesn't read the project's CLAUDE\.md, .* Codex gets the skills and no note, .* mv CLAUDE\.md AGENTS\.md && ln -s AGENTS\.md CLAUDE\.md\nGrok Build's .* its app .* no note/i,
+      /Codex doesn't read the project's CLAUDE\.md, .* Codex gets the skills and no note, .* ln -s CLAUDE\.md \S+\/AGENTS\.md\nGrok Build's .* its app .* no note/i,
   },
   {
     what: 'GEMINI.md alone, which Zed reads only while there is neither AGENTS.md nor CLAUDE.md',
     files: { 'GEMINI.md': OWN },
     agents: 'claude,copilot,antigravity',
     after: { 'GEMINI.md': true },
-    without: /Claude Code doesn't read the project's GEMINI\.md, .* Claude Code gets the skills and no note, .* mv GEMINI\.md/,
+    without:
+      /Claude Code doesn't read the project's GEMINI\.md, .* Claude Code gets the skills and no note, .* ln -s GEMINI\.md /,
   },
   {
     what: 'a CLAUDE.md that holds the note and nothing else',
@@ -278,6 +279,58 @@ test('init leaves an instructions file that links out of the project alone, and 
     /AGENTS\.md leads to .+app\/AGENTS\.md, outside .+apps\/web, so agentlane's note isn't in it, and a new session .+ until that file says so\./,
   );
   assert.equal(p.read('AGENTS.md'), OWN);
+});
+
+test('init creates no instructions file through a folder that links out of the project, and says so', async t => {
+  const p = project(t, {
+    '.gemini/settings.json': '{"context": {"fileName": "docs/GEMINI.md"}}\n',
+    docs: { link: '../elsewhere' },
+  });
+  const elsewhere = path.join(path.dirname(p.dir), 'elsewhere');
+  const run = async () => {
+    const { code, out } = await p.init('--agents', 'gemini');
+    assert.equal(code, 0, out);
+    return out;
+  };
+  assert.match(await run(), /docs is a link to a folder that doesn't exist, so agentlane's note isn't in it/);
+  fs.mkdirSync(elsewhere);
+  assert.match(await run(), /docs\/GEMINI\.md leads to \S+\/elsewhere\/GEMINI\.md, outside .*, so agentlane's note isn't in it/);
+  assert.deepEqual(fs.readdirSync(elsewhere), []);
+});
+
+test('the command init prints for an agent without the note gives it one from any folder, and replaces no file', async t => {
+  const settings = { '.gemini/settings.json': '{"context": {"fileName": "docs/GEMINI.md"}}\n' };
+  const fallback = { '.codex/config.toml': 'project_doc_fallback_filenames = ["docs/GEMINI.md", "TEAM.md"]\n' };
+  const cases: [string, string, string, Record<string, string>][] = [
+    ['codex', 'CLAUDE.md', 'AGENTS.md', {}],
+    ['gemini', 'TEAM.md', 'docs/GEMINI.md', { ...settings, ...fallback }],
+  ];
+  for (const [agent, own, link, more] of cases) {
+    const at = "omer's app";
+    const files = Object.fromEntries(Object.entries({ [own]: OWN, ...more }).map(([file, text]) => [path.join(at, file), text]));
+    const p = project(t, files, at);
+    const above = path.dirname(p.dir);
+    for (const file of [own, link]) {
+      fs.mkdirSync(path.dirname(path.join(above, file)), { recursive: true });
+      fs.writeFileSync(path.join(above, file), 'Above.');
+    }
+    const first = await p.init('--agents', agent);
+    const printed = /run this and then init again: (.+)$/m.exec(first.out)?.[1];
+    assert.ok(printed, first.out);
+    const ran = spawnSync('/bin/sh', ['-c', printed], { cwd: above, encoding: 'utf8' });
+    assert.equal(ran.status, 0, `${printed}\n${ran.stderr}`);
+    const again = await p.init('--agents', agent);
+    assert.equal(again.code, 0, again.out);
+    assert.doesNotMatch(again.out, /no note/);
+    assert.equal(p.read(link), `${OWN}\n\n${NOTE}\n`);
+    assert.equal(p.read(own), p.read(link));
+    for (const file of [own, link]) assert.equal(fs.readFileSync(path.join(above, file), 'utf8'), 'Above.');
+
+    fs.rmSync(path.join(p.dir, link));
+    fs.writeFileSync(path.join(p.dir, link), 'Mine.');
+    assert.notEqual(spawnSync('/bin/sh', ['-c', printed], { cwd: above }).status, 0);
+    assert.equal(p.read(link), 'Mine.');
+  }
 });
 
 test('a project wired before there was a note gets it from init, init --check names it, and doctor doesn’t complain', async t => {

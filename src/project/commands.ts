@@ -83,7 +83,9 @@ export function isFilledIn(value: string): boolean {
 /** Why `up` doesn't use a dev server's mode, which picks the env files it adds and the name its code sees; null for any known not to be production. */
 export function modeProblem(value: string): Problem | null {
   if (saysProduction(value) || parts(value).includes('live')) return production(`uses the ${value} mode`);
-  return isFilledIn(value) ? unknown(`which takes its mode from ${shown(value)}, and up can't tell that it isn't production`) : null;
+  return isFilledIn(value)
+    ? unknown(`which takes its mode from ${shown(value)}, and up can't tell that it isn't production`)
+    : null;
 }
 
 /** Why `up` doesn't use an environment or an env file; null for a development one. */

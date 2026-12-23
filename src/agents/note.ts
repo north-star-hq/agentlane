@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { BIN, TOOL } from '../name.ts';
 import { foldersInRepository, readText } from '../project/worktree.ts';
+import { shellQuote } from '../registry/format.ts';
 import type { Agent } from '../registry/owner.ts';
 import { codexHome } from '../registry/owner.ts';
 import { jsonObjectAt } from './claude-plugin.ts';
@@ -191,21 +192,47 @@ export interface NotePlaces {
   left: string[];
 }
 
+/** Whether something has this name, a link that leads nowhere included. */
+function taken(at: string): boolean {
+  try {
+    fs.lstatSync(at);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** The file behind an instructions file's name, or why init doesn't write there. */
 function follow(root: string, file: string): { file: string } | { left: string } {
   const at = path.join(root, file);
-  const link = fs.lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink() === true;
-  if (link && !fs.existsSync(at)) return { left: `${file} is a link to a file that doesn't exist` };
-  const real = fs.existsSync(at) ? fs.realpathSync(at) : at;
+  let there = at;
+  while (!taken(there)) there = path.dirname(there);
+  const kind = there === at ? 'file' : 'folder';
+  const name = path.relative(root, there);
+  if (!fs.existsSync(there)) return { left: `${name} is a link to a ${kind} that doesn't exist` };
+  if (there !== at && !fs.statSync(there).isDirectory()) return { left: `${name} is not a folder` };
+  const real = path.join(fs.realpathSync(there), path.relative(there, at));
   const inside = path.relative(root, real);
   if (inside.startsWith('..') || path.isAbsolute(inside)) return { left: `${file} leads to ${real}, outside ${root}` };
   if (fs.statSync(real, { throwIfNoEntry: false })?.isFile() === false) return { left: `${file} is not a file` };
   return { file: inside };
 }
 
-/** What an agent without the note misses, and how its person can give it one: `file` becomes a link to `into`, which agents share. */
-function withoutNote(who: string, file: string, into: string): string {
-  return `gets the skills and no note, so a new session of ${who} won't know to run the app through ${TOOL} until someone tells it. To change that, if the person you work for agrees, run this and then init again: mv ${file} ${into} && ln -s ${into} ${file}`;
+/** The command that makes `name`, which nothing in the project has yet, a link to `file`. `ln -s` replaces nothing. */
+function linkCommand(root: string, name: string, file: string): string {
+  const at = path.join(root, name);
+  const dir = path.dirname(at);
+  const target = shellQuote(path.relative(dir, path.join(root, file)));
+  return `${fs.existsSync(dir) ? '' : `mkdir -p ${shellQuote(dir)} && `}ln -s ${target} ${shellQuote(at)}`;
+}
+
+/** What an agent without the note misses, and how its person can give it one: `name`, which it reads, becomes a link to `file`. */
+function withoutNote(root: string, who: string, file: string, name: string): string {
+  const misses = `gets the skills and no note, so a new session of ${who} won't know to run the app through ${TOOL} until someone tells it`;
+  const followed = follow(root, name);
+  return 'left' in followed
+    ? `${misses}. ${followed.left}: once that is put right, run init again`
+    : `${misses}. To change that, if the person you work for agrees, run this and then init again: ${linkCommand(root, followed.file, file)}`;
 }
 
 export function notePlaces(root: string, agents: readonly Agent[], env: NodeJS.ProcessEnv): NotePlaces {
@@ -216,13 +243,13 @@ export function notePlaces(root: string, agents: readonly Agent[], env: NodeJS.P
     const hidden = exists(root, home.file) ? null : hiddenBy(home.file, root, env);
     if (hidden !== null) {
       left.add(
-        `${AGENT_NAMES[agent]} doesn't read the project's ${hidden}, and a new ${home.file} would hide that file from other agents. ${AGENT_NAMES[agent]} ${withoutNote('it', hidden, home.file)}`,
+        `${AGENT_NAMES[agent]} doesn't read the project's ${hidden}, and a new ${home.file} would hide that file from other agents. ${AGENT_NAMES[agent]} ${withoutNote(root, 'it', hidden, home.file)}`,
       );
       continue;
     }
     if (agent === 'cursor' && home.file !== SHARED)
       left.add(
-        `Grok Build's terminal program reads the note in ${home.file}. Its app doesn't read that file: it ${withoutNote('the app', home.file, SHARED)}`,
+        `Grok Build's terminal program reads the note in ${home.file}. Its app doesn't read that file: it ${withoutNote(root, 'the app', home.file, SHARED)}`,
       );
     for (const [file, wanted] of [[home.file, true] as const, ...home.without.map(f => [f, false] as const)]) {
       const followed = follow(root, file);
