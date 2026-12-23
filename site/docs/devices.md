@@ -16,6 +16,10 @@ Pool devices belong to agentlane, not to a project: simulators named `agentlane-
 
 The pool never touches a simulator or emulator you made yourself. Emulators run headless, without a window, audio or boot animation, and keep Android's Quick Boot snapshot, so a pool emulator that has booted once comes back in seconds. A lane releases its device by shutting it down, and so does a lane that parks after 30 minutes without a call; the next call gets it, or another pool device, back.
 
+On a Mac, emulators draw on the Mac's GPU, with the Android emulator's own `-gpu host`. Without it, an emulator with no window draws on the processor. An emulator that exits when it starts this way is started again without it, in the same claim. So is one whose Android doesn't answer `adb` within 2 minutes, or hasn't booted within 3 minutes 20 seconds. The claim says so. Emulators on that Mac then start without the GPU until you update the Android emulator. To try sooner, delete `emulators/no-gpu.json` in the registry's folder, which `status` names on its first line.
+
+An emulator can't load a snapshot it saved with the other setting. The first start of each pool emulator after you update agentlane is therefore a cold one, and so is each start where projects on agentlane 0.7.2 or older and projects on a newer version take turns with one emulator. Update agentlane in every project on the Mac to avoid that.
+
 ## Device types and runtimes
 
 By default, an iOS lane gets the newest installed iOS runtime and the newest iPhone it supports. An Android lane gets the `pixel_8` profile and the newest installed Google APIs system image for the Mac's CPU. To pin a device, set it in `agentlane.json`:
