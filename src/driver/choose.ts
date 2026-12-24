@@ -1,9 +1,8 @@
-import { CLI } from '../name.ts';
 import { ALL_ON_NAME } from '../on-names.ts';
 import { PROJECT_PLATFORMS } from '../project/schema.ts';
 import { listed } from '../registry/format.ts';
 import { UsageError } from '../registry/refusal.ts';
-import { findScreen, type LaneScreen } from '../registry/screens.ts';
+import { findScreen, sharedName, type LaneScreen } from '../registry/screens.ts';
 
 /** What a call can act on: a phone, a browser, or either. */
 export type ScreenKind = 'device' | 'browser' | 'either';
@@ -102,15 +101,12 @@ export function unchosen(
         instead(choice.fit),
       );
     case 'several':
-      if (choice.fit.every(({ name }) => name === choice.name)) {
-        return new UsageError(
-          `lane ${lane.id} has ${String(choice.fit.length)} called ${choice.name}, which that name can't tell apart; ${UNTOUCHED}`,
-          `${CLI} status   (it lists them)`,
-        );
-      }
-      return new UsageError(
-        `lane ${lane.id} has more than one for '${choice.name}': ${named(choice.fit)}; ${UNTOUCHED}`,
-        instead(choice.fit),
+      return (
+        sharedName(lane.id, lane.screens, choice.name) ??
+        new UsageError(
+          `lane ${lane.id} has more than one for '${choice.name}': ${named(choice.fit)}; ${UNTOUCHED}`,
+          instead(choice.fit),
+        )
       );
     case 'unfit':
       return new UsageError(
