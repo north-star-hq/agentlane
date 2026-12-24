@@ -630,13 +630,17 @@ export function declaredPlatforms(config: ProjectConfig): ProjectPlatform[] {
 
 /** A call that leaves open which app of the config it means, or means one that isn't there or can't run where asked. */
 export class NoSuchApp extends UsageError {
+  /** The apps the call could mean, on a platform that several can run on; empty for any other mistake. */
+  readonly fit: readonly ProjectApp[];
+
   /** What is wrong with the config or the call; the message says on top of it what the call left undone. */
   readonly problem: string;
 
-  constructor(problem: string, fix: string, undone = '') {
+  constructor(problem: string, fix: string, undone = '', fit: readonly ProjectApp[] = []) {
     super(`${problem}${undone}`, fix);
     this.name = 'NoSuchApp';
     this.problem = problem;
+    this.fit = fit;
   }
 }
 
@@ -649,12 +653,18 @@ function plainUp({ apps }: ProjectConfig): string {
   return `run ${CLI} up with no --platform, which brings up ${apps[0]?.name ?? ''}, the first app listed`;
 }
 
+/** The `up` for an app on a platform, whatever phones and browsers of others the lane has, by whatever names. */
+function upOn(platform: ProjectPlatform, { name }: Pick<ProjectApp, 'name'>): string {
+  return `${CLI} up --platform ${platform} --app ${name}`;
+}
+
 /**
  * The `up` for each of `apps`, for a call that has to say which it means: on `platform`, and under the name `on` when the
- * call gave its phone or browser one.
+ * call gave its phone or browser one. Without either it goes by the app's name, for a lane with nothing by that name.
  */
 export function upEach(apps: readonly ProjectApp[], platform?: ProjectPlatform, on?: string): string {
   const ups = apps.map(app => {
+    if (platform !== undefined && on === undefined) return upOn(platform, app);
     const elsewhere = platform !== undefined && platform !== ownPlatform(app) ? ` --platform ${platform}` : '';
     return `${CLI} up${elsewhere} --on ${on ?? app.name}${on === undefined ? '' : ` --app ${app.name}`}`;
   });
@@ -677,6 +687,11 @@ function addPlatform(config: ProjectConfig, apps: readonly ProjectApp[], platfor
   const which = only && others.length === 0 ? only.name : `one of ${names(apps)}`;
   const at = only && others.length === 0 ? `apps.${only.name}` : 'that app under apps';
   return `if ${which} runs on ${platform} too, add "${platform}": {} to ${at} in ${CONFIG_FILE}, then run ${CLI} up --platform ${platform}; otherwise run ${CLI} up, which brings up ${config.apps[0]?.name ?? ''}`;
+}
+
+/** The same for one app that a call named: what opens that app on `platform`, and what opens it where it is for. */
+function addOrMove(app: ProjectApp, platform: ProjectPlatform): string {
+  return `if ${app.name} runs on ${platform} too, add "${platform}": {} to apps.${app.name} in ${CONFIG_FILE}, then run ${upOn(platform, app)}; otherwise run ${upOn(ownPlatform(app), app)}`;
 }
 
 /** Whether an app of `apps` runs on `platform`: a phone app on its own, and on the other when it has a block for it. */
@@ -719,11 +734,11 @@ export function forApp(config: ProjectConfig, name: string, platform?: ProjectPl
     if (app.baseApp && platform !== WEB_PLATFORM) {
       throw new NoSuchApp(
         `${name} in ${config.file} is for ${app.baseApp.platform} only, not for ${platform}`,
-        addPlatform(config, [app], platform),
+        addOrMove(app, platform),
       );
     }
     const kind = app.web ? 'a website, so it runs in a browser and' : 'a phone app, so it runs on ios or android and';
-    throw new NoSuchApp(`${name} in ${config.file} is ${kind} not on ${platform}`, upInstead(config, platform));
+    throw new NoSuchApp(`${name} in ${config.file} is ${kind} not on ${platform}`, `run ${upOn(ownPlatform(app), app)}`);
   }
   return viewOfApp(config, app, platform);
 }
@@ -742,6 +757,7 @@ export function forPlatform(config: ProjectConfig, platform: ProjectPlatform, on
       `${platform} fits several apps in ${config.file}, ${names([app, ...others])}`,
       `run ${upEach([app, ...others], platform, on)}`,
       NOTHING_STARTED,
+      [app, ...others],
     );
   }
   const phones = platform === WEB_PLATFORM ? [] : config.apps.filter(a => a.baseApp !== null);
@@ -769,6 +785,19 @@ export function viewFor(
   { platform, app }: { platform: ProjectPlatform; app: string | null },
 ): PlatformConfig {
   return config.apps.length === 0 || app === null ? forPlatform(config, platform) : forApp(config, app, platform);
+}
+
+/** The same, or null for no config and for one that has no such app any more. */
+export function viewOrNull(
+  config: ProjectConfig | null,
+  up: { platform: ProjectPlatform; app: string | null },
+): PlatformConfig | null {
+  try {
+    return config && viewFor(config, up);
+  } catch (error) {
+    if (error instanceof NoSuchApp) return null;
+    throw error;
+  }
 }
 
 function onPlatform(config: ProjectConfig, platform: ProjectPlatform): PlatformConfig {

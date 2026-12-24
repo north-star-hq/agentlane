@@ -11,7 +11,7 @@ import {
 import { WEB_PLATFORM } from '../project/schema.ts';
 import type { LaneScreen } from '../registry/screens.ts';
 import type { LaneInfo } from '../registry/types.ts';
-import { goneFix, goneFrom, seenFrom, upOptionsFor } from './aim.ts';
+import { goneFix, goneFrom, openedElsewhere, seenFrom, upOptionsFor } from './aim.ts';
 import type { Checked } from './doctor.ts';
 import { configOf, laneDir, laneUpFor, ownPlatforms, readRowRecord, type UpFor, type UpRecord } from './lane-files.ts';
 import { upForRow, upNamed } from './up-command.ts';
@@ -38,11 +38,14 @@ export function checkedOf(view: LaneView, screen: Screen, config?: ProjectConfig
   const { stateDir, located, lane, screens } = view;
   const { name, platform, row } = screen;
   let goesBy: Checked['config'];
+  let { file } = located;
   try {
-    goesBy = config ?? viewFor(configAt(view, screen), screen);
+    const its = config ?? configAt(view, screen);
+    file = its.file;
+    goesBy = config ?? viewFor(its, screen);
   } catch (error) {
     const there = screens.some(s => s.name === name);
-    if (error instanceof NoSuchApp) goesBy = { problem: error.problem, fix: there ? goneFix(error, screen) : error.fix };
+    if (error instanceof NoSuchApp) goesBy = { problem: error.problem, fix: there ? goneFix(error, screen, file) : error.fix };
     else if (error instanceof ProjectConfigError) goesBy = { problem: error.message, fix: `fix ${error.file} by hand` };
     else throw error;
   }
@@ -56,21 +59,29 @@ export function checkedOf(view: LaneView, screen: Screen, config?: ProjectConfig
     row: row.id,
     installed: readRowRecord(laneDir(stateDir, row.id))?.installed,
     ...(screen.state === 'put away' ? { away: true } : {}),
-    up: elsewhere ? upForRow(stateDir, row, part) : `${CLI} up${upOptionsFor(located, screen, screens)}`,
+    up: elsewhere
+      ? upForRow(stateDir, row, part)
+      : `${CLI} up${upOptionsFor(located, screen, screens, openedElsewhere(stateDir, located))}`,
   };
 }
 
 /**
  * Every phone and browser the lane has, or should have since `up` brought it up for them: its own first. One the lane's own
  * row should hold and doesn't is among them, but not a phone that agentlane 0.8.0 or earlier replaced there with one of the
- * other platform, which it left in the record.
+ * other platform, which it left in the record. In a lane with nothing beside its own row, one that is missing counts only
+ * when the last `up` was for it.
  */
 export function laneChecked(view: LaneView, record: UpRecord | null): Checked[] {
   const row = view.screens.find(s => s.own)?.row;
   const alone = view.screens.find(s => s.own && s.park?.phone);
   const recorded = ownPlatforms(record);
   const held = recorded.find(platform => platform === view.lane.device?.platform);
-  const kept = recorded.filter(platform => platform === WEB_PLATFORM || held === undefined || platform === held);
+  const hasBeside = view.screens.some(s => !s.own);
+  const isDue = (platform: UpFor['platform']) =>
+    hasBeside || platform === record?.platform || view.screens.some(s => s.platform === platform);
+  const kept = recorded.filter(
+    platform => (platform === WEB_PLATFORM || held === undefined || platform === held) && isDue(platform),
+  );
   const own = kept.map(platform => ({
     name: platform,
     platform,
@@ -103,7 +114,9 @@ export function givenBackOf(
       const elsewhere = up.config !== located.file && fs.existsSync(up.config);
       return {
         name: up.name,
-        up: elsewhere ? upNamed(stateDir, lane, up.name) : `${CLI} up${upOptionsFor(located, up, screens)}`,
+        up: elsewhere
+          ? upNamed(stateDir, lane, up.name)
+          : `${CLI} up${upOptionsFor(located, up, screens, openedElsewhere(stateDir, located))}`,
       };
     });
 }

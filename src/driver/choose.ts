@@ -1,8 +1,9 @@
+import { CLI } from '../name.ts';
 import { ALL_ON_NAME } from '../on-names.ts';
 import { PROJECT_PLATFORMS } from '../project/schema.ts';
 import { listed } from '../registry/format.ts';
 import { UsageError } from '../registry/refusal.ts';
-import { findScreen, sharedName, type LaneScreen } from '../registry/screens.ts';
+import { findScreen, sharedName, type LaneScreen, type ScreenState } from '../registry/screens.ts';
 
 /** What a call can act on: a phone, a browser, or either. */
 export type ScreenKind = 'device' | 'browser' | 'either';
@@ -24,7 +25,9 @@ export type Choice =
   /** A name that more than one answers to. */
   | { kind: 'several'; name: string; fit: LaneScreen[] }
   /** A phone where the call needs a browser, or a browser where it needs a phone. */
-  | { kind: 'unfit'; screen: LaneScreen };
+  | { kind: 'unfit'; screen: LaneScreen }
+  /** The phone the lane came back without. */
+  | { kind: 'lost'; screen: LaneScreen };
 
 export function isPhone({ platform }: Pick<LaneScreen, 'platform'>): boolean {
   return platform !== 'web';
@@ -33,7 +36,8 @@ export function isPhone({ platform }: Pick<LaneScreen, 'platform'>): boolean {
 /**
  * Whether the lane has more than one phone or more than one browser. Its calls then need a name wherever more than one
  * fits, and each answer starts with the name it came from. Any other lane's calls need none, one phone beside one
- * browser included. One that was put away counts, one that was given back is no longer in `screens`.
+ * browser included. One that was put away counts, and one the lane came back without. One that was given back is no longer
+ * in `screens`.
  */
 export function needsNames(screens: readonly LaneScreen[]): boolean {
   const phones = screens.filter(isPhone).length;
@@ -60,6 +64,7 @@ export function chooseScreens(screens: readonly LaneScreen[], { on, need }: Aske
     if (found.kind === 'none') return { kind: 'unknown', name };
     if (found.kind === 'several') return { kind: 'several', name, fit: found.screens };
     if (!fits(found.screen, need)) return { kind: 'unfit', screen: found.screen };
+    if (found.screen.state === 'lost') return { kind: 'lost', screen: found.screen };
     chosen.add(found.screen);
   }
   const [one, ...more] = chosen;
@@ -68,9 +73,11 @@ export function chooseScreens(screens: readonly LaneScreen[], { on, need }: Aske
 
 export const UNTOUCHED = 'nothing was read or changed';
 
+const IN_WORDS: Record<ScreenState, string> = { running: '', 'put away': ' (put away)', lost: ' (not up)' };
+
 /** Phones and browsers in words, by name. */
 export function screenNames(screens: readonly LaneScreen[]): string {
-  return listed(screens.map(({ name, state }) => (state === 'put away' ? `${name} (put away)` : name)));
+  return listed(screens.map(({ name, state }) => `${name}${IN_WORDS[state]}`));
 }
 
 /** What a refusal needs to say what is wrong with a call and how to make it again. */
@@ -120,6 +127,13 @@ export function unchosen(
         `${choice.screen.name} is a ${isPhone(choice.screen) ? 'phone' : 'browser'}, and this ${what} needs a ${isPhone(choice.screen) ? 'browser' : 'phone'}; ${UNTOUCHED}`,
         instead(fit),
       );
+    case 'lost': {
+      const { name } = choice.screen;
+      return new UsageError(
+        `lane ${lane.id} came back without ${name}; ${UNTOUCHED}`,
+        `${add(name)}; or ${CLI} release --on ${name}   (goes on without it)`,
+      );
+    }
     case 'unknown': {
       const { name } = choice;
       const has = lane.screens.length > 0 ? `it has ${screenNames(lane.screens)}` : 'it has none now';

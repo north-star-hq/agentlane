@@ -17,7 +17,6 @@ import { isPhone, needsNames } from '../driver/choose.ts';
 import { RUNNER_TOKEN_ENV } from '../driver/maestro-child.ts';
 import {
   APP_ENV,
-  APP_NAME_ENV,
   DEVICES_ENV,
   endingLane,
   evidenceDir,
@@ -25,12 +24,14 @@ import {
   laneEnvironment,
   LOAN_ENV,
   ON_ENV,
+  ONE_APPS,
+  sharedByApps,
   webUrl,
 } from '../hooks/env.ts';
 import { CLI, envName, TOOL } from '../name.ts';
 import { aimOn, oneCall, upIt } from '../printed.ts';
 import type { MobileConfig, ProjectConfig, ProjectPlatform } from '../project/config.ts';
-import { asMobile, findProjectConfig, loadLaneConfig, loadProjectConfig, upEach } from '../project/config.ts';
+import { asMobile, findProjectConfig, loadLaneConfig, loadProjectConfig, upEach, viewOrNull } from '../project/config.ts';
 import { PROJECT_PLATFORMS } from '../project/schema.ts';
 import type { ProcessInfo, Standing } from '../processes.ts';
 import { describeOwner, resolveOwner, sessionChain } from '../registry/owner.ts';
@@ -115,9 +116,17 @@ function configAt(file: string): ProjectConfig | null {
   }
 }
 
+/** The config a phone or browser of the lane was brought up with, or `config`, the one at hand, for one that wasn't. */
+function configOfScreen(state: string, config: ProjectConfig, { row, platform, own }: LaneScreen): ProjectConfig | null {
+  const record = readRowRecord(laneDir(state, row.id));
+  if (record === null || (own && 'platforms' in record && !ownPlatforms(record).includes(platform))) return config;
+  const file = configOf(record, platform);
+  return file === config.file ? config : configAt(file);
+}
+
 /**
  * Says of each phone and browser the command gets, one it named or the only one of its kind, that its app has left the
- * config: the command then goes without what the config says of it. Costs a project without `apps` nothing.
+ * config it was brought up with: the command then goes without what that says of it.
  */
 function sayGone(
   state: string,
@@ -126,14 +135,11 @@ function sayGone(
   named: LaneScreen | null,
   log: (line: string) => void,
 ): void {
-  if (config === null || config.apps.length === 0) return;
+  if (config === null) return;
   const given = screens.filter(s => s.state === 'running' && (isPhone(s) ? openPhones : openBrowsers).length === 0);
   for (const screen of named ? [named] : given) {
-    const { row, platform, own, name } = screen;
-    const record = readRowRecord(laneDir(state, row.id));
-    if (record === null || (own && 'platforms' in record && !ownPlatforms(record).includes(platform))) continue;
-    const file = configOf(record, platform);
-    const its = file === config.file ? config : configAt(file);
+    const { name } = screen;
+    const its = configOfScreen(state, config, screen);
     const gone = its && goneFrom(its, screen);
     if (!gone) continue;
     log(`${TOOL} exec: ${name} is up, but ${gone.problem}, so the command goes without its app's own values`);
@@ -141,12 +147,37 @@ function sayGone(
   }
 }
 
-/** The `up` for what a command names that is an app of the project's `apps`; null where it names none. */
+/**
+ * The command's variables without those that would name one app of `apps` or its services, where it named no phone or
+ * browser, or one whose app has left the config: it keeps those that all it could be for agree on. In a project without
+ * `apps` it has them all.
+ */
+function forItsApps(
+  env: NodeJS.ProcessEnv,
+  state: string,
+  config: ProjectConfig | null,
+  { lane, screens }: CommandLane,
+  named: LaneScreen | null,
+): NodeJS.ProcessEnv {
+  if (config === null) return env;
+  const some = named ? [named] : screens;
+  const configs = some.map(screen => configOfScreen(state, config, screen));
+  if ([config, ...configs].every(c => c === null || c.apps.length === 0)) return env;
+  const views = some.map((screen, at) => viewOrNull(configs[at] ?? null, screen));
+  return { ...without(env, ONE_APPS), ...sharedByApps(lane, views) };
+}
+
+/** The `up` for what a command names, where one is an app of the project's `apps`; null where none is. */
 function upForApps(cwd: string, on: readonly string[]): string | null {
-  const names = on.filter(name => !PROJECT_PLATFORMS.some(p => p === name));
-  const file = names.length === 0 ? null : findProjectConfig(cwd);
-  const apps = file === null ? [] : (configAt(file)?.apps ?? []).filter(app => names.includes(app.name));
-  return apps.length === 0 ? null : upEach(apps);
+  const file = on.length === 0 ? null : findProjectConfig(cwd);
+  const apps = (file === null ? null : configAt(file)?.apps) ?? [];
+  const isKnown = (name: string) => apps.some(app => app.name === name) || PROJECT_PLATFORMS.some(p => p === name);
+  const known = on.filter(isKnown);
+  if (!known.some(name => apps.some(app => app.name === name))) return null;
+  const others = on
+    .filter(name => !isKnown(name))
+    .map(name => `, then for ${name}, which is no app of this project, ${upEach(apps, undefined, name)}`);
+  return `${CLI} up --on ${known.join(',')}${others.join('')}`;
 }
 
 /**
@@ -700,8 +731,7 @@ async function execFor(deps: EnvDeps, entered: Entered, aim: Aim, together: Toge
   let env = laneEnvironment(callers, lane, config, dir, tools);
   if (seen.openPhones.length > 0) env = { ...env, ...noPhoneVariables(screens, lane) };
   if (seen.openPhones.length > 1 && !aim.screen) env = without(env, [envName('PLATFORM')]);
-  const { openPhones, openBrowsers } = seen;
-  if (!aim.screen && (phone ? openPhones : [...openPhones, ...openBrowsers]).length > 0) env = without(env, [APP_NAME_ENV]);
+  env = forItsApps(env, state, config, seen, aim.screen);
   if (!phone) env = without(env, [RUNNER_TOKEN_ENV]);
   if (on !== null && aim.screen) env = { ...env, [ON_ENV]: on, [envName('PLATFORM')]: aim.screen.platform };
   if (seen.openPhones.length + seen.openBrowsers.length > 0) env[EXEC_CALL_ENV] = `${call.start}\n${call.command}`;

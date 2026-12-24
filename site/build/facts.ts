@@ -40,7 +40,7 @@ export function sourceVariables(): Set<string> {
   return names;
 }
 
-const PORT_VARIABLE = /^AGENTLANE_[A-Z0-9_]+_PORT$/;
+const PORT_VARIABLE = /^AGENTLANE_([A-Z0-9_]+_PORT|PORT(_[A-Z0-9_]+)?)$/;
 
 interface CodeSegment {
   text: string;

@@ -10,7 +10,7 @@ import { CONFIG_FILE } from '../name.ts';
 import { commandIn } from '../printed.ts';
 import type { LaunchMode, ProjectPlatform } from '../project/config.ts';
 import type { ProcessIdentity } from '../processes.ts';
-import { LAST_CALL_FILE, lanesRoot } from '../registry/paths.ts';
+import { LAST_CALL_FILE, lanesRoot, UP_FILE } from '../registry/paths.ts';
 import { notedTie, type LaneScreen } from '../registry/screens.ts';
 import type { ServiceSystem } from '../services/system.ts';
 import { HISTORY_KEEP_MS } from '../registry/registry.ts';
@@ -42,6 +42,21 @@ export type UpStanding = 'ready' | 'under way' | 'failed' | 'put away' | 'gone';
 export interface LaneUp extends UpFor {
   config: string;
   standing: UpStanding;
+  /** As `UpRecord.openedOn` has it for this one; absent where nothing says. */
+  opened?: string | null;
+}
+
+/** What `up` wrote for one app on a phone that another app has since, which stays noted until it is cleared there. */
+export interface LeftByApp {
+  bundleId: string;
+  /** The phone's id. */
+  device: string;
+  /** Whether it was launched with a bundler pin in its defaults. */
+  pinned: boolean;
+  /** The names in its defaults that its dials were written under. */
+  dials: string[];
+  /** The emulator ports reverse-forwarded for it. */
+  reversed: number[];
 }
 
 export interface UpRecord {
@@ -69,6 +84,11 @@ export interface UpRecord {
    */
   released?: ProjectPlatform[];
   /**
+   * The platform of an own phone that only `claim` gave the lane, once the lane came back without it: it counts as the
+   * lane's until the lane has a phone of its own again or it is given back, as one of `platforms` does.
+   */
+  lostClaim?: Platform;
+  /**
    * What `up` brought up beside the lane's own phone and browser, whose `on.json` has the rest. One that was given back
    * stays, since its services still run for the lane as those of `released` do.
    */
@@ -77,8 +97,17 @@ export interface UpRecord {
   bundleId: string | null;
   launch: LaunchMode | null;
   pinned: boolean;
+  /** The names in the app's defaults that `up` wrote its dials under. Absent from a record an older version wrote. */
+  dials?: string[];
   /** The emulator ports `up` reverse-forwarded to the Mac, which release removes. */
   reversed?: number[];
+  /** What is still on the phone of other apps `up` launched there before. */
+  leftByApps?: LeftByApp[];
+  /**
+   * The service that the app or website now open on this row's phone or browser was opened on: an app's bundler, null for an
+   * app with none, and a website's server. Null also before the first is opened. Absent for one an older version opened.
+   */
+  openedOn?: Partial<Record<ProjectPlatform, string | null>>;
   /** The iOS build `up` installed last, so doctor can tell when another build replaced it. */
   installed?: InstalledBuild;
   /**
@@ -115,6 +144,11 @@ export interface Unready {
   by?: ProcessIdentity;
   /** Which `up` that was: one that started later for the same phone or browser has another. */
   run?: string;
+  /**
+   * How that up ended where it didn't get to look at what it had brought up, as `doctor` does: it failed at work on it, or
+   * was refused before it had it, as without room, and changed nothing on it.
+   */
+  ended?: 'failed' | 'refused';
 }
 
 /**
@@ -122,7 +156,7 @@ export interface Unready {
  * lane's: `lane` is the lane's id and `platform` this one's platform. It is never in an `up.json`: agentlane 0.8.0 and
  * earlier end such a row as a lane, and run the project's teardown hook for a lane with an `up.json`.
  */
-export interface OnRecord extends Omit<UpRecord, 'unwritten' | 'configs' | 'platforms' | 'released' | 'beside'> {
+export interface OnRecord extends Omit<UpRecord, 'unwritten' | 'configs' | 'platforms' | 'released' | 'lostClaim' | 'beside'> {
   /** The name `--on` takes. */
   name: string;
   platform: ProjectPlatform;
@@ -155,7 +189,8 @@ export function isLastUp(dir: string, platform: ProjectPlatform, run: string): b
 
 /**
  * Notes how the `up` for `platform` that ran in `by`'s process ended: ready takes the platform out of the unready ones,
- * anything else leaves it there with no process running it. An up for it that started since decides instead, as it ends.
+ * anything else leaves it there with no process running it. An up for it that started since decides instead, as it ends, and
+ * one that was refused leaves what an earlier one noted.
  */
 export function upEnded(
   dir: string,
@@ -163,15 +198,16 @@ export function upEnded(
   by: ProcessIdentity | undefined,
   ready: boolean,
   now: number,
+  ended?: Unready['ended'],
 ): void {
   changeRowRecord(dir, record => {
     const unready = record.unready ?? [];
     const entry = unready.find(u => u.platform === platform);
     if (entry?.by && !(by && sameProcess(entry.by, by))) return record;
-    if (ready ? entry === undefined : entry !== undefined && entry.by === undefined) return record;
+    if (ready ? entry === undefined : entry !== undefined && entry.by === undefined && ended !== 'failed') return record;
     const others = unready.filter(u => u.platform !== platform);
     const next = { ...record, updatedAt: now };
-    const kept = ready ? others : [...others, { platform }];
+    const kept = ready ? others : [...others, { platform, ...(ended ? { ended } : {}) }];
     if (kept.length > 0) next.unready = kept;
     else delete next.unready;
     return next;
@@ -190,6 +226,22 @@ export function lastUpFailed(
   const entry = (record.unready ?? []).find(u => u.platform === platform);
   if (!entry) return false;
   return !entry.by || !stillRuns(system, entry.by);
+}
+
+/**
+ * How the last `up` for `platform` ended when it didn't end ready: one that failed or was cut off left undone some of what it
+ * was for, which no look at the phone or browser shows, and one that ended not ready did all of it. Null for one that is
+ * ready or still at work.
+ */
+export function endOfLastUp(
+  record: Pick<UpRecord, 'unready'>,
+  platform: ProjectPlatform,
+  system: Pick<ServiceSystem, 'running'>,
+): 'failed' | 'refused' | 'not ready' | null {
+  const entry = (record.unready ?? []).find(u => u.platform === platform);
+  if (!entry) return null;
+  if (entry.by) return stillRuns(system, entry.by) ? null : 'failed';
+  return entry.ended ?? 'not ready';
 }
 
 /** Whether a process an `up` noted runs; one that was killed doesn't, also while its parent hasn't collected it. */
@@ -291,7 +343,7 @@ export function hookLog(dir: string, hook: string): string {
 }
 
 function recordFile(dir: string): string {
-  return path.join(dir, 'up.json');
+  return path.join(dir, UP_FILE);
 }
 
 function onRecordFile(dir: string): string {
@@ -365,7 +417,7 @@ export function configsOf(record: UpRecord): string[] {
 /**
  * What the lane is up for, which is what its services, shared services and data are for, and how far each got. `screens`
  * are its phones and browsers now: those beside its own count by them, since the `up` of agentlane 0.8.0 and earlier drops
- * them from the lane's record.
+ * them from the lane's record. The phone the lane came back without counts as one whose `up` failed.
  */
 export function laneUps(
   stateDir: string,
@@ -385,7 +437,9 @@ export function laneUps(
     if (config === undefined) return [];
     const appName = app ?? (known && 'appName' in known ? known.appName : null);
     const away = !own && state === 'put away';
-    return [{ name, platform, app: appName, config, standing: away ? 'put away' : standing(known, platform) }];
+    const opened = known?.openedOn?.[platform];
+    const at = away ? 'put away' : state === 'lost' ? 'failed' : standing(known, platform);
+    return [{ name, platform, app: appName, config, standing: at, ...(opened === undefined ? {} : { opened }) }];
   });
   const gone = laneUpFor(record).filter(up => !held.some(h => h.name === up.name));
   return [...held, ...gone.map(up => ({ ...up, standing: 'gone' as const }))];
@@ -476,16 +530,24 @@ export function changeRowRecord(dir: string, change: <R extends UpRecord | OnRec
 
 /**
  * Notes that the lane's own phone or browser of `platform` was given back while the lane stays up: what `up` recorded of
- * the app on that phone goes, and `platform` counts as not up, so what needs it brings it up again.
+ * the app on that phone goes, and `platform` counts as not up, so what needs it brings it up again. A phone the lane had
+ * come back without `stays` counted, where the `up` that gave it one again takes that back.
  */
-export function noteGivenBack(dir: string, platform: ProjectPlatform, now: number): void {
+export function noteGivenBack(
+  dir: string,
+  platform: ProjectPlatform,
+  now: number,
+  { stays = false }: { stays?: boolean } = {},
+): void {
   const known = readUpRecord(dir);
-  if (!known || !upPlatforms(known).includes(platform)) return;
+  if (!known) return;
+  if (known.lostClaim !== undefined && platform !== 'web') changeUpRecord(dir, record => withoutLostClaim(record ?? known));
+  if (!upPlatforms(known).includes(platform)) return;
   changeUpRecord(dir, previous => {
     const record = previous ?? known;
     const next: UpRecord = {
       ...record,
-      released: [...new Set([...(record.released ?? []), platform])],
+      ...(stays ? {} : { released: [...new Set([...(record.released ?? []), platform])] }),
       unready: [...(record.unready ?? []).filter(u => u.platform !== platform), { platform }],
       updatedAt: now,
     };
@@ -493,10 +555,18 @@ export function noteGivenBack(dir: string, platform: ProjectPlatform, now: numbe
   });
 }
 
+function withoutLostClaim(record: UpRecord): UpRecord {
+  const next = { ...record };
+  delete next.lostClaim;
+  return next;
+}
+
 /** The record without what `up` noted of the app on the lane's own phone, which the lane has no more. */
 export function withoutPhone(record: UpRecord): UpRecord {
   const next: UpRecord = { ...record, bundleId: null, launch: null, pinned: false };
+  delete next.dials;
   delete next.reversed;
+  delete next.leftByApps;
   delete next.installed;
   delete next.app;
   delete next.appStamp;

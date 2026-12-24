@@ -7,7 +7,7 @@ import { DeviceStateError } from './devices/common.ts';
 import { DeviceCommandError } from './devices/xcrun.ts';
 import { DriverError, messageOf } from './driver/errors.ts';
 import { blindDoctorLine, machineFailure, sandboxLine, type Attempt } from './failure.ts';
-import { APP_ENV, DEVICES_ENV, EVIDENCE_ENV, laneVariables, LOGS_ENV, ON_ENV } from './hooks/env.ts';
+import { APP_ENV, APP_NAME_ENV, DEVICES_ENV, EVIDENCE_ENV, laneVariables, LOGS_ENV, ON_ENV, ONE_APPS } from './hooks/env.ts';
 import { HookFailed } from './hooks/run.ts';
 import { CLI, CONFIG_FILE, envName, TOOL } from './name.ts';
 import { identityOf } from './processes.ts';
@@ -30,13 +30,24 @@ import { stateDir } from './registry/paths.ts';
 import { NotClaimed, Refusal, UsageError } from './registry/refusal.ts';
 import { readLaneNeeds, readRegistryStatus, readScreens } from './registry/registry.ts';
 import { findScreen } from './registry/screens.ts';
+import type { ParkStatus } from './registry/types.ts';
 import { touchOwnLane } from './registry/touch.ts';
 import { resolveFolder } from './registry-cli.ts';
 import { ServiceFailed } from './services/services.ts';
 import { checkedOf, givenBackOf, laneChecked, type LaneView } from './up/checked.ts';
-import { configPlatform, laneDir, laneUps, readRowRecord, readUpRecord, type LaneUp, type UpRecord } from './up/lane-files.ts';
+import {
+  configPlatform,
+  endOfLastUp,
+  laneDir,
+  laneUps,
+  readRowRecord,
+  readUpRecord,
+  type LaneUp,
+  type UpRecord,
+} from './up/lane-files.ts';
 import { laneConfig, laneHas, laneNeeds, laneServices, NOT_SERVICES, type LaneHas } from './up/lane-services.ts';
 import type { EnvDeps } from './up/deps.ts';
+import { spareOf } from './up/idle-bundlers.ts';
 import { upTogether, type UpTarget } from './up/together.ts';
 import { diagnose, renderDoctor, withChecks, type Checked, type DoctorInput } from './up/doctor.ts';
 import { testChecks } from './up/doctor-tests.ts';
@@ -374,7 +385,7 @@ async function endOf(
       said.push(`${TOOL}: ${messageOf(unknown)}`);
       return EXIT_FAILED;
     });
-    return { name, code, said, result: null };
+    return { name: target.name ?? failedBeside(error)?.name ?? name, code, said, result: null };
   }
 }
 
@@ -394,7 +405,8 @@ function sharedVariables(ends: readonly UpEnd[]): [string, string][] {
 function lanesVariables({ lane, env }: UpResult): Record<string, string> {
   const ports = lane.ports.filter(p => !NOT_SERVICES.includes(p.service));
   const vars = laneVariables({ ...lane, device: null, browser: null, ports }, null, env[LOGS_ENV] ?? null);
-  return Object.fromEntries(Object.entries(vars).filter(([key]) => key !== EVIDENCE_ENV));
+  const ofOneApp = APP_NAME_ENV in env ? ONE_APPS : [];
+  return Object.fromEntries(Object.entries(vars).filter(([key]) => key !== EVIDENCE_ENV && !ofOneApp.includes(key)));
 }
 
 function printEnds(ends: readonly UpEnd[], json: boolean, deps: EnvDeps, stdout: (text: string) => void): number {
@@ -523,7 +535,7 @@ async function runRestart(args: string[], deps: EnvDeps, stdout: (text: string) 
 
 type Looked = Pick<
   DoctorInput,
-  'config' | 'configProblem' | 'configFix' | 'checked' | 'services' | 'needs' | 'lacking' | 'givenBack'
+  'config' | 'configProblem' | 'configFix' | 'checked' | 'services' | 'spare' | 'needs' | 'lacking' | 'givenBack'
 >;
 
 /** The config `doctor` checks where there is no lane, or one `up` never ran for: the project's usual app, or `platform`'s. */
@@ -556,6 +568,23 @@ function checkedTogether(view: LaneView, all: readonly Checked[], ups: readonly 
 }
 
 /**
+ * Whether `doctor` tells of `one` that its last `up` failed, which it does in a lane that has more than its own phone and
+ * browser: also of one it can't look at, as while the lane is parked, whose `up` ended not ready, and of the lane's own phone
+ * when a parked lane had no room for it. One beside it that had none is only put away.
+ */
+function failedLast({ stateDir: state, screens }: LaneView, one: Checked, { system, park }: AsOfNow): boolean {
+  if (screens.every(s => s.own)) return false;
+  const known = readRowRecord(laneDir(state, one.row));
+  const ended = known && endOfLastUp(known, one.platform, system);
+  if (ended === 'failed') return true;
+  const away = one.away === true;
+  return (ended === 'not ready' && (away || park !== null)) || (ended === 'refused' && !away && park !== null);
+}
+
+/** What `doctor` goes by of how things are now: the processes that run, and how the lane is parked. */
+type AsOfNow = Pick<EnvDeps, 'system'> & { park: ParkStatus | null };
+
+/**
  * What `doctor` looks at in the lane: all its phones and browsers with everything the lane runs, or with `asked` the phone
  * or browser of that name or platform alone, with what it needs.
  */
@@ -564,13 +593,15 @@ function lookedAt(
   asked: { on: string | undefined; platform: ProjectPlatform | undefined },
   view: LaneView | null,
   record: UpRecord | null,
-  system: EnvDeps['system'],
+  now: AsOfNow,
 ): Looked {
   const { on, platform } = asked;
   if (!view) return withoutRecord(located, platform, null);
   const { stateDir: state, screens, lane } = view;
   const names = screens.map(s => s.name);
-  const all = record || screens.some(s => !s.own) ? laneChecked(view, record) : [];
+  const all = (record || screens.some(s => !s.own) ? laneChecked(view, record) : []).map(one =>
+    failedLast(view, one, now) ? { ...one, failed: true } : one,
+  );
   const name = on ?? platform;
   const found = name === undefined ? null : findScreen(screens, name);
   if (on !== undefined && found?.kind === 'none' && !all.some(c => c.name === on)) {
@@ -591,7 +622,7 @@ function lookedAt(
   if (platform !== undefined && platform !== WEB_PLATFORM && found?.kind === 'none' && phones.length > 0) {
     return { ...withoutRecord(located, platform, null), lacking: { asked: platform, has: phones.map(s => s.name) } };
   }
-  const ups = laneUps(state, record, screens, system);
+  const ups = laneUps(state, record, screens, now.system);
   const has = laneHas(lane, readLaneNeeds(state, lane.id), null, ups.length === 1 ? ups[0]?.name : undefined);
   const which = found?.kind === 'found' ? found.screen.name : name;
   const one = which === undefined ? null : all.find(c => c.name === which);
@@ -619,6 +650,7 @@ function lookedAt(
     configProblem: null,
     checked: all.length > 1 ? checkedTogether(view, all, ups, has) : all.map(c => (one ? { ...c, onlyClaimed: false } : c)),
     services: lanes.services,
+    spare: one ? [] : spareOf(state, lane, now.system),
     needs: { ...lanes, others: [] },
     givenBack: givenBackOf(view, record),
   };
@@ -654,7 +686,7 @@ async function runDoctor(args: string[], deps: EnvDeps, stdout: (text: string) =
     try {
       const located = loadProjectConfig(file);
       const view = lane ? { stateDir: state, located, lane, screens } : null;
-      looked = lookedAt(located, { on: values.on, platform }, view, record, deps.system);
+      looked = lookedAt(located, { on: values.on, platform }, view, record, { system: deps.system, park: lane?.park ?? null });
     } catch (error) {
       if (error instanceof UsageError && !(error instanceof NoSuchApp)) throw error;
       looked =

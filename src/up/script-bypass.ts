@@ -3,7 +3,7 @@ import path from 'node:path';
 import { packageManagerOf } from '../agents/package.ts';
 import type { Platform } from '../devices/backend.ts';
 import { DEVICE_NOUN } from '../devices/backend.ts';
-import { laneVariables, portVariable } from '../hooks/env.ts';
+import { laneVariables, ONE_APPS, portVariable, servicePortVariable } from '../hooks/env.ts';
 import { CLI, CONFIG_FILE, envName, TOOL } from '../name.ts';
 import { aimsOfCommand } from '../plugin/aims.ts';
 import { splitCommands, type Word } from '../plugin/shell.ts';
@@ -359,7 +359,9 @@ class ScriptReading {
   private address(text: string, does: string, at: Place): void {
     const [, , address = '', port = ''] = ADDRESS.exec(text) ?? [];
     const { config, lane, usualPorts, vars } = this.site;
-    const variable = portVariable(usualPorts.get(Number(port)) ?? '');
+    const service = usualPorts.get(Number(port)) ?? '';
+    const ofOneApp = config.apps.length > 0 && ONE_APPS.includes(portVariable(service));
+    const variable = ofOneApp ? servicePortVariable(service) : portVariable(service);
     if (!(variable in vars) || lane.ports.some(p => p.port === Number(port))) return;
     if (config.shared.some(s => [s.start, s.stop, s.ready].some(run => new RegExp(`\\b${port}\\b`).test(run)))) return;
     if (mayStartServer(this.pkg.dir, this.script.name, lane.worktree)) return;

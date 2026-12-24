@@ -278,6 +278,11 @@ export function folderOfNext(worktree: string): string {
   return own !== null && worktreeOf(own) === worktree ? own : worktree;
 }
 
+/** The folder this call is made in; null when it can't be told. */
+export function folderOfCall(): string | null {
+  return started && folderOf(started);
+}
+
 /** Aims the commands printed from here on at the lane in `worktree`, which may be another folder than the call's. */
 export function aimAt(worktree: string): void {
   if (started === null) return;

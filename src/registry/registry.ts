@@ -94,6 +94,7 @@ import type { LaneScreen, ScreenTie } from './screens.ts';
 import {
   besideRows,
   checkName,
+  countedScreens,
   describeRow,
   heldAs,
   insertTie,
@@ -950,7 +951,7 @@ export class Registry {
   private async addOnce(lane: LaneRef, request: ScreenRequest, platform: ProjectPlatform): Promise<ScreenOutcome | null> {
     const { name, app = null } = request;
     const own = this.requireLane(lane);
-    const screens = this.screens(lane.id);
+    const screens = screensOf(this.store.db, lane.id);
     const shared = sharedName(lane.id, screens, name);
     if (shared) throw shared;
     const had = screens.find(s => s.name === name);
@@ -1119,9 +1120,12 @@ export class Registry {
     );
   }
 
-  /** Every phone and browser of the lane by name, its own row's first, those that were put away included. */
+  /**
+   * Every phone and browser of the lane by name, its own row's first, those that were put away included, and the phone of its
+   * own that it came back without.
+   */
   screens(laneId: string): LaneScreen[] {
-    return screensOf(this.store.db, laneId);
+    return countedScreens(this.store.db, this.dir, laneId);
   }
 
   /** The row `ref` names: a lane, or a phone or browser beside its own; null once it has ended. */
@@ -3459,10 +3463,11 @@ export class Registry {
   /**
    * Gives back the phone or browser `screen` of the lane, as `screens` gave it, while the lane stays up, once `up`'s
    * traces on it are undone: its phone goes to the pool when it is shut down, and its name is free again. What the lane's
-   * own row holds leaves the lane its ports, services, resources and record. Refused as `refuseBusy` refuses; `dead` is
-   * the holder of a park or wake that was proven gone before this one. Null, and nothing given back, when the lane no
-   * longer has that very phone or browser. `recording` runs once it is taken from the lane and before that is committed,
-   * to note it in the lane's folder: a call interrupted in between is made whole by the same call again.
+   * own row holds leaves the lane its ports, services, resources and record. One the lane came back without only stops
+   * counting as the lane's. Refused as `refuseBusy` refuses; `dead` is the holder of a park or wake that was proven gone
+   * before this one. Null, and nothing given back, when the lane no longer has that very phone or browser. `recording` runs
+   * once it is taken from the lane and before that is committed, to note it in the lane's folder: a call interrupted in
+   * between is made whole by the same call again.
    */
   releaseScreen(
     ref: LaneRef,
@@ -3484,7 +3489,8 @@ export class Registry {
         caller.worktree = text(lane, 'worktree');
         this.refuseBusy(ref, screen, dead);
         const row = db.prepare('SELECT * FROM claims WHERE id = ?').get(screen.row.id);
-        if (!row || !screensOf(db, ref.id).some(s => heldAs(s) === heldAs(screen))) return { ended: [], leases: [] };
+        const held = this.screens(ref.id).find(s => heldAs(s) === heldAs(screen));
+        if (!row || !held) return { ended: [], leases: [] };
         const now = this.clock.now();
         this.use(ref.id, `release --on ${name}`, now);
         if (!screen.own) {
@@ -3494,7 +3500,7 @@ export class Registry {
           return { ended, leases };
         }
         const { gave, leases } = platform === 'web' ? this.takeOwnBrowser(ref.id) : this.takeOwnPhone(ref.id, me, keeper, now);
-        if (gave) {
+        if (gave || held.state === 'lost') {
           given = { lane: ref.id, name, platform, device: leases[0]?.name ?? null };
           recording();
         }
@@ -4136,6 +4142,18 @@ export class Registry {
     });
   }
 
+  /** Has the next call on a parked lane start `services` no more. */
+  leaveParked(ref: LaneRef, services: readonly string[]): void {
+    if (services.length === 0) return;
+    this.store.write(() => {
+      const park = this.parkAt(ref);
+      if (park?.state !== 'parked') return;
+      const { restarts } = park;
+      const kept = restarts.services.filter(service => !services.includes(service));
+      this.setPark(ref, { ...park, restarts: { ...restarts, services: kept } });
+    });
+  }
+
   /**
    * Takes a parked lane for waking as attempt `attempt` of this process: `taken` with the park it ends, `busy` while
    * another park or wake runs, `awake` when there is nothing to wake. `dead` is the holder of an earlier park or wake
@@ -4700,7 +4718,8 @@ export function readScreens(dir: string, laneId: string, lockWaitMs = DEFAULT_LO
   const store = Store.openToRead(dir, lockWaitMs);
   if (!store) return [];
   try {
-    return store.lacking().some(table => table === 'lane_screens' || table === 'parks') ? [] : screensOf(store.db, laneId);
+    const lacks = store.lacking().some(table => table === 'lane_screens' || table === 'parks');
+    return lacks ? [] : countedScreens(store.db, dir, laneId);
   } finally {
     store.close();
   }

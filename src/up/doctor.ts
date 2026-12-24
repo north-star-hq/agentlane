@@ -42,6 +42,7 @@ import {
   runsInWorktree,
 } from '../services/services.ts';
 import type { EnvDeps } from './deps.ts';
+import type { SpareBundler } from './idle-bundlers.ts';
 import { laneDir, serviceLog } from './lane-files.ts';
 import type { LaneNeeds } from './lane-services.ts';
 import { toolchainFindings } from './preflight.ts';
@@ -82,6 +83,8 @@ export interface Checked {
   startedBy?: number;
   /** Whether it was only claimed: no `up` ran for it, so no app is due on it. */
   onlyClaimed?: boolean;
+  /** Whether its last `up` left undone some of what it was for. */
+  failed?: boolean;
   /** The services it alone needs and the lane doesn't run, since its `up` failed before it started them. */
   lacks?: readonly ServiceConfig[];
   /** The command that brings it up again. */
@@ -102,6 +105,8 @@ export interface DoctorInput {
   checked: readonly Checked[];
   /** The services the lane should run. */
   services: readonly ServiceConfig[];
+  /** The bundlers it runs beside those, which no app of the lane loads from by its config. */
+  spare?: readonly SpareBundler[] | undefined;
   /** The data the lane should have, and what it shares with others; absent, those are the config's. */
   needs?: Pick<LaneNeeds, 'shared' | 'resources'> & {
     /** The names of the resources and shared services that only phones and browsers left out of `checked` need. */
@@ -567,9 +572,30 @@ function givenBackCheck(lane: LaneInfo, givenBack: NonNullable<DoctorInput['give
   };
 }
 
-/** The phone whose app loads from `service`, whose own `up` starts it. */
+/** The phone or browser whose app loads from `service`, whose own `up` starts it. */
 function loadingFrom(checked: readonly Checked[], { name }: ServiceConfig): Checked | undefined {
-  return checked.find(({ config }) => !('problem' in config) && config.app?.bundler === name);
+  return checked.find(({ config }) => 'apps' in config && (config.app?.bundler === name || config.web?.service === name));
+}
+
+/** Why the lane still runs a bundler that its phones and browsers need no more by their configs, and what stops it. */
+function spareCheck({ service, keptBy }: SpareBundler, checked: readonly Checked[], up: string): DoctorCheck {
+  const check = { name: `service ${service}`, ok: true, warning: true };
+  if (keptBy === null) {
+    const detail = 'still runs, and no phone or browser of the lane was opened on it';
+    return { ...check, detail, fix: `${up}   (it stops ${service})` };
+  }
+  const { name, opened } = keptBy;
+  const one = checked.find(c => c.name === name);
+  const gone = one !== undefined && 'problem' in one.config;
+  const why = opened ? `${name} was opened on it` : `nothing says whether ${name} was opened on it`;
+  return {
+    ...check,
+    detail: `still runs, since ${why}, though ${gone ? 'its app has left the config' : 'by the config it loads from elsewhere now'}`,
+    fix:
+      one && 'problem' in one.config
+        ? one.config.fix
+        : `${one?.up ?? up}   (opens ${name} by the config as it is now, and stops ${service})`,
+  };
 }
 
 export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<DoctorReport> {
@@ -583,6 +609,7 @@ export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<Docto
   }
   if (lane && !input.lacking && input.park) {
     checks.push(parkCheck(lane, input.park, input.parkedBeside ?? [], upForParked(stateDir(deps.env), lane)()));
+    checks.push(...failedUpChecks(checked, checks));
     return finish(lane, checks);
   }
   if (!config || !lane || input.lacking) return finish(lane, checks);
@@ -597,21 +624,38 @@ export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<Docto
   const found: { name: string; found: Found }[] = [];
   for (const one of checked) found.push({ name: one.name, found: await checksOf(deps, one) });
   checks.push(...found.flatMap(f => told(f.name, f.found.before)));
+  const isAlone = !several && (input.parkedBeside ?? []).length === 0;
+  if (isAlone && checked.some(c => c.platform !== 'web' && c.lane.device === null)) return finish(lane, checks);
   const services: DoctorCheck[] = [];
   for (const service of input.services) {
     const user =
       usual && 'apps' in usual.config && isOthersBundler(usual.config, service.name) ? loadingFrom(checked, service) : null;
     services.push(...(await serviceChecks(deps, [service], lane, user?.up ?? up)));
   }
-  checks.push(...services);
+  checks.push(...services, ...(input.spare ?? []).map(spare => spareCheck(spare, checked, up)));
   for (const { lacks = [], name, up: again } of checked) {
     const lacking = await serviceChecks(deps, lacks, lane, again);
     services.push(...lacking);
     checks.push(...told(name, lacking));
   }
   for (const f of found) checks.push(...told(f.name, await f.found.after(services)));
+  checks.push(...failedUpChecks(checked, checks));
   if (checked.length === 0 && (input.givenBack ?? []).length > 0) checks.push(givenBackCheck(lane, input.givenBack ?? []));
   return finish(lane, checks);
+}
+
+/**
+ * Of the phones and browsers whose last `up` failed, those that `checks` find nothing wrong with. They aren't ready all the
+ * same: the app on one can be from before the change that didn't build.
+ */
+function failedUpChecks(checked: readonly Checked[], checks: readonly DoctorCheck[]): DoctorCheck[] {
+  const several = checked.length > 1;
+  return checked.flatMap(({ name, failed, up }) => {
+    const itsOwn = several ? checks.filter(c => c.name.startsWith(`${name}: `)) : checks;
+    if (!failed || itsOwn.some(c => !c.ok)) return [];
+    const detail = 'its last up failed, so what is on it may not be what this folder has now';
+    return [{ name: several ? `${name}: up` : 'up', ok: false, detail, fix: up }];
+  });
 }
 
 async function serviceChecks(
@@ -775,9 +819,13 @@ async function webAppCheck(
 function parkCheck(lane: LaneInfo, park: ParkStatus, beside: readonly string[], up: string): DoctorCheck {
   const by = park.by === null ? '' : ` by pid ${String(park.by)}`;
   const problems = park.problems.length > 0 ? `; ${park.problems.join('; ')}` : '';
+  const went =
+    lane.device && beside.length > 0
+      ? `it has ${lane.device.name} back`
+      : 'its device went back to the pool and its services stopped';
   const detail =
     park.state === 'parked'
-      ? `lane ${lane.id} has been parked since ${formatTime(park.parkedAt ?? park.since)}, after going unused: its device went back to the pool and its services stopped, and its next call brings back ${describeRestarts(park.restarts)}${beside.length > 0 ? `; and ${listed(beside)}, each if there is room` : ''}${problems}`
+      ? `lane ${lane.id} has been parked since ${formatTime(park.parkedAt ?? park.since)}, after going unused: ${went}, and its next call brings back ${describeRestarts(park.restarts)}${beside.length > 0 ? `; and ${listed(beside)}, each if there is room` : ''}${problems}`
       : `lane ${lane.id} is being ${park.state === 'parking' ? 'parked' : 'brought back'}${by} since ${formatTime(park.since)}${problems}`;
   return {
     name: 'parked',
