@@ -1232,7 +1232,7 @@ async function laneApp(deps: DriverCliDeps, resolved: CallerLane, platform: Plat
       ? {
           signIn: async () => {
             if (record.apart?.signedOut) {
-              const again = `${CLI} up${onIt()} --signin`;
+              const again = `${upIt()} --signin`;
               return `left it signed out, as up does on a second phone for the same app: ${again}   (runs the signin hook here)`;
             }
             const run = await signIn(row, config);

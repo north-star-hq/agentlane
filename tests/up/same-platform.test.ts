@@ -81,6 +81,8 @@ test('a small iPhone beside a large one keeps its size, whatever the config asks
   const none = await call(w, ['up', '--platform', 'ios', '--on', 'small', '--device-type', 'iPhone 3']);
   assert.equal(none.code, 2, none.said);
   assert.match(none.said, /iPhone 17 Pro, .*iPhone SE \(3rd generation\)/, 'the refusal does not name the types there are');
+  const both = await call(w, ['up', '--platform', 'ios,android', '--device-type', SMALL]);
+  assert.equal(both.code, 2, both.said);
   assert.deepEqual(Object.keys(await phones(w)), ['ios']);
 
   const added = await ok(w, 'up', '--platform', 'ios', '--on', 'small', '--device-type', SMALL);

@@ -59,7 +59,7 @@ import {
 import type { HookRun } from '../hooks/run.ts';
 import { runHook } from '../hooks/run.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
-import { upAgain, upOptionsFor } from '../printed.ts';
+import { upAgain } from '../printed.ts';
 import { identityOf, type ProcessIdentity } from '../processes.ts';
 import type {
   HookName,
@@ -980,7 +980,7 @@ function describeSignedOut(ctx: DeviceCtx, { fresh, waking }: { fresh: boolean; 
   const name = ctx.env[ON_ENV] ?? '';
   const hook = ctx.config.hooks.signin !== undefined;
   if (!fresh && (waking || !hook)) return null;
-  const how = `${CLI} up ${upOptionsFor(name)} --signin`;
+  const how = `${upForRow(ctx.registry.dir, ctx.row, 'phone')} --signin`;
   const state = waking
     ? `${name} came back without the data its app had, any sign-in included, since another lane has used its device or it got another one`
     : !fresh
