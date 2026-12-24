@@ -81,6 +81,7 @@ import { noPhoneVariables } from './no-phone.ts';
 import { dataOnPhones, onceEach, type DataSaid } from './app-data.ts';
 import { idlePhoneLines } from './phone-use.ts';
 import { insideRun, RUN_ENV, RunCheck, webUrlVariable } from './run-check.ts';
+import { goneApp } from './standing.ts';
 import { untrustedReason, upAppFile } from './up-app.ts';
 import { upForRow } from './up-command.ts';
 import { enterFor } from './enter.ts';
@@ -133,13 +134,14 @@ function configOfScreen(state: string, config: ProjectConfig, screen: LaneScreen
 
 /**
  * Says of each phone and browser the command gets, one it named or the only one of its kind, that its app has left the
- * config it was brought up with: the command then goes without what that says of it.
+ * config it was brought up with: the command then goes without what that says of it. Of a project without `apps`, whose
+ * commands took no name in agentlane 0.8.0, it says so of one that the command named.
  */
 function sayGone(
   state: string,
   config: ProjectConfig | null,
   { screens, openPhones, openBrowsers }: CommandLane,
-  named: LaneScreen | null,
+  { screen: named, told }: Aim,
   log: (line: string) => void,
 ): void {
   if (config === null) return;
@@ -148,7 +150,7 @@ function sayGone(
     if (upConfigOf(state, screen) === null) continue;
     const { name } = screen;
     const its = configOfScreen(state, config, screen);
-    const gone = its && goneFrom(its, screen);
+    const gone = its && (goneFrom(its, screen) ?? (told ? goneApp(state, screen) : null));
     if (!gone) continue;
     log(`${TOOL} exec: ${name} is up, but ${gone.problem}, so the command goes without its app's own values`);
     log(`to fix: ${gone.fix}`);
@@ -735,7 +737,7 @@ async function execFor(deps: EnvDeps, entered: Entered, aim: Aim, together: Toge
     ? withoutConfig(inside ? unwritten.found : `${unwritten.found}. To fix: ${unwritten.fix}`, deps.log)
     : lenientConfig(seen.config ?? findProjectConfig(deps.cwd), seen, deps.log);
   const outerRun = insideRun(deps, lane);
-  if (!inside && outerRun === null) sayGone(state, config, seen, aim.screen, deps.log);
+  if (!inside && outerRun === null) sayGone(state, config, seen, aim, deps.log);
   const checked = {
     lane: phone ? lane : { ...lane, device: kept[0]?.row.device ?? null },
     config: config && names && !aim.screen ? { ...config, services: laneServices(config, laneUpFor(record)) } : config,
