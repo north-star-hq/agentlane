@@ -11,7 +11,8 @@ import {
   type EmulatorPlan,
   type PackageUse,
 } from '../devices/slim-android.ts';
-import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
+import { CONFIG_FILE, TOOL } from '../name.ts';
+import { upIt } from '../printed.ts';
 import type { MobileConfig, ProjectConfig } from '../project/config.ts';
 import { NotClaimed } from '../registry/refusal.ts';
 import type { DeviceRequest, Lane } from '../registry/types.ts';
@@ -79,7 +80,7 @@ export function describeMissing(plan: EmulatorPlan, states: PackageStates): stri
 }
 
 /** What a running emulator goes without, and how to turn one of those on. */
-export function describePackages(plan: EmulatorPlan, off: readonly string[]): string {
+export function describePackages(plan: EmulatorPlan, off: readonly string[], up = upIt()): string {
   if (plan.full === 'kept') return `every preinstalled app is on, as simulator.keep in ${CONFIG_FILE} or claim --keep asks`;
   if (plan.full === 'host') return `every preinstalled app is on: ${TOOL} turns some off on a Mac only`;
   if (off.length === 0)
@@ -93,7 +94,7 @@ export function describePackages(plan: EmulatorPlan, off: readonly string[]): st
     ...(kept.length > 0 ? [`on for the app: ${kept.join(', ')}`] : []),
     ...(without.length === 0
       ? []
-      : [`off: ${without.join(', ')}`, `to turn one on, add it to simulator.keep in ${CONFIG_FILE}, then ${CLI} up`]),
+      : [`off: ${without.join(', ')}`, `to turn one on, add it to simulator.keep in ${CONFIG_FILE}, then ${up}`]),
   ].join('; ');
 }
 

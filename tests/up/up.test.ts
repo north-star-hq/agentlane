@@ -319,7 +319,8 @@ test('a bundler-pin app is pinned to its own Metro and read back, keeps its dial
   await w.sim.launch(udid, BUNDLE, []);
   const config = loadProjectConfig(path.join(w.project, 'agentlane.json'));
   const { lane } = result;
-  const phone = { name: 'ios', platform: 'ios', config, lane, row: lane.id, up: 'agentlane up' } as const;
+  const brings = { up: 'agentlane up', claims: 'agentlane up --platform ios' };
+  const phone = { name: 'ios', platform: 'ios', config, lane, row: lane.id, ...brings } as const;
   const { services } = config;
   const input: DoctorInput = {
     config,

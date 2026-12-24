@@ -5,7 +5,7 @@ import { listed, shellQuote } from '../registry/format.ts';
 import { UsageError } from '../registry/refusal.ts';
 import type { LaneScreen } from '../registry/screens.ts';
 import type { ClaimedDevice } from '../registry/types.ts';
-import type { Aim } from './aim.ts';
+import { appOption, startIn, type Aim } from './aim.ts';
 import type { EnvDeps } from './deps.ts';
 
 /** How simctl's own identifiers of device types begin, which resolve beside the names. */
@@ -55,7 +55,7 @@ function specOf(backend: DeviceBackend, asked: string, runtime: string | undefin
 }
 
 /** What a phone the lane has by this name is made as again, also once the pool has it no more. */
-function keptType(backend: DeviceBackend, name: string, phone: Phone): DeviceConfig {
+function keptType(backend: DeviceBackend, { name, config }: Aim, phone: Phone): DeviceConfig {
   const { deviceType, runtime, platform } = phone;
   try {
     backend.resolveSpec({ deviceType, runtime });
@@ -63,7 +63,7 @@ function keptType(backend: DeviceBackend, name: string, phone: Phone): DeviceCon
     if (!(error instanceof UsageError)) throw error;
     throw new UsageError(
       `${name} is ${phone.name}, of the type ${phone.deviceTypeName} on ${phone.runtimeName}, which this machine can't make any more; nothing was changed`,
-      `${CLI} release --on ${name}   (gives it back and frees the name; the lane keeps its servers and its data), then ${CLI} up --platform ${platform} --on ${name}`,
+      `${CLI} release --on ${name}   (gives it back and frees the name; the lane keeps its servers and its data), then ${startIn(null, config.file)} up --platform ${platform} --on ${name}${appOption(config, name)}`,
     );
   }
   return { type: deviceType, runtime, strict: true };
@@ -108,9 +108,10 @@ export function withType(
   const spec = asked === undefined ? null : specOf(backend, asked, runtime);
   if (spec) refuseOtherType(aim.name, phone, spec);
   const own = aim.screen?.own === true;
-  const type = spec?.deviceType ?? (own ? recorded.type : undefined);
+  const isFirst = own || (aim.screen === null && aim.name === mobile.platform);
+  const type = spec?.deviceType ?? (isFirst ? recorded.type : undefined);
   let device: DeviceConfig | null = null;
-  if (phone && (!own || company)) device = keptType(backend, aim.name, phone);
+  if (phone && (!own || company)) device = keptType(backend, aim, phone);
   else if (type !== undefined) device = { ...mobile.app.device, type, strict: true };
   if (device === null) return { aim, asked: null };
   return { aim: { ...aim, config: { ...mobile, app: { ...mobile.app, device } } }, asked: spec };

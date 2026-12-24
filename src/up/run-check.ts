@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WEB_URL_ENV, webUrl } from '../hooks/env.ts';
 import { CLI, envName, TOOL } from '../name.ts';
+import { upIt } from '../printed.ts';
 import { startMs, type ProcessTable } from '../processes.ts';
 import type { ProjectConfig } from '../project/config.ts';
 import { formatTime } from '../registry/format.ts';
@@ -372,7 +373,7 @@ export class RunCheck {
     if (unsure) return { verdict: 'unverified', reason: `the tests opened ${unsure.name}, and ${unsure.why}`, fix: null };
     const gone = before.answering.find(s => !seen.answering.some(now => now.port === s.port));
     if (gone) {
-      const fix = `run ${CLI} up, then the tests again`;
+      const fix = `run ${upIt()}, then the tests again`;
       return { verdict: 'unverified', reason: `${gone.name} stopped answering on ${String(gone.port)} while the tests ran`, fix };
     }
     return findings[0] ?? { verdict: 'unverified', reason: 'no test ran', fix: null };

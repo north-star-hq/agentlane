@@ -1,8 +1,10 @@
 import { CLI } from '../name.ts';
 import { declaredPlatforms, loadProjectConfig, upEach } from '../project/config.ts';
 import type { Lane } from '../registry/types.ts';
-import { laneDir, readUpRecord } from '../up/lane-files.ts';
-import { upNamed } from '../up/up-command.ts';
+import { readScreens } from '../registry/registry.ts';
+import { fixThere, startIn } from '../up/aim.ts';
+import { laneConfigFile, laneConfigs, laneDir, laneUpFor, readUpRecord } from '../up/lane-files.ts';
+import { configForNew, upNamed } from '../up/up-command.ts';
 import { fits, type ScreenKind } from './choose.ts';
 
 const KEEPS = 'the servers and the data stay';
@@ -16,11 +18,14 @@ function phonePlatform(config: string): string | undefined {
   }
 }
 
-/** The `up` for each app of a project's `apps` that is a website, or a phone app; undefined where it has none, or no `apps`. */
+/**
+ * The `up` for each app of a project's `apps` that is a website, or a phone app, in the folder of its config; undefined where
+ * it has none, or no `apps`.
+ */
 function upForEach(config: string, kind: 'phone' | 'browser'): string | undefined {
   try {
     const fit = loadProjectConfig(config).apps.filter(app => (app.web !== null) === (kind === 'browser'));
-    return fit.length === 0 ? undefined : upEach(fit);
+    return fit.length === 0 ? undefined : fixThere(config, upEach(fit));
   } catch {
     return undefined;
   }
@@ -29,12 +34,14 @@ function upForEach(config: string, kind: 'phone' | 'browser'): string | undefine
 /** Whether `name` is one of the project's `apps`, and one that a call which needs `need` can be for. */
 export function isAppFor(stateDir: string, { id }: Pick<Lane, 'id'>, need: ScreenKind, name: string): boolean {
   const record = readUpRecord(laneDir(stateDir, id));
-  try {
-    const app = record && loadProjectConfig(record.config).apps.find(one => one.name === name);
-    return app != null && fits({ platform: app.web ? 'web' : (app.baseApp?.platform ?? 'ios') }, need);
-  } catch {
-    return false;
-  }
+  return laneConfigs(stateDir, record, readScreens(stateDir, id)).some(file => {
+    try {
+      const app = loadProjectConfig(file).apps.find(one => one.name === name);
+      return app !== undefined && fits({ platform: app.web ? 'web' : (app.baseApp?.platform ?? 'ios') }, need);
+    } catch {
+      return false;
+    }
+  });
 }
 
 /**
@@ -45,9 +52,13 @@ export function isAppFor(stateDir: string, { id }: Pick<Lane, 'id'>, need: Scree
  */
 export function addCommand(stateDir: string, lane: Pick<Lane, 'id' | 'worktree'>, name: string | null): string {
   const record = readUpRecord(laneDir(stateDir, lane.id));
-  const each = name === null && record ? upForEach(record.config, 'phone') : undefined;
+  const config = laneConfigFile(stateDir, record, readScreens(stateDir, lane.id));
+  const each = name === null && config ? upForEach(config, 'phone') : undefined;
   if (each !== undefined) return `${each}   (it brings that phone up in this lane, and ${KEEPS}), then call again`;
-  const phone = record?.released?.findLast(p => p !== 'web') ?? (record ? phonePlatform(record.config) : undefined);
+  const phone =
+    record?.released?.findLast(p => p !== 'web') ??
+    (config ? phonePlatform(config) : undefined) ??
+    laneUpFor(record).findLast(up => up.platform !== 'web')?.name;
   const wanted = name ?? phone;
   if (wanted === undefined) return `${CLI} claim --boot   (it gives this lane a simulator, and ${KEEPS}), then call again`;
   if (wanted === record?.lostClaim) {
@@ -57,8 +68,11 @@ export function addCommand(stateDir: string, lane: Pick<Lane, 'id' | 'worktree'>
 }
 
 /** The command that gives a lane without a browser one with the web app open in it. */
-export function addBrowserCommand(stateDir: string, { id }: Pick<Lane, 'id'>): string {
-  const record = readUpRecord(laneDir(stateDir, id));
-  const up = (record && upForEach(record.config, 'browser')) ?? `${CLI} up --platform web`;
+export function addBrowserCommand(stateDir: string, lane: Pick<Lane, 'id' | 'worktree'>): string {
+  const record = readUpRecord(laneDir(stateDir, lane.id));
+  const had = laneUpFor(record).findLast(up => up.platform === 'web')?.config;
+  const config = had ?? configForNew(stateDir, lane, 'web');
+  const each = record && config ? upForEach(config, 'browser') : undefined;
+  const up = each ?? `${startIn(lane.worktree, config)} up --platform web`;
   return `${up}   (it claims a browser and opens the web app in it)`;
 }

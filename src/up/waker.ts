@@ -1,7 +1,9 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { adbTools, markIn, type AdbTools } from '../devices/adb.ts';
 import { CLI, TOOL } from '../name.ts';
 import { isPhone, needsNames } from '../driver/choose.ts';
-import { NoSuchApp, type ProjectPlatform } from '../project/config.ts';
+import { loadProjectConfig, NoSuchApp, type ProjectPlatform } from '../project/config.ts';
 import { identityOf } from '../processes.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
 import { listed } from '../registry/format.ts';
@@ -11,7 +13,7 @@ import { Refusal, UsageError } from '../registry/refusal.ts';
 import { describeWait, readBeside, readLane, readScreens, readTie, Registry } from '../registry/registry.ts';
 import { notedTie, type LaneScreen } from '../registry/screens.ts';
 import type { ClaimedDevice, Lane } from '../registry/types.ts';
-import { GoneApp, goneFix, namedOption } from './aim.ts';
+import { fixThere, GoneApp, goneFix } from './aim.ts';
 import { changeDataNote } from './app-data.ts';
 import { hasCompany } from './apart.ts';
 import { comeBack, hasFailed, staysParked, type End, type LaneAt, type Verdict } from './coming-back.ts';
@@ -20,7 +22,9 @@ import { returningEmulator, slimEmulator } from './emulator.ts';
 import {
   changeUpRecord,
   configOf,
+  configsOf,
   endOfLastUp,
+  laneConfigs,
   laneDir,
   ownPlatforms,
   readOnRecord,
@@ -39,7 +43,7 @@ import { goneApp, laneAt } from './standing.ts';
 import { sideBySide } from './turns.ts';
 import { configOfPhone, reconnectPhone, startServersFor, up, UP_WAIT_MS, type UpOptions, type UpResult } from './up.ts';
 import { markOn, untilStarted, watchReturned } from './returned.ts';
-import { upForRow, upNamed } from './up-command.ts';
+import { fixFor, upForRow, upNamed } from './up-command.ts';
 import { laneOf, phoneCalled, settleWake, takeLane, type LaneEntry, type LaneWaker, type WakeCall } from './wake.ts';
 
 type Say = (line: string) => void;
@@ -146,7 +150,7 @@ async function ownToBringBack(deps: EnvDeps, lane: Lane, { restarts }: LanePark,
       return { ...known, released: [...new Set([...(known.released ?? []), ...lost])], updatedAt: deps.clock.now() };
     });
     say(
-      `lane ${lane.id} came back with ${kept} and without ${listed(lost)}, since an older agentlane gave the lane's ${listed(lost)} phone back when it was brought up for ${kept}\nto fix: ${CLI} up --platform ${lost[0] ?? ''}   (adds ${lost[0] ?? ''} beside ${kept}, on the same servers and data)`,
+      `lane ${lane.id} came back with ${kept} and without ${listed(lost)}, since an older agentlane gave the lane's ${listed(lost)} phone back when it was brought up for ${kept}\nto fix: ${upNamed(stateDir(deps.env), lane, lost[0] ?? '')}   (adds ${lost[0] ?? ''} beside ${kept}, on the same servers and data)`,
     );
   }
   const held = lane.device;
@@ -271,14 +275,11 @@ async function bringBackOwn(
         continue;
       }
       const isLost = error instanceof Refusal || (platform !== WEB_PLATFORM && lacksPhone());
-      without(waking, platform, isLost ? 'no room' : 'failed', error, () => leftOwn(lane, platform, error), say);
+      without(waking, platform, isLost ? 'no room' : 'failed', error, () => leftOwn(state, lane, platform, error), say);
     }
     stampOfWake = readUpRecord(dir)?.appStamp;
   }
-  if (isRecorded && (gone.size > 0 || platforms.length === 0)) {
-    const folder = wakeFolder(state, lane);
-    await up({ ...deps, cwd: folder }, { ...ofWake(folder, {}), app: false, stampOfWake });
-  }
+  if (isRecorded && (gone.size > 0 || platforms.length === 0)) await bringBackShared(deps, lane, park, say, waking, stampOfWake);
   if (device && (gone.has(device.platform) || !platforms.includes(device.platform))) {
     const { platform } = device;
     const mine = { row: lane, name: platform, own: true };
@@ -296,6 +297,56 @@ async function bringBackOwn(
     if (!waking.lane.several || !isAsked) say(withoutApp(lane, platform, error, readUpRecord(dir), waking.lane.several));
   }
   noteLostClaim(deps, lane, park);
+}
+
+/**
+ * Brings back what a parked lane has beside its phones and browsers, its servers and what its data needs, by the config of
+ * one it still has: that of any the call names first, and the next one when that fails.
+ */
+async function bringBackShared(
+  deps: EnvDeps,
+  lane: Lane,
+  park: LanePark,
+  say: Say,
+  { screens, call }: Waking,
+  stampOfWake: AppStamp | undefined,
+): Promise<void> {
+  const state = stateDir(deps.env);
+  const record = readUpRecord(laneDir(state, lane.id));
+  const named = screens.filter(s => !s.own && call.names?.includes(s.name));
+  const first = named.flatMap(({ row }) => readOnRecord(laneDir(state, row.id))?.config ?? []);
+  const folders = [...new Set([...first, ...laneConfigs(state, record, screens)].map(file => path.dirname(file)))].filter(f =>
+    fs.existsSync(f),
+  );
+  const errors: unknown[] = [];
+  for (const folder of folders.length > 0 ? folders : [lane.worktree]) {
+    try {
+      await up({ ...deps, cwd: folder }, { ...ofWake(folder, {}), app: false, stampOfWake });
+      const lost = record && unreadServers(lane, park, record);
+      if (lost) say(lost);
+      return;
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  throw errors[0];
+}
+
+/** What a call hears of servers a parked lane had by a config that can't be read any more; null when each can. */
+function unreadServers({ id }: Lane, { restarts }: LanePark, record: UpRecord): string | null {
+  const known = new Set<string>();
+  const problems: string[] = [];
+  for (const file of configsOf(record)) {
+    try {
+      for (const { name } of loadProjectConfig(file).allServices) known.add(name);
+    } catch (error) {
+      problems.push(fs.existsSync(file) ? firstLine(error).replace(/:$/, '') : `${file} is gone`);
+    }
+  }
+  const lost = restarts.services.filter(name => !known.has(name));
+  return problems.length === 0 || lost.length === 0
+    ? null
+    : `lane ${id} came back without its ${lost.length === 1 ? 'service' : 'services'} ${listed(lost)}, for an app it gave back: ${problems.join('; ')}`;
 }
 
 /** Notes a phone that only a claim gave the lane and that it came back without, in a lane that has another phone. */
@@ -331,15 +382,19 @@ export async function bringBackRest(
     } catch (error) {
       const several = needsNames(screensNow(deps, lane));
       const record = readUpRecord(laneDir(state, lane.id));
-      say(error instanceof NoSuchApp ? withoutApp(lane, platform, error, record, several) : leftOwn(lane, platform, error));
+      say(
+        error instanceof NoSuchApp ? withoutApp(lane, platform, error, record, several) : leftOwn(state, lane, platform, error),
+      );
     }
   }
   noteLostClaim(deps, lane, park);
 }
 
+const TRIES_AGAIN = 'tries again; the rest of the lane is up';
+
 /** What a call hears of the lane's own phone or browser that didn't come back, which leaves the rest of the lane up. */
-function leftOwn(lane: Lane, platform: ProjectPlatform, error: unknown): string {
-  return `lane ${lane.id} came back without ${platform}: ${whyNot(error)}\nto fix: ${CLI} up --platform ${platform}   (tries again; the rest of the lane is up)`;
+function leftOwn(state: string, lane: Lane, platform: ProjectPlatform, error: unknown): string {
+  return `lane ${lane.id} came back without ${platform}: ${whyNot(error)}\nto fix: ${fixFor(state, lane, platform, TRIES_AGAIN)}`;
 }
 
 /** The same of a phone that no `up` ran for, which a claim gives back. */
@@ -358,7 +413,8 @@ function tellSignedOut({ signedOut }: UpResult, say: Say): void {
  */
 function withoutApp(lane: Lane, platform: ProjectPlatform, error: NoSuchApp, record: UpRecord | null, several: boolean): string {
   const without = platform === WEB_PLATFORM ? 'its browser' : `its app on ${platform}`;
-  const fix = several && record ? goneFix(error, { name: platform }, configOf(record, platform)) : error.fix;
+  const withFolder = record ? fixThere(configOf(record, platform), error.fix) : error.fix;
+  const fix = several && record ? goneFix(error, { name: platform }, configOf(record, platform)) : withFolder;
   return `lane ${lane.id} came back without ${without}: ${error.problem}\nto fix: ${fix}`;
 }
 
@@ -538,7 +594,7 @@ function leftAway(state: string, lane: Lane, screen: LaneScreen, error: unknown)
     return `lane ${lane.id} came back without ${name}: ${error.problem}\nto fix: ${fix}`;
   }
   const fix = error instanceof UsageError ? `${error.fix}; then ` : '';
-  return `lane ${lane.id} came back without ${name}, which stays put away: ${whyNot(error)}\nto fix: ${fix}${CLI} up${namedOption(screen)}   (tries again; the rest of the lane is up)`;
+  return `lane ${lane.id} came back without ${name}, which stays put away: ${whyNot(error)}\nto fix: ${fix}${fixFor(state, lane, name, TRIES_AGAIN)}`;
 }
 
 function screensNow(deps: EnvDeps, lane: Pick<Lane, 'id'>): LaneScreen[] {

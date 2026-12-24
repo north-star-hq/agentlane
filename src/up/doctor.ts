@@ -91,6 +91,8 @@ export interface Checked {
   lacks?: readonly ServiceConfig[];
   /** The command that brings it up again. */
   up: string;
+  /** The same for a phone the lane lacks, which names its platform. */
+  claims: string;
 }
 
 export interface DoctorInput {
@@ -115,7 +117,7 @@ export interface DoctorInput {
     others: readonly string[];
   };
   /** The platform `--platform` asked for when the lane has nothing of it to check. */
-  lacking?: { asked: ProjectPlatform; has: readonly string[] } | undefined;
+  lacking?: { asked: ProjectPlatform; has: readonly string[]; up: string } | undefined;
   /** What the lane was brought up for and has given back since, when it has no phone or browser left. */
   givenBack?: readonly { name: string; up: string }[] | undefined;
   /** How the lane is parked; null or absent while it is awake. */
@@ -205,7 +207,7 @@ async function preinstalledAppsCheck(
     return {
       name,
       ok: missing === null,
-      detail: [missing ?? describePackages(plan, offNow(states)), ...startNote(deps.devices.android)].join('; '),
+      detail: [missing ?? describePackages(plan, offNow(states), up), ...startNote(deps.devices.android)].join('; '),
       fix: `${up} (it turns on what the emulator lacks)`,
     };
   } catch (error) {
@@ -414,10 +416,10 @@ async function emulatorChecks(deps: EnvDeps, config: MobileConfig, checked: Chec
   return { before, after: async () => [await androidHygieneCheck(deps, config, serial, checked.up)] };
 }
 
-async function simulatorCheck({ sim }: EnvDeps, { lane: { device: held }, up }: Checked): Promise<DoctorCheck> {
+async function simulatorCheck({ sim }: EnvDeps, { lane: { device: held }, up, claims }: Checked): Promise<DoctorCheck> {
   if (!held || !sim) {
-    const claims = `${UP} --platform ios (it claims one and opens the app on it)`;
-    return { name: 'device', ok: false, detail: 'the lane holds no simulator', fix: claims };
+    const fix = `${claims} (it claims one and opens the app on it)`;
+    return { name: 'device', ok: false, detail: 'the lane holds no simulator', fix };
   }
   const device = await sim.device(held.id);
   return {
@@ -548,12 +550,12 @@ function configCheck(input: DoctorInput): DoctorCheck {
 function laneCheck({ lane, folder, lacking, ownerState }: DoctorInput): DoctorCheck {
   if (!lane) return { name: 'lane', ok: false, detail: `this session holds no lane in ${folder}`, fix: UP };
   if (lacking) {
-    const { asked, has } = lacking;
+    const { asked, has, up } = lacking;
     return {
       name: 'lane',
       ok: false,
       detail: `lane ${lane.id} has ${listed(has)}, and doctor is checking ${asked}`,
-      fix: `${UP} --platform ${asked}   (adds ${asked} to the lane, on the same servers and data); or run ${CLI} doctor, which checks what the lane has`,
+      fix: `${up}   (adds ${asked} to the lane, on the same servers and data); or run ${CLI} doctor, which checks what the lane has`,
     };
   }
   const alive = ownerState === 'alive';
@@ -579,6 +581,14 @@ function givenBackCheck(lane: LaneInfo, givenBack: NonNullable<DoctorInput['give
 /** The phone or browser whose app loads from `service`, whose own `up` starts it. */
 function loadingFrom(checked: readonly Checked[], { name }: ServiceConfig): Checked | undefined {
   return checked.find(({ config }) => 'apps' in config && (config.app?.bundler === name || config.web?.service === name));
+}
+
+/** The phone or browser to start `service` with instead of the `usual` one: that has no such service, or not for its app. */
+function startsWith(checked: readonly Checked[], usual: Checked | undefined, service: ServiceConfig): Checked | undefined {
+  if (!usual || !('apps' in usual.config)) return undefined;
+  if (isOthersBundler(usual.config, service.name)) return loadingFrom(checked, service);
+  if (usual.config.allServices.some(s => s.name === service.name)) return undefined;
+  return checked.find(({ config }) => 'apps' in config && config.services.some(s => s.name === service.name));
 }
 
 /** Why the lane still runs a bundler that its phones and browsers need no more by their configs, and what stops it. */
@@ -617,7 +627,10 @@ export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<Docto
     return finish(lane, checks);
   }
   if (!config || !lane || input.lacking) return finish(lane, checks);
-  const usual = checked.find(c => !('problem' in c.config)) ?? checked[0];
+  const usual =
+    checked.find(c => 'apps' in c.config && c.config.file === config.file) ??
+    checked.find(c => !('problem' in c.config)) ??
+    checked[0];
   const up = usual?.up ?? UP;
   const needs = input.needs ?? { ...config, others: [] };
   checks.push(...resourceChecks(config, needs, lane, up));
@@ -632,9 +645,7 @@ export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<Docto
   if (isAlone && checked.some(c => c.platform !== 'web' && c.lane.device === null)) return finish(lane, checks);
   const services: DoctorCheck[] = [];
   for (const service of input.services) {
-    const user =
-      usual && 'apps' in usual.config && isOthersBundler(usual.config, service.name) ? loadingFrom(checked, service) : null;
-    services.push(...(await serviceChecks(deps, [service], lane, user?.up ?? up)));
+    services.push(...(await serviceChecks(deps, [service], lane, startsWith(checked, usual, service)?.up ?? up)));
   }
   checks.push(...services, ...(input.spare ?? []).map(spare => spareCheck(spare, checked, up)));
   for (const { lacks = [], name, up: again } of checked) {

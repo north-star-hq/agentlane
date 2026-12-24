@@ -4,7 +4,8 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { runDriverCommand } from '../../src/driver-cli.ts';
-import { call, claimedElsewhere, laneIds, phones, screenStates } from '../support/two-phones.ts';
+import { laneDir, readRowRecord } from '../../src/up/lane-files.ts';
+import { call, claimedElsewhere, laneIds, phones, screen, screenStates } from '../support/two-phones.ts';
 import { parkIdle, registry, world, type World } from '../support/up-world.ts';
 
 function setMachine(w: World, settings: object): void {
@@ -111,6 +112,43 @@ test('a phone the lane came back without still counts: a call that names none is
   assert.equal(again.code, 0, again.said);
   assert.deepEqual(screenStates(w, lane), ['ios running', 'android running']);
 });
+
+for (const platform of ['ios', 'android'] as const) {
+  test(`the up printed for the ${platform} phone a lane came back without brings that one up, and never the other of its platform`, async t => {
+    const w = world(t);
+    phones(w);
+    const ok = async (command: string, ...args: string[]) => {
+      const { code, said } = await call(w, command, args);
+      assert.equal(code, 0, said);
+    };
+    await ok('up', '--platform', platform);
+    await ok('up', '--platform', platform, '--on', 'second');
+    const [lane = ''] = laneIds(w);
+    const lastUpOfSecond = () => readRowRecord(laneDir(w.state, screen(w, lane, 'second').row.id))?.updatedAt;
+    await parkIdle(w, lane);
+    setMachine(w, platform === 'ios' ? { poolSize: 2 } : { memoryBudgetGB: 5 });
+    if (platform === 'ios') await claimedElsewhere(t, w);
+    await ok('exec', '--on', 'second', '--', 'true');
+    const refused = await call(w, 'exec', ['--on', platform, '--', 'true']);
+    assert.equal(refused.code, 2, refused.said);
+    const printed = / up ((?:--\w+ \w+ ?)+)/.exec(refused.said)?.[1]?.trim().split(' ') ?? [];
+    const before = lastUpOfSecond();
+    for (const args of [printed, ['--on', platform]]) {
+      const { code, said } = await call(w, 'up', [...args, '--timeout', '0']);
+      assert.equal(code, 3, said);
+      assert.match(said, /no room for another/);
+    }
+    setMachine(w, { poolSize: 3, memoryBudgetGB: 20 });
+    await ok('up', ...printed);
+    assert.deepEqual(screenStates(w, lane), [`${platform} running`, 'second running']);
+    assert.equal(lastUpOfSecond(), before, 'the up went to the other phone');
+
+    assert.equal((await registry(w, 'release', ['--on', platform])).code, 0);
+    await ok('up', '--platform', platform);
+    assert.deepEqual(screenStates(w, lane), ['second running']);
+    assert.notEqual(lastUpOfSecond(), before);
+  });
+}
 
 test('of two phones that one up names, the one with no room is refused and the other is brought up', async t => {
   const w = world(t);
