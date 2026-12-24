@@ -17,7 +17,7 @@ import { firstLine } from './exec-devices.ts';
 import { deadHolder } from './park.ts';
 import { slimDevice } from './simulator.ts';
 import { sideBySide } from './turns.ts';
-import { up, UP_WAIT_MS, type UpOptions } from './up.ts';
+import { up, UP_WAIT_MS, type UpOptions, type UpResult } from './up.ts';
 import { settleWake, takeLane, type LaneEntry, type LaneWaker } from './wake.ts';
 
 type Say = (line: string) => void;
@@ -132,7 +132,7 @@ export async function bringBackOwn(
   let stampOfWake: AppStamp | undefined;
   for (const platform of platforms) {
     try {
-      await up({ ...deps, cwd: folder }, { ...ofWake(folder), on: platform, stampOfWake, placed });
+      tellSignedOut(await up({ ...deps, cwd: folder }, { ...ofWake(folder), on: platform, stampOfWake, placed }), say);
     } catch (error) {
       if (!(error instanceof NoSuchApp)) throw error;
       gone.set(platform, error);
@@ -158,7 +158,7 @@ export async function bringBackRest(deps: EnvDeps, lane: Lane, park: LanePark, s
   for (const platform of await ownToBringBack(deps, lane, park, say)) {
     if (platform === done) continue;
     try {
-      await up({ ...deps, cwd: folder }, { ...ofWake(folder), on: platform, stampOfWake });
+      tellSignedOut(await up({ ...deps, cwd: folder }, { ...ofWake(folder), on: platform, stampOfWake }), say);
     } catch (error) {
       if (error instanceof NoSuchApp) say(withoutApp(lane, platform, error));
       else
@@ -167,6 +167,11 @@ export async function bringBackRest(deps: EnvDeps, lane: Lane, park: LanePark, s
         );
     }
   }
+}
+
+/** Tells the caller of a phone that came back without the sign-in it had. */
+function tellSignedOut({ signedOut }: UpResult, say: Say): void {
+  if (signedOut !== undefined) say(signedOut);
 }
 
 function withoutApp(lane: Lane, platform: ProjectPlatform, { problem, fix }: NoSuchApp): string {
@@ -179,10 +184,11 @@ async function bringBackNamed(
   deps: EnvDeps,
   lane: Pick<Lane, 'id' | 'worktree'>,
   name: string,
+  say: Say,
   placed?: () => void,
 ): Promise<void> {
   const folder = wakeFolder(stateDir(deps.env), lane);
-  await up({ ...deps, cwd: folder }, { ...ofWake(folder), on: name, placed });
+  tellSignedOut(await up({ ...deps, cwd: folder }, { ...ofWake(folder), on: name, placed }), say);
 }
 
 function whyNot(error: unknown): string {
@@ -236,7 +242,7 @@ export async function bringBackBeside(
       const handle = await takeLane(entry, screen.row);
       if (!handle) return;
       try {
-        await bringBackNamed(deps, lane, screen.name, placed);
+        await bringBackNamed(deps, lane, screen.name, say, placed);
       } catch (error) {
         settleWake(entry, handle, error);
         if (needed.includes(screen) && !(error instanceof NoSuchApp)) throw error;
@@ -263,7 +269,7 @@ export function upWaker(deps: EnvDeps): LaneWaker {
   return async (lane, park, say) => {
     const beside = readTie(stateDir(deps.env), lane.id);
     if (beside) {
-      await bringBackNamed(deps, { id: beside.lane, worktree: lane.worktree }, beside.name);
+      await bringBackNamed(deps, { id: beside.lane, worktree: lane.worktree }, beside.name, say);
       return;
     }
     let failed = false;

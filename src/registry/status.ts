@@ -57,7 +57,17 @@ const TEMPLATE_ADDITIONS = ['device_templates', 'lane_starts'];
 /** What a registry only 0.8.0 or earlier has opened lacks of phones and browsers by name; status reads each lane as having only its own. */
 const SCREEN_ADDITIONS = ['lane_screens'];
 
-const READ_WITHOUT = [...SHARED_ADDITIONS, ...BORROW_ADDITIONS, ...MEMORY_ADDITIONS, ...TEMPLATE_ADDITIONS, ...SCREEN_ADDITIONS];
+/** What a registry only 0.8.0 or earlier has opened lacks of how often each device was handed out, which status doesn't show. */
+const HANDS_ADDITIONS = ['device_hands'];
+
+const READ_WITHOUT = [
+  ...SHARED_ADDITIONS,
+  ...BORROW_ADDITIONS,
+  ...MEMORY_ADDITIONS,
+  ...TEMPLATE_ADDITIONS,
+  ...SCREEN_ADDITIONS,
+  ...HANDS_ADDITIONS,
+];
 
 /** Whether status can read a registry that lacks `lacking` without upgrading it first. */
 export function readsAsIs(lacking: readonly string[]): boolean {

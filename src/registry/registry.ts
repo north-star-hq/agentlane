@@ -3764,6 +3764,16 @@ export class Registry {
   }
 
   /** How the lane is parked, or being parked or woken, and what its next call restarts; null while it is awake. */
+  /**
+   * How often the pool has handed out the device `id`, to a lane or to a run that borrowed it, whichever version of
+   * agentlane did. The number a lane reads while it holds the device grows by one when that lane parks and gets the same
+   * device back, and by more when another had it meanwhile.
+   */
+  handsOf(id: string): number {
+    const row = this.store.db.prepare('SELECT hands FROM device_hands WHERE device_id = ?').get(id);
+    return row ? int(row, 'hands') : 0;
+  }
+
   parkOf(id: string): LanePark | null {
     return readPark(this.store.db, id);
   }

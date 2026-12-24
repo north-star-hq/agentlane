@@ -25,6 +25,7 @@ import { DEVICE_MEMORY_MB } from '../registry/config.ts';
 import type { DeviceMemory } from '../registry/memory.ts';
 import { NotClaimed } from '../registry/refusal.ts';
 import { readLane } from '../registry/registry.ts';
+import { notedTie } from '../registry/screens.ts';
 import type { ClaimedDevice, DeviceRequest } from '../registry/types.ts';
 import { laneDir } from './lane-files.ts';
 
@@ -87,7 +88,7 @@ function laneKeep(dir: string): Keep {
 
 export interface SlimSource {
   state: string;
-  /** The lane's id. */
+  /** The id of the lane's row that holds the simulator: its own, or one beside it, which keeps what the lane's does. */
   lane: string;
   config: ProjectConfig | null;
 }
@@ -105,7 +106,8 @@ function iosBundleId(config: ProjectConfig | null): string | null {
 export function slimPlan(source: SlimSource, runtime: string, uses?: readonly FeatureUse[]): SlimPlan {
   const { state, lane, config } = source;
   const dir = laneDir(state, lane);
-  const keeps = [config?.simulator.keep ?? [], laneKeep(dir)];
+  const beside = notedTie(state, lane);
+  const keeps = [config?.simulator.keep ?? [], laneKeep(dir), ...(beside ? [laneKeep(laneDir(state, beside.lane))] : [])];
   const bundleId = iosBundleId(config);
   const read = uses ?? (bundleId === null ? undefined : laneUses(dir, bundleId));
   const guess = read === undefined && bundleId !== null ? parseUses(readJson(lastSeenFile(state, bundleId))) : undefined;

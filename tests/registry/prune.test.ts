@@ -121,6 +121,7 @@ function over(inner: FakeDevices, changes: Partial<DeviceBackend>): DeviceBacken
   return {
     platform: inner.platform,
     resolveSpec: request => inner.resolveSpec(request),
+    deviceTypes: request => inner.deviceTypes(request),
     list: () => inner.list(),
     create: (name, spec) => inner.create(name, spec),
     delete: (id, whenRunning) => {
