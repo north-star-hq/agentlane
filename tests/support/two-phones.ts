@@ -1,0 +1,91 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { systemProcesses } from '../../src/processes.ts';
+import { readRegistryStatus, readScreens } from '../../src/registry/registry.ts';
+import { findScreen, type LaneScreen } from '../../src/registry/screens.ts';
+import { runUpCommand } from '../../src/up-cli.ts';
+import type { EnvDeps } from '../../src/up/deps.ts';
+import { BUNDLE, CONFIG, type World } from './up-world.ts';
+
+const SITE_SERVER = `import { createServer } from 'node:http';
+createServer((req, res) => res.end('page ' + req.url)).listen(Number(process.env.AGENTLANE_SITE_PORT), '127.0.0.1');
+`;
+
+export const SITE = {
+  type: 'web',
+  start: 'exec node site.mjs',
+  ready: { kind: 'http', path: '/' },
+  timeoutSeconds: 10,
+  platforms: ['web'],
+};
+
+const LOGIN = JSON.stringify({
+  cookies: [
+    { name: 'sid', value: 'x', domain: 'localhost', path: '/', expires: -1, httpOnly: true, secure: false, sameSite: 'Lax' },
+  ],
+  origins: [],
+});
+
+/** What a hook writes to say whose it is: its step, its phone by name, platform, id and serial, and the lane's data. */
+export const seen = (step: string) =>
+  `echo "${step} $AGENTLANE_ON $AGENTLANE_PLATFORM $AGENTLANE_DEVICE \${ANDROID_SERIAL:-none} \${DATABASE_URL:-unset}" >> hooks.log`;
+
+/** A project with an app for iPhone and Android, a website and data. A file such as no-android-build fails that hook there. */
+export const PHONES = {
+  ...CONFIG,
+  app: { ...CONFIG.app, android: { output: 'build/app.apk' } },
+  web: { path: '/shop' },
+  services: { ...CONFIG.services, site: SITE },
+  resources: {
+    db: {
+      create: 'echo "create $AGENTLANE_LANE" >> data.log && echo "DATABASE_URL=file:$AGENTLANE_LANE.db" >> "$AGENTLANE_EXPORTS"',
+      exports: ['DATABASE_URL'],
+      teardown: 'echo "teardown $AGENTLANE_LANE" >> data.log',
+    },
+  },
+  hooks: {
+    setup: `mkdir -p node_modules && ${seen('setup')}`,
+    build: `${seen('build')}; test ! -e "no-$AGENTLANE_PLATFORM-build" && if [ "$AGENTLANE_PLATFORM" = android ]; then mkdir -p build && printf ${BUNDLE} > build/app.apk; else mkdir -p build/Fake.app && printf ${BUNDLE} > build/Fake.app/bundle-id; fi`,
+    signin: `${seen('signin')}; echo '${LOGIN}' > "\${AGENTLANE_STORAGE_STATE:-/dev/null}"; test ! -e "no-$AGENTLANE_PLATFORM-signin"`,
+  },
+};
+
+export function phones(w: World, config: unknown = PHONES): void {
+  fs.writeFileSync(path.join(w.project, 'site.mjs'), SITE_SERVER);
+  fs.appendFileSync(path.join(w.project, '.gitignore'), 'no-*\n');
+  w.write(config);
+}
+
+export const lines = (w: World, file: string) => w.read(file).trim().split('\n');
+
+/** The lane's servers by name and pid, in order. */
+export const servers = (w: World) =>
+  w
+    .processes()
+    .map(p => `${p.service} ${String(p.pid)}`)
+    .sort();
+
+export const laneIds = (w: World) => readRegistryStatus({ dir: w.state, processes: systemProcesses }).lanes.map(l => l.id);
+
+/** The lane's phones and browsers, each as its name and state. */
+export const screenStates = (w: World, lane: string) => readScreens(w.state, lane).map(s => `${s.name} ${s.state}`);
+
+export function screen(w: World, lane: string, name: string): LaneScreen {
+  const found = findScreen(readScreens(w.state, lane), name);
+  assert.equal(found.kind, 'found', `the lane has no ${name}`);
+  return (found as { screen: LaneScreen }).screen;
+}
+
+/** Runs `up`, `doctor`, `exec` or another of their commands as the world's caller, with its code and what it said. */
+export async function call(
+  w: World,
+  command: string,
+  args: string[] = [],
+  over: Partial<EnvDeps> = {},
+): Promise<{ code: number; said: string }> {
+  const out: string[] = [];
+  const deps = { ...w.deps(over), log: (line: string) => out.push(`${line}\n`) };
+  const code = await runUpCommand(command, args, deps, text => out.push(text));
+  return { code, said: out.join('') };
+}

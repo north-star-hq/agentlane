@@ -77,7 +77,7 @@ import type { LanePark } from '../registry/parks.ts';
 import { describeRestarts } from '../registry/parks.ts';
 import { databasePath, stateDir } from '../registry/paths.ts';
 import { Refusal, UsageError } from '../registry/refusal.ts';
-import { describeWait, readLane, readTie, Registry } from '../registry/registry.ts';
+import { describeWait, readLane, readLaneId, readScreens, readTie, Registry } from '../registry/registry.ts';
 import type { LaneScreen } from '../registry/screens.ts';
 import { keepTouching, laneHasEnded, recordCall } from '../registry/touch.ts';
 import type { ClaimedDevice, Lane, LaneRef } from '../registry/types.ts';
@@ -1118,9 +1118,9 @@ function describeResources(made: { created: string[]; kept: string[] }): string 
   return parts.filter(p => p !== '').join('; ');
 }
 
-/** Ends a lane this run made, unless another call has given it a phone or browser since, one that isn't `mine`. */
+/** Ends a lane this run made, unless another call has put a phone or browser in it since, one that isn't `mine`, or data. */
 function releaseUnshared(registry: Registry, ref: LaneRef, owner: Owner, mine: LaneScreen | null = null): boolean {
-  if (registry.screens(ref.id).some(s => s.name !== mine?.name)) return false;
+  if (registry.hasMore(ref, s => s.name === mine?.name)) return false;
   registry.release(ref, owner);
   return true;
 }
@@ -1272,8 +1272,8 @@ interface Attempt {
   run: string;
   /** Ends the record that this process is bringing a lane up; null before there is one. */
   endStart: (() => void) | null;
-  /** Its name, once it goes in a lane that has another phone or browser beside its own; null in any other. */
-  beside: string | null;
+  /** The seat whose lane this up is for, and the name of the phone or browser it brings up there. */
+  aimed: { seat: LaneSeat; name: string } | null;
   /** The lane this up found parked, and the name of the phone or browser it brought back itself; null for one that was awake. */
   parked: { lane: Lane; except: string } | null;
 }
@@ -1318,11 +1318,34 @@ function heldLane(deps: EnvDeps, { state, owner, worktree }: LaneSeat, waking: b
   }
 }
 
-const besideOthers = new WeakMap<Error, string>();
+/** The phone or browser an `up` failed on in a lane that has others, which stay as they were. */
+export interface FailedBeside {
+  name: string;
+  /** Whether the lane still has it. */
+  there: boolean;
+}
 
-/** The phone or browser whose `up` ended with `error`, where the lane has others, which stay as they were; null elsewhere. */
-export function failedBeside(error: unknown): string | null {
+const besideOthers = new WeakMap<Error, FailedBeside>();
+
+/** What the `up` that ended with `error` was for, where the lane has other phones and browsers; null elsewhere. */
+export function failedBeside(error: unknown): FailedBeside | null {
   return error instanceof Error ? (besideOthers.get(error) ?? null) : null;
+}
+
+/** Notes on the error an `up` ended with whether the lane has more now than the phone or browser it was for. */
+function noteOthers(error: unknown, { aimed }: Attempt): void {
+  if (!aimed || !(error instanceof Error) || besideOthers.has(error)) return;
+  const { seat, name } = aimed;
+  let screens: LaneScreen[];
+  try {
+    const lane = readLaneId(seat.state, seat.owner, seat.worktree);
+    screens = lane === null ? [] : readScreens(seat.state, lane);
+  } catch {
+    return;
+  }
+  const mine = screens.find(s => s.name === name);
+  const others = screens.filter(s => s !== mine);
+  if (others.length > 0 && (!mine?.own || others.some(s => !s.own))) besideOthers.set(error, { name, there: mine !== undefined });
 }
 
 export async function up(deps: EnvDeps, options: UpOptions): Promise<UpResult> {
@@ -1332,7 +1355,7 @@ export async function up(deps: EnvDeps, options: UpOptions): Promise<UpResult> {
     dir: null,
     run: attemptId(),
     endStart: null,
-    beside: null,
+    aimed: null,
     parked: null,
   };
   let result: UpResult;
@@ -1340,7 +1363,7 @@ export async function up(deps: EnvDeps, options: UpOptions): Promise<UpResult> {
     result = await attemptUp(deps, options, attempt);
   } catch (error) {
     noteFailed(deps, attempt);
-    if (attempt.beside !== null && error instanceof Error) besideOthers.set(error, besideOthers.get(error) ?? attempt.beside);
+    noteOthers(error, attempt);
     throw error;
   } finally {
     attempt.endStart?.();
@@ -1481,10 +1504,8 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
   attempt.dir = rowDirNow();
   const others = (held?.screens ?? []).filter(s => s.name !== aim?.name);
   const named = aim !== null && others.length > 0 && (!goesOnOwnRow(aim, held?.screens ?? []) || others.some(s => !s.own));
-  if (aim && named) {
-    attempt.beside = aim.name;
-    run.prefix = `${aim.name}: `;
-  }
+  if (aim) attempt.aimed = { seat, name: aim.name };
+  if (aim && named) run.prefix = `${aim.name}: `;
   const mobile = asMobile(config);
   const backend = mobile ? deps.devices[mobile.platform] : undefined;
   const { me } = attempt;
@@ -1559,7 +1580,6 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
             await bringBackOwn(given, lane, handle.park, tell);
           } catch (error) {
             leftParked = error;
-            attempt.beside = handle.park.restarts.device?.platform ?? attempt.beside;
             throw error;
           }
           settleWake(entry, handle, null);

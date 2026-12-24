@@ -223,10 +223,11 @@ async function report(error: unknown, command: string, attempt: Attempt, deps: E
     error instanceof DriverError
   ) {
     say(error.message);
-    const on = command === 'up' ? failedBeside(error) : null;
-    if (on !== null) {
+    const beside = command === 'up' ? failedBeside(error) : null;
+    if (beside) {
+      const back = beside.there ? `, or give ${beside.name} back with ${CLI} release --on ${beside.name}` : '';
       say(
-        `the lane's servers, its data and its other phones and browsers stay as they are: fix this and run ${upAgain()} again, or give ${on} back with ${CLI} release --on ${on}`,
+        `the lane's servers, its data and its other phones and browsers stay as they are: fix this and run ${upAgain()} again${back}`,
       );
     } else if (command === 'up') say(`the lane stays: fix this and run ${upAgain()} again, or ${CLI} release`);
     await saySandbox();

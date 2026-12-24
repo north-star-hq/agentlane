@@ -5,84 +5,14 @@ import { test } from 'node:test';
 import { systemProcesses } from '../../src/processes.ts';
 import { asMobile, loadLaneConfig } from '../../src/project/config.ts';
 import { readRegistryStatus, readScreens, Registry } from '../../src/registry/registry.ts';
-import { findScreen, type LaneScreen } from '../../src/registry/screens.ts';
-import { runUpCommand } from '../../src/up-cli.ts';
 import { laneDir, readOnRecord, readUpRecord, writeUpRecord } from '../../src/up/lane-files.ts';
 import type { Lane } from '../../src/registry/types.ts';
 import { Unmet } from '../../src/up/preflight.ts';
 import { relaunchApp, signInApp, up } from '../../src/up/up.ts';
 import { settleWake, takeLane } from '../../src/up/wake.ts';
 import type { FakeDevices } from '../support/fakes.ts';
-import { BUNDLE, CONFIG, failures, OPTIONS, parkIdle, registry, until, world, type World } from '../support/up-world.ts';
-
-const SITE_SERVER = `import { createServer } from 'node:http';
-createServer((req, res) => res.end('page ' + req.url)).listen(Number(process.env.AGENTLANE_SITE_PORT), '127.0.0.1');
-`;
-
-const SITE = {
-  type: 'web',
-  start: 'exec node site.mjs',
-  ready: { kind: 'http', path: '/' },
-  timeoutSeconds: 10,
-  platforms: ['web'],
-};
-
-const LOGIN = JSON.stringify({
-  cookies: [
-    { name: 'sid', value: 'x', domain: 'localhost', path: '/', expires: -1, httpOnly: true, secure: false, sameSite: 'Lax' },
-  ],
-  origins: [],
-});
-
-/** What a hook writes to say whose it is: its step, its phone by name, platform, id and serial, and the lane's data. */
-const seen = (step: string) =>
-  `echo "${step} $AGENTLANE_ON $AGENTLANE_PLATFORM $AGENTLANE_DEVICE \${ANDROID_SERIAL:-none} \${DATABASE_URL:-unset}" >> hooks.log`;
-
-const PHONES = {
-  ...CONFIG,
-  app: { ...CONFIG.app, android: { output: 'build/app.apk' } },
-  web: { path: '/shop' },
-  services: { ...CONFIG.services, site: SITE },
-  resources: {
-    db: {
-      create: 'echo "create $AGENTLANE_LANE" >> data.log && echo "DATABASE_URL=file:$AGENTLANE_LANE.db" >> "$AGENTLANE_EXPORTS"',
-      exports: ['DATABASE_URL'],
-      teardown: 'echo "teardown $AGENTLANE_LANE" >> data.log',
-    },
-  },
-  hooks: {
-    setup: `mkdir -p node_modules && ${seen('setup')}`,
-    build: `${seen('build')}; test ! -e "no-$AGENTLANE_PLATFORM-build" && if [ "$AGENTLANE_PLATFORM" = android ]; then mkdir -p build && printf ${BUNDLE} > build/app.apk; else mkdir -p build/Fake.app && printf ${BUNDLE} > build/Fake.app/bundle-id; fi`,
-    signin: `${seen('signin')}; echo '${LOGIN}' > "\${AGENTLANE_STORAGE_STATE:-/dev/null}"; test ! -e "no-$AGENTLANE_PLATFORM-signin"`,
-  },
-};
-
-function phones(w: World, config: unknown = PHONES): void {
-  fs.writeFileSync(path.join(w.project, 'site.mjs'), SITE_SERVER);
-  fs.appendFileSync(path.join(w.project, '.gitignore'), 'no-*\n');
-  w.write(config);
-}
-
-const lines = (w: World, file: string) => w.read(file).trim().split('\n');
-const servers = (w: World) =>
-  w
-    .processes()
-    .map(p => `${p.service} ${String(p.pid)}`)
-    .sort();
-const laneIds = (w: World) => readRegistryStatus({ dir: w.state, processes: systemProcesses }).lanes.map(l => l.id);
-
-function screen(w: World, lane: string, name: string): LaneScreen {
-  const found = findScreen(readScreens(w.state, lane), name);
-  assert.equal(found.kind, 'found', `the lane has no ${name}`);
-  return (found as { screen: LaneScreen }).screen;
-}
-
-async function call(w: World, command: string, args: string[] = []): Promise<{ code: number; said: string }> {
-  const out: string[] = [];
-  const deps = { ...w.deps(), log: (line: string) => out.push(`${line}\n`) };
-  const code = await runUpCommand(command, args, deps, text => out.push(text));
-  return { code, said: out.join('') };
-}
+import { call, laneIds, lines, PHONES, phones, screen, servers, SITE } from '../support/two-phones.ts';
+import { CONFIG, failures, OPTIONS, parkIdle, registry, until, world, type World } from '../support/up-world.ts';
 
 for (const [first, second] of [
   ['ios', 'android'],
