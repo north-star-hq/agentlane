@@ -32,9 +32,10 @@ export interface UpFor {
 
 /**
  * How the last `up` for a phone or browser of a lane went, as far as its lane has to know: `ready` once it ended so, `under
- * way` while it runs, `failed` when it ended otherwise, and `gone` for one the lane doesn't have now.
+ * way` while it runs, `failed` when it ended otherwise. One beside the lane's own can be `put away`, and starts what it
+ * alone needs as it comes back. `gone` is one the lane doesn't have now.
  */
-export type UpStanding = 'ready' | 'under way' | 'failed' | 'gone';
+export type UpStanding = 'ready' | 'under way' | 'failed' | 'put away' | 'gone';
 
 /** What a lane is up for, now. */
 export interface LaneUp extends UpFor {
@@ -358,13 +359,14 @@ export function laneUps(
     if (known && !entry) return 'ready';
     return entry?.by && stillRuns(system, entry.by) ? 'under way' : 'failed';
   };
-  const held = screens.flatMap(({ name, platform, app, own, row }): LaneUp[] => {
+  const held = screens.flatMap(({ name, platform, app, own, row, state }): LaneUp[] => {
     const known = own ? record : readOnRecord(laneDir(stateDir, row.id));
     if (own && !upPlatforms(record).includes(platform)) return [];
     const config = known ? configOf(known, platform) : record?.config;
     if (config === undefined) return [];
     const appName = app ?? (known && 'appName' in known ? known.appName : null);
-    return [{ name, platform, app: appName, config, standing: standing(known, platform) }];
+    const away = !own && state === 'put away';
+    return [{ name, platform, app: appName, config, standing: away ? 'put away' : standing(known, platform) }];
   });
   const gone = laneUpFor(record).filter(up => !held.some(h => h.name === up.name));
   return [...held, ...gone.map(up => ({ ...up, standing: 'gone' as const }))];

@@ -52,7 +52,9 @@ export interface LaneServices {
 
 /** What a lane has now. It is all of its needs that a phone or browser counts for whose `up` hasn't ended ready. */
 export interface LaneHas {
-  /** Its services, those it had when it was parked among them. */
+  /** The services it runs. */
+  running: readonly string[];
+  /** The same with those it ran when it was parked. */
   services: readonly string[];
   shared: readonly string[];
   resources: readonly string[];
@@ -62,8 +64,10 @@ export interface LaneHas {
 
 /** What the lane has now, given the shared services its record says it needs. */
 export function laneHas(lane: LaneInfo, shared: readonly string[], park: LanePark | null, about?: string): LaneHas {
+  const running = lane.processes.map(p => p.service);
   return {
-    services: [...lane.processes.map(p => p.service), ...(park?.restarts.services ?? [])],
+    running,
+    services: [...running, ...(park?.restarts.services ?? [])],
     shared: [...shared, ...(park?.restarts.shared ?? [])],
     resources: lane.resources.map(r => r.name),
     about,
@@ -134,7 +138,8 @@ export function laneNeeds(config: ProjectConfig, ups: readonly Counted[], has?: 
     configs.set(from.file, from);
     const whole = !has || up.name === has.about || (up.standing ?? 'ready') === 'ready';
     const all = servicesOf(from, up);
-    const counted = whole ? all : all.filter(s => has.services.includes(s.name));
+    const there = up.standing === 'put away' ? has?.running : has?.services;
+    const counted = whole ? all : all.filter(s => there?.includes(s.name));
     for (const service of counted) if (!services.has(service.name)) services.set(service.name, service);
     for (const resource of from.resources) {
       if (!resources.has(resource.name) && (whole || has.resources.includes(resource.name)))

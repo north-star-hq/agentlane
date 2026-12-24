@@ -249,8 +249,13 @@ test("a server is told of the one phone that needs it, and never of another's or
   const over = { env: { ...w.deps().env, ANDROID_SERIAL: 'emulator-9999' } };
   await up(w.deps(over), { ...OPTIONS, platform: 'ios' });
   const { lane } = await up(w.deps(over), { ...OPTIONS, platform: 'android' });
-  const serial = screen(w, lane.id, 'android').row.device?.serial ?? '';
-  assert.deepEqual(lines(w, 'told.log'), [`android ${serial} ${serial}`]);
+  const serial = () => screen(w, lane.id, 'android').row.device?.serial ?? '';
+  const first = `android ${serial()} ${serial()}`;
+  assert.deepEqual(lines(w, 'told.log'), [first]);
+  await parkIdle(w, lane.id);
+  const woken = await call(w, 'exec', ['--', 'true'], over);
+  assert.equal(woken.code, 0, woken.said);
+  assert.deepEqual(lines(w, 'told.log'), [first, `android ${serial()} ${serial()}`]);
 });
 
 test("the setup hook of a second phone waits for the first one's build, which it can take the ground from, and says so", async t => {
