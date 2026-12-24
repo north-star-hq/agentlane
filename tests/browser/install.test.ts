@@ -315,6 +315,17 @@ test('two installs at once, in two processes, take turns on the lock, and the se
   );
 });
 
+test('two browsers of one command download their driver and its browsers once, and a second driver only what it adds', async () => {
+  const s = served();
+  const fetch: Fetcher = async (url, file) => {
+    await new Promise(resolve => setImmediate(resolve));
+    return s.fetch(url, file);
+  };
+  const drivers = ['playwright', 'playwright', 'agent-browser'] as const;
+  await Promise.all(drivers.map(driver => ensureBrowserDriver(driver, s.options({ fetch }))));
+  assert.deepEqual(s.fetched, ['playwright-core-9.9.9.tgz', 'chrome.zip', 'shell.zip', 'ffmpeg.zip', 'agent-browser-1.1.1.tgz']);
+});
+
 test('a host with no pinned build is told to bring its own browsers', async () => {
   const s = served();
   await assert.rejects(

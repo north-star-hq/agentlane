@@ -173,6 +173,20 @@ function countingFetch(first?: () => never): { fetch: (url: string) => Promise<R
   };
 }
 
+test('two phones of one command that both need Maestro download it once', async () => {
+  const { root, env } = world();
+  const { release, dir } = build(root);
+  let downloads = 0;
+  const download: Downloader = async (which, into) => {
+    downloads += 1;
+    await new Promise(resolve => setImmediate(resolve));
+    return serving(dir)(which, into);
+  };
+  const [first, second] = await Promise.all([1, 2].map(() => ensureMaestro({ env, release, download })));
+  assert.deepEqual([downloads, first?.installedNow, second?.installedNow], [1, true, false]);
+  assert.equal(second?.home, first?.home);
+});
+
 test('a Maestro download that cannot connect is tried once more, then fails naming the download and where it was from', async () => {
   const { root, env } = world();
   const { release } = build(root);

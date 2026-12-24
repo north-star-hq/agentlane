@@ -278,9 +278,9 @@ test("one flow run on two phones gets each phone's own values, and the failure o
       assert.equal(ran.code, 1);
       assert.match(
         ran.out,
-        /^ios:\nPassed 1 step[^]*\n\nandroid:\nRun failed \(selector-miss\)[^]*missing-button[^]*-android-run-failed\n$/,
+        /^agentlane: run failed on android, and went through on ios\n\nios:\nPassed 1 step[^]*\n\nandroid:\nRun failed \(selector-miss\)[^]*missing-button[^]*-android-run-failed\n$/,
       );
-      assert.equal(ran.err, 'agentlane: run failed on android, and went through on ios\n');
+      assert.equal(ran.err, '');
       const common = { AGENTLANE_APP_ID: 'com.example.app', WHO: 'anyone' };
       assert.deepEqual(givenTo(w, { ios, android }), {
         ios: [{ ...common, AGENTLANE_ON: 'ios', AGENTLANE_PLATFORM: 'ios', BUTTON: SETTINGS }],
@@ -303,8 +303,10 @@ test("a phone that can't be read leaves the others' answers standing, and the ca
     async ({ cli, tool }) => {
       const read = await cli('look', '--on', 'android,ios');
       assert.equal(read.code, 1);
-      assert.match(read.out, /^android: Maestro's session failed \(unreachable\)[^]*\n\nios:\n[^]*"General"/);
-      assert.equal(read.err, 'agentlane: look failed on android, and went through on ios\n');
+      assert.match(
+        read.out,
+        /^agentlane: look failed on android, and went through on ios\n\nandroid: Maestro's session failed \(unreachable\)[^]*\n\nios:\n[^]*"General"/,
+      );
       const json = JSON.parse((await cli('look', '--on', 'all', '--json')).out) as { ok: boolean; failed: string[] };
       assert.deepEqual([json.ok, json.failed], [false, ['android']]);
       const told = await tool('look', { on: 'all' });

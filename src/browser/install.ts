@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { DriverError, messageOf } from '../driver/errors.ts';
 import { runCommand, tail } from '../driver/exec.ts';
 import { dataDir, namedDataDir, sha256Of } from '../driver/install.ts';
-import { tryLock, unlock } from '../driver/lock.ts';
+import { oneCallAtATime, tryLock, unlock } from '../driver/lock.ts';
 import {
   compareVersions,
   laneToolsOf,
@@ -502,18 +502,35 @@ function linkPlaywright(base: string, core: string): void {
  * browser folder that no link names, unless PLAYWRIGHT_SKIP_BROWSER_GC is set.
  */
 export async function ensureBrowserDriver(driver: BrowserDriverName, options: BrowserInstallOptions): Promise<InstalledDriver> {
-  const releases = {
+  const releases: Releases = {
     playwright: options.playwright ?? PLAYWRIGHT_RELEASE,
     agentBrowser: options.agentBrowser ?? AGENT_BROWSER_RELEASE,
     host: options.host ?? hostKey(),
   };
-  const before = installState(options.env, driver, releases);
-  if (before.kind === 'installed') return before.driver;
+  const installed = () => {
+    const state = installState(options.env, driver, releases);
+    return state.kind === 'installed' ? state.driver : null;
+  };
+  const lock = path.join(dataDir(options.env), '.browsers.lock');
+  return installed() ?? oneCallAtATime(lock, async () => installed() ?? installDriver(driver, options, releases, lock));
+}
+
+interface Releases {
+  playwright: PlaywrightRelease;
+  agentBrowser: AgentBrowserRelease;
+  host: string;
+}
+
+async function installDriver(
+  driver: BrowserDriverName,
+  options: BrowserInstallOptions,
+  releases: Releases,
+  lock: string,
+): Promise<InstalledDriver> {
   const root = dataDir(options.env);
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   const processes = options.processes ?? systemProcesses;
   const me = ownIdentity(processes);
-  const lock = path.join(root, '.browsers.lock');
   const deadline = Date.now() + (options.lockWaitMs ?? LOCK_WAIT_MS);
   let announced = false;
   for (;;) {
