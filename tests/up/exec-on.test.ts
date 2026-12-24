@@ -487,4 +487,24 @@ test('of several browsers the driver CLIs need a name, and the project gets the 
     named,
   );
   assert.doesNotMatch(named, /needs a name/);
+
+  const again = Registry.open({ dir: w.state, processes, ports, devices, clock });
+  try {
+    for (const platform of ['ios', 'android'] as const) await again.addScreen(lane, { name: platform, device: { platform } });
+  } finally {
+    again.close();
+  }
+  for (const [args, platform] of [
+    [[], 'none'],
+    [['--on', 'web'], 'web'],
+    [['--on', 'android'], 'android'],
+  ] as const) {
+    const code = await runUpCommand(
+      'exec',
+      [...args, '--', 'sh', '-c', 'printf %s "${AGENTLANE_PLATFORM-none}" > platform.log'],
+      w.deps(),
+      () => undefined,
+    );
+    assert.deepEqual([code, w.read('platform.log')], [0, platform], w.lines.join('\n'));
+  }
 });

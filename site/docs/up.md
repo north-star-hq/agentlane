@@ -274,7 +274,7 @@ Without a name, a database script or a unit test runs as in any lane. A command 
 - With several browsers, `playwright-cli` and `agent-browser` refuse in the same way. The project's own Playwright tests get the saved sign-in of the first browser.
 - A phone that was put away counts too. Naming it brings it back.
 
-`--on` takes only what the lane has, so a typo fails and nothing is added. `exec --platform android` still adds an Android phone to a lane without one. There is no `--on all`, since a command acts on what it is for.
+`--on` takes only what the lane has, so a typo fails and nothing is added. `exec --platform android` still adds an Android phone to a lane without one. It also finishes an `up` that failed, where `--on` runs the command on the phone as it is. There is no `--on all`, since a command acts on what it is for.
 
 ### Whose code a command ran against
 

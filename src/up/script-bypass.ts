@@ -406,7 +406,9 @@ export function scriptChecks(
   const vars = { ...laneVariables(lane, config, null), ...(HOME === undefined ? {} : { HOME }) };
   const { packages, usualPorts } = lanePackages(config, lane.worktree);
   const phones = screens.flatMap(({ name, platform, row: { device } }): Phone[] =>
-    platform === WEB_PLATFORM ? [] : [{ name, platform, ids: device ? [device.id, device.name, device.serial ?? device.id] : [] }],
+    platform === WEB_PLATFORM
+      ? []
+      : [{ name, platform, ids: device ? [device.id, device.name, device.serial ?? device.id] : [] }],
   );
   const site: Site = { config, lane, phones, vars, usualPorts, cwd };
   const around = new Map<string, { name: string; found: Bypass[]; also: string[] }>();

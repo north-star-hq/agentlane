@@ -569,7 +569,7 @@ async function execFor(deps: EnvDeps, entered: Entered, aim: Aim, together: Toge
   let env = laneEnvironment(deps.env, lane, config, dir, await phoneVariables(deps, config, seen, problem));
   if (seen.openPhones.length > 1 && !aim.screen) env = without(env, [envName('PLATFORM')]);
   if (!phone) env = without(env, [RUNNER_TOKEN_ENV]);
-  if (on !== null) env[ON_ENV] = on;
+  if (on !== null && aim.screen) env = { ...env, [ON_ENV]: on, [envName('PLATFORM')]: aim.screen.platform };
   if (seen.openPhones.length + seen.openBrowsers.length > 0) env[EXEC_CALL_ENV] = `${call.start}\n${call.command}`;
   await Promise.all(
     phones.map(async kept => {
