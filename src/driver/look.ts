@@ -80,7 +80,7 @@ function subtree(all: readonly Element[], within: string): Element[] | null {
   return all.filter(element => inside.has(element.index));
 }
 
-/** The first element on screen, in `within` when given, with the id `wanted` or that text in it, in words; null with none. */
+/** The element on screen, in `within` when given, that says least beside the id or text `wanted`, in words; null with none. */
 export function elementShowing(read: ScreenRead, wanted: string, within?: string): string | null {
   if (!read.readable) return null;
   const all = elementsOf(read);
@@ -90,8 +90,11 @@ export function elementShowing(read: ScreenRead, wanted: string, within?: string
     (node.id === wanted ||
       node.id.slice(node.id.lastIndexOf('/') + 1) === wanted ||
       [node.label, node.text, node.value, node.hint].some(text => containsText(text, wanted)));
-  const element = scope.find(shows);
-  return element ? describeElement(element) : null;
+  const [closest] = scope
+    .filter(shows)
+    .map(element => describeElement(element))
+    .sort((a, b) => a.length - b.length);
+  return closest ?? null;
 }
 
 function isStatusBar(element: Element, read: ReadableScreen): boolean {
