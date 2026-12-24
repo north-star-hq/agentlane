@@ -15,7 +15,7 @@ import {
 } from './devices/controls.ts';
 import { DeviceStateError, requireBooted } from './devices/common.ts';
 import { resetAndroidApp, resetApp, type UpBuild } from './devices/reset-app.ts';
-import { APP_ID_ENV, ON_ENV, PLATFORM_ENV } from './hooks/env.ts';
+import { APP_ID_ENV, APP_NAME_ENV, ON_ENV, PLATFORM_ENV } from './hooks/env.ts';
 import type { HookRun } from './hooks/run.ts';
 import type { SimTools } from './devices/tools.ts';
 import { createXcrunTools, DeviceCommandError } from './devices/xcrun.ts';
@@ -75,11 +75,12 @@ import { CLI, TOOL } from './name.ts';
 import { namesIn } from './on-names.ts';
 import { aimedOn, fromIt, jsonFromIt, oneCall, onIt, upIt } from './printed.ts';
 import type { ProcessTable } from './processes.ts';
-import { asMobile, loadLaneConfig, ProjectConfigError, type MobileConfig } from './project/config.ts';
+import { asMobile, loadLaneConfig, loadProjectConfig, ProjectConfigError, type MobileConfig } from './project/config.ts';
 import { formatTime, shellQuote } from './registry/format.ts';
 import { NotClaimed, Refusal, UsageError } from './registry/refusal.ts';
 import { touchLane } from './registry/touch.ts';
 import type { Lane } from './registry/types.ts';
+import { goneFrom } from './up/aim.ts';
 import { configOf, laneDir, readRowRecord, startsSignedOut, upPlatforms, type OnRecord, type UpRecord } from './up/lane-files.ts';
 import { upAppFile, upInstallsFix } from './up/up-app.ts';
 import { SWEEP_INTERVAL_MS } from './up/sweep.ts';
@@ -143,7 +144,8 @@ export const DRIVER_HELP: UsageGroup<(typeof DRIVER_COMMANDS)[number]> = {
                --env NAME=VALUE  a flow variable (repeatable); --env ios:NAME=VALUE sets it for the
                                phone called ios alone, over a value for all of them
                A flow also gets its phone's name as ${ON_ENV}, its platform as ${PLATFORM_ENV},
-               and the id of the app up installed, or --app-id, as ${APP_ID_ENV}.
+               the id of the app up installed, or --app-id, as ${APP_ID_ENV}, and with several
+               apps in agentlane.json that app's name there as ${APP_NAME_ENV}.
 `,
     screenshot: `  screenshot Save the screen as a JPEG (a browser's as a PNG) and print its path.
                --out <file>    where to write it
@@ -1225,6 +1227,8 @@ function laneAppConfig(
   if (!fs.existsSync(file)) {
     throw new DriverError(`${file}, which up read for lane ${lane.id}, is gone`, up);
   }
+  const gone = goneFrom(loadProjectConfig(file), screen);
+  if (gone) throw new DriverError(`${gone.problem}, so reset-app has no app to put back`, gone.fix);
   const config = asMobile(loadLaneConfig(file, platform, 'appName' in record ? record.appName : null));
   if (config?.platform !== platform) throw new DriverError(`${file} no longer declares an ${name} app`, up);
   if (config.app.bundleId !== record.bundleId) {

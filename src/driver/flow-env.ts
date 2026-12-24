@@ -1,4 +1,4 @@
-import { APP_ID_ENV, ON_ENV, PLATFORM_ENV } from '../hooks/env.ts';
+import { APP_ID_ENV, APP_NAME_ENV, ON_ENV, PLATFORM_ENV } from '../hooks/env.ts';
 import { listed } from '../registry/format.ts';
 import { UsageError } from '../registry/refusal.ts';
 import { findScreen, sharedName, type LaneScreen } from '../registry/screens.ts';
@@ -48,8 +48,8 @@ function phoneMeant(called: readonly CallerLane[], { on, name }: { on: string; n
 }
 
 /**
- * The variables of the flow each phone of `called` runs, by the phone's row: its name, platform and app, then what the call
- * gives every phone, then what it gives that one. Refuses a value for a phone the call isn't for.
+ * The variables of the flow each phone of `called` runs, by the phone's row: its name, its platform, and its app by name
+ * and id, then what the call gives every phone, then what it gives that one. Refuses a value for a phone the call isn't for.
  */
 export function flowEnvs(
   called: readonly CallerLane[],
@@ -58,9 +58,15 @@ export function flowEnvs(
 ): Map<string, Record<string, string>> {
   const own = one.map(({ on, name, value }) => ({ row: phoneMeant(called, { on, name }).row.id, name, value }));
   return new Map(
-    called.map(({ stateDir, screen: { name, platform, row } }) => {
+    called.map(({ stateDir, screen: { name, platform, app: appName, row } }) => {
       const app = appId ?? readRowRecord(laneDir(stateDir, row.id))?.bundleId ?? undefined;
-      const env = { [ON_ENV]: name, [PLATFORM_ENV]: platform, ...(app === undefined ? {} : { [APP_ID_ENV]: app }), ...every };
+      const env = {
+        [ON_ENV]: name,
+        [PLATFORM_ENV]: platform,
+        ...(appName === null ? {} : { [APP_NAME_ENV]: appName }),
+        ...(app === undefined ? {} : { [APP_ID_ENV]: app }),
+        ...every,
+      };
       return [row.id, { ...env, ...Object.fromEntries(own.flatMap(o => (o.row === row.id ? [[o.name, o.value]] : []))) }];
     }),
   );

@@ -3,6 +3,7 @@ import {
   forApp,
   forPlatform,
   NoSuchApp,
+  upEach,
   viewFor,
   type PlatformConfig,
   type ProjectConfig,
@@ -29,6 +30,9 @@ export interface Aim {
   /** What the lane has by that name; null when this `up` adds it. */
   screen: LaneScreen | null;
 }
+
+/** A phone or browser the lane has or had: its name, and what it is. */
+export type Known = Pick<LaneScreen, 'name' | 'platform' | 'app'>;
 
 const KIND: Readonly<Record<ProjectPlatform, string>> = { ios: 'an iOS phone', android: 'an Android phone', web: 'a browser' };
 
@@ -77,6 +81,41 @@ function unnamed(config: PlatformConfig, screens: readonly LaneScreen[]): Aim {
   return { name, config, screen: null };
 }
 
+/** What to do about a phone or browser whose app the config has no more: it is given back, and the lane is up without it. */
+export function goneFix(error: NoSuchApp, { name }: Pick<LaneScreen, 'name'>): string {
+  return `run ${CLI} release --on ${name}, which gives ${name} back and keeps the lane; then ${error.fix}`;
+}
+
+/** The app of a phone or browser the lane has is not in the config's `apps` any more; its fix gives that one back first. */
+export class GoneApp extends NoSuchApp {
+  constructor(error: NoSuchApp, screen: Pick<LaneScreen, 'name'>) {
+    super(error.problem, goneFix(error, screen), '; nothing was changed');
+    this.name = 'GoneApp';
+  }
+}
+
+/** The config for a phone or browser the lane has; refused, with what to do about it, once its app has left `apps`. */
+function viewOn(located: ProjectConfig, screen: Known): PlatformConfig {
+  try {
+    return viewFor(located, screen);
+  } catch (error) {
+    if (!(error instanceof NoSuchApp) || located.apps.length === 0) throw error;
+    throw new GoneApp(error, screen);
+  }
+}
+
+/** Why `apps` has no app any more for a phone or browser the lane has, and what to do about it; null while it has one. */
+export function goneFrom(config: ProjectConfig, screen: Known): GoneApp | null {
+  try {
+    viewOn(config, screen);
+    return null;
+  } catch (error) {
+    if (error instanceof GoneApp) return error;
+    if (error instanceof NoSuchApp) return null;
+    throw error;
+  }
+}
+
 function has(screens: readonly LaneScreen[]): string {
   return screens.length === 0 ? 'the lane has no phone or browser yet' : `the lane has ${names(screens)}`;
 }
@@ -90,7 +129,7 @@ export function aimUp(located: PlatformConfig, asked: Asked, screens: readonly L
   const { on, platform, app } = asked;
   const view = () => {
     if (app !== undefined) return forApp(located, app, platform);
-    return platform === undefined ? located : forPlatform(located, platform);
+    return platform === undefined ? located : forPlatform(located, platform, on);
   };
   if (on === undefined) return unnamed(view(), screens);
   const found = findScreen(screens, on);
@@ -106,7 +145,7 @@ export function aimUp(located: PlatformConfig, asked: Asked, screens: readonly L
         `pick another name, or run ${CLI} up --on ${screen.name} for the one that has it`,
       );
     }
-    return { name: screen.name, config: viewFor(located, screen), screen };
+    return { name: screen.name, config: viewOn(located, screen), screen };
   }
   const kind = PROJECT_PLATFORMS.find(p => p === on);
   if (kind) {
@@ -124,7 +163,9 @@ export function aimUp(located: PlatformConfig, asked: Asked, screens: readonly L
     checkName(on, located.platform);
     throw new UsageError(
       `nothing in this lane is called '${on}': ${has(screens)}; nothing was changed`,
-      `to add a phone or browser by that name, say what it is: ${CLI} up --platform ${located.platform} --on ${on}`,
+      located.apps.length > 1
+        ? `to add a phone or browser by that name, say which app it is for: run ${upEach(located.apps, undefined, on)}`
+        : `to add a phone or browser by that name, say what it is: ${CLI} up --platform ${located.platform} --on ${on}`,
     );
   }
   const config = listedApp ? forApp(located, on, platform) : view();
@@ -133,11 +174,7 @@ export function aimUp(located: PlatformConfig, asked: Asked, screens: readonly L
 }
 
 /** The options of the `up` that brings `screen` up again, as short as they can be: none for the project's usual one. */
-export function upOptionsFor(
-  located: PlatformConfig,
-  screen: Pick<LaneScreen, 'name' | 'platform'>,
-  screens: readonly LaneScreen[],
-): string {
+export function upOptionsFor(located: PlatformConfig, screen: Known, screens: readonly LaneScreen[]): string {
   try {
     if (aimUp(located, {}, screens).name === screen.name) return '';
   } catch (error) {
@@ -147,14 +184,12 @@ export function upOptionsFor(
 }
 
 /** The options of the `up` that brings `screen` up again by its name, with what it is when the lane has none by that name. */
-export function namingOptions(
-  located: PlatformConfig | null,
-  screen: Pick<LaneScreen, 'name' | 'platform'>,
-  screens: readonly LaneScreen[],
-): string {
-  const { name, platform } = screen;
-  const says = name === platform || screens.some(s => s.name === name) || (located?.apps ?? []).some(a => a.name === name);
-  return `${says ? '' : ` --platform ${platform}`}${namedOption(screen)}`;
+export function namingOptions(located: PlatformConfig | null, screen: Known, screens: readonly LaneScreen[]): string {
+  const { name, platform, app } = screen;
+  if (name === platform || screens.some(s => s.name === name)) return namedOption(screen);
+  const its = located?.apps.find(a => a.name === (app ?? name));
+  const says = its && (its.baseApp?.platform ?? WEB_PLATFORM) === platform;
+  return `${says ? '' : ` --platform ${platform}`}${namedOption(screen)}${its && its.name !== name ? ` --app ${its.name}` : ''}`;
 }
 
 /** The option that names a phone or browser the lane has. */

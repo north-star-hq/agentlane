@@ -67,6 +67,7 @@ import type { Teardown } from './up/release.ts';
 import { laneDir, LANE_FILES_KEEP_MS, noteGivenBack, pruneEndedLaneFiles } from './up/lane-files.ts';
 import { deadHolder } from './up/park.ts';
 import { runPark } from './park-cli.ts';
+import { stopLeftBundlers } from './up/idle-bundlers.ts';
 import { tearDownLane, tearDownScreen } from './up/release.ts';
 import { tearDownEndedResources } from './up/resources.ts';
 import { slimEmulator } from './up/emulator.ts';
@@ -814,7 +815,8 @@ async function releaseOne(deps: CliDeps, who: Owner, folder: string, name: strin
       } finally {
         letEnginesStart(dir, screen.row.id, deps.processes);
       }
-      const all = merged([undone, ...(await stopEndedBrowsers(tools.browser, registry, dir, tools.clock))]);
+      const left = given ? [await stopLeftBundlers(tools, registry, ref)] : [];
+      const all = merged([undone, ...left, ...(await stopEndedBrowsers(tools.browser, registry, dir, tools.clock))]);
       const problems = all.filter(t => t.lane === lane.id).flatMap(t => t.problems);
       if (json) deps.stdout(`${JSON.stringify({ released: [], givenBack: given, notes, teardowns: all }, null, 2)}\n`);
       else {

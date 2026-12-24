@@ -240,7 +240,7 @@ test('with two websites a plain up opens the first and doctor agrees, while --pl
   const lines: string[] = [];
   const deps = { ...w.deps(), log: (line: string) => lines.push(line) };
   assert.equal(await runUpCommand('up', ['--platform', 'web'], deps, () => undefined), 2);
-  assert.match(lines.join('\n'), /shop and admin, so nothing was started\nto fix: run .* up with no --platform/);
+  assert.match(lines.join('\n'), /shop and admin, so nothing was started\nto fix: run \S+ up --on shop, or \S+ up --on admin$/);
   assert.deepEqual(readRegistryStatus({ dir: w.state, processes: systemProcesses }).lanes, []);
 
   const shop = await up(w.deps(), OPTIONS);
@@ -297,6 +297,11 @@ test('a parked lane whose phone app was renamed comes back with the rest, says w
   const gone =
     /came back without driver: .* lists no app driver; .*\nto fix: run \S+ release --on driver, .* keeps the lane; then run \S+ up --platform ios, which brings up courier/;
   assert.match(await wake(named('driver')), gone);
+  const called: string[] = [];
+  const onGone = { ...w.deps(), log: (line: string) => called.push(line) };
+  assert.equal(await runUpCommand('exec', ['--on', 'driver', '--', 'true'], onGone, () => undefined), 1);
+  assert.match(called.join('\n'), /could not bring driver .* back: .* lists no app driver; /);
+  assert.equal(called.join('\n').split('to fix: ').length, 2, 'it says one thing to do');
   const services_ = w.processes().map(p => p.service);
   assert.deepEqual(services_.sort(), ['api', 'site']);
   const plain = await up(w.deps(), OPTIONS);

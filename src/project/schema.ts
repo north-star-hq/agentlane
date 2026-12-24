@@ -157,8 +157,7 @@ export const projectSchema = {
     web: { $ref: '#/$defs/web' },
     apps: {
       type: 'object',
-      description:
-        "The project's apps by name, for a project with several on one backend, such as a shop and its admin site. It takes the place of `app` and `web`. An app with a `platform` is a phone app and takes the fields of `app`; one without is a website and takes the fields of `web`. `up` brings up the first app listed. `up --platform` brings up the only app that can run there, and refuses when several can. A name is lowercase letters, digits and dashes, starts with a letter, and is not ios, android, web or all.",
+      description: `The project's apps by name, for a project with several on one backend, such as a shop and its admin site. It takes the place of \`app\` and \`web\`. An app with a \`platform\` is a phone app and takes the fields of \`app\`; one without is a website and takes the fields of \`web\`. \`up\` brings up the first app listed, and \`up --on <name>\` the one named. \`up --platform\` brings up the only app that can run there, and refuses when several can. A hook gets the name of the app it runs for in $${ENV_PREFIX}_APP_NAME. A name is lowercase letters, digits and dashes, starts with a letter, and is not ios, android, web or all.`,
       minProperties: 1,
       propertyNames: { pattern: ON_NAME_PATTERN },
       additionalProperties: {

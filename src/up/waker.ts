@@ -10,9 +10,8 @@ import { Refusal, UsageError } from '../registry/refusal.ts';
 import { describeWait, readLane, readScreens, readTie, Registry } from '../registry/registry.ts';
 import type { LaneScreen } from '../registry/screens.ts';
 import type { ClaimedDevice, Lane } from '../registry/types.ts';
-import { namedOption } from './aim.ts';
+import { GoneApp, goneFix, namedOption } from './aim.ts';
 import { hasCompany } from './apart.ts';
-import { goneFix } from './checked.ts';
 import type { EnvDeps } from './deps.ts';
 import { returningEmulator, slimEmulator } from './emulator.ts';
 import {
@@ -398,7 +397,8 @@ function whyNot(error: unknown): string {
 function leftAway(lane: Lane, screen: LaneScreen, error: unknown): string {
   const { name } = screen;
   if (error instanceof NoSuchApp) {
-    return `lane ${lane.id} came back without ${name}: ${error.problem}\nto fix: ${goneFix(error, screen)}`;
+    const fix = error instanceof GoneApp ? error.fix : goneFix(error, screen);
+    return `lane ${lane.id} came back without ${name}: ${error.problem}\nto fix: ${fix}`;
   }
   const fix = error instanceof UsageError ? `${error.fix}; then ` : '';
   return `lane ${lane.id} came back without ${name}, which stays put away: ${whyNot(error)}\nto fix: ${fix}${CLI} up${namedOption(screen)}   (tries again; the rest of the lane is up)`;
@@ -422,9 +422,10 @@ function screensNow(deps: EnvDeps, lane: Lane): LaneScreen[] {
 /**
  * Brings back the phones and browsers beside the lane's own that were put away with the lane, all but `except`, or `only` one,
  * side by side: the lane's first phone gets its place first, then those the call is for, then the others as the lane lists them.
- * One that can't come back stays put away and is said to: the lane goes on without it. One the call is for and that finds
- * no room is left to the call, which waits for it. None is waited for here but, with `whole`, for a wake of the lane by a
- * call for none in particular, its first phone and its first browser: without room for one of those two, that wake fails.
+ * One that can't come back stays put away and is said to: the lane goes on without it. One the call is for is left to the
+ * call where it finds no room, which the call waits for, or its app has left the config, which the call says. None is
+ * waited for here but, with `whole`, for a wake of the lane by a call for none in particular, its first phone and its first
+ * browser: without room for one of those two, that wake fails.
  */
 export async function bringBackBeside(
   deps: EnvDeps,
@@ -453,10 +454,8 @@ export async function bringBackBeside(
           await bringBackNamed(deps, lane, { id: row.id, name }, { waits: needed.includes(screen), say, placed });
         } catch (error) {
           settleWake(entry, handle, error);
-          if (error instanceof Refusal) {
-            if (needed.includes(screen)) throw error;
-            if (asked.includes(name)) return;
-          }
+          if (error instanceof Refusal && needed.includes(screen)) throw error;
+          if ((error instanceof Refusal || error instanceof GoneApp) && asked.includes(name)) return;
           if (!(error instanceof NoSuchApp)) back.failed.set(name, error);
           say(leftAway(lane, screen, error));
           return;

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { ENV_PREFIX, envName } from '../name.ts';
-import type { ProjectConfig } from '../project/config.ts';
+import { isOthersBundler, type ProjectConfig } from '../project/config.ts';
 import { BUILT_IN_SERVICE_TYPES, WEB_PLATFORM } from '../project/schema.ts';
 import { USER_TEMP_ENV } from '../driver/paths.ts';
 import { OWNER_PID_ENV, ownerPin } from '../registry/owner.ts';
@@ -26,6 +26,8 @@ export const EVIDENCE_ENV = envName('EVIDENCE');
  */
 export const ON_ENV = envName('ON');
 export const PLATFORM_ENV = envName('PLATFORM');
+/** Which of the config's `apps` a hook, a command under `exec` or a flow is for, by its name there. */
+export const APP_NAME_ENV = envName('APP_NAME');
 /** The phone: a simulator's UDID or an emulator's adb serial. */
 export const DEVICE_ENV = envName('DEVICE');
 /** For a flow under `run`: the app id `up` installed on its phone. */
@@ -70,6 +72,18 @@ export function portVariable(service: string): string {
   return envName(`${service.toUpperCase().replaceAll('-', '_')}_PORT`);
 }
 
+/**
+ * The port that the variable of a service type names, such as AGENTLANE_METRO_PORT: that of the lane's only service of the
+ * type. For an app of `apps` it is that of the app's own bundler or website, and never of a bundler that only others use.
+ */
+function portOfType(type: string, lane: LaneInfo, config: ProjectConfig | null): number | undefined {
+  const all = lane.ports.filter(p => p.type === type);
+  const app = config !== null && config.appName !== null ? config : null;
+  const own = all.filter(p => p.service === (app?.app ? app.app.bundler : app?.web?.service));
+  const [only, ...others] = own.length > 0 ? own : all.filter(p => !(app && isOthersBundler(app, p.service)));
+  return others.length === 0 ? only?.port : undefined;
+}
+
 /** The web app's URL on this lane's port for its service, or null when the config has no web app or the lane no port. */
 export function webUrl(config: ProjectConfig | null, lane: LaneInfo): string | null {
   const web = config?.web;
@@ -93,11 +107,11 @@ export function laneVariables(
   if (config?.platform === WEB_PLATFORM) vars[PLATFORM_ENV] = WEB_PLATFORM;
   else if (lane.device) vars[PLATFORM_ENV] = lane.device.platform;
   if (lane.device) vars[DEVICE_ENV] = lane.device.serial ?? lane.device.id;
+  if (config !== null && config.appName !== null) vars[APP_NAME_ENV] = config.appName;
   for (const p of lane.ports) vars[portVariable(p.service)] = String(p.port);
   for (const type of BUILT_IN_SERVICE_TYPES) {
-    const ofType = lane.ports.filter(p => p.type === type);
-    const [only] = ofType;
-    if (!(portVariable(type) in vars) && ofType.length === 1 && only) vars[portVariable(type)] = String(only.port);
+    const port = portVariable(type) in vars ? undefined : portOfType(type, lane, config);
+    if (port !== undefined) vars[portVariable(type)] = String(port);
   }
   const url = webUrl(config, lane);
   if (url !== null) vars[WEB_URL_ENV] = url;

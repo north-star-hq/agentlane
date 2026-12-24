@@ -73,7 +73,8 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
              and what to do, and leaves no lane and no file.
                --platform <name>     ios, android or web (default: the config's app.platform, or
                                      web when it declares only a web app). In a config with apps,
-                                     the only app that can run there (default: the first listed)
+                                     the only app that can run there (default: the first listed);
+                                     with several, name one with --on or --app
                                      Several with commas, as in ios,android, come up side by side
                                      in one lane, its setup, servers and data once. One that fails
                                      leaves the others up, and up says which are ready
@@ -83,6 +84,9 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
                                      web, an app of the config's apps, or a name of your own with
                                      --platform, as in up --platform ios --on tablet. The lane's
                                      others stay as they are; release --on <name> gives one back
+               --app <name>          which of the config's apps it is for, when --on gives it a name
+                                     of your own: up --on seller --app shop opens a second browser
+                                     on the shop
                --device-type <name>  the phone or tablet to make, such as 'iPhone SE (3rd generation)' or
                                      small_phone. The names there are:
                                      ${CLI} device types
@@ -284,17 +288,19 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
       worktree: { type: 'string' },
       platform: { type: 'string' },
       on: { type: 'string' },
+      app: { type: 'string' },
       'device-type': { type: 'string' },
       signin: { type: 'boolean', default: false },
       json: { type: 'boolean', default: false },
     },
   });
   const targets = targetsOf(values);
-  const [{ platform, on }] = targets;
+  const [{ platform, on, app }] = targets;
   if (values['no-app']) {
     excludedByNoApp([
       ['--platform', platform !== undefined],
       ['--on', values.on !== undefined],
+      ['--app', app !== undefined],
       ['--device-type', values['device-type'] !== undefined],
       ['--signin', values.signin],
       ['--no-cache', values['no-cache']],
@@ -315,7 +321,7 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
     const ends = await upTogether(deps, options, targets, (target, run) => endOf(target, run, args, deps));
     return printEnds(ends, values.json, deps, stdout);
   }
-  const result = await up(deps, { ...options, platform, on, app: !values['no-app'] });
+  const result = await up(deps, { ...options, platform, on, app: values['no-app'] ? false : app });
   const { ok } = result.doctor;
   const summary = upSummary(result);
   if (values.json) stdout(`${JSON.stringify(shownOf(result, summary), null, 2)}\n`);
@@ -324,8 +330,9 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
   return ok ? 0 : EXIT_FAILED;
 }
 
-/** The phones and browsers an `up` names: one of each platform listed, or one of each name. */
-function targetsOf(values: { platform?: string | undefined; on?: string | undefined }): [UpTarget, ...UpTarget[]] {
+/** The phones and browsers an `up` names: one of each platform listed, or one of each name, all for `--app` where it is given. */
+function targetsOf(values: Partial<Record<'platform' | 'on' | 'app', string>>): [UpTarget, ...UpTarget[]] {
+  const { app } = values;
   const [platform, ...platforms] = [...new Set(values.platform?.split(',').map(p => p.trim()))].map(parsePlatform);
   const [on, ...names] = [...new Set(values.on === undefined ? [] : namesIn(values.on))];
   if (platforms.length > 0 && on !== undefined) {
@@ -334,7 +341,11 @@ function targetsOf(values: { platform?: string | undefined; on?: string | undefi
       `bring up each by itself, as in ${CLI} up --platform ${platform ?? ''} --on ${on}`,
     );
   }
-  return [{ platform, on }, ...platforms.map(p => ({ platform: p })), ...names.map(name => ({ platform, on: name }))];
+  return [
+    { platform, on, app },
+    ...platforms.map(p => ({ platform: p, app })),
+    ...names.map(name => ({ platform, on: name, app })),
+  ];
 }
 
 /** How the `up` of one phone or browser ended, among those of one call. */
@@ -345,8 +356,13 @@ interface UpEnd {
   result: UpResult | null;
 }
 
-async function endOf(target: UpTarget, run: () => Promise<UpResult>, args: string[], { env }: EnvDeps): Promise<UpEnd> {
-  const name = target.on ?? target.platform ?? '';
+async function endOf(
+  target: UpTarget & { name?: string | undefined },
+  run: () => Promise<UpResult>,
+  args: string[],
+  { env }: EnvDeps,
+): Promise<UpEnd> {
+  const name = target.name ?? target.on ?? target.platform ?? '';
   try {
     const result = await run();
     const { ok } = result.doctor;

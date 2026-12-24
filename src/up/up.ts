@@ -73,7 +73,14 @@ import type {
 } from '../project/config.ts';
 import { envNotes, type WorkedOut, type WorkedOutIos } from '../project/detect.ts';
 import { expoBuildLack, isExpoBuild } from '../project/expo.ts';
-import { asMobile, findProjectConfig, loadLaneConfig, loadProjectConfig, withoutApp } from '../project/config.ts';
+import {
+  asMobile,
+  findProjectConfig,
+  isOthersBundler,
+  loadLaneConfig,
+  loadProjectConfig,
+  withoutApp,
+} from '../project/config.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
 import { missingEnvFiles } from '../project/signs.ts';
 import { otherWorktrees } from '../project/worktree.ts';
@@ -146,6 +153,7 @@ import { runSetupHook } from './cut-install.ts';
 import type { EnvDeps } from './deps.ts';
 import { checkedOf } from './checked.ts';
 import type { DoctorReport } from './doctor.ts';
+import { serversTurnFile, stopIdleBundlers } from './idle-bundlers.ts';
 import { bringUpMark, checkVariables, insideBringUp, type LaneSeat } from './exec-up.ts';
 import { forNoOther } from './no-phone.ts';
 import { attemptId } from './park.ts';
@@ -357,6 +365,8 @@ interface PhoneCtx extends DeviceCtx {
   company: boolean;
   /** Whether this phone was put away and comes back now. */
   returning: boolean;
+  /** What `up` recorded of another app it brought up on this phone before, which this one takes over from; null without one. */
+  takenOver: UpRecord | OnRecord | null;
 }
 
 function say({ deps, command, prefix }: Pick<Ctx, 'deps' | 'command' | 'prefix'>, line: string): void {
@@ -987,6 +997,11 @@ async function deviceSteps(
   const signs = ctx.config.hooks.signin !== undefined && (!second || record?.hookSignsIn === true);
   const returning = ctx.returning || record?.app !== undefined;
   const fresh = await ownAppData(ctx, run, second);
+  if (ctx.takenOver) {
+    const cleared: Teardown = { lane: ctx.ref.id, notes: [], problems: [] };
+    await clearDeviceState(deps, registry.dir, row, ctx.takenOver, cleared);
+    for (const line of [...cleared.notes, ...cleared.problems]) run.say(line);
+  }
   const build = await run.step(
     'build',
     () => buildTurn(ctx, run)(() => buildApp(ctx, options.cacheMode)).finally(built),
@@ -1423,6 +1438,14 @@ interface Placed {
   replacedDriver: BrowserDriverName | null;
 }
 
+/** The same once this `up` is noted as the one at work there. */
+interface PlacedUp extends Placed {
+  /** The lane's record before it. */
+  previous: UpRecord | null;
+  /** What the record had of another app on the phone; null for the same one, a browser or a new phone. */
+  takenOver: UpRecord | OnRecord | null;
+}
+
 /** What a claim got; `typed` to say the phone's device type too, where the lane has more than one or one was named. */
 function describeClaim({ lane, row, created, added }: Placed, typed: boolean): string {
   const seen = seenFrom(lane, { own: row.id === lane.id, row });
@@ -1775,7 +1798,7 @@ function upTurn(
 function lanesTurn(deps: EnvDeps, me: ProcessIdentity | undefined, seat: LaneSeat, lane: Lane, run: Run): Turn {
   if (insideBringUp(deps, seat)) return work => work();
   return upTurn(deps, me, run, {
-    file: path.join(laneDir(seat.state, lane.id), 'servers.lock'),
+    file: serversTurnFile(seat.state, lane.id),
     folder: lane.worktree,
     who: 'another up of this lane',
     doing: `starting lane ${lane.id}'s servers and data`,
@@ -2021,8 +2044,12 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     const before = waking ? null : (aim?.screen?.row ?? held?.lane ?? null);
     const made: { lane: LaneRef | null } = { lane: null };
     /** Records that this up starts for what it was given, before any other `up` is given the same, and returns the record before. */
-    const noteStarting = ({ lane, row, created, added }: Placed): UpRecord | null => {
+    const noteStarting = ({ lane, row, created, added }: Placed): Pick<PlacedUp, 'previous' | 'takenOver'> => {
       const dir = laneDir(state, lane.id);
+      const had = readRowRecord(laneDir(state, row.id));
+      const stayed = before?.id === row.id && before.device?.id === row.device?.id;
+      const takenOver = mobile && had?.bundleId && had.bundleId !== mobile.app.bundleId && stayed ? had : null;
+      const taking = takenOver ? { pinned: false } : {};
       const now = deps.clock.now();
       const stays = (stamp: AppStamp) => keepsStamp(stamp, before, woken.length > 0, row, options.stampOfWake);
       const previous = readUpRecord(dir);
@@ -2052,6 +2079,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
         const madeLane = created || previous?.unwritten?.madeLane === true;
         changeUpRecord(dir, record => ({
           ...ownRecord(record, { lane: lane.id, config, mobile, now, stays, deviceType: type?.deviceType }),
+          ...taking,
           ...signsIn(record, kind !== null && ownPlatforms(record).includes(kind)),
           ...(first ? { unwritten: { madeLane } } : {}),
           ...upStarting(record, config.platform, me, attempt.run),
@@ -2073,6 +2101,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
             ...(row.device ? { phone: typeOf(row.device) } : {}),
             ...signsIn(record, record !== null),
             ...keptFacts(record, stays),
+            ...taking,
             ...upStarting(record, upFor.platform, me, attempt.run),
             updatedAt: now,
           });
@@ -2080,7 +2109,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
         });
       }
       attempt.dir = laneDir(state, row.id);
-      return previous;
+      return { previous, takenOver };
     };
     let claiming = claimTurn(deps, me, seat, aim?.name ?? null, run);
     /** Goes on under the name this up gets instead of the one that another gave its own phone or browser just before. */
@@ -2127,7 +2156,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
                 const placed = await place(registry, wants, there, ref => {
                   made.lane = ref;
                 });
-                return { ...placed, company, previous: noteStarting(placed) };
+                return { ...placed, company, ...noteStarting(placed) };
               });
               if (got) return got;
               goBy(aim?.name ?? '');
@@ -2189,8 +2218,9 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     const mine = placed.created || leftover;
     if (first) firstLane = { ctx, own: mine };
     const firstApp = first && isIosStart(first) ? { first } : {};
-    const phone = (platform: Platform, name: string): Pick<PhoneCtx, 'name' | 'same' | 'company' | 'returning'> => ({
+    const phone = (platform: Platform, name: string): Omit<PhoneCtx, keyof DeviceCtx> => ({
       name,
+      takenOver: placed.takenOver,
       same: () => {
         const mine = {
           row: row.id,
@@ -2223,15 +2253,19 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       const seenThere = forServer({ lane: known, config: wide, ups, screens }, service);
       return { deps, registry, ref, dir, ...seenThere, env: serverEnvironment(runEnv, { ...seenThere, screens }, dir) };
     };
+    /** What the lane runs, but for bundlers that only other apps of the project load from, which are for their own `up`. */
+    const ownServices = () => lanes().needs.services.filter(service => !isOthersBundler(ctx.config, service.name));
     const servers = () =>
       turn(async () => {
-        for (const service of lanes().needs.services) {
+        for (const service of ownServices()) {
           await run.step(
             `service ${service.name}`,
             () => ensureService(whole(service), service),
             detail => detail,
           );
         }
+        const left = await stopIdleBundlers(deps, registry, ref);
+        for (const line of [...left.notes, ...left.problems]) run.say(line);
       });
 
     const approval =
@@ -2373,7 +2407,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
           ownerState: 'alive',
           folder: folder.worktree,
           checked: brought ? [checkedOf({ stateDir: state, located: project(), lane: fresh, screens }, brought, ctx.config)] : [],
-          services: lanes().needs.services,
+          services: ownServices(),
           readyEnv: checkVars,
         }),
       report => (report.ok ? 'ready' : `${String(report.checks.filter(c => !c.ok).length)} check(s) failed`),

@@ -11,7 +11,7 @@ import {
 import { WEB_PLATFORM } from '../project/schema.ts';
 import type { LaneScreen } from '../registry/screens.ts';
 import type { LaneInfo } from '../registry/types.ts';
-import { seenFrom, upOptionsFor } from './aim.ts';
+import { goneFix, goneFrom, seenFrom, upOptionsFor } from './aim.ts';
 import type { Checked } from './doctor.ts';
 import { configOf, laneDir, laneUpFor, ownPlatforms, readRowRecord, type UpFor, type UpRecord } from './lane-files.ts';
 import { upForRow, upNamed } from './up-command.ts';
@@ -60,11 +60,6 @@ export function checkedOf(view: LaneView, screen: Screen, config?: ProjectConfig
   };
 }
 
-/** What to do about a phone or browser whose app the config has no more: it is given back, and the lane is up without it. */
-export function goneFix(error: NoSuchApp, { name }: Pick<LaneScreen, 'name'>): string {
-  return `run ${CLI} release --on ${name}, which gives ${name} back and keeps the lane; then ${error.fix}`;
-}
-
 /**
  * Every phone and browser the lane has, or should have since `up` brought it up for them: its own first. One the lane's own
  * row should hold and doesn't is among them, but not a phone that agentlane 0.8.0 or earlier replaced there with one of the
@@ -92,7 +87,10 @@ export function laneChecked(view: LaneView, record: UpRecord | null): Checked[] 
   ];
 }
 
-/** What the lane was brought up for and has no phone or browser for any more, with the command that brings each up again. */
+/**
+ * What the lane was brought up for and has no phone or browser for any more, with the command that brings each up again.
+ * One whose app has left the config since is left out.
+ */
 export function givenBackOf(
   { stateDir, located, lane, screens }: LaneView,
   record: UpRecord | null,
@@ -100,7 +98,7 @@ export function givenBackOf(
   const own = ownPlatforms(record);
   const gone = (up: UpFor) => !screens.some(s => s.name === up.name) && !own.some(platform => platform === up.name);
   return laneUpFor(record)
-    .filter(gone)
+    .filter(up => gone(up) && (up.config !== located.file || goneFrom(located, up) === null))
     .map(up => {
       const elsewhere = up.config !== located.file && fs.existsSync(up.config);
       return {

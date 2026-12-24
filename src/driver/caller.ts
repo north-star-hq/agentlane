@@ -23,7 +23,7 @@ import { canPutAway, idlePhoneLines, usePhone } from '../up/phone-use.ts';
 import { lostSince, type ReturnedDeps } from '../up/returned.ts';
 import { upForRow } from '../up/up-command.ts';
 import { enterLane, type LaneWaker } from '../up/wake.ts';
-import { addCommand } from './add-command.ts';
+import { addBrowserCommand, addCommand } from './add-command.ts';
 import {
   chooseScreens,
   isPhone,
@@ -143,7 +143,7 @@ export function laneOfCaller(caller: Caller): LaneOfCaller {
 
 /** The command that gives a lane what a call needs, when it has nothing of that kind. */
 function addFitting({ lane, stateDir }: LaneOfCaller, need: ScreenKind): string {
-  if (need === 'browser') return `${CLI} up --platform web   (it claims a browser and opens the web app in it)`;
+  if (need === 'browser') return addBrowserCommand(stateDir, lane);
   if (need === 'device') return addCommand(stateDir, lane, null);
   const last = readUpRecord(laneDir(stateDir, lane.id))?.released?.at(-1);
   return last === undefined ? `${CLI} up` : addCommand(stateDir, lane, last);

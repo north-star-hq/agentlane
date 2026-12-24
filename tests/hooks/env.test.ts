@@ -4,6 +4,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { HOOK_LOCALE, hookLocale, laneEnvironment, laneVariables, hookEnvironment } from '../../src/hooks/env.ts';
 import { HookFailed, runHook } from '../../src/hooks/run.ts';
+import { forApp, parseProjectConfig } from '../../src/project/config.ts';
 import type { Lane } from '../../src/registry/types.ts';
 import { tempDir } from '../support/fakes.ts';
 
@@ -58,6 +59,44 @@ test("the lane's variables name the device, every service port, and a type alias
     undefined,
     'an alias for two api services would be a guess',
   );
+});
+
+test("for an app of apps, a type's variable is the port of the app's own bundler or website, and of no other app's", () => {
+  const ready = { kind: 'http', path: '/' };
+  const phone = { platform: 'ios', launch: 'bundler-pin' };
+  const config = parseProjectConfig(
+    {
+      apps: {
+        shop: { service: 'shop' },
+        admin: { service: 'admin' },
+        kitchen: { ...phone, bundleId: 'com.example.kitchen', bundler: 'kitchen-metro' },
+        native: { ...phone, bundleId: 'com.example.native', launch: 'hook' },
+      },
+      services: {
+        shop: { type: 'web', start: 's', ready },
+        admin: { type: 'web', start: 's', ready },
+        'kitchen-metro': { type: 'metro', start: 's', ready },
+        'courier-metro': { type: 'metro', start: 's', ready },
+      },
+      hooks: { launch: 'l' },
+    },
+    '/repo/wt/agentlane.json',
+  );
+  const ports = [
+    { service: 'shop', type: 'web', port: 41300 },
+    { service: 'admin', type: 'web', port: 41301 },
+    { service: 'kitchen-metro', type: 'metro', port: 41100 },
+  ];
+  const seen = ['shop', 'admin', 'kitchen', 'native'].map(name => {
+    const vars = laneVariables({ ...LANE, ports }, forApp(config, name), null);
+    return [vars.AGENTLANE_APP_NAME, vars.AGENTLANE_WEB_PORT, vars.AGENTLANE_METRO_PORT];
+  });
+  assert.deepEqual(seen, [
+    ['shop', '41300', undefined],
+    ['admin', '41301', undefined],
+    ['kitchen', undefined, '41100'],
+    ['native', undefined, undefined],
+  ]);
 });
 
 test("a hook's environment drops another lane's stale variables, keeps the settings and pins a UTF-8 locale", () => {
