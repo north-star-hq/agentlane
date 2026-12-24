@@ -124,6 +124,14 @@ export function heldAs({ row, park, platform }: Pick<LaneScreen, 'row' | 'park' 
   return `${row.id} ${platform} ${row.device?.id ?? (away ? `put away ${away.id}` : 'none')}`;
 }
 
+/** Whether a lane's phone or browser is still the one it was, also once it was put away or brought back since. */
+export function sameScreen(now: LaneScreen, before: LaneScreen): boolean {
+  if (now.row.id !== before.row.id || now.platform !== before.platform) return false;
+  return now.platform === 'web'
+    ? now.row.browser?.createdAt === before.row.browser?.createdAt
+    : phoneName(now) === phoneName(before);
+}
+
 export type FoundScreen = { kind: 'found'; screen: LaneScreen } | { kind: 'none' } | { kind: 'several'; screens: LaneScreen[] };
 
 /**
@@ -150,12 +158,29 @@ export function phoneName({ row, park, platform }: Pick<LaneScreen, 'row' | 'par
  * shared. An older agentlane makes the second, when it claims a phone for a lane that gave its own back.
  */
 export function sharedName(lane: string, screens: readonly LaneScreen[], name: string): UsageError | null {
-  const phones = screens.filter(s => s.name === name).map(s => phoneName(s) ?? 'a phone');
-  if (phones.length < 2) return null;
+  const both = screens.filter(s => s.name === name);
+  if (both.length < 2) return null;
+  const phones = [...new Set(both.map(s => phoneName(s) ?? 'a phone'))];
+  const [only] = phones.length === 1 ? phones : [];
+  const release = phones.map(p => `${CLI} release --on ${p}`).join(', or ');
+  const which = both.some(s => s.state === 'running') ? 'the one that was put away' : 'one of them';
   return new UsageError(
-    `lane ${lane} has two phones called ${name}, ${phones.join(' and ')}, since an older ${TOOL} gave it one more; neither was touched`,
-    `give one back by its own name, which keeps the lane and its data: ${phones.map(p => `${CLI} release --on ${p}`).join(', or ')}`,
+    `lane ${lane} has two phones called ${name}, ${only ? `both on ${only}` : phones.join(' and ')}, since an older ${TOOL} gave it one more; neither was touched`,
+    only
+      ? `${release}   (gives back ${which}, and keeps the other, the lane and its data)`
+      : `give one back by its own name, which keeps the lane and its data: ${release}`,
   );
+}
+
+/**
+ * Of the phones that share a name with another, the one the pool calls `phone`. Two are when an older agentlane gave the
+ * lane the very phone its other one had when it was put away: then it is the one that was put away, or with both put away
+ * the one beside the lane's own.
+ */
+export function sharingPhone(screens: readonly LaneScreen[], phone: string): LaneScreen | undefined {
+  const sharing = screens.filter(s => phoneName(s) === phone && screens.some(other => other !== s && other.name === s.name));
+  const away = sharing.filter(s => s.state === 'put away');
+  return away.find(s => !s.own) ?? away[0] ?? sharing[0];
 }
 
 /** Refuses a name a phone or browser of `platform` can't be given. */

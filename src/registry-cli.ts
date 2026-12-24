@@ -37,12 +37,12 @@ import {
 } from './registry/prune.ts';
 import { NotClaimed, Refusal, UsageError } from './registry/refusal.ts';
 import type { Kept } from './registry/registry.ts';
-import { AddedMeanwhile, describeWait, readRegistryStatus, Registry } from './registry/registry.ts';
+import { describeWait, readRegistryStatus, Registry, type RegistryOptions } from './registry/registry.ts';
 import type { LaneHold } from './registry/holds.ts';
 import { DEFAULT_HOLD_MS, parseHoldTime } from './registry/holds.ts';
 import { recordCall } from './registry/touch.ts';
 import { describeParked, describeRestarts } from './registry/parks.ts';
-import { phoneName, sharedName, type LaneScreen } from './registry/screens.ts';
+import { sameScreen, sharedName, sharingPhone, type LaneScreen } from './registry/screens.ts';
 import { ALL_ON_NAME } from './on-names.ts';
 import type { SharedServiceStatus } from './registry/shared.ts';
 import { SHARED_IDLE_MS } from './registry/shared.ts';
@@ -601,14 +601,19 @@ function open(deps: CliDeps): Registry {
     ...(deps.clock ? { clock: deps.clock } : {}),
     ...(deps.pollMs !== undefined ? { pollMs: deps.pollMs } : {}),
     ...(deps.passBy ? { sweepSoon: deps.passBy } : {}),
-    onWait: wait => {
-      deps.stderr(`${TOOL}: ${describeWait(wait)}\n`);
-    },
+    onWait: saysWait(deps),
   });
+}
+
+function saysWait(deps: CliDeps): NonNullable<RegistryOptions['onWait']> {
+  return wait => {
+    deps.stderr(`${TOOL}: ${describeWait(wait)}\n`);
+  };
 }
 
 function teardownDeps(deps: CliDeps) {
   return {
+    onWait: saysWait(deps),
     env: deps.env,
     sim: deps.sim ?? null,
     system: deps.system ?? realServiceSystem,
@@ -693,30 +698,6 @@ function takeBackIn(deps: CliDeps, who: Owner, worktree: string): void {
   }
 }
 
-/** Ends what `teardowns` cleaned up, and cleans up in the same way what was added to a lane meanwhile, adding to them. */
-async function endLanes(
-  deps: CliDeps,
-  registry: Registry,
-  who: Owner,
-  target: ReleaseTarget,
-  teardowns: Teardown[],
-  notes: string[],
-): Promise<EndedLane[]> {
-  for (;;) {
-    const undone = new Set(teardowns.flatMap(t => t.undone ?? []));
-    try {
-      return target.id !== null
-        ? [registry.releaseById(target.id, who, target.force, notes, undone)]
-        : registry.releaseOwn(who, target.folder, notes, undone);
-    } catch (error) {
-      if (!(error instanceof AddedMeanwhile)) throw error;
-      for (const screen of error.screens) {
-        teardowns.push(await tearDownScreen(teardownDeps(deps), stateDir(deps.env), error.lane, screen));
-      }
-    }
-  }
-}
-
 async function releaseLanes(deps: CliDeps, who: Owner, target: ReleaseTarget, json: boolean): Promise<number> {
   if (target.folder !== null) takeBackIn(deps, who, target.folder);
   const teardowns = await tearDownTargets(deps, who, target);
@@ -726,7 +707,10 @@ async function releaseLanes(deps: CliDeps, who: Owner, target: ReleaseTarget, js
     if (target.id !== null && registry.pendingTeardowns().some(t => t.lane === target.id)) {
       return await pendingRelease(deps, registry, target, json);
     }
-    const ended = await endLanes(deps, registry, who, target, teardowns, notes);
+    const ended =
+      target.id !== null
+        ? [registry.releaseById(target.id, who, target.force, notes)]
+        : registry.releaseOwn(who, target.folder, notes);
     const at = now(deps);
     const released = new Set(ended.map(e => e.id));
     const own = (lane: string) => released.has(lane);
@@ -753,13 +737,12 @@ async function releaseLanes(deps: CliDeps, who: Owner, target: ReleaseTarget, js
 /**
  * The phone or browser of the lane called exactly `name`, or a refusal that says what the lane has: a platform's name
  * doesn't find one called something else, so the same command again never gives back another. Of two that share a name,
- * the pool's name of the phone tells which.
+ * the pool's name of the phone tells which, as `sharingPhone` says.
  */
 function screenNamed(screens: readonly LaneScreen[], name: string, lane: string): LaneScreen {
   const shared = sharedName(lane, screens, name);
   if (shared) throw shared;
-  const byPhone = screens.filter(s => phoneName(s) === name && sharedName(lane, screens, s.name) !== null);
-  const found = screens.find(s => s.name === name) ?? (byPhone.length === 1 ? byPhone[0] : undefined);
+  const found = screens.find(s => s.name === name) ?? sharingPhone(screens, name);
   if (found) return found;
   const [first] = screens;
   throw new UsageError(
@@ -782,8 +765,14 @@ async function releaseOne(deps: CliDeps, who: Owner, folder: string, name: strin
     if (!lane) throw none();
     const ref = { id: lane.id, token: lane.token };
     const named = () => screenNamed(registry.screens(lane.id), name, lane.id);
-    return await registry.inTurn(lane.id, named().name, async () => {
+    const chosen = named();
+    return await registry.inTurn(lane.id, chosen.name, async () => {
       const screen = named();
+      if (!sameScreen(screen, chosen)) {
+        if (json) deps.stdout(`${JSON.stringify({ released: [], givenBack: null, notes: [], teardowns: [] }, null, 2)}\n`);
+        else deps.stderr(`${TOOL}: ${givenBackLine(registry.screens(lane.id), chosen, lane.id, null)}\n`);
+        return 0;
+      }
       const dead = deadHolder(screen.park, deps.processes);
       registry.touch(ref, `release --on ${screen.name}`);
       registry.refuseBusy(ref, screen, dead);

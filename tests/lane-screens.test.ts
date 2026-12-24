@@ -129,8 +129,10 @@ interface Several {
   deps: CliDeps;
   screens: () => string[];
   held: () => string[];
-  /** Adds an iPhone to the lane, with what `up` leaves on one. */
-  addPinned: (name: string) => Promise<void>;
+  /** Adds an iPhone to the lane, with what `up` leaves on one, once `ready` lets it be prepared. */
+  addPinned: (name: string, ready?: () => Promise<unknown>) => Promise<void>;
+  /** Resolves once a command has printed what `line` matches. */
+  heard: (line: RegExp) => Promise<void>;
   /** Runs `action` once, while a teardown is at the iPhone `id`. */
   whileUndoing: (id: string | undefined, action: () => Promise<unknown>) => void;
 }
@@ -173,13 +175,19 @@ async function several(w: World, owner: Owner = claude(w, 'session-1')): Promise
   };
   writeUpRecord(laneDir(w.dir, lane.id), { ...pinned, platform: 'ios', platforms: ['ios'], pinned: true });
   pin(lane.device);
-  const record = ({ name, row }: LaneScreen, extra: Partial<OnRecord>) => {
+  const record = ({ name, row }: Pick<LaneScreen, 'name' | 'row'>, extra: Partial<OnRecord>) => {
     writeOnRecord(laneDir(w.dir, row.id), { ...pinned, name, appName: null, platform: 'ios', pinned: true, ...extra });
   };
-  const addPinned = async (name: string) => {
-    const screen = await add(name, 'ios');
-    pin(screen.row.device);
-    record(screen, {});
+  const addPinned = async (name: string, ready?: () => Promise<unknown>) => {
+    const prepare = async (row: Lane) => {
+      await ready?.();
+      pin(row.device);
+      if (row.id === lane.id)
+        writeUpRecord(laneDir(w.dir, lane.id), { ...pinned, platform: 'ios', platforms: ['ios'], pinned: true });
+      else record({ name, row }, {});
+      return [];
+    };
+    await w.registry().addScreen(refOf(lane), { name, device: { platform: 'ios', prepare }, boot: true });
   };
   record(small, {});
   pin(small.row.device);
@@ -222,7 +230,11 @@ async function several(w: World, owner: Owner = claude(w, 'session-1')): Promise
   };
   const env = { AGENTLANE_STATE_DIR: w.dir, PATH: process.env.PATH, HOME: tempDir('screens-home') };
   const out: string[] = [];
-  const say = (text: string) => out.push(text);
+  const listening = new Map<RegExp, () => void>();
+  const say = (text: string) => {
+    out.push(text);
+    for (const [line, tell] of listening) if (line.test(text)) tell();
+  };
   const session = { CLAUDE_CODE_SESSION_ID: owner.sessionId ?? '', CLAUDE_PID: String(owner.process?.pid ?? 0) };
   const deps: CliDeps = { ...tools, env: { ...env, ...session }, cwd: folder, stdout: say, stderr: say };
   return {
@@ -246,6 +258,7 @@ async function several(w: World, owner: Owner = claude(w, 'session-1')): Promise
       return { code, out: out.join('') };
     },
     addPinned,
+    heard: line => new Promise(resolve => listening.set(line, resolve)),
     whileUndoing: (id, action) => {
       const device = sim.device.bind(sim);
       sim.device = async udid => {
@@ -643,9 +656,48 @@ test('however a lane ends, every phone and browser it has goes back clean, and i
       await s.sweep();
       await s.cli('release', []);
     },
-    'a phone added while it is released': s => {
-      s.whileUndoing(s.lane.device?.id, () => s.addPinned('tablet'));
-      return s.cli('release', []);
+    'a phone asked for while it is released': async s => {
+      let refused = 'nothing';
+      s.whileUndoing(s.lane.device?.id, async () => {
+        refused = await s.addPinned('tablet').then(
+          () => 'nothing',
+          (error: unknown) => String(error),
+        );
+      });
+      await s.cli('release', []);
+      assert.match(
+        refused,
+        new RegExp(`lane ${s.lane.id} is being ended by another call[^]*held by pid ${String(process.pid)} `),
+      );
+    },
+    'released while one phone is on its way to its own row and another is being prepared': async s => {
+      assert.equal((await s.cli('release', ['--on', 'ios'])).code, 0);
+      let go: () => void = () => undefined;
+      const waits = new Promise<void>(resolve => (go = resolve));
+      const { probe } = s.w;
+      const listening = probe.listening.bind(probe);
+      const adds: Promise<void>[] = [];
+      await new Promise<void>(asking => {
+        probe.listening = async ports => {
+          probe.listening = listening;
+          asking();
+          await waits;
+          return listening(ports);
+        };
+        adds.push(s.addPinned('ios'));
+      });
+      await new Promise<void>(preparing => {
+        const ready = () => {
+          preparing();
+          return waits;
+        };
+        adds.push(s.addPinned('tablet', ready));
+      });
+      const heard = s.heard(/waiting for pid \d+, which is adding or giving back \w+ of lane \w+, before the lane ends/);
+      const released = s.cli('release', []);
+      await Promise.race([heard, released]);
+      go();
+      await Promise.all([...adds, released]);
     },
     'an end that died partway, with a phone half put away': async s => {
       s.w.procs.kill(s.owner.process?.pid ?? 0);
@@ -786,6 +838,23 @@ test('release --on gives back nothing while the phone or browser is in use, or o
           await s.w.registry().claim(s.w.request(s.owner, s.folder, { device }));
         });
         return () => undefined;
+      },
+    },
+    'the call it waits for gives that phone back and adds another': {
+      on: 'ios',
+      code: 0,
+      says: /waiting for pid \d+, which is adding or giving back ios of lane \w+\n[^]*no longer has that ios, so nothing was given back/,
+      begin: s => {
+        const other = s.w.registry({ self: s.w.procs.spawn() });
+        const waited = s.heard(/waiting for pid/);
+        const turn = other.inTurn(s.lane.id, 'ios', async () => {
+          await waited;
+          const [ios] = other.screens(s.lane.id);
+          assert.ok(other.releaseScreen(refOf(s.lane), ios ?? raise(), s.owner, null));
+          const device = { platform: 'ios', deviceType: 'iPhone 17 Pro', strict: true } as const;
+          await other.addScreen(refOf(s.lane), { name: 'ios', device });
+        });
+        return () => turn;
       },
     },
   };
@@ -1003,44 +1072,56 @@ test('one process at a time cleans up a phone an older version left, and the nex
   }
 });
 
-test('of two phones an older version left with one name, a call by that name touches neither, and either can be given back', async () => {
-  const w = world();
-  try {
-    const s = await several(w);
-    assert.equal((await s.cli('release', ['--on', 'ios'])).code, 0);
-    const claim = w.request(s.owner, s.folder, { device: { platform: 'android' } });
-    await assert.rejects(w.registry().claim(claim), /already has .* as android; nothing was changed/);
-    const other = w.procs.owner();
-    const made = await w.registry().claim(w.request(other, w.folder('b'), { device: { platform: 'android' } }));
-    w.registry().release(refOf(made.lane), other);
-    const [first, second] = [made.lane.device?.name ?? '', s.android.row.device?.name ?? ''];
-    asAnOlderVersion(w, db => db.prepare('UPDATE devices SET claim_id = ? WHERE name = ?').run(s.lane.id, first));
+test('of two phones an older version left with one name, a call by that name touches neither and says how to give one back', async t => {
+  /** Has the lane's own row get an emulator called `name`, as an older version's claim would. */
+  const claimed = (s: Several, name: string) => {
+    asAnOlderVersion(s.w, db => db.prepare('UPDATE devices SET claim_id = ? WHERE name = ?').run(s.lane.id, name));
+    return name;
+  };
+  const cases: Record<string, (s: Several) => Promise<{ made: string; left: string }>> = {
+    'on two emulators': async s => {
+      const claim = s.w.request(s.owner, s.folder, { device: { platform: 'android' } });
+      await assert.rejects(s.w.registry().claim(claim), /already has .* as android; nothing was changed/);
+      const other = s.w.procs.owner();
+      const { lane } = await s.w.registry().claim(s.w.request(other, s.w.folder('b'), { device: { platform: 'android' } }));
+      s.w.registry().release(refOf(lane), other);
+      return { made: claimed(s, lane.device?.name ?? ''), left: s.android.row.device?.name ?? '' };
+    },
+    'on the one emulator that the first had until it was put away': async s => {
+      await s.w.clock.advance(PARK_MS);
+      await s.sweep();
+      const name = claimed(s, s.android.row.device?.name ?? '');
+      return { made: name, left: name };
+    },
+  };
+  for (const [how, begin] of Object.entries(cases)) {
+    await t.test(how, async () => {
+      const w = world();
+      try {
+        const s = await several(w);
+        assert.equal((await s.cli('release', ['--on', 'ios'])).code, 0);
+        const { made, left } = await begin(s);
+        const screens = () => w.registry().screens(s.lane.id);
+        assert.equal(findScreen(screens(), 'android').kind, 'several');
+        const held = s.held();
+        const refused = await s.cli('release', ['--on', 'android']);
+        assert.equal(refused.code, 2);
+        for (const name of [made, left]) assert.match(refused.out, new RegExp(`release --on ${name}`));
+        await assert.rejects(
+          w.registry().addScreen(refOf(s.lane), { name: 'android', device: { platform: 'android' } }),
+          (error: unknown) => error instanceof UsageError && error.message.includes('neither was touched'),
+        );
+        assert.deepEqual(s.held(), held);
 
-    const screens = () => w.registry().screens(s.lane.id);
-    assert.equal(findScreen(screens(), 'android').kind, 'several');
-    const both = [first, second].sort();
-    const refused = await s.cli('release', ['--on', 'android']);
-    assert.equal(refused.code, 2);
-    for (const name of both) assert.match(refused.out, new RegExp(`release --on ${name}`));
-    await assert.rejects(
-      w.registry().addScreen(refOf(s.lane), { name: 'android', device: { platform: 'android' } }),
-      (error: unknown) => error instanceof UsageError && error.message.includes('neither was touched'),
-    );
-    assert.deepEqual(
-      s
-        .held()
-        .filter(name => both.includes(name))
-        .sort(),
-      both,
-    );
-
-    const given = await s.cli('release', ['--on', first]);
-    assert.equal(given.code, 0, given.out);
-    const left = findScreen(screens(), 'android');
-    assert.equal(left.kind === 'found' && left.screen.row.device?.name, second);
-    assert.equal(w.registry().find(s.owner, s.folder)?.id, s.lane.id);
-  } finally {
-    w.close();
+        const given = await s.cli('release', ['--on', made]);
+        assert.equal(given.code, 0, given.out);
+        const found = findScreen(screens(), 'android');
+        assert.equal(found.kind === 'found' && found.screen.row.device?.name, left);
+        assert.equal(w.registry().find(s.owner, s.folder)?.id, s.lane.id);
+      } finally {
+        w.close();
+      }
+    });
   }
 });
 

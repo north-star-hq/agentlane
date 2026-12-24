@@ -24,7 +24,7 @@ import { databasePath } from '../registry/paths.ts';
 import type { PortProbe } from '../registry/ports.ts';
 import { tcpProbe } from '../registry/ports.ts';
 import type { JudgedOwner, ParkCandidate, SweptLane } from '../registry/registry.ts';
-import { Registry } from '../registry/registry.ts';
+import { describeWait, Registry, type TurnWait } from '../registry/registry.ts';
 import { notedTie } from '../registry/screens.ts';
 import { laneLastCall, TOUCH_WAIT_MS } from '../registry/touch.ts';
 import { leadersAliveAt } from '../services/services.ts';
@@ -400,8 +400,9 @@ async function reapLane(
   const start = registry.beginReap(ref, attempt, dead);
   if (start.kind === 'left') return { kind: 'left', lane: ref.id, reason: start.reason };
   try {
+    const onWait = (wait: TurnWait) => deps.log?.(describeWait(wait));
     const teardown = await tearDownLane(
-      { ...deps, sim: deps.sim ?? null, browser: deps.browser ?? realBrowserTools },
+      { ...deps, sim: deps.sim ?? null, browser: deps.browser ?? realBrowserTools, onWait },
       deps.dir,
       start.lane,
     );
