@@ -360,8 +360,8 @@ function printEnds(ends: readonly UpEnd[], json: boolean, deps: EnvDeps, stdout:
   const not = first ? `${are(failed.map(({ name }) => name))} NOT ready` : '';
   deps.log('');
   deps.log(`${TOOL} up: ${[...(ready.length > 0 ? [`${are(ready)} ready`] : []), ...(first ? [not] : [])].join(', and ')}`);
-  const up = ends.find(({ code }) => code === 0)?.result;
-  if (up) for (const line of whatNow(up)) deps.log(line);
+  const last = ends.findLast(({ code }) => code === 0)?.result;
+  if (last) for (const line of whatNow(last)) deps.log(line);
   if (!first) return 0;
   return failed.every(({ code }) => code === first.code) ? first.code : EXIT_FAILED;
 }

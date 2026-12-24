@@ -32,11 +32,11 @@ const PHONES = {
 const lines = (w: World, file: string) => w.read(file).trim().split('\n');
 const names = (w: World, lane: string) => readScreens(w.state, lane).map(s => `${s.name} ${s.state}`);
 
-async function call(w: World, command: string, args: string[]): Promise<{ code: number; out: string; err: string }> {
+async function call(w: World, command: string, args: readonly string[]): Promise<{ code: number; out: string; err: string }> {
   const out: string[] = [];
   const err: string[] = [];
   const deps = { ...w.deps(), log: (line: string) => err.push(line) };
-  const code = await runUpCommand(command, args, deps, text => out.push(text));
+  const code = await runUpCommand(command, [...args], deps, text => out.push(text));
   return { code, out: out.join(''), err: err.join('\n') };
 }
 
@@ -100,6 +100,17 @@ test('of two phones brought up together one that fails leaves the other ready, a
   }
 });
 
+test('two iPhones brought up together build the app one after the other, since both builds write the same files', async t => {
+  const w = world(t);
+  const alone = `mkdir ../building && sleep 0.3 && ${PHONES.hooks.build} && rmdir ../building`;
+  w.write({ ...PHONES, hooks: { ...PHONES.hooks, build: alone } });
+  const ran = await call(w, 'up', ['--platform', 'ios', '--on', 'small,large', '--no-cache']);
+  assert.equal(ran.code, 0, ran.err);
+  assert.deepEqual(names(w, laneOf(w)), ['small running', 'large running']);
+  const both = await call(w, 'up', ['--platform', 'ios,android', '--on', 'small']);
+  assert.equal(both.code, 2, both.err);
+});
+
 test('up --platform ios,android on a lane with one of them, parked or awake, adds the other and keeps the first, its servers and its data', async t => {
   const w = world(t);
   w.write(PHONES);
@@ -123,10 +134,16 @@ test('the phones of a parked lane come back side by side, and with room for one 
   assert.equal(ran.code, 0, ran.err);
   const lane = laneOf(w);
   w.write({ ...PHONES, hooks: { ...PHONES.hooks, signin: MEET } });
-  await parkIdle(w, lane);
-  const woken = await call(w, 'exec', ['--', 'true']);
-  assert.equal(woken.code, 0, woken.err);
-  assert.deepEqual(names(w, lane), ['ios running', 'android running']);
+  for (const [command, ...args] of [
+    ['exec', '--', 'true'],
+    ['up', '--platform', 'ios'],
+  ] as const) {
+    await parkIdle(w, lane);
+    for (const name of ['ios', 'android']) fs.rmSync(path.join(w.root, `met-${name}`), { force: true });
+    const woken = await call(w, command, args);
+    assert.equal(woken.code, 0, woken.err);
+    assert.deepEqual(names(w, lane), ['ios running', 'android running'], command);
+  }
 
   w.write(PHONES);
   await parkIdle(w, lane);

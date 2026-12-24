@@ -816,7 +816,7 @@ async function deviceSteps(
     `boot: ${row.device?.name ?? udid} ${booted.detail}${approval?.changed ? `, ${ctx.config.app.scheme ?? ''}:// approved before boot` : ''} (${seconds(booted.ms)}${setup ? ', alongside setup' : ''})`,
   );
 
-  const build = await run.step('build', () => buildApp(ctx, options.cacheMode), describeBuild);
+  const build = await run.step('build', () => buildTurn(ctx, run)(() => buildApp(ctx, options.cacheMode)), describeBuild);
   const { config } = ctx;
   if (target.platform === 'ios' && build.source !== 'installed') {
     const container = await target.sim.appContainer(udid, config.app.bundleId);
@@ -1443,6 +1443,17 @@ function lanesTurn(deps: EnvDeps, me: ProcessIdentity | undefined, seat: LaneSea
     who: 'another up of this lane',
     doing: `starting lane ${lane.id}'s servers and data`,
     waits: 'starting its servers and data; they are started once',
+  });
+}
+
+/** One `up` at a time builds and installs the app of one platform in a lane: two builds would write the same files. */
+function buildTurn({ deps, registry, ref, lane, target: { platform } }: DeviceCtx, run: Run): Turn {
+  return upTurn(deps, identityOf(deps.processes, process.pid), run, {
+    file: path.join(laneDir(registry.dir, ref.id), `building-${platform}.lock`),
+    folder: lane.worktree,
+    who: 'another up of this lane',
+    doing: `building its ${platform} app`,
+    waits: `building the ${platform} app here`,
   });
 }
 
