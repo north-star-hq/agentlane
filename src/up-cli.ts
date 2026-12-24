@@ -7,7 +7,7 @@ import { DeviceStateError } from './devices/common.ts';
 import { DeviceCommandError } from './devices/xcrun.ts';
 import { DriverError, messageOf } from './driver/errors.ts';
 import { blindDoctorLine, machineFailure, sandboxLine, type Attempt } from './failure.ts';
-import { APP_ENV, DEVICES_ENV } from './hooks/env.ts';
+import { APP_ENV, DEVICES_ENV, ON_ENV } from './hooks/env.ts';
 import { HookFailed } from './hooks/run.ts';
 import { CLI, CONFIG_FILE, envName, TOOL } from './name.ts';
 import { identityOf } from './processes.ts';
@@ -75,6 +75,9 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
                                      web, an app of the config's apps, or a name of your own with
                                      --platform, as in up --platform ios --on tablet. The lane's
                                      others stay as they are; release --on <name> gives one back
+               --signin              run the signin hook on a second browser for the same website,
+                                     which otherwise starts signed out, for another user. The
+                                     hook sees its name in ${ON_ENV}
                --no-app              bring up the project's data alone, for commands that need
                                      only its resources (tests, say): preflight, setup, the shared
                                      services the resources need, and the resources. No device,
@@ -262,6 +265,7 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
       worktree: { type: 'string' },
       platform: { type: 'string' },
       on: { type: 'string' },
+      signin: { type: 'boolean', default: false },
       json: { type: 'boolean', default: false },
     },
   });
@@ -271,6 +275,7 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
     excludedByNoApp([
       ['--platform', platform !== undefined],
       ['--on', values.on !== undefined],
+      ['--signin', values.signin],
       ['--no-cache', values['no-cache']],
       ['--refresh-cache', values['refresh-cache']],
       ['--timeout', values.timeout !== undefined],
@@ -278,6 +283,7 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
   }
   if (values.worktree !== undefined) resolveFolder(values.worktree);
   const options = {
+    signin: values.signin,
     setup: !values['no-setup'],
     cacheMode: cacheMode(values['no-cache'], values['refresh-cache']),
     waitMs: values.timeout === undefined ? UP_WAIT_MS : parseSeconds(values.timeout, '--timeout'),
@@ -377,13 +383,14 @@ function upSummary(result: UpResult): string[] {
 }
 
 /** How one phone or browser came up. */
-function readiness({ doctor, totalMs, logs, url, on }: UpResult): string[] {
+function readiness({ doctor, totalMs, logs, url, on, signedOut }: UpResult): string[] {
   const time = `in ${(totalMs / 1000).toFixed(1)} s; logs in ${logs}`;
   const which = on === undefined ? '' : `${on}: `;
   const report = renderDoctor(doctor).trimEnd();
   if (!doctor.ok) return [report, `${TOOL} up: ${which}NOT ready ${time}`];
   const at = url === null ? [] : [`${TOOL} up: the web app is at ${url}`];
-  return [report, `${TOOL} up: ${which}ready ${time}`, ...at];
+  const out = (signedOut?.split('\n') ?? []).map(line => `${TOOL} up: ${line}`);
+  return [report, `${TOOL} up: ${which}ready ${time}`, ...at, ...out];
 }
 
 /** What to do in the lane from here on. */

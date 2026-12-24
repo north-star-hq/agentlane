@@ -183,7 +183,7 @@ export function nodeShowing(tree: readonly AriaNode[], wanted: string, within?: 
  * device read has ids. Unnamed containers without a ref are skipped and their children shown in their place.
  */
 export function lookAtPage(
-  page: { url: string; title: string; tree: readonly AriaNode[] },
+  page: { url: string; title: string; tree: readonly AriaNode[]; context?: string },
   options: BrowserLookOptions = {},
 ): BrowserLook {
   const notes: string[] = [];
@@ -209,6 +209,6 @@ export function lookAtPage(
     notes.push(
       options.interactiveOnly ? 'Nothing interactive is on the page.' : 'Nothing on the page has a role, a name or text.',
     );
-  const header = `Page: ${page.title === '' ? '(no title)' : quote(page.title)} at ${page.url}`;
+  const header = `Page: ${page.title === '' ? '(no title)' : quote(page.title)} at ${page.url}${page.context === undefined ? '' : `, in a tab with a sign-in of its own (context ${page.context})`}`;
   return { text: [header, ...notes, ...lines].join('\n'), lines, shown: lines.length, interactive };
 }

@@ -188,6 +188,8 @@ The Android phone gets the app installed, launched and signed in. It uses the la
 - **A step that fails.** The phone that was joining stays in the lane, and the next `up --platform android` goes on from there. The first phone and the servers aren't touched. `release --on android` gives the new one back.
 - **Two at once.** `up --platform ios,android` brings up both side by side, in a new lane or one that has either. The setup hook runs once, with the variables of the first one named, and the servers and data are started once. If a phone needs an install of its own, have the hook do it for both, or bring them up one after the other. When one phone fails, the other stays up, and `up` says which is ready and how to try the other again. The exports it prints are the ones both share, so `AGENTLANE_DEVICE` isn't among them. Two separate calls may bring up a phone each at the same time too.
 
+A second browser works the same way, for [two signed-in users](browsers.md#two-signed-in-users) of one website: `up --platform web --on seller`. It starts signed out unless you add `--signin`.
+
 Lines about one phone start with its name once the lane has another. [What a lane holds](lanes.md#several-phones-and-browsers) says how they live and end together, and [`doctor`](doctor.md#a-lane-with-several-phones) checks them all.
 
 ## Running it again

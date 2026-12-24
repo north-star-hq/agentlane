@@ -35,7 +35,7 @@ const KIND: Readonly<Record<ProjectPlatform, string>> = { ios: 'an iOS phone', a
 const names = (screens: readonly LaneScreen[]) => listed(screens.map(s => s.name));
 
 /** The app of the config's `apps` that runs on `screen`: the one it was added for, else the only one that can. */
-function appOn(config: ProjectConfig, { platform, app }: LaneScreen): string | null {
+export function appOn(config: ProjectConfig, { platform, app }: LaneScreen): string | null {
   if (app !== null) return app;
   try {
     return forPlatform(config, platform).appName;

@@ -80,16 +80,25 @@ function machine(state: string) {
     600,
     `AGENT_BROWSER_DAEMON=1 AGENT_BROWSER_SESSION=${SESSION} AGENT_BROWSER_SOCKET_DIR=${mine.agentBrowserSockets}`,
   );
+  table.entries.push(
+    entry(800, 1, 'node /pw/lib/tools/cli-client/cliDaemon.js other'),
+    entry(801, 800, '/b/Google Chrome for Testing --user-data-dir=/tmp/other'),
+    entry(810, 1, 'node /pw/lib/tools/cli-client/cliDaemon.js other'),
+    entry(820, 1, '/ab/bin/agent-browser-darwin-arm64'),
+  );
+  table.env.set(800, `PWTEST_DAEMON_SESSION_DIR=${mine.playwrightSessions} HOME=/h`);
+  table.env.set(810, `PWTEST_DAEMON_SESSION_DIR=${theirs.playwrightSessions} HOME=/h`);
+  table.env.set(820, `AGENT_BROWSER_SESSION=other AGENT_BROWSER_SOCKET_DIR=${mine.agentBrowserSockets}`);
   table.env.set(601, `AGENT_BROWSER_DAEMON=1 AGENT_BROWSER_SESSION=${SESSION} AGENT_BROWSER_SOCKET_DIR=/somewhere/else`);
   return { mine, table, marks: { session: SESSION, paths: mine } };
 }
 
-test("the sweep finds a lane's browser, its helpers and its driver daemons from the process table, and nothing of another lane's", () => {
+test("the sweep finds a lane's browser, its helpers, its driver daemons and the sessions a command opened beside them, and nothing of another lane's", () => {
   const { table, marks } = machine(tempDir('stop'));
   const found = browserProcesses(table, marks, 999_999)
     ?.map(e => e.pid)
     .sort((a, b) => a - b);
-  assert.deepEqual(found, [100, 101, 102, 103, 500, 501, 600]);
+  assert.deepEqual(found, [100, 101, 102, 103, 500, 501, 600, 800, 801, 820]);
 });
 
 test("agent-browser's daemon is found by the pid file in the lane's socket folder", t => {
@@ -121,7 +130,7 @@ test('a stop sends SIGTERM, then SIGKILL to what outlives the grace period, and 
   assert.equal(table.sent.includes('201 SIGTERM'), false, "the stop signalled another lane's browser");
   assert.deepEqual(
     table.entries.map(e => e.pid).sort((a, b) => a - b),
-    [200, 201, 300, 400, 601],
+    [200, 201, 300, 400, 601, 810],
   );
 
   const again = machine(tempDir('stop'));

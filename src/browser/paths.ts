@@ -10,6 +10,10 @@ export interface BrowserPaths {
   profile: string;
   /** The lane's saved login, in Playwright's storage-state format. */
   storageState: string;
+  /** A copy of the saved login as the signin hook last wrote it, which tells its sign-in from one made by hand. */
+  hookLogin: string;
+  /** How the browser was signed in as it stopped, for the next one to start with. The file is there only in between. */
+  keptLogin: string;
   /** playwright-cli's session files for this lane alone. */
   playwrightSessions: string;
   /** Holds `.playwright/cli.config.json`, read by playwright-cli as its global config. */
@@ -40,6 +44,8 @@ export function browserPaths(stateDir: string, laneId: string, session: string, 
     dir,
     profile: path.join(dir, 'profile'),
     storageState: path.join(dir, 'signin.json'),
+    hookLogin: path.join(dir, 'signin-hook.json'),
+    keptLogin: path.join(dir, 'signin-kept.json'),
     playwrightSessions: path.join(dir, 'playwright'),
     playwrightConfigHome: path.join(dir, 'config'),
     agentBrowserSockets: sockets,
