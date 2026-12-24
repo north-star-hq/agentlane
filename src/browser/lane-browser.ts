@@ -202,12 +202,50 @@ export async function readyBrowser(
   return { browser, left };
 }
 
-/** Opens the web app in the lane's browser: started with the lane's profile, on its debugging port. */
-export async function openWebApp(ctx: BrowserContext, { control }: LaneBrowser): Promise<string> {
+/**
+ * Signs a browser that has just started in as the last one was when it stopped. The profile kept its storage, and of its
+ * cookies those that outlast a browser, so this adds the rest. Playwright's `state-load` empties the storage of every
+ * site the browser has been on, IndexedDB too, so this runs before the first one is opened.
+ */
+async function bringBackSignIn({ setting, control }: LaneBrowser): Promise<string> {
+  const { keptLogin } = setting.paths;
+  const login = readKeptLogin(keptLogin);
+  const fresh = `${keptLogin}.new`;
+  try {
+    fs.writeFileSync(fresh, JSON.stringify({ cookies: login.state.cookies, origins: [] }), { mode: 0o600 });
+    await control.open('about:blank');
+    await control.loadState(fresh);
+  } finally {
+    fs.rmSync(fresh, { force: true });
+  }
+  fs.rmSync(keptLogin, { force: true });
+  const cookies = login.cookies === 0 ? '' : ` and ${describeSavedLogin({ ...login, origins: [] })}`;
+  return `with the sign-in it had when it stopped: its profile${cookies}`;
+}
+
+export interface OpenedWebApp {
+  detail: string;
+  /** Whether a sign-in that was kept for this browser could not be brought back. */
+  lostSignIn: boolean;
+}
+
+/** Opens the web app in the lane's browser, started with the lane's profile and, where one was kept, its last sign-in. */
+export async function openWebApp(ctx: BrowserContext, browser: LaneBrowser, how: SignIn): Promise<OpenedWebApp> {
   const { session, debugPort, streamPort } = ctx.lane.browser;
   if (ctx.url === null) throw new Error(`lane ${ctx.lane.id} has no port for the web app's service`);
-  await control.open(ctx.url);
-  return `opened ${ctx.url} (${control.driver} session ${session}, debugging port ${String(debugPort)}${streamPort === null ? '' : `, stream port ${String(streamPort)}`})`;
+  const kept =
+    how === 'kept'
+      ? await bringBackSignIn(browser).then(
+          detail => ({ detail, lostSignIn: false }),
+          (error: unknown) => ({
+            detail: `its sign-in could not be brought back: ${messageOf(error).split('\n')[0] ?? ''}`,
+            lostSignIn: true,
+          }),
+        )
+      : null;
+  await browser.control.open(ctx.url);
+  const where = `opened ${ctx.url} (${browser.control.driver} session ${session}, debugging port ${String(debugPort)}${streamPort === null ? '' : `, stream port ${String(streamPort)}`})`;
+  return { detail: kept ? `${where}, ${kept.detail}` : where, lostSignIn: kept?.lostSignIn ?? false };
 }
 
 /** Starts the lane's browser on the saved login the signin hook wrote, and opens the web app again with it. */
@@ -220,18 +258,6 @@ export async function signInBrowser(ctx: BrowserContext, browser: LaneBrowser): 
   fs.rmSync(keptLogin, { force: true });
   if (ctx.url !== null) await browser.control.open(ctx.url);
   return login;
-}
-
-/** Signs the lane's browser in as the last one was when it stopped, and opens the web app again so. */
-export async function signInAsKept(ctx: BrowserContext, browser: LaneBrowser): Promise<string> {
-  const { keptLogin } = browser.setting.paths;
-  const login = readKeptLogin(keptLogin);
-  await browser.control.loadState(keptLogin);
-  fs.rmSync(keptLogin, { force: true });
-  if (ctx.url !== null) await browser.control.open(ctx.url);
-  return login.cookies === 0 && login.origins.length === 0
-    ? 'the browser had no sign-in when it stopped, and has none now'
-    : `the browser is signed in as it was when it stopped, with ${describeSavedLogin(login)}`;
 }
 
 /**
@@ -276,7 +302,7 @@ async function keepSignIn(control: BrowserControl, stateDir: string, row: string
     fs.renameSync(fresh, paths.keptLogin);
     return null;
   } catch (error) {
-    fs.rmSync(fresh, { force: true });
+    for (const file of [fresh, paths.keptLogin]) fs.rmSync(file, { force: true });
     return `its sign-in could not be kept, so its browser comes back signed out: ${messageOf(error).split('\n')[0] ?? ''}`;
   }
 }

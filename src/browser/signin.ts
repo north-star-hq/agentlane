@@ -198,11 +198,13 @@ export function acceptSavedLogin(file: string, url: string | null): SavedLogin {
   };
 }
 
-/** What a login the toolkit kept itself holds, without a value of it. */
-export function readKeptLogin(file: string): SavedLogin {
-  const { cookies, origins } = JSON.parse(fs.readFileSync(file, 'utf8')) as StorageState;
+/** A login the toolkit kept itself, and what can be said about it. */
+export function readKeptLogin(file: string): SavedLogin & { state: StorageState } {
+  const state = JSON.parse(fs.readFileSync(file, 'utf8')) as StorageState;
+  const { cookies, origins } = state;
   return {
     file,
+    state,
     cookies: cookies.length,
     domains: [...new Set(cookies.map(c => c.domain))],
     origins: origins.map(o => o.origin),

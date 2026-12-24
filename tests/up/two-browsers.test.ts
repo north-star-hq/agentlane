@@ -153,9 +153,17 @@ for (const driver of ['playwright', 'agent-browser'] as const) {
     await parkIdle(w, lane.id);
     assert.equal(w.browser.sessions.size, 0);
     assert.equal(fs.statSync(browser(w, lane.id, 'seller').paths.keptLogin).mode & 0o777, 0o600);
+    w.browser.calls.length = 0;
     const woken = await call(w, 'exec', ['--', 'true']);
     assert.equal(woken.code, 0, woken.said);
     assert.equal(cookie(open(w, lane.id, 'seller')), tom);
+    assert.deepEqual(
+      w.browser.calls
+        .flatMap(c => (c.startsWith(`${added.lane.browser?.session ?? ''} `) ? [c.split(' ')[2] ?? ''] : []))
+        .slice(0, 3),
+      ['about:blank', 'signin-kept.json.new', open(w, lane.id, 'seller').url],
+      "loading a sign-in once the site is open empties the site's IndexedDB, where some apps keep theirs",
+    );
     assert.deepEqual(signins(w, lane.id), ['web', 'web'], 'the hook signs its own user in again, and nobody else');
     assert.equal(fs.existsSync(browser(w, lane.id, 'seller').paths.keptLogin), false);
 

@@ -11,7 +11,6 @@ import {
   readyBrowser,
   SHIM,
   signedOutNote,
-  signInAsKept,
   signInBrowser,
   startFailureTrace,
   startSignedOut,
@@ -1100,7 +1099,6 @@ async function browserSteps(
     },
   };
   const hasHook = ctx.config.hooks.signin !== undefined;
-  const signedOut = () => signedOutNote({ name, cli: SHIM[row.browser.driver], hook: hasHook, justAdded });
   const opened = await run.step(
     'browser',
     async () => {
@@ -1108,30 +1106,17 @@ async function browserSteps(
       const { browser, left } = await readyBrowser(browserCtx, deps.clock, driverChanged);
       const forAnother = isForAnotherUser(ctx, project);
       const plan = await planSignIn(browser, { hook: hasHook, asked, forAnother });
-      const where = await openWebApp(browserCtx, browser);
+      const done = await openWebApp(browserCtx, browser, plan.how);
       if (forAnother) startSignedOut(browser);
-      const traced = plan.how === 'none' && (await startFailureTrace(browser));
-      const detail = `${[where, ...(left === null ? [] : [left])].join('; ')}${traced ? TRACE_NOTE : ''}`;
-      return { browser, plan, detail };
+      const traced = plan.how !== 'hook' && (await startFailureTrace(browser));
+      const detail = `${[done.detail, ...(left === null ? [] : [left])].join('; ')}${traced ? TRACE_NOTE : ''}`;
+      return { browser, how: plan.how, maybeSignedOut: plan.maybeSignedOut || done.lostSignIn, detail };
     },
     o => o.detail,
   );
-  const { how, maybeSignedOut } = opened.plan;
-  if (how === 'none') return maybeSignedOut ? signedOut() : null;
-  if (how === 'kept') {
-    const { back } = await run.step(
-      'signin',
-      async () => {
-        const kept = await signInAsKept(browserCtx, opened.browser).then(
-          detail => ({ back: true, detail }),
-          (error: unknown) => ({ back: false, detail: `could not sign it in as it was: ${firstLineOf(error)}` }),
-        );
-        const traced = await startFailureTrace(opened.browser);
-        return { ...kept, detail: `${kept.detail}${traced ? TRACE_NOTE : ''}` };
-      },
-      o => o.detail,
-    );
-    return back ? null : signedOut();
+  if (opened.how !== 'hook') {
+    if (!opened.maybeSignedOut) return null;
+    return signedOutNote({ name, cli: SHIM[row.browser.driver], hook: hasHook, justAdded });
   }
   await run.step(
     'signin',
@@ -1145,10 +1130,6 @@ async function browserSteps(
     detail => detail,
   );
   return null;
-}
-
-function firstLineOf(error: unknown): string {
-  return (error instanceof Error ? error.message : String(error)).split('\n')[0] ?? '';
 }
 
 const SHARED_OUTCOMES: Record<SharedStarted['outcome'], string> = {
