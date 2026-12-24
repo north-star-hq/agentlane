@@ -234,7 +234,7 @@ export function isHooksLogin({ hookLogin, keptLogin }: { hookLogin: string; kept
 /** What an agent hears of a browser that `up` leaves signed out, and how to sign it in. */
 export function signedOutNote(browser: { name: string; cli: string; hook: boolean; justAdded: boolean }): string {
   const { name, cli, hook, justAdded } = browser;
-  const state = justAdded ? `${name} is signed out` : `${name} had stopped and may be signed out`;
+  const state = justAdded ? `${name} is signed out` : `${name} was started again and may be signed out`;
   const why = hook
     ? ", since the signin hook runs by itself only for a website's first browser, so that no two get its user"
     : '';
