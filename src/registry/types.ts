@@ -1,10 +1,12 @@
 import type { BrowserDriverName } from '../browser/kinds.ts';
 import type { Platform } from '../devices/backend.ts';
+import type { ProjectPlatform } from '../project/config.ts';
 import type { RegistryConfig } from './config.ts';
 import type { Owner, OwnerState, ProvenState } from './owner.ts';
 import type { LaneHold } from './holds.ts';
 import type { DeviceMemory } from './memory.ts';
 import type { ParkRestarts, ParkState } from './parks.ts';
+import type { LaneScreen, ScreenState } from './screens.ts';
 import type { SharedServiceStatus } from './shared.ts';
 import type { TemplateState } from './templates.ts';
 
@@ -20,10 +22,23 @@ export interface DeviceRequest {
   strict?: boolean | undefined;
   /** The pool device to take when it is free and fits, such as the one a parked lane gave back. */
   prefer?: string | undefined;
+  /** The caller takes off what another phone of its lane left on the device; without it, the phone never gets such a device. */
+  clears?: boolean | undefined;
+  /**
+   * The caller finds out with `dataOn` whose app data is on the device before anyone uses it. Else it counts as the phone's
+   * own, but in a lane that has another phone of the platform only on a device made for this claim.
+   */
+  settlesData?: boolean | undefined;
+  /** The lane has had another phone of the platform, which counts as having one. */
+  company?: boolean | undefined;
   /** Readies the device once the lane holds it, before the claim boots it, and says what to tell the caller. */
   prepare?: ((lane: Lane) => Promise<string[]>) | undefined;
   /** What the device `id`, which the claim has booted, counts for in the memory budget; null for its platform's figure. */
   measure?: ((id: string) => Promise<DeviceMemory | null>) | undefined;
+  /** Whether the lane's emulator starts with the memory it chooses itself; asked once `prepare` is done. */
+  stock?: ((lane: Lane) => boolean) | undefined;
+  /** Readies the device once the claim has booted it, and says what to tell the caller. */
+  settle?: ((lane: Lane) => Promise<string[]>) | undefined;
 }
 
 export interface BrowserRequest {
@@ -42,6 +57,17 @@ export interface LaneRequest {
   boot?: boolean;
   action?: string;
 }
+
+/** A phone or a browser to add to a lane, or to get back, by the name `--on` takes. */
+export type ScreenRequest = {
+  name: string;
+  /** The app of the project's `apps` it is for. */
+  app?: string | null;
+  /** How long the lane's first phone waits in line, as a claim does. One beside it never waits. */
+  waitMs?: number;
+  boot?: boolean;
+  action?: string;
+} & ({ device: DeviceRequest; browser?: undefined } | { browser: BrowserRequest; device?: undefined });
 
 export interface LaneRef {
   id: string;
@@ -78,7 +104,9 @@ export interface ClaimedBrowser {
 
 /** A browser whose lane has ended, by release or reap, and whose processes may still run. */
 export interface EndedBrowser {
+  /** The row it was recorded for: the lane's own, or one beside it, which `of` names. */
   lane: string;
+  of: { lane: string; name: string } | null;
   driver: BrowserDriverName;
   session: string;
   worktree: string;
@@ -181,6 +209,29 @@ export interface LaneOutcome {
   notes: string[];
   /** The driver the lane's browser had before this lane changed it; null when it kept its driver. */
   replacedDriver: BrowserDriverName | null;
+  /** Whether the pool made the device for this claim, so that nobody has used it. */
+  madeDevice: boolean;
+}
+
+export interface ScreenOutcome {
+  /** The lane's own row. */
+  lane: Lane;
+  screen: LaneScreen;
+  /** Whether the lane had nothing by that name before. */
+  created: boolean;
+  notes: string[];
+  replacedDriver: BrowserDriverName | null;
+  /** Whether the pool made the device for this claim, so that nobody has used it. */
+  madeDevice: boolean;
+}
+
+/** One phone or browser given back with `release --on`, while its lane stays up. */
+export interface GivenBack {
+  lane: string;
+  name: string;
+  platform: ProjectPlatform;
+  /** The phone that went back to the pool; null for a browser, and for a phone that was put away. */
+  device: string | null;
 }
 
 export type DeviceState = 'booted' | 'shutdown' | 'missing' | 'unknown';
@@ -205,7 +256,32 @@ export interface ParkStatus {
   problems: string[];
 }
 
+export interface ScreenStatus {
+  name: string;
+  platform: ProjectPlatform;
+  app: string | null;
+  /** Whether the lane's own row holds it, so that it is put away and brought back with the lane. */
+  own: boolean;
+  state: ScreenState;
+  /** What went wrong as it was put away or brought back; the lane's `park` has those of its own. */
+  problems: string[];
+  /** The phone it runs on. While it is put away, the one it gave back, which another lane may hold by now. */
+  device: ClaimedDevice | null;
+  deviceState: DeviceState | null;
+  browser: ClaimedBrowser | null;
+  /**
+   * Set for a phone that `park --on` put away by itself, or is putting away, or a call is bringing back; `used` says whether
+   * anyone else was given the phone since, and `known` whether its screen was read, to know it by once it is back.
+   */
+  alone?: { state: ParkState; since: number; used: boolean; known: boolean };
+}
+
 export interface LaneStatus extends LaneInfo {
+  /**
+   * Every phone and browser of the lane by name, `device` and `browser` included; absent while it has only those two, and
+   * none of them was put away by itself.
+   */
+  phonesAndBrowsers?: ScreenStatus[];
   processes: ProcessStatus[];
   ownerState: OwnerState;
   idleMs: number;
@@ -253,6 +329,10 @@ export interface PoolDeviceStatus {
   deviceTypeName: string;
   runtimeName: string;
   laneId: string | null;
+  /** The name the lane has it under when it is beside the lane's own phone; absent for any other. */
+  on?: string;
+  /** The adb serial of an emulator that has such a name. */
+  serial?: string | null;
   state: DeviceState | 'creating';
   /** The template the device was created to make, for as long as it holds a place; null for any other. */
   template: string | null;

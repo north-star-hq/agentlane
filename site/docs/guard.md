@@ -8,7 +8,7 @@ Lanes keep agents apart only if agents use them. An agent that types `xcrun simc
 
 ## What the guard denies
 
-Before each shell command an agent runs, the guard reads the command and denies it, the way the agent's own hooks block, when it aims at something another lane holds:
+Before each shell command an agent runs, the guard reads the command and denies it, the way the agent's own hooks block, when it aims at something another lane holds. That covers [every phone and browser](lanes.md#several-phones-and-browsers) of the lane, not only its first:
 
 - `xcrun simctl`, `adb`, `emulator` and `avdmanager` commands aimed at a simulator or emulator that another lane holds, that the pool lent to a command another lane runs under [`exec --devices`](devices.md#more-devices-for-one-command), or that agentlane is [making a template on](devices.md#how-a-new-simulator-starts-fast);
 - the ones that aim at every device while other lanes hold devices: `simctl ... booted` and `all`, an `adb` command with no device selected, and adb commands that act on every device;
@@ -56,7 +56,7 @@ The guard judges only the commands an agent runs in its shell. The commands of a
 ## What it leaves alone
 
 - Devices no lane holds, and simulators or emulators you made yourself.
-- Commands aimed at the session's own lane: `$AGENTLANE_DEVICE`, and the browser session `exec` sets.
+- Commands aimed at the session's own lane: `$AGENTLANE_DEVICE`, the browser session `exec` sets, and any other phone or browser the lane has.
 - Read-only commands that touch no device, such as `simctl list` and `adb devices`.
 - `docker` and `podman` commands that leave no container running.
 - Everything that isn't one of those tools.

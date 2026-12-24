@@ -28,6 +28,7 @@ const KEYWORDS = new Set([
   'required',
   'additionalProperties',
   'propertyNames',
+  'minProperties',
   'items',
   'prefixItems',
   'minItems',
@@ -39,6 +40,9 @@ const KEYWORDS = new Set([
   'maximum',
   'exclusiveMinimum',
   'oneOf',
+  'if',
+  'then',
+  'else',
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -103,11 +107,11 @@ export class SchemaValidator {
   }
 
   private resolve(ref: string): Schema {
-    const match = /^#\/\$defs\/([A-Za-z0-9_-]+)$/.exec(ref);
-    const defs = this.root.$defs;
-    const target = match?.[1] !== undefined && isRecord(defs) ? defs[match[1]] : undefined;
+    const steps = /^#((?:\/[A-Za-z0-9_$-]+)+)$/.exec(ref)?.[1]?.split('/').slice(1) ?? [];
+    let target: unknown = steps.length > 0 ? this.root : undefined;
+    for (const step of steps) target = isRecord(target) ? target[step] : undefined;
     if (typeof target === 'boolean' || isRecord(target)) return target;
-    throw new Error(`schema $ref ${ref} does not resolve to a schema under #/$defs`);
+    throw new Error(`schema $ref ${ref} does not resolve to a schema in this one`);
   }
 
   private check(value: unknown, schema: Schema, path: string, at: string): SchemaProblem[] {
@@ -136,6 +140,11 @@ export class SchemaValidator {
       fail('enum', `must be one of ${list(schema, 'enum').map(show).join(', ')}, not ${show(value)}`);
     }
     if (schema.oneOf !== undefined) problems.push(...this.oneOf(value, list(schema, 'oneOf') as Schema[], path, `${at}/oneOf`));
+
+    if (schema.if !== undefined) {
+      const branch = this.check(value, sub(schema, 'if'), path, `${at}/if`).length === 0 ? 'then' : 'else';
+      if (schema[branch] !== undefined) problems.push(...this.check(value, sub(schema, branch), path, `${at}/${branch}`));
+    }
 
     if (isRecord(value)) problems.push(...this.object(value, schema, path, at));
     if (Array.isArray(value)) problems.push(...this.array(value, schema, path, at));
@@ -173,6 +182,13 @@ export class SchemaValidator {
       for (const name of list(schema, 'required') as string[]) {
         if (!(name in value)) problems.push({ path: path + pointer(name), schemaPath: `${at}/required`, message: 'is required' });
       }
+    }
+    if (schema.minProperties !== undefined && Object.keys(value).length < num(schema, 'minProperties')) {
+      problems.push({
+        path,
+        schemaPath: `${at}/minProperties`,
+        message: `must have at least ${String(num(schema, 'minProperties'))} field(s)`,
+      });
     }
     for (const [name, child] of Object.entries(value)) {
       const where = path + pointer(name);

@@ -356,10 +356,8 @@ test("claim --boot in an app's folder of a monorepo keeps what that folder's con
   assert.equal((await sim.device(lane.device.id))?.state, 'Shutdown');
   const park = registry.parkOf(held.id);
   assert.ok(park);
-  await upWaker(deps)(held, {
-    ...park,
-    restarts: { ...NOTHING_TO_RESTART, device: { ...lane.device, booted: true } },
-  });
+  const restarts = { ...NOTHING_TO_RESTART, device: { ...lane.device, booted: true } };
+  await upWaker(deps)(held, { ...park, restarts }, () => undefined);
   assert.equal((await sim.device(lane.device.id))?.state, 'Booted');
   assert.deepEqual([services.off.has(HEALTH), services.off.has(PUSH)], [false, true]);
 });

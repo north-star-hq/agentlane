@@ -22,6 +22,9 @@ export type StressOp =
       waitMs: number;
     }
   | { kind: 'touch' }
+  /** Adds the phone or browser `name` to the lane last claimed, or gives it back. */
+  | { kind: 'add'; name: string; platform: Platform | 'web' }
+  | { kind: 'give-back'; name: string }
   | { kind: 'park' }
   | { kind: 'release' }
   | { kind: 'pause'; ms: number }

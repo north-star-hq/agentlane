@@ -21,9 +21,34 @@ export function evidenceLabel(text: string): string {
   );
 }
 
-/** A new folder in the lane's evidence folder, named by when and what: `<stamp>-<label>`, never one that exists. */
-export function newEvidenceFolder(evidence: string, label: string, at: Date = new Date()): string {
-  const base = path.join(evidence, `${evidenceStamp(at)}-${evidenceLabel(label)}`);
+/** When, what, and in a lane with several phones or browsers from which: `<stamp>-<label>`, or `<stamp>-<name>-<label>`. */
+function evidenceName(label: string, at: Date, on: string | null): string {
+  return [evidenceStamp(at), ...(on === null ? [] : [on]), evidenceLabel(label)].join('-');
+}
+
+const KEPT = [
+  String.raw`(?:screenshot|video|trace|logs|run-failed)(?:-\d+)?(?:\.\w+)?`,
+  String.raw`maestro-test-\d+(?:-failed)?`,
+  String.raw`exec-[\w.-]*-failed(?:-\d+)?`,
+].join('|');
+
+/** Whether `entry` of the evidence folder is what was kept from the phone or browser called `on`. */
+export function keptFrom(entry: string, on: string): boolean {
+  return keptUnder(on).test(entry);
+}
+
+/** Whether the name of `entry` says which phone or browser it was kept from. */
+export function keptByName(entry: string): boolean {
+  return keptUnder('[a-z][a-z0-9-]*').test(entry);
+}
+
+function keptUnder(name: string): RegExp {
+  return new RegExp(`^\\d{8}T\\d{6}Z-${name}-(?:${KEPT})$`);
+}
+
+/** A new folder in the lane's evidence folder, named by when, what and `on`, never one that exists. */
+export function newEvidenceFolder(evidence: string, label: string, at: Date = new Date(), on: string | null = null): string {
+  const base = path.join(evidence, evidenceName(label, at, on));
   let dir = base;
   for (let n = 2; fs.existsSync(dir); n += 1) dir = `${base}-${String(n)}`;
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -31,9 +56,15 @@ export function newEvidenceFolder(evidence: string, label: string, at: Date = ne
 }
 
 /** A new file name in the lane's evidence folder, never one that exists. */
-export function newEvidenceFile(evidence: string, label: string, extension: string, at: Date = new Date()): string {
+export function newEvidenceFile(
+  evidence: string,
+  label: string,
+  extension: string,
+  at: Date = new Date(),
+  on: string | null = null,
+): string {
   fs.mkdirSync(evidence, { recursive: true, mode: 0o700 });
-  const base = path.join(evidence, `${evidenceStamp(at)}-${evidenceLabel(label)}`);
+  const base = path.join(evidence, evidenceName(label, at, on));
   let file = `${base}.${extension}`;
   for (let n = 2; fs.existsSync(file); n += 1) file = `${base}-${String(n)}.${extension}`;
   return file;

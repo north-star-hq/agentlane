@@ -2,6 +2,45 @@
 
 Newest first.
 
+## 0.9.0
+
+One lane now holds several phones and browsers: an iPhone beside an Android phone, a buyer beside a seller, a shop beside its admin site. They share the lane's servers and data, so what one does reaches the others.
+
+### Behaves differently after an update
+
+- **Update agentlane in every project on the Mac, then restart open agent sessions.** Versions up to 0.8.0 block a session from its lane's second phone, refuse a config with `apps`, and can hand out an emulator whose Google apps are off. A tool server that an older version started doesn't know the names of phones and browsers.
+- **In a lane with several phones or browsers, say which one a command is for.** `--on <name>` says it, or `on` in the tools. A call that fits several and names none touches nothing and prints the command for each. In a lane with one phone and one browser no call needs a name.
+- **`up --platform android` in a lane with an iPhone adds an Android phone.** It used to tell you to release the lane, which dropped its database.
+- **A lane never starts signed in as another lane's user.** When the pool gives a phone to another lane, `up` starts the app there with no data, and a parked lane that comes back on such a phone says so. Before, the app opened with whatever the last lane had left, and an old sign-in could undo the one your `signin` hook had just made. A project without a `signin` hook signs in once for each lane. A lane keeps its own data while no other lane uses its phone.
+- **On a Mac, Android emulators run with 1.5 GB of memory and without up to ten preinstalled Google apps.** `up` turns on what your app declares it needs, and `up` and `doctor` list what is off. An app that opens `tel:` or `sms:` links without declaring them needs `calls` or `messages` in `simulator.keep`, and `"keep": "all"` gives the emulator everything back. Apps open about 15% slower. The first start of each emulator after the update is a cold one.
+- **A phone whose last `up` failed is brought up again before `exec` or `run` reaches it,** in a lane with several phones or browsers. `look` and the tools take it as it is and say that its `up` failed, so you can see why.
+- **The memory budget counts an emulator at 4.5 GB, or 6.5 GB with everything on.** It counted 3.4 GB, less than one used. The default budget fits four.
+
+### Added
+
+- **Several phones and browsers in one lane, each with a name.** The name is the platform until there are two of a kind. `up --platform ios,android` brings up both side by side. `up --platform web --on seller` opens a second browser, and `up --platform ios --on small --device-type "iPhone SE (3rd generation)"` a second size. `release --on <name>` gives one back and keeps the lane.
+- **Several apps on one backend.** List a project's websites and phone apps by name under `apps` in `agentlane.json`, each with its own sign-in, and phone apps with their own build and launch. `up --on admin` opens one, and `up --on seller --app shop` opens a second browser on the shop. A script gets its own app's ports, and `AGENTLANE_PORT_<NAME>` is the port of any other service. `app` and `web` work as before.
+- **One call reads or drives several phones at once.** `look --on all` shows every screen, and `run test.yaml --on ios,android` runs one test on both at the same time. `--env ios:EMAIL=anna@example.com` signs in a different person on each. Every answer starts with the name it came from.
+- **`look --wait-for "Order received"` answers once a text or an id is on screen.** Tap on one phone and wait on the other.
+- **`exec --on <name>` runs a project's own script on one phone or browser.** `maestro`, `adb`, the browser drivers and the variables are that one's, and `--on ios,android` runs the script once for each at the same time. A script that names none can't reach a phone by guesswork, another lane's included. Hooks, flows and commands get the name in `AGENTLANE_ON`.
+- **`park --on android` frees an emulator's memory while the lane keeps its servers, its data and its other phones.** The next call that names the phone brings it back, usually on the same screen, or says what was lost.
+- **An Android emulator takes about 30% less memory.** After five apps it took 4.2 GB instead of 6.0 GB started from its snapshot, and 3.5 GB instead of 5.3 GB from a cold start.
+
+### Changed
+
+- **`doctor` checks every phone and browser of the lane,** and a problem on any of them makes the lane not ready. `--on` checks one. In a lane that holds more than one phone or browser, the checks' names start with whose they are, as in `ios: app installed`, in `--json` too.
+- **A parked lane comes back with all its phones and browsers, side by side.** The ones a call names get room first, so `exec --on android` brings Android back when the Mac has room for one phone. One that finds no room is left out, and the answer has the `up` that brings it.
+- **An answer says when a phone comes back without its app's data,** such as a sign-in made by hand, because another lane has used its device meanwhile. A second phone of a platform starts with nothing that somebody else left on its device.
+- **Advice for a lane without a phone names the `up` that adds one.** It used to say to release the lane, which dropped its data.
+
+### Fixed
+
+- **A lane that was parked after `up` for both platforms wakes again.** In 0.8.0 only a release helped. Such lanes come back after the update.
+- **A parked lane whose app has left the config comes back with everything else,** and says which app is gone and what to run.
+- **On a Mac, an Android emulator no longer drops its adb connection** while Maestro reads the screen or a large file is copied. Android now sends smaller packets, because the large ones could find no memory on a phone that had just started.
+- **`exec --platform ios` never runs on an Android phone.**
+- **`doctor` names `up --platform web` when a phone lane's browser is closed.** The plain `up` it named didn't open it.
+
 ## 0.8.0
 
 One sentence to your coding agent now starts a web or Expo app, test runs that reach another worktree's code are stopped, and an idle iOS simulator needs about a quarter of the memory.

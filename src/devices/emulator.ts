@@ -7,23 +7,41 @@ import { systemClock, type Clock } from '../clock.ts';
 import { rotateLog } from '../disk-limits.ts';
 import { JAVA_HOME_ENV } from '../hooks/env.ts';
 import { EMULATOR_NAME_PREFIX, FORMER } from '../name.ts';
-import { identityOf, systemProcesses } from '../processes.ts';
-import { emulatorSerial } from '../registry/config.ts';
+import { identityOf, systemProcesses, type ProcessIdentity } from '../processes.ts';
+import { emulatorSerial, STOCK_EMULATOR_MB } from '../registry/config.ts';
+import { listed } from '../registry/format.ts';
 import { isPoolName } from '../registry/paths.ts';
 import { UsageError } from '../registry/refusal.ts';
+import type { DeviceMemory } from '../registry/memory.ts';
 import type { BackendDevice, BootWatch, DeviceBackend, DeviceSpec, SpecRequest } from './backend.ts';
 import { DeviceBackendError, DeviceRunningError } from './backend.ts';
-import { awakeAge, awakeTimer, gpuStarts, MAC_GPU_FLAGS, macWokeAt, stillRuns, type GpuStart } from './gpu-start.ts';
+import { parsePackages } from './common.ts';
+import { SLIMMABLE_PACKAGES, turnOnAndSaveCommand } from './slim-android.ts';
+import {
+  awakeAge,
+  awakeTimer,
+  macWokeAt,
+  savedWithoutSmallPackets,
+  settingsOf,
+  SMALL_MEMORY_MB,
+  startFlags,
+  stillRuns,
+  watchedStarts,
+  type StartSettings,
+  type WatchedStart,
+} from './watched-start.ts';
 
 export const MAESTRO_DRIVER_PACKAGE = 'dev.mobile.maestro';
 export const DEFAULT_DEVICE_PROFILE = 'pixel_8';
 export const EMULATOR_FLAGS = ['-no-window', '-no-audio', '-no-boot-anim'] as const;
+/** Starts Android from cold, and still has the emulator save its state when it stops. */
+const COLD_FLAG = '-no-snapshot-load';
 
 const BOOT_TIMEOUT_MS = 300_000;
 /**
- * How old a start on the GPU is when silence from its Android means a hang: twice the 75 s the slowest healthy one took to
- * answer adb, on a Mac at a load of 380. It leaves as long again of BOOT_TIMEOUT_MS for a start without the GPU, which took
- * up to 125 s there.
+ * How old a start with agentlane's settings is when silence from its Android means a hang: twice the 75 s the slowest
+ * healthy one on the GPU took to answer adb, on a Mac at a load of 380. It leaves as long again of BOOT_TIMEOUT_MS for a
+ * start without them, which took up to 125 s there.
  */
 const HUNG_AFTER_MS = 150_000;
 /** How long a claim listens to an emulator it finds running, whose Android may have answered with no claim there to hear it. */
@@ -166,6 +184,17 @@ export function deviceProfileName(profile: string): string {
     .join(' ');
 }
 
+const PROFILE_ID = /^[A-Za-z0-9_.-]+$/;
+const NOT_A_PHONE = /^(ai_glasses|automotive|desktop|tv|wearos|xr)_/;
+
+/** The profiles for phones and tablets in what `avdmanager list device -c` prints, one id a line. */
+export function phoneProfiles(printed: string): string[] {
+  return printed
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(id => PROFILE_ID.test(id) && !NOT_A_PHONE.test(id));
+}
+
 function installHint(abi: string): string {
   return `install one with: sdkmanager "system-images;android-36;google_apis;${abi}"`;
 }
@@ -189,7 +218,7 @@ export function resolveAndroidSpec(images: readonly SystemImage[], request: Spec
   }
   const given = request.deviceType?.trim();
   const profile = given === undefined || given === '' ? DEFAULT_DEVICE_PROFILE : given;
-  if (!/^[A-Za-z0-9_.-]+$/.test(profile)) {
+  if (!PROFILE_ID.test(profile)) {
     throw new UsageError(`'${profile}' is not an Android device profile id`, 'pass --device-type with an id such as pixel_8');
   }
   return {
@@ -295,6 +324,55 @@ interface EmulatorChild {
   toldToStop: boolean;
 }
 
+/** Why a start with agentlane's settings gives way to one with fewer of them. */
+interface Failure {
+  why: string;
+  /** What to try next. */
+  next: StartSettings;
+}
+
+const SETTINGS = ['gpu', 'smallMemory'] as const satisfies readonly (keyof StartSettings)[];
+
+/** How a message names each setting, and the file that has later starts go without it. agentlane 0.8.0 reads the GPU's too. */
+const SETTING_TEXT = {
+  gpu: {
+    file: 'no-gpu.json',
+    had: "drew on the Mac's GPU",
+    now: 'without it',
+    costs: 'uses more processor time',
+    later: 'without the GPU',
+    again: 'without the GPU',
+    tries: 'the GPU',
+  },
+  smallMemory: {
+    file: 'no-small-memory.json',
+    had: `had ${String(SMALL_MEMORY_MB)} MB of memory`,
+    now: "with the emulator's own memory",
+    costs: "takes about 2 GB more of the Mac's memory",
+    later: 'with their own memory',
+    again: "with the emulator's own memory, which is more",
+    tries: 'the smaller memory',
+  },
+} as const satisfies Record<keyof StartSettings, object>;
+
+/** What a start with neither setting also goes without: the smaller adb packets. */
+const LINK_COST = 'can lose its adb connection under load';
+
+function usedIn(settings: StartSettings): (keyof StartSettings)[] {
+  return SETTINGS.filter(s => settings[s]);
+}
+
+function flagsOf(settings: StartSettings): string {
+  return startFlags(settings).join(' ');
+}
+
+const NO_SETTINGS: StartSettings = { gpu: false, smallMemory: false };
+
+/** What to try once a start with `tried` has exited, which costs seconds, so the GPU gets a try of its own. */
+function afterExit(tried: StartSettings): StartSettings {
+  return { gpu: tried.gpu && tried.smallMemory, smallMemory: false };
+}
+
 /** One caller's wait for an emulator to boot. */
 interface Boot {
   id: string;
@@ -355,16 +433,21 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
     }
   };
 
-  const runningByProcess = (): Map<string, number | null> => {
-    const ps = spawnSync('ps', ['-A', '-o', 'args='], {
+  const processList = (): { pid: number; args: string }[] => {
+    const ps = spawnSync('ps', ['-A', '-o', 'pid=,args='], {
       encoding: 'utf8',
       env: { PATH: '/bin:/usr/bin', LC_ALL: 'C' },
       timeout: 10_000,
       maxBuffer: 64 * 1024 * 1024,
     });
     if (ps.error || ps.status !== 0) throw new DeviceBackendError(`ps could not list the running emulators: ${ps.stderr}`);
-    return parseRunningEmulators(ps.stdout.split('\n'));
+    return ps.stdout.split('\n').map(line => {
+      const [, pid = '', args = ''] = /^\s*(\d+)\s+(.*)$/.exec(line) ?? [];
+      return { pid: Number(pid), args };
+    });
   };
+
+  const runningByProcess = (): Map<string, number | null> => parseRunningEmulators(processList().map(p => p.args));
 
   const running = (): Map<string, string | null> => {
     const byProcess = runningByProcess();
@@ -393,28 +476,44 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
     return true;
   };
 
-  const starts = gpuStarts(options.logDir);
-  const gpuFile = path.join(options.logDir, 'no-gpu.json');
+  const starts = watchedStarts(options.logDir);
+  const onMac = (options.host ?? process.platform) === 'darwin';
+  const withoutFile = (setting: keyof StartSettings): string => path.join(options.logDir, SETTING_TEXT[setting].file);
   const emulatorVersion = (): string =>
     readProperties(path.join(sdk().root, 'emulator', 'source.properties')).get('Pkg.Revision') ?? 'unknown';
 
-  const usesMacGpu = (): boolean => {
-    if ((options.host ?? process.platform) !== 'darwin') return false;
+  /** Whether starts here use the setting, which they don't where this version of the emulator couldn't. */
+  const uses = (setting: keyof StartSettings): boolean => {
+    if (!onMac) return false;
     try {
-      return (JSON.parse(fs.readFileSync(gpuFile, 'utf8')) as { emulator?: unknown }).emulator !== emulatorVersion();
+      const { emulator } = JSON.parse(fs.readFileSync(withoutFile(setting), 'utf8')) as { emulator?: unknown };
+      return emulator !== emulatorVersion();
     } catch {
       return true;
     }
   };
 
-  /** Has later starts skip the GPU, and says for how long, or why they won't. */
-  const rememberNoGpu = (why: string): string => {
+  const forgetting = (settings: readonly (keyof StartSettings)[]): string => {
+    const files = settings.map(withoutFile);
+    return `the Android emulator is updated or ${listed(files)} ${files.length > 1 ? 'are' : 'is'} deleted`;
+  };
+
+  /** Has later starts go without the settings, and says for how long, or why they won't. A failure noted earlier stands. */
+  const remember = (settings: readonly (keyof StartSettings)[], why: string): string => {
+    const text = settings.map(s => SETTING_TEXT[s]);
     try {
-      fs.writeFileSync(gpuFile, `${JSON.stringify({ emulator: emulatorVersion(), why }, null, 2)}\n`, { mode: 0o600 });
+      const record = `${JSON.stringify({ emulator: emulatorVersion(), why }, null, 2)}\n`;
+      for (const setting of settings.filter(uses)) fs.writeFileSync(withoutFile(setting), record, { mode: 0o600 });
     } catch (error) {
-      return `The next emulator here tries the GPU again, because that could not be written down (${(error as Error).message})`;
+      return `The next emulator here tries ${listed(text.map(t => t.tries))} again, because that could not be written down (${(error as Error).message})`;
     }
-    return `Emulators here start without the GPU until the Android emulator is updated or ${gpuFile} is deleted`;
+    return `Emulators here start ${listed(text.map(t => t.later))} until ${forgetting(settings)}`;
+  };
+
+  /** Why starts here go without the setting. */
+  const whyWithout = (setting: keyof StartSettings): string => {
+    const { why } = JSON.parse(fs.readFileSync(withoutFile(setting), 'utf8')) as { why?: unknown };
+    return typeof why === 'string' ? why : 'an earlier start failed';
   };
 
   const logOf = (id: string): string => path.join(options.logDir, `${id}.log`);
@@ -446,20 +545,22 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
     return child;
   };
 
-  const startOnGpu = (boot: Boot): { child: EmulatorChild; onGpu: GpuStart } => {
-    const child = start(boot, MAC_GPU_FLAGS);
+  const startWatched = (boot: Boot, settings: StartSettings): { child: EmulatorChild; watched: WatchedStart } => {
+    const avd = readAvds(sdk().avdHome).find(({ name }) => name === boot.id);
+    const cold = avd !== undefined && savedWithoutSmallPackets(avd.dir);
+    const child = start(boot, [...(cold ? [COLD_FLAG] : []), ...startFlags(settings)]);
     const pid = child.pid ?? 0;
     const began = identityOf(systemProcesses, pid)?.start;
-    if (began === undefined) return { child, onGpu: { pid, start: '', answered: false, shared: false } };
-    return { child, onGpu: starts.write(boot.id, { pid, start: began, answered: false }) };
+    if (began === undefined) return { child, watched: { pid, start: '', answered: false, shared: false } };
+    return { child, watched: starts.write(boot.id, { pid, start: began, answered: false }) };
   };
 
   /** Ends a hung start, which may not answer adb. SIGKILL also keeps the emulator from saving a snapshot of it. */
-  const kill = async (id: string, onGpu: GpuStart, child: EmulatorChild | null): Promise<void> => {
-    const runs = (): boolean => (child ? child.exited === null : stillRuns(id, onGpu));
+  const kill = async (id: string, watched: WatchedStart, child: EmulatorChild | null): Promise<void> => {
+    const runs = (): boolean => (child ? child.exited === null : stillRuns(id, watched));
     const deadline = clock.now() + STOP_TIMEOUT_MS;
     try {
-      if (runs()) sendKill(onGpu.pid);
+      if (runs()) sendKill(watched.pid);
       while (runs()) {
         if (clock.now() >= deadline) throw new DeviceBackendError(`emulator ${id} hung as it started and could not be killed`);
         await clock.sleep(200);
@@ -472,28 +573,39 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
   };
 
   /**
-   * Waits for the emulator to boot, and resolves to null once it has. A start on the GPU that exited, or hung and was
-   * killed, resolves to the reason, for a start without the GPU. Rejects when the emulator was stopped or is out of time.
+   * Waits for the emulator to boot, and resolves to null once it has. A watched start that exited, or was killed because it
+   * hung or was found unbooted with a setting that has failed here, resolves to its failure, for a start with fewer of
+   * agentlane's settings. Rejects when the emulator was stopped or is out of time.
    */
-  const booted = async (boot: Boot, started: EmulatorChild | null, onGpu: GpuStart | null = null): Promise<string | null> => {
+  const booted = async (
+    boot: Boot,
+    settings: StartSettings,
+    started: EmulatorChild | null,
+    toWatch: WatchedStart | null = null,
+  ): Promise<Failure | null> => {
     const { id, serial, waited } = boot;
     const from = waited();
-    const age = started === null && onGpu ? awakeAge(onGpu.start, clock.now(), (options.wokeAt ?? macWokeAt)()) : 0;
+    const age = started === null && toWatch ? awakeAge(toWatch.start, clock.now(), (options.wokeAt ?? macWokeAt)()) : 0;
     let child = started;
-    let gpu = onGpu;
-    let shared = onGpu?.shared ? onGpu : null;
+    let watched = toWatch;
+    let shared = toWatch?.shared ? toWatch : null;
+    const unfailed: StartSettings = {
+      gpu: settings.gpu && uses('gpu'),
+      smallMemory: settings.smallMemory && uses('smallMemory'),
+    };
+    const failedHere = started === null && usedIn(unfailed).length < usedIn(settings).length;
     for (;;) {
       assertHeld(boot);
       if (shared) {
         const now = starts.read(id);
-        gpu = now?.pid === shared.pid && now.start === shared.start ? now : null;
-        if (gpu === null) child = null;
+        watched = now?.pid === shared.pid && now.start === shared.start ? now : null;
+        if (watched === null) child = null;
       }
       if (child?.exited != null) {
         const why = `emulator ${id} exited before it booted (${child.exited})`;
-        if (gpu !== null && !child.toldToStop) {
+        if (watched !== null && !child.toldToStop) {
           starts.forget(id);
-          return why;
+          return { why, next: afterExit(settings) };
         }
         throw new DeviceBackendError(`${why}; its log, ${logOf(id)}:\n${tail(logOf(id))}`);
       }
@@ -503,18 +615,27 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
         return null;
       }
       const time = waited() - from;
-      if (gpu !== null && !gpu.answered) {
+      if (failedHere && watched !== null && (done !== null || time >= LISTEN_MS) && starts.take(id, watched)) {
+        await kill(id, watched, child);
+        return { why: `emulator ${id} had not booted ${seconds(age + time)} after it started`, next: unfailed };
+      }
+      if (watched !== null && !watched.answered) {
         if (done !== null) {
-          gpu = starts.write(id, { ...gpu, answered: true });
-          shared = gpu.shared ? gpu : null;
-        } else if (age + time >= HUNG_AFTER_MS && (child !== null || time >= LISTEN_MS) && starts.take(id, gpu)) {
-          await kill(id, gpu, child);
-          return `emulator ${id} did not answer adb in the ${seconds(age + time)} after it started`;
+          watched = starts.write(id, { ...watched, answered: true });
+          shared = watched.shared ? watched : null;
+        } else if (age + time >= HUNG_AFTER_MS && (child !== null || time >= LISTEN_MS) && starts.take(id, watched)) {
+          await kill(id, watched, child);
+          return { why: `emulator ${id} did not answer adb in the ${seconds(age + time)} after it started`, next: NO_SETTINGS };
         }
       }
       if (waited() >= BOOT_TIMEOUT_MS) {
         const late = `emulator ${id} did not finish booting as ${serial} within ${seconds(time)}`;
-        throw new DeviceBackendError(`${late}; its log is ${logOf(id)}${gpu === null ? '' : `. ${rememberNoGpu(late)}`}`);
+        const failed = watched === null ? [] : usedIn(settings);
+        const later = failed.length === 0 ? '' : `. ${remember(failed, late)}`;
+        const next = failed.some(uses) ? '' : listed(failed.map(s => SETTING_TEXT[s].again));
+        throw new DeviceBackendError(
+          `${late}; its log is ${logOf(id)}${later}${next === '' ? '' : `. The next claim starts it again ${next}`}`,
+        );
       }
       if (!boot.saidSlow && waited() >= SLOW_BOOT_MS) {
         boot.saidSlow = true;
@@ -526,26 +647,81 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
     }
   };
 
-  /** Kills an emulator that was told to stop and didn't, when it is a start on the GPU whose Android has never answered. */
+  /** Kills an emulator that was told to stop and didn't, when it is a watched start whose Android has never answered. */
   const killSilent = (id: string, serial: string): boolean => {
-    const onGpu = starts.read(id);
-    if (onGpu === null || onGpu.answered || !stillRuns(id, onGpu)) return false;
+    const watched = starts.read(id);
+    if (watched === null || watched.answered || !stillRuns(id, watched)) return false;
     if (adb(['-s', serial, 'shell', 'getprop', 'sys.boot_completed'], 10_000).status === 0) return false;
-    sendKill(onGpu.pid);
+    sendKill(watched.pid);
     return true;
   };
 
-  const startWithoutGpu = async (boot: Boot, why: string, tell?: (note: string) => void): Promise<void> => {
+  const startWith = (boot: Boot, settings: StartSettings): Promise<Failure | null> => {
+    if (usedIn(settings).length === 0) return booted(boot, settings, start(boot, []));
+    const { child, watched } = startWatched(boot, settings);
+    return booted(boot, settings, child, watched);
+  };
+
+  /** Starts the emulator with fewer of agentlane's settings, after a start with `tried` failed, until it boots. */
+  const startWithFewer = async (
+    boot: Boot,
+    tried: StartSettings,
+    failure: Failure,
+    tell?: (note: string) => void,
+    asked = tried,
+  ): Promise<void> => {
     const { id } = boot;
+    const { why, next } = failure;
     if (!stopped(id)) throw new DeviceBackendError(`${why}, and another process runs ${id} now`);
+    let again: Failure | null;
     try {
-      await booted(boot, start(boot, []));
+      again = await startWith(boot, next);
+      if (again !== null) {
+        await startWithFewer(boot, next, again, tell, asked);
+        return;
+      }
     } catch (second) {
-      throw new DeviceBackendError(`${(second as Error).message}\nBefore that, on the Mac's GPU: ${why}`);
+      throw new DeviceBackendError(`${(second as Error).message}\nBefore that, with ${flagsOf(tried)}: ${why}`);
     }
+    const blamed = usedIn(tried).filter(s => !next[s]);
+    const dropped = usedIn(asked).filter(s => !next[s]);
+    const text = (settings: readonly (keyof StartSettings)[], key: 'had' | 'now') =>
+      listed(settings.map(s => SETTING_TEXT[s][key]));
+    const costs = listed([...dropped.map(s => SETTING_TEXT[s].costs), ...(usedIn(next).length === 0 ? [LINK_COST] : [])]);
     tell?.(
-      `${why}. That start drew on the Mac's GPU, so ${id} was started again without it, which uses more processor time. ${rememberNoGpu(why)}`,
+      `${why}. That start ${text(blamed, 'had')}, so ${id} was started again ${text(dropped, 'now')}, which ${costs}. ${remember(blamed, why)}`,
     );
+  };
+
+  const avdmanager = (): { tool: string; java: string } => {
+    const tool = sdk().avdmanager;
+    if (!tool) {
+      throw new DeviceBackendError(
+        `avdmanager is not under ${sdk().root}/cmdline-tools; install the Android SDK Command-line Tools`,
+      );
+    }
+    const java = findJavaHome(options.env);
+    if (!java) throw new DeviceBackendError('avdmanager needs a JDK 17 or newer: brew install openjdk@17, or set JAVA_HOME');
+    return { tool, java };
+  };
+
+  const processOf = (id: string): { process: ProcessIdentity; settings: StartSettings } | null => {
+    for (const { pid, args } of processList()) {
+      if (!parseRunningEmulators([args]).has(id)) continue;
+      const process = identityOf(systemProcesses, pid);
+      if (process) return { process, settings: settingsOf(args) };
+    }
+    return null;
+  };
+
+  /**
+   * Has an emulator that goes back to the pool run every preinstalled app: the next lane there may belong to a project whose
+   * agentlane is from before slim emulators and couldn't turn on what its app needs.
+   */
+  const turnPackagesOn = (serial: string): void => {
+    const off = adb(['-s', serial, 'shell', 'pm', 'list', 'packages', '-d']);
+    const ours = off.status === 0 ? parsePackages(off.stdout).filter(pkg => SLIMMABLE_PACKAGES.has(pkg)) : [];
+    if (ours.length > 0) adb(['-s', serial, 'shell', turnOnAndSaveCommand(ours)], STOP_TIMEOUT_MS);
   };
 
   const backend: DeviceBackend = {
@@ -553,6 +729,19 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
 
     resolveSpec(request) {
       return resolveAndroidSpec(readSystemImages(sdk().root), request, hostAbi());
+    },
+
+    deviceTypes() {
+      const { tool, java } = avdmanager();
+      const listed = spawnSync(tool, ['list', 'device', '-c'], {
+        encoding: 'utf8',
+        timeout: 60_000,
+        env: { ...toolEnv(), JAVA_HOME: java },
+      });
+      if (listed.status !== 0) {
+        throw new DeviceBackendError(`avdmanager list device failed: ${listed.error?.message ?? listed.stderr.trim()}`);
+      }
+      return phoneProfiles(listed.stdout);
     },
 
     list(): BackendDevice[] {
@@ -574,14 +763,7 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
 
     create(name, spec) {
       assertPoolAvd(name);
-      const tool = sdk().avdmanager;
-      if (!tool) {
-        throw new DeviceBackendError(
-          `avdmanager is not under ${sdk().root}/cmdline-tools; install the Android SDK Command-line Tools`,
-        );
-      }
-      const java = findJavaHome(options.env);
-      if (!java) throw new DeviceBackendError('avdmanager needs a JDK 17 or newer: brew install openjdk@17, or set JAVA_HOME');
+      const { tool, java } = avdmanager();
       const made = spawnSync(tool, ['create', 'avd', '-n', name, '-k', spec.runtime, '-d', spec.deviceType], {
         input: 'no\n',
         encoding: 'utf8',
@@ -618,7 +800,8 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
       if (!serial) {
         throw new DeviceBackendError(`emulator ${id} is running but adb does not list it, so it cannot be stopped through adb`);
       }
-      adb(['-s', serial, 'shell', 'am', 'force-stop', MAESTRO_DRIVER_PACKAGE]);
+      const answers = adb(['-s', serial, 'shell', 'am', 'force-stop', MAESTRO_DRIVER_PACKAGE]).status === 0;
+      if (answers) turnPackagesOn(serial);
       const told = adb(['-s', serial, 'emu', 'kill']);
       if (!stopsInTime(id) && !(killSilent(id, serial) && stopsInTime(id))) {
         throw new DeviceBackendError(
@@ -633,20 +816,36 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
       if (consolePort === undefined) throw new DeviceBackendError(`emulator ${id} has no claimed console port to boot on`);
       const serial = emulatorSerial(consolePort);
       const live = running();
-      const runs = live.get(id) === serial;
+      const now = live.get(id) === serial ? processOf(id) : null;
+      const runs = live.get(id) === serial && !(watch.stock === true && now?.settings.smallMemory === true);
       if (!runs && live.has(id)) backend.shutdown(id);
       const boot: Boot = { id, consolePort, serial, waited: awakeTimer(clock), watch, saidSlow: false };
-      let why: string | null;
+      const settings = runs
+        ? (now?.settings ?? NO_SETTINGS)
+        : { gpu: uses('gpu'), smallMemory: watch.stock !== true && uses('smallMemory') };
+      let failure: Failure | null;
       if (runs) {
-        const onGpu = starts.read(id);
-        why = await booted(boot, null, onGpu && stillRuns(id, onGpu) ? onGpu : null);
-      } else if (usesMacGpu()) {
-        const { child, onGpu } = startOnGpu(boot);
-        why = await booted(boot, child, onGpu);
-      } else why = await booted(boot, start(boot, []));
-      if (why !== null) await startWithoutGpu(boot, why, tell);
+        const known = starts.read(id);
+        failure = await booted(boot, settings, null, known && stillRuns(id, known) ? known : null);
+      } else failure = await startWith(boot, settings);
+      if (failure !== null) await startWithFewer(boot, settings, failure, tell);
       const name = ((await adbAsync(['-s', serial, 'emu', 'avd', 'name'])) ?? '').split(/\r?\n/)[0]?.trim();
       if (name !== id) throw new DeviceBackendError(`${serial} is the emulator '${name ?? ''}', not ${id}`);
+    },
+
+    slims: onMac,
+
+    startsWithout() {
+      const settings = onMac ? SETTINGS.filter(s => !uses(s)) : [];
+      if (settings.length === 0) return null;
+      const reasons = [...new Set(settings.map(whyWithout))];
+      const link = settings.length === SETTINGS.length ? ', where each can lose its adb connection under load,' : '';
+      return `emulators on this Mac start ${listed(settings.map(s => SETTING_TEXT[s].later))}${link} until ${forgetting(settings)}, because ${listed(reasons)}`;
+    },
+
+    measure(id): DeviceMemory | null {
+      const now = onMac ? processOf(id) : null;
+      return now === null || now.settings.smallMemory ? null : { memoryMb: STOCK_EMULATOR_MB, process: now.process };
     },
   };
   return backend;

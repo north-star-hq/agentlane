@@ -6,6 +6,8 @@ import { BIN, printAs } from '../../src/name.ts';
 import { printCommandsFor } from '../../src/printed.ts';
 import { forPlatform, parseProjectConfig } from '../../src/project/config.ts';
 import type { ProjectPlatform } from '../../src/project/config.ts';
+import type { Platform } from '../../src/devices/backend.ts';
+import type { LaneScreen } from '../../src/registry/screens.ts';
 import type { LaneInfo } from '../../src/registry/types.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import { renderDoctor, type DoctorReport } from '../../src/up/doctor.ts';
@@ -49,8 +51,11 @@ const DEVICES = {
   web: null,
 };
 
-/** What doctor, run in the project's folder `from`, says of its scripts on a lane up for `platform`, as `detail | fix`. */
-function said(dir: string, platform: ProjectPlatform, from = '.'): Record<string, string> {
+/**
+ * What doctor, run in the project's folder `from`, says of its scripts on a lane up for `platform`, with a phone of each
+ * platform in `beside` too, as `detail | fix`.
+ */
+function said(dir: string, platform: ProjectPlatform, from = '.', beside: readonly Platform[] = []): Record<string, string> {
   const file = path.join(dir, 'agentlane.json');
   const config = forPlatform(parseProjectConfig(JSON.parse(fs.readFileSync(file, 'utf8')), file), platform);
   const lane = {
@@ -60,7 +65,12 @@ function said(dir: string, platform: ProjectPlatform, from = '.'): Record<string
     ports: config.services.map(({ name, type }, i) => ({ service: name, type, port: WEB_PORT + i })),
     resources: [],
   } as unknown as LaneInfo;
-  const checks = scriptChecks({ HOME: '/home/me' }, path.join(dir, from), config, lane);
+  const screens = [...(platform === 'web' ? [] : [platform]), ...beside].map(name => ({
+    name,
+    platform: name,
+    row: { device: DEVICES[name] },
+  })) as unknown as LaneScreen[];
+  const checks = scriptChecks({ HOME: '/home/me' }, path.join(dir, from), config, lane, screens);
   assert.ok(checks.every(c => c.ok && (c.warning ?? false) === c.name.startsWith('script ')));
   return Object.fromEntries(checks.map(c => [c.name.replace(/^script /, ''), `${c.detail} | ${c.fix}`]));
 }
@@ -113,6 +123,7 @@ test('each script that goes around the lane is named with its line, what it reac
       rooted: 'sh scripts/rooted.sh',
       predev: 'wrangler types',
       seed: 'curl -X POST http://localhost:8787/seed',
+      held: 'adb -s emulator-5580 install app.apk',
     },
     {
       'api.mjs': 'createServer(serve).listen(Number(process.env.PORT ?? 4100));',
@@ -138,13 +149,13 @@ test('each script that goes around the lane is named with its line, what it reac
     open: new RegExp(`^scripts/booted\\.sh:6, 7 aims simctl at "booted", .*; again runs it too \\| ${device('booted')}`),
     own: /runs ~\/\.maestro\/bin\/maestro, .* \| call plain maestro there when AGENTLANE_DEVICE is set, keeping ~\/\.maestro/,
     serial: new RegExp(`aims adb at emulator-5554, .* \\| ${device('emulator-5554')}`),
-    ios: /^package\.json:16 runs expo run:ios, which picks an iOS simulator of its own \| run \S+ release, then \S+ up --platform ios instead, /,
+    ios: /^package\.json:16 runs expo run:ios, which picks an iOS simulator of its own \| run \S+ up --platform ios instead, /,
     phone: /picks iPhone 16, /,
     android: /runs react-native run-android, .* \| run \S+ up instead, /,
     api: /^package\.json:19 opens localhost:4100, .* \| use AGENTLANE_API_PORT for the port there, keeping 4100 /,
     unit: /on the simulator name=iPhone 16, .* \| use id=AGENTLANE_DEVICE there, keeping name=iPhone 16 /,
     emulator: / runs adb -e, .* \| use -s AGENTLANE_DEVICE there, keeping -e as the default /,
-    named: / picks iPhone SE \(3rd generation\), not this lane's device \| run \S+ release, /,
+    named: / picks iPhone SE \(3rd generation\), not this lane's device \| run \S+ up --platform ios instead, /,
     rooted: /^scripts\/rooted\.sh:3 sets BASE_URL to http:\/\/localhost:3000, /,
     seed: / opens http:\/\/localhost:8787, .* \| use AGENTLANE_WORKER_PORT for the port there, /,
     'scripts that drive a device': /: run \S+ exec -- npm run flows, and install the same way \| $/,
@@ -152,7 +163,17 @@ test('each script that goes around the lane is named with its line, what it reac
   assertSaid(said(dir, 'android'), expected);
   const ios = said(dir, 'ios');
   assert.match(ios.ios ?? '', /\| run \S+ up instead, /);
-  assert.match(ios.serial ?? '', /then run (\S+) release, then \1 exec --platform android -- npm run serial$/);
+  assert.match(ios.serial ?? '', /then run \S+ exec --platform android -- npm run serial$/);
+  assert.match(ios.held ?? '', /aims adb at emulator-5580, not at this lane's emulator/);
+  for (const [first, second] of [
+    ['ios', 'android'],
+    ['android', 'ios'],
+  ] as const) {
+    const both = said(dir, first, '.', [second]);
+    assert.match(both.serial ?? '', /then run \S+ exec --on android -- npm run serial$/);
+    assert.match(both.phone ?? '', /\| run \S+ up --platform ios instead, /);
+    assert.equal(both.held, undefined, `the ${second} phone beside the ${first} one was taken for another lane's`);
+  }
 });
 
 const SAFE_SH = `#!/bin/sh

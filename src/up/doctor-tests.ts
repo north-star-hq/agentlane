@@ -86,17 +86,19 @@ async function judged(deps: EnvDeps, name: string, facts: LaneFacts, report: Pla
 
 /**
  * Where the project's Playwright configs send its tests, read by loading each as Playwright would under `exec`, and
- * judged as `exec` judges a run of them.
+ * judged as `exec` judges a run of them. `row` is the id of the lane's row that holds the browser `lane` is seen with.
  */
-export async function testChecks(deps: EnvDeps, config: ProjectConfig, lane: LaneInfo): Promise<DoctorCheck[]> {
+export async function testChecks(deps: EnvDeps, config: ProjectConfig, lane: LaneInfo, row = lane.id): Promise<DoctorCheck[]> {
   const url = webUrl(config, lane);
   const files = await playwrightConfigs(lane.worktree);
   if (files.length === 0) return [];
   if (url === null) return [{ ...unchecked(lane.worktree, files, 'this lane runs no web app'), warning: false }];
   const state = stateDir(deps.env);
   const dir = laneDir(state, lane.id);
-  const browser = hasBrowser(lane) ? { [BASE_URL_ENV]: url, [STORAGE_STATE_ENV]: pathsOf(state, lane).storageState } : {};
-  const env = { ...laneEnvironment(deps.env, lane, config, dir), ...browser };
+  const browser = hasBrowser(lane)
+    ? { [BASE_URL_ENV]: url, [STORAGE_STATE_ENV]: pathsOf(state, { ...lane, id: row }).storageState }
+    : {};
+  const env = { ...laneEnvironment(deps.env, lane, config, dir, {}, laneDir(state, row)), ...browser };
   const services = servicePorts(config, lane);
   const seen = await seeServices(deps.system, lane.worktree, services);
   const facts: LaneFacts = {

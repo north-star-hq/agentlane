@@ -15,12 +15,13 @@ import type { LaneStatus } from '../registry/types.ts';
 import type { CliDeps } from '../registry-cli.ts';
 import { releaseEveryLaneOf, resolveFolder } from '../registry-cli.ts';
 import { commandUsage, groupUsage, type UsageGroup } from '../usage.ts';
+import { canPutAway, markUsed } from '../up/phone-use.ts';
 import type { HookEvent } from '../agents/launcher.ts';
 import { toolVersion } from '../agents/package.ts';
 import { aimsOf } from './aims.ts';
 import type { HookInput, HookReply } from './conventions.ts';
 import { conventionFor, CONVENTIONS, readHookInput } from './conventions.ts';
-import { aimedOwnLanes, containerBlock, guard, type GuardContext } from './guard.ts';
+import { aimedOwnLanes, aimedOwnPhones, containerBlock, guard, type GuardContext } from './guard.ts';
 import { HOOK_PROBE_ENV, writeHookMark } from './hook-mark.ts';
 import { claimOnce } from './hook-once.ts';
 import { claudeSessionName } from './session-name.ts';
@@ -103,12 +104,14 @@ function guardReply(raw: string, agent: Agent, deps: HookDeps): HookReply {
   };
   const verdict = guard(command, deps.env, context);
   if (!verdict.allow) return convention.deny(verdict.reason);
-  if (owner) recordCalls(owner, aimedOwnLanes(command, deps.env, context), deps);
+  if (owner) {
+    recordCalls(owner, aimedOwnLanes(command, deps.env, context), aimedOwnPhones(command, deps.env, context), deps);
+  }
   return convention.allow;
 }
 
-/** Records an allowed simctl, adb, playwright-cli or agent-browser command on the caller's own lanes as a call on each. */
-function recordCalls(owner: Owner, lanes: readonly LaneStatus[], deps: HookDeps): void {
+/** Records an allowed simctl, adb, playwright-cli or agent-browser command on the caller's own lanes and `phones` as a call on each. */
+function recordCalls(owner: Owner, lanes: readonly LaneStatus[], phones: ReadonlySet<string>, deps: HookDeps): void {
   if (lanes.length === 0) return;
   const dir = stateDir(deps.env);
   let registry: Registry;
@@ -121,7 +124,11 @@ function recordCalls(owner: Owner, lanes: readonly LaneStatus[], deps: HookDeps)
     const at = (deps.clock ?? systemClock).now();
     for (const lane of lanes) {
       const found = registry.find(owner, lane.worktree);
-      if (found?.id === lane.id) recordCall(dir, { id: found.id, token: found.token }, at);
+      if (found?.id !== lane.id) continue;
+      recordCall(dir, { id: found.id, token: found.token }, at);
+      for (const screen of registry.screens(found.id)) {
+        if (canPutAway(screen) && phones.has(screen.row.device?.id ?? '')) markUsed(dir, screen.row.id);
+      }
     }
   } catch {
     return;

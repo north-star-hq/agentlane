@@ -13,15 +13,18 @@ export interface KeptEvidence {
 
 /**
  * What the lane's browser shows after a failed command: the trace of the driver's actions where the driver keeps one
- * (restarted at once, so the next failure has its own), a screenshot, the page as `look` reads it, and the console.
+ * (restarted at once, so the next failure has its own), a screenshot, the page as `look` reads it, and the console. The
+ * folder is named for the browser called `on`, in a lane whose calls need names.
  */
 export async function keepFailureEvidence(
   control: BrowserControl,
   evidence: string,
   label: string,
   at = new Date(),
+  on: string | null = null,
 ): Promise<KeptEvidence> {
-  const dir = newEvidenceFolder(evidence, `${evidenceLabel(label).slice(0, 32)}-failed`, at);
+  const what = on === null ? evidenceLabel(label).slice(0, 32) : `exec-${evidenceLabel(label).slice(0, 27)}`;
+  const dir = newEvidenceFolder(evidence, `${what}-failed`, at, on);
   const kept: KeptEvidence = { dir, files: [], problems: [] };
   const attempt = async (what: string, work: () => Promise<string[]>) => {
     try {

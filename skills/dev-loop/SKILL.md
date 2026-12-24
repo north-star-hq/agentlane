@@ -18,7 +18,7 @@ The loop is done when you have run `release` in your folder, or held the lane wi
 1. **`node_modules/.bin/agentlane up`** takes the folder you're in from bare to the running app. It checks the toolchain and the project's preconditions before claiming anything, claims what the platform needs and ports, runs the project's setup, starts the shared services the lane needs (the server its database lives in, say), creates the lane's resources the first time (a database, say, whose values such as `DATABASE_URL` reach every service, hook and `exec`), starts each service on its claimed port and waits until it answers, then runs `doctor`.
    - For the mobile app (`--platform ios`, the default when the project has one, or `--platform android` for an emulator) it also builds through the build cache, applies capture hygiene, and launches and signs in. When another worktree is already building the same cache key, `up` prints "waiting for <worktree>'s build of <key>" and installs that build when it lands (it builds itself after 45 minutes, or at once if that builder has died), so a quiet `up` there is waiting, not stuck.
    - For the web app (`--platform web`, the default when the project has only a web app) it claims a browser with its own profile, opens the web app in it, signs in through the project's `signin` hook, and prints `the web app is at <url>`. There is no build, and it is ready in seconds.
-   - One lane can hold a device and a browser at once: `up` for one platform keeps what an earlier `up` for the other gave the lane.
+   - One lane can hold several phones and browsers on the same servers and data: run `up` again for the next one. [Several phones and browsers in one lane](#several-phones-and-browsers-in-one-lane) says how, and when it's worth it.
 
    In a web or Expo project with no `agentlane.json`, `up` works out how to start it from the project's own files and writes `agentlane.json` once the app runs. An Expo project starts on an iOS simulator, or in the browser with `--platform web` and where its iOS app can't be built. While part of the setup is open, it ends on the command that runs the project's tests, what the lanes may share, and a question to put to the user.
 
@@ -33,6 +33,30 @@ When you hand the running app to the user to look at, hold the lane before you e
 `node_modules/.bin/agentlane status` lists every lane on the machine with its owner, folder, start, idle time, last action and any hold. A lane whose session exited without releasing it, after a crash for instance, is parked within minutes and ends 30 minutes later, its resources torn down with it. Until then the same Claude Code session or Codex thread takes it back, data intact, by calling on it from its folder, so a resumed session finds its lane. With the pool full, `claim` and `up` wait in a queue. A lane nobody holds is parked 30 minutes after its last call: its servers stop and its device goes back to the pool, while its ports, resources and record stay, and the next call such as `exec`, `look` or `up` brings it back with the same data before it runs. No lane takes over another.
 
 `node_modules/.bin/agentlane prune` lists what takes disk and nothing uses, each with its size: the pool simulators and emulators no lane holds, the templates new simulators are copied from, shut-down devices named like either that no registry records, and what agentlane 0.2.x left. `prune --yes` deletes it. Every project on the machine shares that pool, and the next lane after a prune waits while a new device is created, so run it when the user asks for disk space back; cleaning up after your own work is `release`.
+
+## Several phones and browsers in one lane
+
+When what you check has two sides, open both in your lane: a buyer and a seller, a shop and its admin site, an iPhone and an Android phone. They share the lane's servers and data, so what one does reaches the other as it would for real people. A second folder has data of its own, so nothing done there arrives here. Signing the lane's one browser in as the second person signs the first one out, and you never see what they would have seen.
+
+`node_modules/.bin/agentlane up` in the same folder adds one and leaves the others as they are:
+
+- the other platform: `up --platform android`, or both at once with `up --platform ios,android`;
+- a second person in the same app: `up --platform web --on seller`, or `--platform ios`, with a name you pick;
+- another size: `up --platform ios --on small --device-type "iPhone SE (3rd generation)"` (`device types` lists the names);
+- another app of the project, when `agentlane.json` lists `apps`: `up --on admin`, and for a second person in it `up --on seller --app shop`.
+- several in one call, side by side, which is quicker than one after another: `up --on shop,admin`.
+
+A second one for the same app starts signed out, because it is there for someone else. Sign that person in through the app, or add `--signin` when the project's hook can sign in the one `AGENTLANE_ON` names.
+
+From then on say which one you mean: `--on <name>` on `look`, `run`, `screenshot`, `exec` and the rest, or `on` in the tools. A call that fits several and names none does nothing and lists the names. Answers start with the name, so read whose screen it is before you act on it.
+
+- `look --on all` reads every screen at once, and `look --on seller --wait-for "Order received"` answers when the other side's action arrives. That is the proof that it arrived live; a reload would hide that it didn't.
+- `run <flow> --on ios,android` and `exec --on ios,android -- <command>` do the same on each at the same time. The data is shared, so give each its own test user (`--env ios:EMAIL=...`), and run tests that reset the data one after the other.
+- When an answer says a phone lost its data or came back at the start, sign in there again before you go on. Your steps from before are gone from that phone.
+- When an answer starts with "the last up of android failed", the app there may be old or signed out. Run the `up` it names before you trust what you see.
+- A lane can come back from parking without a phone, when the Mac has no room for it. `status` shows it as `not up`. Run the `up` the answer prints to get it back, or `release --on` it to go on without.
+
+`release --on seller` gives one back, and `release` ends them all. An Android emulator you won't need for a while holds several GB: `park --on android` frees them, and the next call that names it brings it back, in about half a minute, usually on the same screen.
 
 ## Work that needs only the data
 
@@ -50,7 +74,7 @@ Orchestrators name the folder each agent works in, and the agent runs `up` there
 
 A project's run skill (`.agents/skills/run/SKILL.md`, which the toolkit's `init` mirrors into `.claude/skills/run/` for Claude Code) is read cold, mid-task, by an agent that has never seen the app, in whichever agent the reader works. With the repo's real commands and handles, each toolkit command written as `node_modules/.bin/agentlane …` from the project root, for each app the project has, it covers:
 
-- **Launch:** in a fresh worktree, the project's install command first, since `node_modules/.bin/agentlane` exists only after it; then `node_modules/.bin/agentlane up` (with `--platform` where there are several apps) and anything the project adds (a sign-in seam, seed data), how to tell it's ready, and `release`.
+- **Launch:** in a fresh worktree, the project's install command first, since `node_modules/.bin/agentlane` exists only after it; then `node_modules/.bin/agentlane up` (with `--platform`, or `--on <app>`, where there are several apps) and anything the project adds (a sign-in seam, seed data), how to tell it's ready, and `release`.
 - **Doctor:** `node_modules/.bin/agentlane doctor`, plus any check only the project knows (the right account, a feature flag).
 - **Drive:** how to act on the app the way a user does, preferring stable handles (testIDs, accessible names and roles, routes, deep links) over coordinates and refs.
 - **Evidence:** what proves a behavior, how to run that proof, and where its files land.

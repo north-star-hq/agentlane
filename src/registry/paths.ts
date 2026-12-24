@@ -104,6 +104,15 @@ export function lanesRoot(dir: string): string {
   return path.join(dir, diskNames(dir).lanes);
 }
 
+/** The file in a lane's folder with what `up` recorded of it. */
+export const UP_FILE = 'up.json';
+
+/** The file in a lane's folder that holds the time of its last call. */
+export const LAST_CALL_FILE = 'last-call.json';
+
+/** The folder in a lane's folder with a `bin` for each choice of its phones and browsers a command under `exec` made. */
+export const AIMED_BINS = 'aimed-bins';
+
 export function databasePath(dir: string): string {
   return path.join(dir, 'registry.sqlite');
 }

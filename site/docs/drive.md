@@ -6,6 +6,63 @@ summary: "Ask for the interactive controls on a screen. Tap one and see what cha
 
 Use [`look` and `screenshot`](mcp.md) on web and mobile through the CLI or MCP. On mobile, `run` drives the lane's device with Maestro YAML. On web, the agent uses [Playwright or agent-browser](browsers.md#playwright-or-agent-browser) through `exec`. Each call uses your session and folder to find its target.
 
+## Several phones in one lane
+
+With one phone, one browser, or one of each, no command needs a name. A lane with more takes `--on` with the name of the one you mean, which is its platform unless it was added under another name:
+
+```sh
+npx agentlane look --on android
+npx agentlane run checkout.yaml --on ios
+npx agentlane run checkout.yaml --on ios,android   # the same test on both at once
+npx agentlane look --on all                        # every screen
+```
+
+`look`, `run`, `screenshot`, `record`, `evidence`, `device` and `driver` take it, and so do the [MCP tools](mcp.md), in a field called `on`. Every answer then starts with the name it came from. A command that leaves out the name when more than one phone or browser fits reads and changes nothing, and prints the same command for each of them. `run` and `device` need a phone, so one phone beside two browsers needs no name for those.
+
+A platform's name also finds the only phone or browser of its kind, whatever it is called. A name the lane doesn't have is refused with the names it has, and is never created. A phone that was put away still counts, and naming it brings it back. One that the lane [came back without](lanes.md#parking) counts too, and naming it says how to get it back. In a lane with several phones or browsers, one whose last `up` failed is [brought up again](lanes.md#parking) before `run` reaches it, and any other call takes it as it is and says so. One that you gave back with `release --on` doesn't.
+
+Each phone has a driver of its own, so you can read one while a flow runs on the other. The steps it records and the files it keeps are its own too.
+
+### Several at once
+
+Names with commas make the same call on each at the same time, and three screens take about as long as the slowest one. Each answer stands under its name, in the order you gave. When one fails, the others still answer, the first line says which failed, and the exit code isn't 0. With `--json` the answers are in `answers`, and `failed` lists the names.
+
+`look` and `screenshot` also take `--on all`. Everything that acts on a phone, such as `run` and `device`, needs its names spelled out.
+
+### One user on each phone
+
+Tests that run at the same time share the lane's data, so give each phone its own test user. `--env` sets a value for every phone, and with a phone's name and a colon in front, for that phone alone:
+
+```sh
+npx agentlane run sign-in.yaml --on ios,android \
+  --env PASSWORD=test1234 --env ios:EMAIL=anna@example.com --env android:EMAIL=ben@example.com
+```
+
+The flow reads `${EMAIL}` and `${PASSWORD}` on both. A value for a phone the run isn't for is refused before anything runs. Two tests that reset the same data still get in each other's way: run them one after the other, or in two folders.
+
+Every flow under `run`, on one phone or several, also gets these:
+
+| Variable                | What it holds                                                          |
+| ----------------------- | ---------------------------------------------------------------------- |
+| `${AGENTLANE_ON}`       | The phone's name, such as `ios`                                         |
+| `${AGENTLANE_PLATFORM}` | `ios` or `android`                                                     |
+| `${AGENTLANE_APP_ID}`   | The id of the app `up` installed there, or the one `--app-id` gives     |
+| `${AGENTLANE_APP_NAME}` | The app's name in the config, in a project with [`apps`](config.md#apps) |
+| `${AGENTLANE_METRO_PORT}`, `${AGENTLANE_WEB_PORT}` | The ports of [the app's own services](services.md#port-blocks-and-types), in a project with `apps` |
+
+With `appId: ${AGENTLANE_APP_ID}` as its header, one flow file covers two apps whose ids differ. Maestro's own `maestro test` doesn't get these, so pass them there with `-e`.
+
+### Do something on one, see it on the other
+
+`--wait-for` has `look` answer once a text or an id is on screen:
+
+```sh
+npx agentlane run place-order.yaml --on ios
+npx agentlane look --on android --wait-for "Order received"
+```
+
+The first line of the answer names the element it found and how long that took, or says that it was there already. The text can be part of a longer one, in any case, and an id has to be whole. A browser's page has no ids, so there it's text only. It looks for up to 30 seconds, or as long as `--timeout <seconds>` says, counted from its first read. When the time runs out, the command fails and shows the screen as it is. With several names, each waits for itself. A wait on one phone holds up no call on another, nor on its own.
+
 ## Reading the screen
 
 ```sh
@@ -30,10 +87,12 @@ On a device, `look` prints one line per element with its role, its id (the testI
 | `--depth <n>`         | Only that many levels                                      |
 | `--bounds`            | Each element's frame in points, for tapping by point       |
 | `--raw`               | Maestro's own `inspect_screen` output                      |
+| `--wait-for <text\|id>` | The screen once this is on it, as [above](#do-something-on-one-see-it-on-the-other) |
+| `--timeout <seconds>` | How long `--wait-for` waits, 30 by default                 |
 
 Elements below the fold are summed up on a last `Off-screen:` line. A read that comes back nearly empty, as on a map or a canvas, comes with a screenshot, so the agent can tap what it shows by point.
 
-In a browser, the first line is `Page: "<title>" at <url>`, then one line per element, indented by nesting, as `[role] ref=eN "name"`. The ref is what the driver's CLI acts on, and it changes after navigation. A browser look has no bounds or raw mode. When the lane holds a device and a browser, `--browser` and `--device` pick one.
+In a browser, the first line is `Page: "<title>" at <url>`, then one line per element, indented by nesting, as `[role] ref=eN "name"`. The ref is what the driver's CLI acts on, and it changes after navigation. A browser look has no bounds or raw mode. When the lane holds a device and a browser, `look` reads the device, and `--browser` picks the browser. `--on ios` and `--on web` work too.
 
 ## Running a flow
 
@@ -74,7 +133,7 @@ A device's screenshot is a JPEG and a browser's is a PNG. `--crop` takes a regio
 
 ## Recording a flow
 
-Every passing `run` step of the session is recorded. Once a probe works, save the steps as a flow and commit it:
+Every passing `run` step of the session is recorded, on each phone by itself. Once a probe works, save the steps as a flow and commit it:
 
 ```sh
 npx agentlane record show
@@ -107,3 +166,5 @@ npx agentlane exec -- sh -c 'maestro test -e METRO_PORT="$AGENTLANE_METRO_PORT" 
 ```
 
 Run this in the Places example after bringing up a mobile lane. The single quotes leave the variables for the shell inside `exec`, which knows both ports. The [API flow](https://github.com/north-star-hq/agentlane/blob/main/examples/expo-app/.maestro/api.yaml) compares the app's configured API address with the port the server reports. Find the output and any screenshots in the [evidence folder](evidence.md).
+
+In a lane with an iPhone and an Android phone, `exec --on android` runs the flows on that one, and `exec --on ios,android` on both at the same time. Without a name, `maestro` refuses and prints the command for each. See [A command for one phone or browser](up.md#a-command-for-one-phone-or-browser).

@@ -1,7 +1,9 @@
 import { BROWSER_DRIVERS, DEFAULT_BROWSER_DRIVER } from '../browser/kinds.ts';
 import { buildCacheSchema } from '../cache/config.ts';
 import { FEATURES } from '../devices/slim.ts';
+import { ANDROID_FEATURES } from '../devices/slim-android.ts';
 import { CONFIG_FILE, ENV_PREFIX, envName, TOOL } from '../name.ts';
+import { ON_NAME_PATTERN } from '../on-names.ts';
 
 export const SERVICE_NAME_PATTERN = '^[a-z][a-z0-9-]*$';
 export const BUILT_IN_SERVICE_TYPES = ['metro', 'api', 'web'] as const;
@@ -63,11 +65,11 @@ const device = {
     },
   },
 } as const;
-const platformApp = (platform: string) =>
+const platformApp = (platform: string, replaced: string, also = '') =>
   ({
     type: 'object',
     additionalProperties: false,
-    description: `What differs on ${platform}: these replace app.bundleId, app.output and app.device when \`up\` runs for ${platform}.`,
+    description: `What differs on ${platform}: these replace ${replaced} when \`up\` runs for ${platform}.${also}`,
     properties: { bundleId, output, device },
   }) as const;
 const host = {
@@ -88,16 +90,82 @@ const setupPart = (what: string) => ({ enum: SETUP_STATES, description: aboutPar
 const hook = (when: string) =>
   ({ type: 'string', minLength: 1, description: `A shell command run with \`sh -c\` ${when}.` }) as const;
 
+const ownHook = (name: string, when: string) => hook(`${when}. Without it, the project's \`hooks.${name}\` runs for this app`);
+
+const appRequired = ['platform', 'bundleId', 'launch'] as const;
+const appFields = (replaced: string) =>
+  ({
+    platform: {
+      enum: PLATFORMS,
+      description: 'The platform `up` claims a device for, unless `up --platform` names another.',
+    },
+    bundleId,
+    scheme: {
+      type: 'string',
+      pattern: '^[A-Za-z][A-Za-z0-9+.-]*$',
+      description:
+        'A URL scheme the app handles. It is approved on the simulator before it boots, so opening a link never stops at "Open in ...?".',
+    },
+    launch: {
+      enum: LAUNCH_MODES,
+      description:
+        "How the app is launched. dev-client: an Expo dev client opened on the bundler with --initialUrl. bundler-pin: a React Native app whose bundler location is written to its defaults and read back, then launched. hook: the project's launch hook.",
+    },
+    bundler: {
+      type: 'string',
+      pattern: SERVICE_NAME_PATTERN,
+      description: 'The service the app loads its JavaScript from. Default: the only service of type metro.',
+    },
+    variant: {
+      type: 'string',
+      minLength: 1,
+      default: DEFAULT_VARIANT,
+      description: `The build variant, given to hooks as ${ENV_PREFIX}_VARIANT and used by the build cache.`,
+    },
+    output,
+    device,
+    ios: platformApp('iOS', replaced),
+    android: platformApp('Android', replaced),
+  }) as const;
+const OWN_PLATFORM_FIELDS = "the app's bundleId, output and device";
+const blockMeans = (platform: string) =>
+  ` An app for the other platform runs on ${platform} only with this block, which is empty (\`{}\`) when nothing differs.`;
+const webFields = {
+  service: {
+    type: 'string',
+    pattern: SERVICE_NAME_PATTERN,
+    description: 'The service that serves the web app. Default: the only service of type web.',
+  },
+  path: {
+    type: 'string',
+    pattern: '^/',
+    default: DEFAULT_WEB_PATH,
+    description: "The page to open, on the service's port.",
+  },
+  browser: { $ref: '#/$defs/browser' },
+} as const;
+
 export const projectSchema = {
   $schema: 'https://json-schema.org/draft/2020-12/schema',
   title: CONFIG_FILE,
-  description: `How ${TOOL} runs this project: its mobile app, its web app, or both; the long-running services they need; what each lane gets of its own; and the hooks that set it up, build, launch and sign in. Commands run in the directory holding this file, with ${ENV_PREFIX}_* variables for the lane (device, ports, worktree), the values of the lane's resources, and LANG and LC_ALL set to a UTF-8 locale: en_US.UTF-8 on macOS, C.UTF-8 on Linux.`,
+  description: `How ${TOOL} runs this project: its mobile app, its web app, or both, or several apps by name; the long-running services they need; what each lane gets of its own; and the hooks that set it up, build, launch and sign in. Commands run in the directory holding this file, with ${ENV_PREFIX}_* variables for the lane (device, ports, worktree), the values of the lane's resources, and LANG and LC_ALL set to a UTF-8 locale: en_US.UTF-8 on macOS, C.UTF-8 on Linux.`,
   type: 'object',
   additionalProperties: false,
   properties: {
     $schema: { type: 'string', description: 'The path or URL of this schema, for editors.' },
     app: { $ref: '#/$defs/app' },
     web: { $ref: '#/$defs/web' },
+    apps: {
+      type: 'object',
+      description: `The project's apps by name, for a project with several on one backend, such as a shop and its admin site. It takes the place of \`app\` and \`web\`. An app with a \`platform\` is a phone app and takes the fields of \`app\`; one without is a website and takes the fields of \`web\`. \`up\` brings up the first app listed, and \`up --on <name>\` the one named. \`up --platform\` brings up the only app that can run there, and refuses when several can. A hook gets the name of the app it runs for in $${ENV_PREFIX}_APP_NAME. A name is lowercase letters, digits and dashes, starts with a letter, and is not ios, android, web or all.`,
+      minProperties: 1,
+      propertyNames: { pattern: ON_NAME_PATTERN },
+      additionalProperties: {
+        if: { properties: { platform: { const: WEB_PLATFORM } } },
+        then: { $ref: '#/$defs/website' },
+        else: { $ref: '#/$defs/phoneApp' },
+      },
+    },
     services: {
       type: 'object',
       description: `The long-running servers the app needs, by name. Each gets a claimed port in ${ENV_PREFIX}_<NAME>_PORT (the name upper-cased, dashes as underscores).`,
@@ -133,58 +201,71 @@ export const projectSchema = {
       type: 'object',
       additionalProperties: false,
       description: 'The mobile app: what `up` builds, installs and launches on the claimed simulator or emulator.',
-      required: ['platform', 'bundleId', 'launch'],
-      properties: {
-        platform: {
-          enum: PLATFORMS,
-          description: 'The platform `up` claims a device for, unless `up --platform` names another.',
-        },
-        bundleId,
-        scheme: {
-          type: 'string',
-          pattern: '^[A-Za-z][A-Za-z0-9+.-]*$',
-          description:
-            'A URL scheme the app handles. It is approved on the simulator before it boots, so opening a link never stops at "Open in ...?".',
-        },
-        launch: {
-          enum: LAUNCH_MODES,
-          description:
-            "How the app is launched. dev-client: an Expo dev client opened on the bundler with --initialUrl. bundler-pin: a React Native app whose bundler location is written to its defaults and read back, then launched. hook: the project's launch hook.",
-        },
-        bundler: {
-          type: 'string',
-          pattern: SERVICE_NAME_PATTERN,
-          description: 'The service the app loads its JavaScript from. Default: the only service of type metro.',
-        },
-        variant: {
-          type: 'string',
-          minLength: 1,
-          default: DEFAULT_VARIANT,
-          description: `The build variant, given to hooks as ${ENV_PREFIX}_VARIANT and used by the build cache.`,
-        },
-        output,
-        device,
-        ios: platformApp('iOS'),
-        android: platformApp('Android'),
-      },
+      required: appRequired,
+      properties: appFields('app.bundleId, app.output and app.device'),
     },
     web: {
       type: 'object',
       additionalProperties: false,
       description: `The web app: the service that serves it and the page to open. \`up --platform web\` (the default when there is no app) claims ports and no device, starts the services, and ends on doctor with the app's URL, also given to commands as ${ENV_PREFIX}_WEB_URL.`,
+      properties: webFields,
+    },
+    phoneApp: {
+      type: 'object',
+      additionalProperties: false,
+      description: 'A phone app of `apps`: the fields of `app`, with hooks and a build cache of its own.',
+      required: appRequired,
       properties: {
-        service: {
+        ...appFields(OWN_PLATFORM_FIELDS),
+        platform: {
+          enum: PLATFORMS,
+          description:
+            'The platform the app is for. It runs on the other one too when it has an `ios` or `android` block for it.',
+        },
+        bundler: {
           type: 'string',
           pattern: SERVICE_NAME_PATTERN,
-          description: 'The service that serves the web app. Default: the only service of type web.',
+          description:
+            'The service the app loads its JavaScript from. Default: the only service of type metro, and none when `launch` is hook.',
         },
-        path: {
-          type: 'string',
-          pattern: '^/',
-          default: DEFAULT_WEB_PATH,
-          description: "The page to open, on the service's port.",
+        ios: platformApp('iOS', OWN_PLATFORM_FIELDS, blockMeans('iOS')),
+        android: platformApp('Android', OWN_PLATFORM_FIELDS, blockMeans('Android')),
+        hooks: { $ref: '#/$defs/phoneAppHooks' },
+        buildCache: {
+          $ref: '#/properties/buildCache',
+          description:
+            "This app's build cache, with the fields of the top-level `buildCache`, which is used for an app without its own. Either way, an app never gets another app's build.",
         },
-        browser: { $ref: '#/$defs/browser' },
+      },
+    },
+    website: {
+      type: 'object',
+      additionalProperties: false,
+      description: 'A website of `apps`: the fields of `web`, with a sign-in of its own.',
+      properties: { ...webFields, hooks: { $ref: '#/$defs/websiteHooks' } },
+    },
+    phoneAppHooks: {
+      type: 'object',
+      additionalProperties: false,
+      description: 'The hooks that build, launch and sign in to this app.',
+      properties: {
+        build: ownHook('build', 'to build this app for the claimed device'),
+        launch: ownHook(
+          'launch',
+          `to launch this app when its launch is "hook"; ${ENV_PREFIX}_LAUNCH_ARGS holds the dial arguments`,
+        ),
+        signin: ownHook('signin', 'after launch, to sign in to this app'),
+      },
+    },
+    websiteHooks: {
+      type: 'object',
+      additionalProperties: false,
+      description: 'The hook that signs in to this website.',
+      properties: {
+        signin: ownHook(
+          'signin',
+          `to sign in to this website; it writes the lane's saved login, in Playwright's storage-state format, to $${STORAGE_STATE_ENV}`,
+        ),
       },
     },
     browser: {
@@ -414,16 +495,16 @@ export const projectSchema = {
         guide: setupPart("open: no agent has written the project's run skill, which says how to check the app."),
       },
     },
-    features: { type: 'array', items: { enum: FEATURES }, uniqueItems: true },
+    features: { type: 'array', items: { enum: [...new Set([...FEATURES, ...ANDROID_FEATURES])] }, uniqueItems: true },
     simulator: {
       type: 'object',
       additionalProperties: false,
-      description: `How the lanes' iOS simulators run. ${TOOL} turns off the background services an app being tested doesn't need, which cuts a simulator's memory to about a quarter. It keeps on what the built app shows it uses; \`up\` and \`doctor\` list what is off.`,
+      description: `How the lanes' simulators and emulators run. ${TOOL} turns off the iOS background services and the preinstalled Android apps that an app being tested doesn't need, and gives Android less memory, so more of them fit on one Mac. It keeps on what the built app shows it uses; \`up\` and \`doctor\` list what is off.`,
       properties: {
         keep: {
           oneOf: [{ const: 'all' }, { $ref: '#/$defs/features' }],
           default: [],
-          description: `The features to keep on as well, such as ["push"], or "all" to run every service, as Apple ships the simulator. A change takes effect at the next \`up\`, which restarts the simulator when it needs to.`,
+          description: `The features to keep on as well, such as ["push"], or "all" to run a simulator with every service, as Apple ships it, and an emulator with its own memory and every app. A name of the other platform does nothing. A change takes effect at the next \`up\`, which restarts the device when it needs to.`,
         },
       },
     },

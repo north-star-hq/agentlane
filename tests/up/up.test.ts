@@ -15,7 +15,7 @@ import { sweepDue } from '../../src/up/sweep.ts';
 import { up } from '../../src/up/up.ts';
 import { HOOK_LOCALE } from '../../src/hooks/env.ts';
 import { escapeRegex } from '../../src/driver/selector.ts';
-import { diagnose } from '../../src/up/doctor.ts';
+import { diagnose, type DoctorInput } from '../../src/up/doctor.ts';
 import { loadProjectConfig } from '../../src/project/config.ts';
 import { FakeDevices } from '../support/fakes.ts';
 import {
@@ -317,24 +317,26 @@ test('a bundler-pin app is pinned to its own Metro and read back, keeps its dial
 
   await w.sim.terminate(udid, BUNDLE);
   await w.sim.launch(udid, BUNDLE, []);
-  const relaunched = await diagnose(w.deps(), {
-    config: loadProjectConfig(path.join(w.project, 'agentlane.json')),
+  const config = loadProjectConfig(path.join(w.project, 'agentlane.json'));
+  const { lane } = result;
+  const brings = { up: 'agentlane up', claims: 'agentlane up --platform ios' };
+  const phone = { name: 'ios', platform: 'ios', config, lane, row: lane.id, ...brings } as const;
+  const { services } = config;
+  const input: DoctorInput = {
+    config,
     configProblem: null,
-    lane: result.lane,
+    lane,
     ownerState: 'alive',
     folder: w.project,
-  });
+    checked: [phone],
+    services,
+  };
+  const relaunched = await diagnose(w.deps(), input);
   const dial = relaunched.checks.find(c => c.name === 'dials apiBaseUrl');
   assert.equal(dial?.ok, true, dial?.detail);
   assert.match(dial.detail, /relaunched without arguments, and its defaults hold apiBaseUrl/);
   app.defaults.set('apiBaseUrl', 'http://localhost:1');
-  const stale = await diagnose(w.deps(), {
-    config: loadProjectConfig(path.join(w.project, 'agentlane.json')),
-    configProblem: null,
-    lane: result.lane,
-    ownerState: 'alive',
-    folder: w.project,
-  });
+  const stale = await diagnose(w.deps(), input);
   assert.equal(stale.checks.find(c => c.name === 'dials apiBaseUrl')?.ok, false);
   app.defaults.set('apiBaseUrl', `http://localhost:${String(API)}`);
 
@@ -531,6 +533,7 @@ test('up --platform android installs the APK on the claimed emulator, reverses t
       'build preconditions',
       'boot',
       'build',
+      'background services',
       'service metro',
       'service api',
       'device network',
@@ -662,11 +665,8 @@ test("doctor --platform checks that platform's config, and fails the lane check 
   assert.equal(android.code, 1);
   const lane = android.checks.find(c => c.name === 'lane');
   assert.equal(lane?.ok, false);
-  assert.match(lane.detail, new RegExp(`lane ${result.lane.id} holds .*, an iOS simulator, and doctor is checking android`));
-  assert.equal(
-    lane.fix,
-    'node_modules/.bin/agentlane release here, then node_modules/.bin/agentlane up --platform android; or run node_modules/.bin/agentlane doctor --platform ios',
-  );
+  assert.equal(lane.detail, `lane ${result.lane.id} has ios, and doctor is checking android`);
+  assert.match(lane.fix, /^node_modules\/\.bin\/agentlane up --platform android {3}\(adds android/);
   assert.equal(
     android.checks.some(c => c.name === 'device' || c.name.startsWith('service ')),
     false,
@@ -809,21 +809,6 @@ test('up fails naming the transport reset, not a missing rule, when the emulator
   assert.equal(code, 1, said);
   assert.match(said, /the adb transport to emulator-\d+ reset after signin, and the emulator did not come back online/);
   assert.doesNotMatch(said, /lacks/);
-});
-
-test('up for one platform refuses a folder whose lane holds the other platform, naming both ways out', async t => {
-  const w = world(t);
-  w.write(ANDROID_CONFIG);
-  await up(w.deps(), OPTIONS);
-  await assert.rejects(
-    up(w.deps(), { ...OPTIONS, platform: 'android' }),
-    (error: unknown) =>
-      error instanceof Error &&
-      /holds .*an iOS simulator, and up is running for android/.test(error.message) &&
-      ((error as Error & { fix?: string }).fix ?? '').includes(
-        'release here, then node_modules/.bin/agentlane up --platform android; or run node_modules/.bin/agentlane up --platform ios',
-      ),
-  );
 });
 
 test('with a driver configured, up starts the driver after the app launches, so the first look is warm', async t => {

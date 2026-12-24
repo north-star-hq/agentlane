@@ -160,7 +160,10 @@ test("the MCP tools drive the caller's claimed simulator: look, run with a diff,
     assert.match(bad.text, /scale must be above 0 and at most 1/);
     const device = await client.call('look', { device_id: '06F68A96-4A55-41A4-B4F7-651DB85173BB' });
     assert.equal(device.isError, true);
-    assert.match(device.text, /look takes interactiveOnly, within, depth, bounds, browser, not device_id/);
+    assert.match(
+      device.text,
+      /look takes interactiveOnly, within, depth, bounds, browser, on, waitFor, timeoutSeconds, not device_id/,
+    );
     assert.ok(
       world
         .events()

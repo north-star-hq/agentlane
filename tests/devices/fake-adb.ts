@@ -1,5 +1,6 @@
 import fs from 'node:fs';
-import type { AdbTools } from '../../src/devices/adb.ts';
+import type { AdbTools, PackageStates } from '../../src/devices/adb.ts';
+import { SLIMMABLE_PACKAGES, type AppDeclares } from '../../src/devices/slim-android.ts';
 import type { Appearance, Coordinate } from '../../src/devices/tools.ts';
 
 /** An in-memory emulator behind the AdbTools interface: what up, doctor, release and the device controls ran. */
@@ -23,6 +24,13 @@ export class FakeAdb implements AdbTools {
   /** Each app's own files and preferences, which pm clear deletes. */
   readonly data = new Map<string, Map<string, string>>();
   readonly failing = new Map<string, Error>();
+  /** What is in front, which each start of an app changes. */
+  front = 'the launcher';
+  /** What `mark` left in its memory. */
+  memory = '';
+  /** The system image's own apps, and those of them turned off. */
+  readonly preinstalled = new Set([...SLIMMABLE_PACKAGES, 'com.google.android.gms']);
+  readonly switchedOff = new Set<string>();
   stickyNight = false;
 
   constructor(serial: string) {
@@ -37,13 +45,17 @@ export class FakeAdb implements AdbTools {
     return Promise.resolve(this.booted);
   }
   appInstalled(pkg: string): Promise<boolean> {
-    return Promise.resolve(this.installed.has(pkg));
+    return Promise.resolve(!this.failing.has('pm') && this.installed.has(pkg));
+  }
+  hasPackage(pkg: string): Promise<boolean> {
+    const failure = this.failing.get('pm');
+    return failure ? Promise.reject(failure) : Promise.resolve(this.installed.has(pkg));
   }
   appRunning(pkg: string): Promise<boolean> {
     return Promise.resolve(this.running.has(pkg));
   }
   installedApk(pkg: string): Promise<string[]> {
-    return Promise.resolve(this.installed.get(pkg) ?? []);
+    return Promise.resolve(this.failing.has('pm') ? [] : (this.installed.get(pkg) ?? []));
   }
   debuggable(pkg: string): Promise<boolean | undefined> {
     return Promise.resolve(this.installed.has(pkg) ? !this.notDebuggable.has(pkg) : undefined);
@@ -82,6 +94,7 @@ export class FakeAdb implements AdbTools {
     const failure = this.failing.get('start');
     if (failure) return Promise.reject(failure);
     this.starts.push([...args]);
+    this.front = `start ${String(this.starts.length)} of ${args.at(-1) ?? ''}`;
     const last = args.at(-1) ?? '';
     const component = args[args.indexOf('-n') + 1];
     const pkg = args.includes('-n') && component ? (component.split('/')[0] ?? '') : last;
@@ -144,6 +157,30 @@ export class FakeAdb implements AdbTools {
     this.call('pm reset-permissions');
     this.granted.clear();
     return Promise.resolve();
+  }
+  mark(value: string): Promise<void> {
+    this.memory = value;
+    return Promise.resolve();
+  }
+  marked(): Promise<string> {
+    const failure = this.failing.get('screen');
+    return failure ? Promise.reject(failure) : Promise.resolve(this.memory);
+  }
+  screen(): Promise<string> {
+    const failure = this.failing.get('screen');
+    return failure ? Promise.reject(failure) : Promise.resolve(`${this.memory} ${this.front}`);
+  }
+  declares(pkg: string): Promise<AppDeclares> {
+    return Promise.resolve({ permissions: this.declared.get(pkg) ?? new Set(), queries: new Set() });
+  }
+  packages(): Promise<PackageStates> {
+    return Promise.resolve({ installed: [...this.preinstalled], off: [...this.switchedOff] });
+  }
+  switchPackages(off: readonly string[], on: readonly string[]): Promise<string[]> {
+    this.call(`switch off ${String(off.length)} on ${String(on.length)}`);
+    for (const pkg of off) this.switchedOff.add(pkg);
+    for (const pkg of on) this.switchedOff.delete(pkg);
+    return Promise.resolve([...this.switchedOff]);
   }
   now(): Date {
     return new Date();

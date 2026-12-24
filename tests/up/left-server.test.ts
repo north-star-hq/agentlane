@@ -18,11 +18,13 @@ import { alive, failures, listener, OPTIONS, sleeper, until, WEB, world, type Wo
 const SITE = `import { writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 writeFileSync('site.pid', String(process.pid));
-createServer((req, res) => res.end('ok', () => writeFileSync('asked', '')))
-  .listen(Number(process.env.AGENTLANE_SITE_PORT), '127.0.0.1');
+createServer((req, res) => {
+  writeFileSync('asked', '');
+  res.end('ok');
+}).listen(Number(process.env.AGENTLANE_SITE_PORT), '127.0.0.1');
 `;
 
-/** Starts the server in a process group of its own and exits with status 0 once it has answered, as pg_ctl start does. */
+/** Starts the server in a process group of its own and exits with status 0 once it is asked, as pg_ctl start does. */
 const LAUNCH = `import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 spawn(process.execPath, ['site.mjs'], { detached: true, stdio: 'ignore' }).unref();
@@ -215,7 +217,10 @@ test("release succeeds beside a stranger on a stopped service's port and the age
   await until(() => (system.listeners(WEB) ?? []).length === 0);
   const stranger = await listener(WEB);
   t.after(() => stranger.kill('SIGKILL'));
-  await assert.rejects(up(w.deps(), OPTIONS), failed(/\. Run \S+agentlane release and \S+agentlane up for a fresh port/));
+  await assert.rejects(
+    up(w.deps(), OPTIONS),
+    failed(/\. If it may be stopped, stop it and run \S+agentlane up again; if it has to stay, \S+agentlane release and then/),
+  );
 
   const claimed = await registry(w, ['claim', '--no-device', '--services', 'docs:api']);
   const docs = Number(/AGENTLANE_DOCS_PORT=(\d+)/.exec(claimed.out)?.[1]);

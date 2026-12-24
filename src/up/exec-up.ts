@@ -6,15 +6,20 @@ import { BRINGING_UP_ENV } from '../hooks/env.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { findProjectConfig } from '../project/config.ts';
 import type { ProjectPlatform } from '../project/config.ts';
+import { WEB_PLATFORM } from '../project/schema.ts';
 import { chainFrom, ownIdentity, type ProcessIdentity } from '../processes.ts';
 import { upAgain } from '../printed.ts';
 import { formatAge, formatTime } from '../registry/format.ts';
 import { describeOwner, ownerKey, ownerPin, type Owner } from '../registry/owner.ts';
 import { NotClaimed, Refusal } from '../registry/refusal.ts';
-import { Registry } from '../registry/registry.ts';
+import { readLanePark, readScreens, Registry } from '../registry/registry.ts';
+import { findScreen, type LaneScreen } from '../registry/screens.ts';
 import type { Lane } from '../registry/types.ts';
 import type { EnvDeps } from './deps.ts';
-import { laneDir, lastUpFailed, readUpRecord, upPlatforms } from './lane-files.ts';
+import { recordOf } from './apart.ts';
+import { lastUpFailed } from './lane-files.ts';
+import { laneAt } from './standing.ts';
+import { upForRow } from './up-command.ts';
 import { LANE_WAIT_MS } from './wake.ts';
 
 /** Whose lane, in which folder, under which state folder. */
@@ -36,16 +41,15 @@ export interface BringUpEnd {
 export interface Door {
   /** The platform the lane must be up for; undefined when any lane will do. */
   platform: ProjectPlatform | undefined;
+  /** The command names a phone or browser of a lane, so with no lane here nothing is brought up. */
+  needsLane?: boolean;
   bringUp: (deps: EnvDeps) => Promise<BringUpEnd>;
   /** For a folder with no config: null when `bringUp` can do without one, else what stops it and what to do. */
   cantWorkOut: (deps: EnvDeps) => { found: string; fix: string } | null;
 }
 
-/**
- * Exit with `code`, the command unrun; or enter the lane, taking it again from the registry when it `changed`. A call
- * `inside` what a process runs for the lane doesn't wait for a wake of it, since that process may be the one waking it.
- */
-export type DoorResult = { kind: 'exit'; code: number } | { kind: 'enter'; changed: boolean; inside?: true };
+/** Exit with `code`, the command unrun; or enter the lane, taking it again from the registry when it `changed`. */
+export type DoorResult = { kind: 'exit'; code: number } | { kind: 'enter'; changed: boolean };
 
 /** The last bring-up a seat's turn holder ran, or is running while `end` is null. */
 interface Outcome {
@@ -139,8 +143,15 @@ function laneNow(deps: EnvDeps, seat: LaneSeat): Lane | null {
 function covers(deps: EnvDeps, seat: LaneSeat, lane: Lane | null, platform: ProjectPlatform | undefined): boolean {
   if (lane === null) return false;
   if (platform === undefined) return true;
-  const record = readUpRecord(laneDir(seat.state, lane.id));
-  return record !== null && upPlatforms(record).includes(platform) && !lastUpFailed(record, platform, deps.system);
+  const parked = readLanePark(seat.state, lane.id) !== null;
+  const screens = readScreens(seat.state, lane.id);
+  const named = findScreen(screens, platform);
+  if (named.kind === 'none') return false;
+  if (named.kind === 'several') return true;
+  const site = { stateDir: seat.state, processes: deps.processes };
+  const { at } = laneAt(site, { parked, screens }).screens[screens.indexOf(named.screen)] ?? {};
+  const record = recordOf(seat.state, named.screen);
+  return record !== null && at !== 'roomless' && !lastUpFailed(record, platform, deps.system);
 }
 
 interface BringUpMark extends ProcessIdentity {
@@ -177,7 +188,7 @@ function readMark(raw: string | undefined): BringUpMark | null {
  * `restart` or `doctor` runs for that lane, while that process runs: the one the mark names holds the seat's turn, or
  * runs above this one.
  */
-export function insideBringUp(deps: EnvDeps, seat: LaneSeat): boolean {
+export function insideBringUp(deps: Pick<EnvDeps, 'env' | 'processes' | 'selfPid'>, seat: LaneSeat): boolean {
   const mark = readMark(deps.env[BRINGING_UP_ENV]);
   if (mark?.seat !== seatHash(seat)) return false;
   const named = (p: ProcessIdentity | undefined) => p?.pid === mark.pid && p.start === mark.start;
@@ -254,12 +265,18 @@ function unfinished(last: Outcome | null, platform: ProjectPlatform | undefined)
   return last !== null && last.end === null && concerns(last, platform);
 }
 
-function cutShort(last: Outcome): BringUpEnd {
+function cutShort(state: string, last: Outcome, lane: Lane | null): BringUpEnd {
+  const isLeft = (screen: LaneScreen) => {
+    const { by } = recordOf(state, screen)?.unready?.find(u => u.platform === screen.platform) ?? {};
+    return by?.pid === last.by.pid && by.start === last.by.start;
+  };
+  const left = lane && readScreens(state, lane.id).find(isLeft);
+  const up = left ? upForRow(state, left.row, left.platform === WEB_PLATFORM ? 'browser' : 'phone') : upAgain();
   return {
     code: EXIT_FAILED,
     said: [
       `${TOOL}: pid ${String(last.by.pid)} ended before its up did, and the lane may be partly up`,
-      `to fix: ${CLI} up   (brings the lane up the rest of the way)`,
+      `to fix: ${up}   (brings the lane up the rest of the way)`,
     ],
   };
 }
@@ -277,13 +294,14 @@ async function inTurn(deps: EnvDeps, seat: LaneSeat, door: Door, underway: boole
     const waited = underway || turn.waited;
     const last = readOutcome(seat);
     if (waited && last && concerns(last, door.platform)) {
-      const end = last.end ?? cutShort(last);
+      const end = last.end ?? cutShort(seat.state, last, laneNow(deps, seat));
       if (end.code !== null) {
         tell(deps, last, end.code, end.said);
         return { kind: 'exit', code: end.code };
       }
     }
     const lane = laneNow(deps, seat);
+    if (lane === null && door.needsLane) return { kind: 'enter', changed: true };
     const platform = door.platform ?? null;
     const redo = !waited && unfinished(last, door.platform);
     if (!redo && covers(deps, seat, lane, door.platform)) {
@@ -315,9 +333,10 @@ async function inTurn(deps: EnvDeps, seat: LaneSeat, door: Door, underway: boole
  * bring-up ended. What a bring-up runs (its hooks and resources), and a ready check run for the lane, goes straight in.
  */
 export async function throughDoor(deps: EnvDeps, seat: LaneSeat, held: Lane | null, door: Door): Promise<DoorResult> {
-  if (insideBringUp(deps, seat)) return { kind: 'enter', changed: false, inside: true };
+  if (insideBringUp(deps, seat)) return { kind: 'enter', changed: false };
   const key = seatKey(seat);
   const underway = bringing.has(key) || liveHolder(seatFile(seat, 'lock'), deps.processes) !== undefined;
+  if (held === null && door.needsLane && !underway) return { kind: 'enter', changed: false };
   if (covers(deps, seat, held, door.platform)) {
     if (!unfinished(readOutcome(seat), door.platform)) return { kind: 'enter', changed: false };
   } else if (held === null && findProjectConfig(deps.cwd) === null) {

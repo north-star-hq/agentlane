@@ -18,12 +18,12 @@ npx agentlane doctor
 | `database`, `sign-in`, `verification skill` | Always pass. Each says where that part of setup stands, and warns while it's open or in doubt. [What is left to set up](#what-is-left-to-set-up) has more. |
 | `wiring <agent>`                 | Each wired agent's skills, MCP server and hooks are as `init` writes them.                            |
 | `hooks <agent>`                  | Each wired agent's hooks reach this project's toolkit: from the mark the hook left when it last ran, or by running the guard hook on a harmless command. |
-| `lane`                           | This session holds a lane in this folder, with the platform's device or browser.                      |
+| `lane`                           | This session holds a lane in this folder, with a phone of the platform you ask for.                   |
 | Toolchain                        | Xcode, the simulator runtime, Java 17, the hook locale and the pinned Maestro are there, as the platform needs. |
 | `resource <name>`                | Each resource was created for this lane and exported its values.                                      |
 | `shared <name>`                  | Each [shared service](shared.md) the lane needs answers its `ready`. When it fails, the fix is `up`, which starts it. |
 | `device`                         | The lane's simulator or emulator is booted.                                                           |
-| `background services`            | On iOS, every [background service](devices.md#background-services) the app uses, or `simulator.keep` names, is on. The line lists what is off. |
+| `background services`            | On iOS, every [background service](devices.md#background-services) the app uses, or `simulator.keep` names, is on. The line lists what is off. On Android, the same for the [preinstalled apps](devices.md#lighter-emulators). |
 | `device network`                 | On Android, `adb reverse` forwards the ports the app dials.                                           |
 | `app installed`, `app running`   | The app is on the device and running.                                                                 |
 | `app variant`                    | The installed build is the one `up` installed, not a build someone made by hand.                      |
@@ -179,7 +179,7 @@ ok    scripts that drive a device: under exec they use this lane's: run node_mod
 
 The fix names the lane's value and leaves the edit to you, since how a script reads a variable depends on its quotes and its tool. A shell reads `${AGENTLANE_WEB_PORT:-3000}` in double quotes or none, never in single quotes. `cross-env` on Windows doesn't read that form, so put the default in the test runner's config there. With the old value as the default, the script still works outside a lane.
 
-The last line names every script that runs plain `maestro` or `adb`. Those need no change: `exec` puts them on the lane's device, and without it they drive whichever one they find.
+The last line names every script that runs plain `maestro` or `adb`. Those need no change: `exec` puts them on the lane's device, and without it they drive whichever one they find. In a lane with several phones, the command it prints names one with `--on`.
 
 `doctor` reads the project's `package.json` and those of the workspace packages the lane's services run. It takes a project's own ports from the services' start commands: the port a script, the server's file or the Vite config gives, else the tool's default. It warns only when it is sure, and says nothing about:
 
@@ -190,16 +190,39 @@ The last line names every script that runs plain `maestro` or `adb`. Those need 
 
 Past six warnings, it prints five and names the rest. `--json` has every one.
 
-## Checking the other platform
+## A lane with several phones
 
-`doctor` checks the platform `up` last ran for, else the config's. In a project with a mobile app and a web app, `--platform` checks the other:
+`doctor` checks every phone and browser the lane has, and its servers once. Each line about one starts with its name, and a problem on any of them makes the lane not ready. One that an `up` still brings up is a warning until that `up` ends:
+
+```text
+ok    ios: app running: com.example.shop is running
+FAIL  android: app installed: com.example.shop is not installed
+        fix: npx agentlane up --platform android
+ok    service api: pid 40638 is running; listening on 41200; GET http://127.0.0.1:41200/health returned 200
+```
+
+`--on` checks one of them, with the servers and the data it uses:
+
+```sh
+npx agentlane doctor --on android
+```
+
+One that was [put away](lanes.md#parking) while the lane is up is a warning, with the command that brings it back. So is a lane that gave its last phone back: its servers and data are still there. So is a phone that was only claimed, in a lane that `up` ran in for something else: `up` has put no app on it.
+
+In a lane with several phones, one whose last `up` failed is not ready, also when everything on it looks right: after a build that failed, the app on it is the one from before. `doctor` fails it as `up`, with the command that brings it up again. One that the lane came back without is only a warning, which names the `up` that brings it back.
+
+## Checking one platform
+
+`--platform` checks one platform, also before the lane has it:
 
 ```sh
 npx agentlane doctor --platform web
 npx agentlane doctor --platform android
 ```
 
-A lane that holds the other platform's device fails the `lane` check, with the fix.
+In a config with [`apps`](config.md#apps), the `config` line names each app it checked.
+
+A lane with phones but none of that platform fails the `lane` check. The fix is the `up` that [adds one](up.md#a-second-phone-in-the-same-lane) and keeps the rest.
 
 A lane brought up with `up --no-app` gets the `config`, wiring, `lane`, hook locale, `resource` and `shared` lines only, since it has no device, browser, service or app to check.
 

@@ -8,6 +8,16 @@ import { Refusal, UsageError } from './refusal.ts';
 
 export const SCHEMA_VERSION = 1;
 
+/**
+ * The row each pool device was given to last, and the apps whose data there is that row's own, as a JSON list, or null for
+ * every app. A device the pool has only made, or lent to a run since, has no entry.
+ */
+const DEVICE_HANDS = `CREATE TABLE IF NOT EXISTS device_hands (
+  device_id TEXT PRIMARY KEY,
+  claim_id TEXT NOT NULL,
+  apps TEXT
+) STRICT;`;
+
 const FORMAT_1_ADDITIONS = `
 CREATE TABLE IF NOT EXISTS resources (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -166,7 +176,91 @@ CREATE TABLE IF NOT EXISTS lane_starts (
   start TEXT NOT NULL,
   since INTEGER NOT NULL
 ) STRICT;
+CREATE TABLE IF NOT EXISTS lane_screens (
+  claim_id TEXT PRIMARY KEY REFERENCES claims(id) ON DELETE CASCADE,
+  lane_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  platform TEXT NOT NULL,
+  app TEXT,
+  UNIQUE (lane_id, name),
+  CHECK (claim_id != lane_id)
+) STRICT;
+CREATE TABLE IF NOT EXISTS put_away (
+  claim_id TEXT PRIMARY KEY REFERENCES claims(id) ON DELETE CASCADE,
+  device TEXT NOT NULL,
+  used INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL,
+  since INTEGER NOT NULL,
+  parked_at INTEGER,
+  holder_pid INTEGER,
+  holder_start TEXT,
+  attempt TEXT,
+  restarts TEXT NOT NULL,
+  problems TEXT NOT NULL,
+  CHECK (used IN (0, 1)),
+  CHECK (state IN ('parking', 'parked', 'waking')),
+  CHECK ((holder_pid IS NULL) = (state = 'parked') AND (holder_pid IS NULL) = (holder_start IS NULL)
+    AND (holder_pid IS NULL) = (attempt IS NULL))
+) STRICT;
+${DEVICE_HANDS}
 `;
+
+const ROWS_OF = (lane: string) => `(SELECT claim_id FROM lane_screens WHERE lane_id = ${lane})`;
+const HAS_ROWS = (lane: string) => `EXISTS (SELECT 1 FROM lane_screens WHERE lane_id = ${lane})`;
+const HOLD_ROWS = `BEGIN
+  DELETE FROM holds WHERE claim_id IN ${ROWS_OF('NEW.claim_id')};
+  INSERT INTO holds (claim_id, owner_key, reason, since, until)
+    SELECT id, owner_key, NEW.reason, NEW.since, NEW.until FROM claims WHERE id IN ${ROWS_OF('NEW.claim_id')};
+END`;
+
+/**
+ * What keeps the rows of a lane's further phones and browsers in step with the lane's own: its last use, its owner, its
+ * hold, and an owner found again; what has a device's app data count as nobody's own once the pool hands the device to
+ * another row or lends it to a run; and what notes that a phone put away by itself was handed to someone else since, or that
+ * its lane has a phone in its place. The registry does it itself, so it holds for a write by agentlane 0.8.0 or earlier too,
+ * which knows only the lane's own row and judges every row by itself.
+ */
+const ADDED_TRIGGERS: Readonly<Record<string, string>> = {
+  lane_screens_use: `AFTER UPDATE OF last_used_at ON claims WHEN ${HAS_ROWS('NEW.id')}
+    BEGIN
+      UPDATE claims SET last_used_at = NEW.last_used_at, last_action = NEW.last_action WHERE id IN ${ROWS_OF('NEW.id')};
+    END`,
+  lane_screens_owner: `AFTER UPDATE OF owner_key, owner_kind, owner_pid, owner_start ON claims WHEN ${HAS_ROWS('NEW.id')}
+    BEGIN
+      UPDATE claims SET owner_key = owner_key || '~' || id
+        WHERE worktree = NEW.worktree AND id NOT IN ${ROWS_OF('NEW.id')}
+          AND owner_key IN (SELECT NEW.owner_key || '#' || name FROM lane_screens WHERE lane_id = NEW.id);
+      UPDATE claims SET owner_kind = NEW.owner_kind, owner_pid = NEW.owner_pid, owner_start = NEW.owner_start,
+          owner_key = NEW.owner_key || '#' || (SELECT name FROM lane_screens WHERE claim_id = claims.id)
+        WHERE id IN ${ROWS_OF('NEW.id')};
+    END`,
+  lane_screens_join: `AFTER INSERT ON lane_screens
+    BEGIN
+      UPDATE claims SET last_used_at = last_used_at, owner_key = owner_key WHERE id = NEW.lane_id;
+      INSERT INTO holds (claim_id, owner_key, reason, since, until)
+        SELECT c.id, c.owner_key, h.reason, h.since, h.until FROM claims c
+          JOIN holds h ON h.claim_id = NEW.lane_id
+          JOIN claims l ON l.id = NEW.lane_id AND l.owner_key = h.owner_key
+          WHERE c.id = NEW.claim_id;
+    END`,
+  lane_screens_hold: `AFTER INSERT ON holds WHEN ${HAS_ROWS('NEW.claim_id')} ${HOLD_ROWS}`,
+  lane_screens_hold_again: `AFTER UPDATE ON holds WHEN ${HAS_ROWS('NEW.claim_id')} ${HOLD_ROWS}`,
+  lane_screens_unhold: `AFTER DELETE ON holds
+    BEGIN DELETE FROM holds WHERE claim_id IN ${ROWS_OF('OLD.claim_id')}; END`,
+  lane_screens_owner_back: `AFTER DELETE ON owner_checks WHEN EXISTS (SELECT 1 FROM claims WHERE id = OLD.claim_id)
+    BEGIN DELETE FROM owner_checks WHERE claim_id IN ${ROWS_OF('OLD.claim_id')}; END`,
+  put_away_claimed: `AFTER UPDATE OF claim_id ON devices WHEN NEW.claim_id IS NOT NULL
+    BEGIN
+      DELETE FROM put_away WHERE claim_id = NEW.claim_id AND state = 'parked';
+      UPDATE put_away SET used = 1 WHERE device = NEW.name AND claim_id != NEW.claim_id;
+    END`,
+  put_away_lent: `AFTER INSERT ON device_leases WHEN NEW.work = 'borrow'
+    BEGIN UPDATE put_away SET used = 1 WHERE device = NEW.name; END`,
+  device_hands_taken: `AFTER UPDATE OF claim_id ON devices WHEN NEW.claim_id IS NOT NULL
+    BEGIN UPDATE device_hands SET claim_id = NEW.claim_id, apps = '[]' WHERE device_id = NEW.device_id AND claim_id != NEW.claim_id; END`,
+  device_hands_lent: `AFTER INSERT ON device_leases WHEN NEW.work = 'borrow'
+    BEGIN DELETE FROM device_hands WHERE device_id = NEW.device_id; END`,
+};
 const ADDED_TABLES = [
   'resources',
   'browsers',
@@ -180,11 +274,20 @@ const ADDED_TABLES = [
   'running_memory',
   'device_templates',
   'lane_starts',
+  'lane_screens',
+  'put_away',
+  'device_hands',
 ];
 const ADDED_COLUMNS: readonly { table: string; column: string; sql: string }[] = [
   { table: 'resources', column: 'repository', sql: 'ALTER TABLE resources ADD COLUMN repository TEXT' },
   { table: 'resources', column: 'needs', sql: "ALTER TABLE resources ADD COLUMN needs TEXT NOT NULL DEFAULT '[]'" },
   { table: 'device_leases', column: 'lane', sql: 'ALTER TABLE device_leases ADD COLUMN lane TEXT' },
+  {
+    table: 'device_hands',
+    column: 'claim_id',
+    sql: `DROP TRIGGER IF EXISTS device_hands_claim; DROP TRIGGER IF EXISTS device_hands_borrow;
+      DROP TABLE device_hands; ${DEVICE_HANDS}`,
+  },
 ];
 
 const SCHEMA = `
@@ -426,12 +529,13 @@ export class Store {
   }
 
   private hasAdditions(): boolean {
+    const added = [...ADDED_TABLES, ...Object.keys(ADDED_TRIGGERS)];
     const found = this.db
       .prepare(
-        `SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN (${ADDED_TABLES.map(() => '?').join(', ')})`,
+        `SELECT COUNT(*) AS n FROM sqlite_master WHERE type IN ('table', 'trigger') AND name IN (${added.map(() => '?').join(', ')})`,
       )
-      .get(...ADDED_TABLES);
-    if (found === undefined || int(found, 'n') !== ADDED_TABLES.length) return false;
+      .get(...added);
+    if (found === undefined || int(found, 'n') !== added.length) return false;
     return ADDED_COLUMNS.every(c => this.hasColumn(c.table, c.column));
   }
 
@@ -442,6 +546,7 @@ export class Store {
   private addToFormat1(): void {
     this.db.exec(FORMAT_1_ADDITIONS);
     for (const c of ADDED_COLUMNS) if (!this.hasColumn(c.table, c.column)) this.db.exec(c.sql);
+    for (const [name, body] of Object.entries(ADDED_TRIGGERS)) this.db.exec(`CREATE TRIGGER IF NOT EXISTS ${name} ${body}`);
   }
 
   private version(): number {

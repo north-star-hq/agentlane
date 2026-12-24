@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
@@ -15,7 +16,7 @@ import { readRegistryStatus } from '../../src/registry/registry.ts';
 import type { LaneStatus } from '../../src/registry/types.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
 import type { EnvDeps } from '../../src/up/deps.ts';
-import { laneDir, lastCallFile } from '../../src/up/lane-files.ts';
+import { laneDir, lastCallFile, writeUpRecord } from '../../src/up/lane-files.ts';
 import { runSweep, type SweepReport } from '../../src/up/sweep.ts';
 import { upWaker } from '../../src/up/waker.ts';
 import { FakeProbe } from '../support/fakes.ts';
@@ -28,14 +29,11 @@ const CONFIG = { ...DEFAULT_CONFIG, blocks: { metro: { first: 47900, last: 47903
 function age(w: DriverWorld): void {
   const db = new DatabaseSync(databasePath(w.stateDir), { timeout: 5000 });
   try {
-    db.prepare("UPDATE claims SET last_used_at = ?, last_action = 'aged' WHERE id = ?").run(
-      Date.now() - CONFIG.parkMs - 60_000,
-      w.lane.id,
-    );
+    db.prepare("UPDATE claims SET last_used_at = ?, last_action = 'aged'").run(Date.now() - CONFIG.parkMs - 60_000);
   } finally {
     db.close();
   }
-  fs.rmSync(lastCallFile(laneDir(w.stateDir, w.lane.id)), { force: true });
+  for (const row of [w.lane, w.beside]) if (row) fs.rmSync(lastCallFile(laneDir(w.stateDir, row.id)), { force: true });
 }
 
 function sweep(w: DriverWorld): Promise<SweepReport> {
@@ -45,7 +43,7 @@ function sweep(w: DriverWorld): Promise<SweepReport> {
     processes: systemProcesses,
     system: realServiceSystem,
     clock: systemClock,
-    devices: { [w.lane.device?.platform ?? 'ios']: w.devices },
+    devices: w.backends,
     ports: new FakeProbe(),
     config: CONFIG,
   });
@@ -74,7 +72,7 @@ function wakeDeps(w: DriverWorld): EnvDeps {
     log: () => undefined,
     processes: systemProcesses,
     ports: new FakeProbe(),
-    devices: { [w.lane.device?.platform ?? 'ios']: w.devices },
+    devices: w.backends,
     sim: null,
     system: realServiceSystem,
     toolchain: toolchain(),
@@ -175,7 +173,87 @@ test('a look from the CLI and from MCP on a parked device lane gets its simulato
     assert.equal(laneOf(w).park, null);
     assert.equal(laneOf(w).device?.id, udid);
     assert.equal(booted(w, udid), true);
+
+    const config = path.join(w.worktree, 'agentlane.json');
+    const site = { type: 'web', start: 'true', ready: { kind: 'http', path: '/' }, platforms: ['web'] };
+    fs.writeFileSync(config, JSON.stringify({ apps: { shop: { service: 'site' } }, services: { site } }));
+    writeUpRecord(laneDir(w.stateDir, w.lane.id), {
+      version: 1,
+      lane: w.lane.id,
+      config,
+      platform: 'ios',
+      bundleId: 'com.example.app',
+      launch: 'hook',
+      pinned: false,
+      updatedAt: Date.now(),
+    });
+    await parked(w);
+    const without = await mcp('look', {});
+    assert.notEqual(without.isError, true, JSON.stringify(without.content));
+    assert.match(
+      JSON.stringify(without.content[0]),
+      /lists no phone app, only shop.*up with no --platform, which brings up shop/,
+    );
+    assert.equal(laneOf(w).device?.id, udid);
   }));
+
+test('on a parked lane with two phones an unnamed call brings back nothing, and a named one has the lane brought back for that phone', () =>
+  withLane(
+    async w => {
+      await parked(w, false);
+      const out: string[] = [];
+      const woken: string[] = [];
+      const deps: DriverCliDeps = {
+        env: callerEnv(w),
+        cwd: w.worktree,
+        stdout: text => out.push(text),
+        stderr: () => undefined,
+        stdin: new PassThrough(),
+        output: new PassThrough(),
+        processes: systemProcesses,
+        wake: async (row, park, say, call, awake) => {
+          woken.push(`${row.id === w.lane.id ? 'the lane' : row.id} for ${String(call?.names)}`);
+          if (call?.names?.includes('android')) {
+            const lane = { id: w.lane.id, token: w.lane.token };
+            await w.registry().addScreen(lane, { name: 'android', device: { platform: 'android' } });
+          }
+          await upWaker(wakeDeps(w))(row, park, say, call, awake);
+        },
+      };
+      const look = async (...args: string[]) => {
+        out.length = 0;
+        const code = await runDriverCommand('look', args, { ...deps, stderr: text => out.push(text) });
+        return { code, said: out.join('') };
+      };
+      const unnamed = await look();
+      assert.equal(unnamed.code, 2);
+      assert.match(unnamed.said, /has ios \(put away\) and android \(put away\); nothing was read or changed/);
+      assert.deepEqual(woken, []);
+
+      const stuck = createToolHandler({
+        env: callerEnv(w),
+        cwd: w.worktree,
+        processes: systemProcesses,
+        wake: (_row, _park, say) => {
+          say('came back without its app');
+          return Promise.reject(new Error('no room'));
+        },
+      });
+      const { isError, content } = await stuck('look', { on: 'ios' });
+      assert.deepEqual([isError, content[0]], [true, { type: 'text', text: 'ios: came back without its app' }]);
+
+      const first = await look('--on', 'ios');
+      assert.match(first.said, /^ios:\n"Settings"$/m, first.said);
+      assert.deepEqual(woken, ['the lane for ios']);
+
+      await parked(w);
+      woken.length = 0;
+      const second = await look('--on', 'android');
+      assert.match(second.said, /^android:\n\[app\] "Expo Example"$/m, second.said);
+      assert.deepEqual(woken, ['the lane for android']);
+    },
+    { beside: { own: 'settings', other: 'example-home' } },
+  ));
 
 test('a call on a parked lane with no way to bring it back is refused, naming up', () =>
   withLane(async w => {

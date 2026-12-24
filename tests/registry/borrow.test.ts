@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import type { DeviceSpec } from '../../src/devices/backend.ts';
 import type { ProcessIdentity } from '../../src/processes.ts';
 import { consolePortOf, DEVICE_MEMORY_MB, emulatorPorts, MINUTE_MS } from '../../src/registry/config.ts';
+import { dataHolder } from '../../src/registry/hands.ts';
 import { describeOwner } from '../../src/registry/owner.ts';
 import { OWNER_CHECK_MS, RETURN_WINDOW_MS } from '../../src/registry/owner-checks.ts';
 import { databasePath } from '../../src/registry/paths.ts';
@@ -134,6 +135,11 @@ function claimCommand(w: World, folder: string, seconds: number): ClaimCommand {
   return run;
 }
 
+/** The lane whose app data the registry has simulator `id` hold. */
+function leftOn(w: World, id: string): string | null {
+  return readRegistry(w.dir, db => dataHolder(db, id)?.row ?? null);
+}
+
 /** Moves the clock on until the claim command exits, and returns its exit code and what it printed. */
 async function exited(w: World, run: ClaimCommand): Promise<{ code: number | null; said: string }> {
   for (let i = 0; i < 100 && run.exit.code === null; i++) await w.clock.advance(500);
@@ -156,6 +162,7 @@ test("a borrow lends free simulators of the lane's exact type and runtime first,
     ]);
     const { registry } = runOn(w);
     const created = deviceCalls(w, 'create').length;
+    assert.notEqual(leftOn(w, matchOne), null, 'the test needs a simulator with what a lane left on it');
 
     const one = registry.borrow(refOf(a), 1);
     assert.equal(one.devices.length, 1);
@@ -172,6 +179,7 @@ test("a borrow lends free simulators of the lane's exact type and runtime first,
     );
     const ids = [...one.devices, ...more.devices].map(d => d.id);
     assert.ok(ids.includes(matchOne) && ids.includes(matchTwo));
+    assert.equal(leftOn(w, matchOne), null, 'a phone back on this simulator would take what this run left for its own');
     assert.equal(deviceCalls(w, 'create').length, created + 1);
     for (const d of [...one.devices, ...more.devices]) {
       assert.deepEqual({ deviceTypeName: d.deviceTypeName, runtimeName: d.runtimeName }, specOf(a));
@@ -1160,7 +1168,7 @@ async function bootLent(w: World, devices: readonly { id: string; serial: string
 }
 
 test("an emulator borrow lends free emulators of the lane's exact device profile and system image first, then creates them, each with a console and adb port pair of its own that nothing else holds or listens on", async () => {
-  const w = world({ emulatorPoolSize: 6 });
+  const w = world({ emulatorPoolSize: 6, memoryBudgetMb: 6 * DEVICE_MEMORY_MB.android });
   try {
     const a = await emulatorLane(w, 'a');
     const own = consolePortOf(a.device?.serial);
@@ -1228,7 +1236,7 @@ test("an emulator borrow lends free emulators of the lane's exact device profile
     );
     const text = renderStatus(report);
     assert.match(text, new RegExp(`borrowed for lane ${a.id} by pid \\d+, adb serial emulator-5580  `));
-    assert.match(text, /^pool: 0 of 5 simulators, 6 of 6 emulators; claimed and borrowed devices use 13\.6 of 20 GB;/m);
+    assert.match(text, /^pool: 0 of 5 simulators, 6 of 6 emulators; claimed and borrowed devices use 18 of 27 GB;/m);
   } finally {
     w.close();
   }
@@ -1400,7 +1408,7 @@ test('lending and making emulators to lend count against the memory budget at th
     assert.equal(got.devices.length, 1, "memory for one beside the lane's own");
     assert.deepEqual(got.short, {
       limit: 'memory-budget',
-      reason: 'the memory budget allows no more emulators: 6.8 GB of 6.8 GB in use',
+      reason: 'the memory budget allows no more emulators: 9 GB of 9 GB in use',
     });
   } finally {
     w.close();

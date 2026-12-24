@@ -1,3 +1,4 @@
+import { upIt } from '../printed.ts';
 import { ANIMATION_SETTINGS, type AdbTools } from './adb.ts';
 import { assertBundleId, assertScheme, DeviceStateError } from './common.ts';
 import {
@@ -36,7 +37,7 @@ export async function requireEmulatorBooted(tools: AdbTools): Promise<void> {
   if (!(await tools.bootCompleted())) {
     throw new DeviceStateError(
       `emulator ${tools.serial} has not finished booting`,
-      `check 'adb -s ${tools.serial} shell getprop sys.boot_completed', or release and claim again`,
+      `check 'adb -s ${tools.serial} shell getprop sys.boot_completed', or run ${upIt(' --platform android')}, which starts it again`,
     );
   }
 }

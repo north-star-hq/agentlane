@@ -3,6 +3,7 @@ import path from 'node:path';
 import { AGENT_HELP } from '../../src/agents/cli.ts';
 import { BENCH_HELP } from '../../src/bench-cli.ts';
 import { FEATURES, ROWS } from '../../src/devices/slim.ts';
+import { ANDROID_FEATURES, PACKAGE_ROWS } from '../../src/devices/slim-android.ts';
 import { DRIVER_HELP } from '../../src/driver-cli.ts';
 import { TOOLS } from '../../src/mcp/tools.ts';
 import { HOOK_HELP } from '../../src/plugin/hook-cli.ts';
@@ -204,9 +205,9 @@ function loadSchema(): Schema {
 
 function resolve(schema: Schema, node: SchemaNode): SchemaNode {
   if (!node.$ref) return node;
-  const name = node.$ref.replace('#/$defs/', '');
-  const target = schema.$defs[name];
-  if (!target) throw new Error(`the schema has no $defs/${name}`);
+  const name = node.$ref.replace(/^#\/(?:\$defs|properties)\//, '');
+  const target = node.$ref.startsWith('#/properties/') ? schema.properties?.[name] : schema.$defs[name];
+  if (!target) throw new Error(`the schema has no ${node.$ref}`);
   return target;
 }
 
@@ -250,6 +251,8 @@ const CONFIG_NODES: Record<string, (schema: Schema) => { node: SchemaNode; prefi
   top: schema => ({ node: schema, prefix: '' }),
   app: schema => ({ node: resolve(schema, { $ref: '#/$defs/app' }), prefix: 'app.' }),
   web: schema => ({ node: resolve(schema, { $ref: '#/$defs/web' }), prefix: 'web.' }),
+  'apps-phone': schema => ({ node: besides(schema, 'phoneApp', 'app'), prefix: 'apps.<name>.' }),
+  'apps-website': schema => ({ node: besides(schema, 'website', 'web'), prefix: 'apps.<name>.' }),
   browser: schema => ({ node: resolve(schema, { $ref: '#/$defs/browser' }), prefix: 'web.browser.' }),
   service: schema => ({ node: resolve(schema, { $ref: '#/$defs/service' }), prefix: 'services.<name>.' }),
   'ready-http': schema => ({ node: resolve(schema, { $ref: '#/$defs/httpReady' }), prefix: 'ready.' }),
@@ -266,6 +269,19 @@ const CONFIG_NODES: Record<string, (schema: Schema) => { node: SchemaNode; prefi
   driver: schema => ({ node: resolve(schema, { $ref: '#/$defs/driver' }), prefix: 'driver.' }),
   simulator: schema => ({ node: resolve(schema, { $ref: '#/$defs/simulator' }), prefix: 'simulator.' }),
 };
+
+/** The fields of `$defs/<name>` that `$defs/<base>` doesn't have. */
+function besides(schema: Schema, name: string, base: string): SchemaNode {
+  const known = resolve(schema, { $ref: `#/$defs/${base}` }).properties ?? {};
+  const node = resolve(schema, { $ref: `#/$defs/${name}` });
+  const own = Object.entries(node.properties ?? {}).filter(([field]) => !(field in known));
+  return { ...node, properties: Object.fromEntries(own.map(([field, raw]) => [field, inlined(schema, raw)])) };
+}
+
+/** A field with its own fields in place of its `$ref` to them, so that a table lists them too. */
+function inlined(schema: Schema, raw: SchemaNode): SchemaNode {
+  return raw.$ref?.startsWith('#/$defs/') ? resolve(schema, raw) : raw;
+}
 
 function cacheInput(schema: Schema, kind: string): SchemaNode {
   const items = schema.properties?.buildCache?.properties?.inputs?.items;
@@ -323,6 +339,22 @@ function simulatorMarkdown(name: string): string {
   );
 }
 
+/** The features an emulator goes without, from the table agentlane plans them with. */
+function emulatorMarkdown(name: string): string {
+  if (name !== 'features') throw new Error(`no emulator table '${name}'; the table is features`);
+  const rows = ANDROID_FEATURES.map(feature => {
+    const { what, permissions = [], queries = [] } = PACKAGE_ROWS[feature];
+    const signs = [
+      ...(permissions.length > 0 ? [`the ${orList(permissions.map(p => p.replace('android.permission.', '')))} permission`] : []),
+      ...(queries.length > 0 ? [`${orList(queries)} in its \`<queries>\``] : []),
+    ];
+    return `| ${code(feature)} | ${cell(what)} | ${signs.length > 0 ? cell(signs.join(', or ')) : 'Nothing: name it in `simulator.keep`'} |`;
+  });
+  return ['| Name | What is missing while it is off | On by itself when the app has |', '| --- | --- | --- |', ...rows].join(
+    '\n',
+  );
+}
+
 function orList(names: readonly string[]): string {
   const short = names.map(n => code(n.replace('com.apple.developer.', '')));
   return short.length < 2 ? short.join('') : `${short.slice(0, -1).join(', ')} or ${short.at(-1) ?? ''}`;
@@ -337,6 +369,7 @@ export function expandGenerated(markdown: string): string {
     if (kind === 'config') return configMarkdown(name);
     if (kind === 'mcp') return mcpMarkdown(name);
     if (kind === 'simulator') return simulatorMarkdown(name);
+    if (kind === 'emulator') return emulatorMarkdown(name);
     throw new Error(`unknown generated block '${kind}'`);
   });
 }

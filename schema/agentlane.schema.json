@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "agentlane.json",
-  "description": "How agentlane runs this project: its mobile app, its web app, or both; the long-running services they need; what each lane gets of its own; and the hooks that set it up, build, launch and sign in. Commands run in the directory holding this file, with AGENTLANE_* variables for the lane (device, ports, worktree), the values of the lane's resources, and LANG and LC_ALL set to a UTF-8 locale: en_US.UTF-8 on macOS, C.UTF-8 on Linux.",
+  "description": "How agentlane runs this project: its mobile app, its web app, or both, or several apps by name; the long-running services they need; what each lane gets of its own; and the hooks that set it up, build, launch and sign in. Commands run in the directory holding this file, with AGENTLANE_* variables for the lane (device, ports, worktree), the values of the lane's resources, and LANG and LC_ALL set to a UTF-8 locale: en_US.UTF-8 on macOS, C.UTF-8 on Linux.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -14,6 +14,29 @@
     },
     "web": {
       "$ref": "#/$defs/web"
+    },
+    "apps": {
+      "type": "object",
+      "description": "The project's apps by name, for a project with several on one backend, such as a shop and its admin site. It takes the place of `app` and `web`. An app with a `platform` is a phone app and takes the fields of `app`; one without is a website and takes the fields of `web`. `up` brings up the first app listed, and `up --on <name>` the one named. `up --platform` brings up the only app that can run there, and refuses when several can. A hook gets the name of the app it runs for in $AGENTLANE_APP_NAME. A name is lowercase letters, digits and dashes, starts with a letter, and is not ios, android, web or all.",
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]*$"
+      },
+      "additionalProperties": {
+        "if": {
+          "properties": {
+            "platform": {
+              "const": "web"
+            }
+          }
+        },
+        "then": {
+          "$ref": "#/$defs/website"
+        },
+        "else": {
+          "$ref": "#/$defs/phoneApp"
+        }
+      }
     },
     "services": {
       "type": "object",
@@ -354,6 +377,221 @@
         },
         "browser": {
           "$ref": "#/$defs/browser"
+        }
+      }
+    },
+    "phoneApp": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A phone app of `apps`: the fields of `app`, with hooks and a build cache of its own.",
+      "required": [
+        "platform",
+        "bundleId",
+        "launch"
+      ],
+      "properties": {
+        "platform": {
+          "enum": [
+            "ios",
+            "android"
+          ],
+          "description": "The platform the app is for. It runs on the other one too when it has an `ios` or `android` block for it."
+        },
+        "bundleId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+$",
+          "description": "The bundle id or package name."
+        },
+        "scheme": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*$",
+          "description": "A URL scheme the app handles. It is approved on the simulator before it boots, so opening a link never stops at \"Open in ...?\"."
+        },
+        "launch": {
+          "enum": [
+            "dev-client",
+            "bundler-pin",
+            "hook"
+          ],
+          "description": "How the app is launched. dev-client: an Expo dev client opened on the bundler with --initialUrl. bundler-pin: a React Native app whose bundler location is written to its defaults and read back, then launched. hook: the project's launch hook."
+        },
+        "bundler": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]*$",
+          "description": "The service the app loads its JavaScript from. Default: the only service of type metro, and none when `launch` is hook."
+        },
+        "variant": {
+          "type": "string",
+          "minLength": 1,
+          "default": "Debug",
+          "description": "The build variant, given to hooks as AGENTLANE_VARIANT and used by the build cache."
+        },
+        "output": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The app the build hook produces (an .app or .apk), relative to this file. The toolkit installs it. Leave it out when the build hook installs the app itself; the installed app is then read back for the cache."
+        },
+        "device": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "minLength": 1,
+              "description": "A simulator device type, or an Android device profile such as pixel_8. Default: the newest iPhone the runtime supports, or pixel_8."
+            },
+            "runtime": {
+              "type": "string",
+              "minLength": 1,
+              "description": "A simulator runtime, or an Android system image (a package id or an API level). Default: the newest installed iOS runtime, or the newest Google APIs image."
+            },
+            "strict": {
+              "type": "boolean",
+              "default": false,
+              "description": "Take only a device of exactly this type and runtime. Without it, when the shared pool is full, a lane takes the free device nearest to this one, which can be another model altogether, such as a tablet for a phone. With it, a full pool deletes one free device of another type and creates this one, and the lane waits when no device is free."
+            }
+          }
+        },
+        "ios": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "What differs on iOS: these replace the app's bundleId, output and device when `up` runs for iOS. An app for the other platform runs on iOS only with this block, which is empty (`{}`) when nothing differs.",
+          "properties": {
+            "bundleId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+$",
+              "description": "The bundle id or package name."
+            },
+            "output": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The app the build hook produces (an .app or .apk), relative to this file. The toolkit installs it. Leave it out when the build hook installs the app itself; the installed app is then read back for the cache."
+            },
+            "device": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "A simulator device type, or an Android device profile such as pixel_8. Default: the newest iPhone the runtime supports, or pixel_8."
+                },
+                "runtime": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "A simulator runtime, or an Android system image (a package id or an API level). Default: the newest installed iOS runtime, or the newest Google APIs image."
+                },
+                "strict": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "Take only a device of exactly this type and runtime. Without it, when the shared pool is full, a lane takes the free device nearest to this one, which can be another model altogether, such as a tablet for a phone. With it, a full pool deletes one free device of another type and creates this one, and the lane waits when no device is free."
+                }
+              }
+            }
+          }
+        },
+        "android": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "What differs on Android: these replace the app's bundleId, output and device when `up` runs for Android. An app for the other platform runs on Android only with this block, which is empty (`{}`) when nothing differs.",
+          "properties": {
+            "bundleId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+$",
+              "description": "The bundle id or package name."
+            },
+            "output": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The app the build hook produces (an .app or .apk), relative to this file. The toolkit installs it. Leave it out when the build hook installs the app itself; the installed app is then read back for the cache."
+            },
+            "device": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "A simulator device type, or an Android device profile such as pixel_8. Default: the newest iPhone the runtime supports, or pixel_8."
+                },
+                "runtime": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "A simulator runtime, or an Android system image (a package id or an API level). Default: the newest installed iOS runtime, or the newest Google APIs image."
+                },
+                "strict": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "Take only a device of exactly this type and runtime. Without it, when the shared pool is full, a lane takes the free device nearest to this one, which can be another model altogether, such as a tablet for a phone. With it, a full pool deletes one free device of another type and creates this one, and the lane waits when no device is free."
+                }
+              }
+            }
+          }
+        },
+        "hooks": {
+          "$ref": "#/$defs/phoneAppHooks"
+        },
+        "buildCache": {
+          "$ref": "#/properties/buildCache",
+          "description": "This app's build cache, with the fields of the top-level `buildCache`, which is used for an app without its own. Either way, an app never gets another app's build."
+        }
+      }
+    },
+    "website": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A website of `apps`: the fields of `web`, with a sign-in of its own.",
+      "properties": {
+        "service": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]*$",
+          "description": "The service that serves the web app. Default: the only service of type web."
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^/",
+          "default": "/",
+          "description": "The page to open, on the service's port."
+        },
+        "browser": {
+          "$ref": "#/$defs/browser"
+        },
+        "hooks": {
+          "$ref": "#/$defs/websiteHooks"
+        }
+      }
+    },
+    "phoneAppHooks": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The hooks that build, launch and sign in to this app.",
+      "properties": {
+        "build": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A shell command run with `sh -c` to build this app for the claimed device. Without it, the project's `hooks.build` runs for this app."
+        },
+        "launch": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A shell command run with `sh -c` to launch this app when its launch is \"hook\"; AGENTLANE_LAUNCH_ARGS holds the dial arguments. Without it, the project's `hooks.launch` runs for this app."
+        },
+        "signin": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A shell command run with `sh -c` after launch, to sign in to this app. Without it, the project's `hooks.signin` runs for this app."
+        }
+      }
+    },
+    "websiteHooks": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The hook that signs in to this website.",
+      "properties": {
+        "signin": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A shell command run with `sh -c` to sign in to this website; it writes the lane's saved login, in Playwright's storage-state format, to $AGENTLANE_STORAGE_STATE. Without it, the project's `hooks.signin` runs for this app."
         }
       }
     },
@@ -807,7 +1045,11 @@
           "watch",
           "system-downloads",
           "apple-intelligence",
-          "ad-attribution"
+          "ad-attribution",
+          "speech",
+          "assistant",
+          "photos",
+          "text-intelligence"
         ]
       },
       "uniqueItems": true
@@ -815,7 +1057,7 @@
     "simulator": {
       "type": "object",
       "additionalProperties": false,
-      "description": "How the lanes' iOS simulators run. agentlane turns off the background services an app being tested doesn't need, which cuts a simulator's memory to about a quarter. It keeps on what the built app shows it uses; `up` and `doctor` list what is off.",
+      "description": "How the lanes' simulators and emulators run. agentlane turns off the iOS background services and the preinstalled Android apps that an app being tested doesn't need, and gives Android less memory, so more of them fit on one Mac. It keeps on what the built app shows it uses; `up` and `doctor` list what is off.",
       "properties": {
         "keep": {
           "oneOf": [
@@ -827,7 +1069,7 @@
             }
           ],
           "default": [],
-          "description": "The features to keep on as well, such as [\"push\"], or \"all\" to run every service, as Apple ships the simulator. A change takes effect at the next `up`, which restarts the simulator when it needs to."
+          "description": "The features to keep on as well, such as [\"push\"], or \"all\" to run a simulator with every service, as Apple ships it, and an emulator with its own memory and every app. A name of the other platform does nothing. A change takes effect at the next `up`, which restarts the device when it needs to."
         }
       }
     },

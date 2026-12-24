@@ -231,6 +231,10 @@ export function runsInWorktree(system: ServiceSystem, listener: Listener, worktr
   }
 }
 
+/** The last way out for a port that another process keeps: a new lane, which has to make its data again. */
+export const freshPort = () =>
+  `if it has to stay, ${CLI} release and then ${CLI} up give a fresh port, and make the lane's data again`;
+
 /** What to change in the project's config when a service's start command leaves `listeners` in the background. */
 export function insteadOfLeaving(service: string, listeners: readonly Listener[]): string {
   return listeners.some(byContainerEngine)
@@ -342,17 +346,21 @@ export async function waitForService(
 ): Promise<ServiceProcess> {
   const deadline = clock.now() + service.timeoutMs;
   let seenReady = false;
-  for (;;) {
-    const checkedAt = clock.now();
+  const stillLeading = () => {
+    const at = clock.now();
     const leader = judgeLeader(system, proc);
     if (leader === 'gone' || leader === 'pid-reused')
       throw new ServiceFailed(service.name, `exited before it was ready (pid ${String(proc.pid)})`, log);
+    return leader === 'alive' ? { aliveAt: at } : {};
+  };
+  for (;;) {
+    stillLeading();
     const listeners = listenersOn(system, port, proc.pid);
     const foreign = listeners?.filter(l => !l.ours) ?? [];
     if (foreign.length > 0) {
       throw new ServiceFailed(
         service.name,
-        `can't be checked: ${String(port)} is also held by a process the toolkit did not start: ${describeListeners(foreign)}. Run ${CLI} release and ${CLI} up again for a fresh port. If ${service.name}'s start command put it there, ${insteadOfLeaving(service.name, foreign)}`,
+        `can't be checked: ${String(port)} is also held by a process the toolkit did not start: ${describeListeners(foreign)}. If it may be stopped, stop it and run ${CLI} up again; ${freshPort()}. If ${service.name}'s start command put it there, ${insteadOfLeaving(service.name, foreign)}`,
         log,
       );
     }
@@ -366,7 +374,7 @@ export async function waitForService(
         continue;
       }
       const cwd = system.processes.cwd(proc.pid);
-      return { ...proc, cwd: cwd ?? null, ...(leader === 'alive' ? { aliveAt: checkedAt } : {}) };
+      return { ...proc, cwd: cwd ?? null, ...stillLeading() };
     }
     if (clock.now() >= deadline) {
       throw new ServiceFailed(service.name, `was not ready after ${String(service.timeoutMs / 1000)} s: ${probe.detail}`, log);

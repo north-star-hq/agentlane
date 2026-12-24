@@ -2,16 +2,21 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { TestContext } from 'node:test';
 import type { Clock } from '../../src/clock.ts';
 import { systemClock } from '../../src/clock.ts';
 import type { DeviceInfo } from '../../src/devices/tools.ts';
 import { systemProcesses } from '../../src/processes.ts';
+import { databasePath } from '../../src/registry/paths.ts';
 import { tcpProbe } from '../../src/registry/ports.ts';
 import { readRegistryStatus } from '../../src/registry/registry.ts';
+import { runRegistryCommand } from '../../src/registry-cli.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
 import type { EnvDeps } from '../../src/up/deps.ts';
+import { laneDir, lastCallFile } from '../../src/up/lane-files.ts';
 import type { Toolchain } from '../../src/up/preflight.ts';
+import { runSweep } from '../../src/up/sweep.ts';
 import type { UpOptions } from '../../src/up/up.ts';
 import { FakeAdb } from '../devices/fake-adb.ts';
 import { FakeSim } from '../devices/fake.ts';
@@ -228,6 +233,21 @@ export function world(t: TestContext): World {
   };
 }
 
+/** Runs `status`, `release` or another of the registry's commands as the world's caller, with what it said. */
+export async function registry(
+  w: World,
+  command: string,
+  args: string[] = [],
+  over: { clock?: Clock } = {},
+): Promise<{ code: number; said: string }> {
+  const { env, cwd, processes, ports, devices, system, sim, adb } = w.deps();
+  const said: string[] = [];
+  const say = (text: string) => said.push(text);
+  const deps = { env, cwd, stdout: say, stderr: say, processes, ports, devices, system, sim, browser: w.browser, ...over };
+  const code = await runRegistryCommand(command, args, { ...deps, ...(adb ? { adb } : {}) });
+  return { code, said: said.join('') };
+}
+
 export const OPTIONS: UpOptions = { setup: true, cacheMode: 'use', waitMs: 0 };
 
 /** A clock that reads `at` and sleeps for real, for a sweep run at a moment of the test's choosing. */
@@ -247,4 +267,43 @@ export function failures(result: { doctor: { checks: { name: string; ok: boolean
     .filter(c => !c.ok)
     .map(c => `${c.name}: ${c.detail}`)
     .join('\n');
+}
+
+/** Makes the lane and every phone and browser of it look as if no call had come for half an hour. */
+export function leaveIdle(w: World, id: string): void {
+  const db = new DatabaseSync(databasePath(w.state), { timeout: 5000 });
+  let rows: string[];
+  try {
+    rows = db
+      .prepare('SELECT claim_id AS id FROM lane_screens WHERE lane_id = ? UNION SELECT ?')
+      .all(id, id)
+      .map(row => String(row.id));
+    for (const row of rows) db.prepare('UPDATE claims SET last_used_at = ? WHERE id = ?').run(Date.now() - 31 * 60_000, row);
+  } finally {
+    db.close();
+  }
+  for (const row of rows) fs.rmSync(lastCallFile(laneDir(w.state, row)), { force: true });
+}
+
+/** Parks the lane as the sweep does for one that had no call for half an hour. */
+export async function parkIdle(w: World, id: string): Promise<void> {
+  leaveIdle(w, id);
+  const { env, devices, sim, adb } = w.deps();
+  const report = await runSweep({
+    dir: w.state,
+    env,
+    processes: systemProcesses,
+    system: realServiceSystem,
+    clock: systemClock,
+    devices,
+    ports: tcpProbe,
+    browser: w.browser,
+    sim,
+    ...(adb ? { adb } : {}),
+  });
+  assert.deepEqual(
+    report.outcomes.map(o => [o.kind, o.lane]),
+    [['parked', id]],
+    JSON.stringify(report),
+  );
 }

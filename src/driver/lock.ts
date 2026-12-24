@@ -1,6 +1,9 @@
 import fs from 'node:fs';
 import type { ProcessIdentity, ProcessTable } from '../processes.ts';
 
+/** How long a lock that names no holder is left to the process that may still be writing it. */
+const UNWRITTEN_MS = 10_000;
+
 export type LockAttempt = { acquired: true } | { acquired: false; holder: ProcessIdentity | undefined };
 
 export function readHolder(file: string): ProcessIdentity | undefined {
@@ -28,47 +31,55 @@ function sameHolder(a: ProcessIdentity | undefined, b: ProcessIdentity | undefin
   return a.pid === b.pid && a.start === b.start;
 }
 
+/** Creates the lock with its holder already in it, so that one a process could not finish never stands in its place. */
 function create(file: string, me: ProcessIdentity): boolean {
-  let fd: number;
+  if (fs.existsSync(file)) return false;
+  const whole = `${file}.${String(me.pid)}.tmp`;
   try {
-    fd = fs.openSync(file, 'wx', 0o600);
+    fs.writeFileSync(whole, JSON.stringify(me), { mode: 0o600 });
+    fs.linkSync(whole, file);
+    return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
     throw error;
-  }
-  try {
-    fs.writeSync(fd, JSON.stringify(me));
   } finally {
-    fs.closeSync(fd);
+    fs.rmSync(whole, { force: true });
   }
-  return true;
+}
+
+/** Whether the lock names no holder and has stood so for UNWRITTEN_MS: an older version creates it first and then writes it. */
+function leftUnwritten(file: string): boolean {
+  const since = fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs;
+  return since !== undefined && Date.now() - since > UNWRITTEN_MS && readHolder(file) === undefined;
 }
 
 /**
  * Takes a lock file holding the taker's pid and start time. A lock whose holder is proven gone (no such pid, or the
- * pid now belongs to a process with another start time) is broken; a live holder, or one ps can't judge, keeps it.
+ * pid now belongs to a process with another start time) is broken, and so is one that names no holder, which a process
+ * that ended while creating it leaves, once it has stood for UNWRITTEN_MS; a live holder, or one ps can't judge, keeps it.
  */
 export function tryLock(file: string, me: ProcessIdentity, table: ProcessTable): LockAttempt {
   for (let attempt = 0; attempt < 40; attempt++) {
     if (create(file, me)) return { acquired: true };
     const holder = readHolder(file);
-    if (!holder) {
+    if (holder) {
+      if (sameHolder(holder, me)) return { acquired: true };
+      const starts = table.startTimes([holder.pid]);
+      if (!starts) return { acquired: false, holder };
+      if (starts.get(holder.pid) === holder.start) return { acquired: false, holder };
+    } else if (!leftUnwritten(file)) {
       if (!fs.existsSync(file)) continue;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
       if (attempt < 20) continue;
       return { acquired: false, holder: undefined };
     }
-    if (sameHolder(holder, me)) return { acquired: true };
-    const starts = table.startTimes([holder.pid]);
-    if (!starts) return { acquired: false, holder };
-    if (starts.get(holder.pid) === holder.start) return { acquired: false, holder };
     const aside = `${file}.stale.${String(me.pid)}`;
     try {
       fs.renameSync(file, aside);
     } catch {
       continue;
     }
-    if (!sameHolder(readHolder(aside), holder)) {
+    if (holder ? !sameHolder(readHolder(aside), holder) : !leftUnwritten(aside)) {
       bestEffort(() => {
         fs.linkSync(aside, file);
       });
@@ -78,8 +89,13 @@ export function tryLock(file: string, me: ProcessIdentity, table: ProcessTable):
   return { acquired: false, holder: readHolder(file) };
 }
 
+/** Whether `me` holds the lock. */
+export function holdsLock(file: string, me: ProcessIdentity): boolean {
+  return sameHolder(readHolder(file), me);
+}
+
 export function unlock(file: string, me: ProcessIdentity): void {
-  if (sameHolder(readHolder(file), me)) fs.rmSync(file, { force: true });
+  if (holdsLock(file, me)) fs.rmSync(file, { force: true });
 }
 
 export function lockHolder(file: string): ProcessIdentity | undefined {
@@ -93,4 +109,25 @@ export function liveHolder(file: string, table: ProcessTable): ProcessIdentity |
   const starts = table.startTimes([holder.pid]);
   if (starts && starts.get(holder.pid) !== holder.start) return undefined;
   return holder;
+}
+
+const running = new Map<string, Promise<void>>();
+
+/**
+ * Runs `work` once no other call of this process runs one for `file`. A lock can't tell calls of one process apart: its
+ * holder is the process, and gets it again.
+ */
+export async function oneCallAtATime<T>(file: string, work: () => Promise<T>): Promise<T> {
+  const before = running.get(file) ?? Promise.resolve();
+  const mine = before.then(work);
+  const settled = mine.then(
+    () => undefined,
+    () => undefined,
+  );
+  running.set(file, settled);
+  try {
+    return await mine;
+  } finally {
+    if (running.get(file) === settled) running.delete(file);
+  }
 }

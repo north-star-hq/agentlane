@@ -8,7 +8,7 @@ import { int, optText, text } from './store.ts';
 /** What a running device counts for in the memory budget, for as long as the process it runs in lives. */
 export interface DeviceMemory {
   memoryMb: number;
-  /** The simulator's launchd. Whoever restarts the simulator starts another. */
+  /** The simulator's launchd, or the emulator itself. Whoever restarts the device starts another. */
   process: ProcessIdentity;
 }
 

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WEB_URL_ENV, webUrl } from '../hooks/env.ts';
 import { CLI, envName, TOOL } from '../name.ts';
+import { upIt } from '../printed.ts';
 import { startMs, type ProcessTable } from '../processes.ts';
 import type { ProjectConfig } from '../project/config.ts';
 import { formatTime } from '../registry/format.ts';
@@ -225,6 +226,7 @@ export class RunCheck {
   private readonly laneDir: string;
   private readonly services: ServicePort[];
   private readonly argv: readonly string[];
+  private readonly on: string | null;
   private readonly id: string;
   private readonly startedAt: number;
   private readonly tests: CommandTests;
@@ -235,8 +237,19 @@ export class RunCheck {
   private before: ServicesSeen = NOTHING_SEEN;
   private env: NodeJS.ProcessEnv = {};
 
-  /** Starts reading what `begin` waits for, so that reading runs beside the rest of what `exec` does first. */
-  constructor(deps: EnvDeps, lane: LaneInfo, laneDir: string, config: ProjectConfig | null, argv: readonly string[]) {
+  /**
+   * Starts reading what `begin` waits for, so that reading runs beside the rest of what `exec` does first. `on` is the name
+   * of the phone or browser the command is for, when it was given one.
+   */
+  constructor(
+    deps: EnvDeps,
+    lane: LaneInfo,
+    laneDir: string,
+    config: ProjectConfig | null,
+    argv: readonly string[],
+    on: string | null,
+  ) {
+    this.on = on;
     this.deps = deps;
     this.lane = lane;
     this.laneDir = laneDir;
@@ -360,7 +373,7 @@ export class RunCheck {
     if (unsure) return { verdict: 'unverified', reason: `the tests opened ${unsure.name}, and ${unsure.why}`, fix: null };
     const gone = before.answering.find(s => !seen.answering.some(now => now.port === s.port));
     if (gone) {
-      const fix = `run ${CLI} up, then the tests again`;
+      const fix = `run ${upIt()}, then the tests again`;
       return { verdict: 'unverified', reason: `${gone.name} stopped answering on ${String(gone.port)} while the tests ran`, fix };
     }
     return findings[0] ?? { verdict: 'unverified', reason: 'no test ran', fix: null };
@@ -418,6 +431,7 @@ export class RunCheck {
         lane: lane.id,
         worktree: lane.worktree,
         cwd: deps.cwd,
+        ...(this.on === null ? {} : { on: this.on }),
         command: withoutSecrets(this.argv, this.env, deps.cwd),
         commandExit,
         exit,

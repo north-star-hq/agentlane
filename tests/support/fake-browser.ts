@@ -43,6 +43,11 @@ function debugPortOf(driver: BrowserDriverName, env: NodeJS.ProcessEnv): number 
   return Number(flag?.split('=')[1]);
 }
 
+/** The folder a driver keeps its sessions in, which its commands list and close all of. */
+function sessionFolder(env: NodeJS.ProcessEnv): string {
+  return env.PWTEST_DAEMON_SESSION_DIR ?? env.AGENT_BROWSER_SOCKET_DIR ?? '';
+}
+
 /**
  * The machine's browsers as the toolkit sees them, faked: each driver session starts a daemon, a browser on the profile
  * and port its environment names, and a helper, in a fake process table. Pages are fetched from the real server with
@@ -111,9 +116,19 @@ export class FakeBrowser implements BrowserTools {
       : { kind, what: `${driver} 1.63.0 is installed where 1.64.0 is pinned` };
   }
 
-  control(driver: BrowserDriverName, shim: string, env: NodeJS.ProcessEnv, cwd: string): BrowserControl {
+  control(
+    driver: BrowserDriverName,
+    shim: string,
+    env: NodeJS.ProcessEnv,
+    cwd: string,
+    session: string,
+    up: () => string,
+    on: string | null,
+  ): BrowserControl {
     const fake = new FakeControl(this, driver, shim, env);
-    return driver === 'playwright' && this.playwrightCli ? playwrightControl(playwrightCli(this, fake, env, cwd), cwd) : fake;
+    return driver === 'playwright' && this.playwrightCli
+      ? playwrightControl(playwrightCli(this, fake, env, cwd), cwd, session, up, on)
+      : fake;
   }
 
   readonly processes: BrowserProcessSystem = {
@@ -170,7 +185,10 @@ export class FakeBrowser implements BrowserTools {
     const browserPid = this.pid();
     const helperPid = this.pid();
     if (driver === 'playwright') {
-      this.add({ pid: daemonPid, ppid: 1, pgid: daemonPid, args: `node /pw/lib/cliDaemon.js ${session}` });
+      this.add(
+        { pid: daemonPid, ppid: 1, pgid: daemonPid, args: `node /pw/lib/cliDaemon.js ${session}` },
+        `PLAYWRIGHT_CLI_SESSION=${session} PWTEST_DAEMON_SESSION_DIR=${env.PWTEST_DAEMON_SESSION_DIR ?? ''}`,
+      );
     } else {
       this.add(
         { pid: daemonPid, ppid: 1, pgid: daemonPid, args: '/ab/bin/agent-browser-darwin-arm64' },
@@ -239,6 +257,12 @@ class FakeControl implements BrowserControl {
     return Promise.resolve(this.fake.sessions.has(this.name()));
   }
 
+  sessions(): Promise<string[]> {
+    return Promise.resolve(
+      [...this.fake.sessions.values()].filter(s => sessionFolder(s.env) === sessionFolder(this.env)).map(s => s.session),
+    );
+  }
+
   open(url: string): Promise<void> {
     this.log(`open ${url}`);
     const session = this.fake.sessions.get(this.name()) ?? this.fake.start(this.driver, this.env);
@@ -250,6 +274,12 @@ class FakeControl implements BrowserControl {
     this.log(`load ${path.basename(file)}`);
     const state = JSON.parse(fs.readFileSync(file, 'utf8')) as { cookies: StoredCookie[] };
     this.session().cookies = state.cookies;
+    return Promise.resolve();
+  }
+
+  saveState(file: string): Promise<void> {
+    this.log(`save ${path.basename(file)}`);
+    fs.writeFileSync(file, JSON.stringify({ cookies: this.session().cookies, origins: [] }));
     return Promise.resolve();
   }
 
@@ -312,8 +342,10 @@ class FakeControl implements BrowserControl {
 
   close(): Promise<void> {
     this.log('close');
-    const session = this.session();
-    for (const pid of [session.helperPid, session.browserPid, session.daemonPid]) this.fake.remove(pid);
+    for (const session of [...this.fake.sessions.values()]) {
+      if (sessionFolder(session.env) !== sessionFolder(this.env)) continue;
+      for (const pid of [session.helperPid, session.browserPid, session.daemonPid]) this.fake.remove(pid);
+    }
     return Promise.resolve();
   }
 }
@@ -332,9 +364,12 @@ function playwrightCli(fake: FakeBrowser, control: FakeControl, env: NodeJS.Proc
     const open = fake.sessions.get(session);
     switch (command) {
       case '--json':
-        return answer(0, JSON.stringify({ browsers: open ? [{ name: session, status: 'open' }] : [] }));
-      case 'open':
+        return answer(0, JSON.stringify({ browsers: (await control.sessions()).map(name => ({ name, status: 'open' })) }));
       case 'goto':
+        if (!open) return error(`The browser '${session}' is not open, please run open first`);
+        await control.open(arg);
+        return answer(0, `### Page\n- Page URL: ${arg}\n`);
+      case 'open':
         await control.open(arg);
         return answer(0, `### Page\n- Page URL: ${arg}\n`);
       case 'state-load':

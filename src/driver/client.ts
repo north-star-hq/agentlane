@@ -2,19 +2,25 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { CLI } from '../name.ts';
-import { commandIn } from '../printed.ts';
+import { CLI, TOOL } from '../name.ts';
+import { commandFrom, commandIn, onIt } from '../printed.ts';
 import { identityOf, systemProcesses, type ProcessIdentity, type ProcessTable } from '../processes.ts';
 import { NotClaimed } from '../registry/refusal.ts';
 import type { Platform } from '../devices/backend.ts';
+import { tcpProbe } from '../registry/ports.ts';
+import { Registry } from '../registry/registry.ts';
+import { describeRow, notedTie, runnerToken, type LaneScreen } from '../registry/screens.ts';
 import type { Lane } from '../registry/types.ts';
+import { isEnding, laneDir } from '../up/lane-files.ts';
+import { addCommand } from './add-command.ts';
 import type { EngineConfig, EngineRequest, EngineResponse, RunningFlow } from './engine.ts';
-import { DriverError } from './errors.ts';
+import { isPhone } from './choose.ts';
+import { DriverError, messageOf } from './errors.ts';
 import { isAlive, tail } from './exec.ts';
 import { describeIdle, readDriverSettings, takeIdleStop, type IdleStop } from './idle.ts';
 import { ensureMaestro, findJdk17, MAESTRO_OVERRIDE_ENV, type InstallOptions } from './install.ts';
-import { liveHolder, lockHolder, tryLock } from './lock.ts';
-import { engineProtocol, enginePaths, ensurePrivateDir, type EnginePaths } from './paths.ts';
+import { holdsLock, liveHolder, lockHolder, tryLock, unlock } from './lock.ts';
+import { engineProtocol, enginePaths, ensurePrivateDir, FLOWS_PROTOCOL, type EnginePaths } from './paths.ts';
 import { longestIosCallMs, warmCallMs } from './supervisor.ts';
 
 export const ENGINE_MAIN = path.join(import.meta.dirname, `engine-main${path.extname(import.meta.filename)}`);
@@ -26,7 +32,10 @@ export interface Toolchain {
 
 export interface EngineTarget {
   stateDir: string;
+  /** The registry row that holds the phone: a lane's own, or one beside it. */
   lane: Lane;
+  /** The name of the phone the call chose, which its driver checks against its own; the row's when nothing chose. */
+  on?: string;
   env: NodeJS.ProcessEnv;
   /** Progress lines for a slow first start (the first-use Maestro download). */
   progress?: (line: string) => void;
@@ -49,6 +58,8 @@ export interface EngineTarget {
     | 'callTimeouts'
     | 'runnerStartupMs'
   >;
+  /** How long to wait for an answer, in place of the operation's own limit. */
+  answerWithinMs?: number;
   /** For judging whether a release in progress still runs; the system's process table when absent. */
   processes?: ProcessTable;
 }
@@ -134,7 +145,7 @@ function send(paths: EnginePaths, request: EngineRequest, timeoutMs: number): Pr
       reject(
         new DriverError(
           `the driver didn't answer ${request.op} within ${String(Math.round(timeoutMs / 1000))} s`,
-          `read its log, ${paths.log}; '${CLI} driver stop' restarts it on the next call`,
+          `read its log, ${paths.log}; '${CLI} driver stop${onIt()}' restarts it on the next call`,
         ),
       );
     }, timeoutMs);
@@ -186,20 +197,37 @@ function refOf(lane: Lane): { id: string; token: string } {
   return { id: lane.id, token: lane.token };
 }
 
+/** The phone a row holds, by the name `--on` takes, and the lane it belongs to. */
+function phoneOf({ stateDir, lane }: Pick<EngineTarget, 'stateDir' | 'lane'>): { name: string; lane: string } {
+  return notedTie(stateDir, lane.id) ?? { name: lane.device?.platform ?? 'ios', lane: lane.id };
+}
+
+function inWords({ stateDir, lane }: Pick<EngineTarget, 'stateDir' | 'lane'>): string {
+  return describeRow(lane.id, notedTie(stateDir, lane.id));
+}
+
+/** The command that gives the lane this row's phone again. */
+function phoneAgain(target: Pick<EngineTarget, 'stateDir' | 'lane'>): string {
+  const { name, lane } = phoneOf(target);
+  const known = lane !== target.lane.id || target.lane.device !== null;
+  return addCommand(target.stateDir, { id: lane, worktree: target.lane.worktree }, known ? name : null);
+}
+
 async function startEngine(target: EngineTarget, paths: EnginePaths): Promise<void> {
   const device = target.lane.device;
-  if (!device) throw new DriverError(`lane ${target.lane.id} holds no device`, `${CLI} release, then ${CLI} claim --boot`);
+  const what = inWords(target);
+  if (!device) throw new DriverError(`${what} holds no device`, phoneAgain(target));
   if (device.platform === 'android' && device.serial === null) {
-    throw new DriverError(
-      `lane ${target.lane.id}'s emulator ${device.name} has no adb serial, so it isn't running`,
-      `${CLI} release, then ${CLI} claim --platform android`,
-    );
+    throw new DriverError(`${what}'s emulator ${device.name} has no adb serial, so it isn't running`, phoneAgain(target));
   }
   const toolchain = await resolveToolchain(target);
   const { idleMs } = readDriverSettings(target.stateDir);
   const config: EngineConfig = {
     laneId: target.lane.id,
     token: target.lane.token,
+    runnerToken: runnerToken(target.stateDir, target.lane),
+    phone: phoneOf(target),
+    cli: commandFrom(target.lane.worktree),
     platform: device.platform,
     deviceId: device.id,
     serial: device.platform === 'android' ? device.serial : null,
@@ -258,14 +286,14 @@ async function startEngine(target: EngineTarget, paths: EnginePaths): Promise<vo
         continue;
       }
       throw new DriverError(
-        `the driver for lane ${target.lane.id} exited while starting (${exit})`,
+        `the driver for ${what} exited while starting (${exit})`,
         `read its log, ${paths.log}:\n${logTail(paths.log)}`,
       );
     }
     await sleep(25);
   }
   throw new DriverError(
-    `the driver for lane ${target.lane.id} didn't open ${paths.socket} within ${String(START_TIMEOUT_MS / 1000)} s`,
+    `the driver for ${what} didn't open ${paths.socket} within ${String(START_TIMEOUT_MS / 1000)} s`,
     `read its log, ${paths.log}`,
   );
 }
@@ -273,12 +301,18 @@ async function startEngine(target: EngineTarget, paths: EnginePaths): Promise<vo
 export type ToolRequest = Exclude<EngineRequest, { op: 'ping' | 'status' | 'stop' | 'flows' }>;
 
 function refuseWhileReleasing(target: EngineTarget, paths: EnginePaths): void {
-  const releaser = liveHolder(paths.releasing, target.processes ?? systemProcesses);
+  const processes = target.processes ?? systemProcesses;
+  const releaser = liveHolder(paths.releasing, processes);
   if (!releaser) return;
-  throw new NotClaimed(
-    `lane ${target.lane.id} in ${target.lane.worktree} has ended: it is being released (by pid ${String(releaser.pid)})`,
-    `${commandIn(target.lane.worktree)} claim --boot   (it claims a simulator for this session), then call again`,
-  );
+  const { name, lane } = phoneOf(target);
+  const by = `(by pid ${String(releaser.pid)})`;
+  if (isEnding(laneDir(target.stateDir, lane), { running: pids => processes.startTimes(pids) })) {
+    throw new NotClaimed(
+      `lane ${lane} in ${target.lane.worktree} has ended: it is being released ${by}`,
+      `${commandIn(target.lane.worktree)} claim --boot   (it claims a simulator for this session), then call again`,
+    );
+  }
+  throw new NotClaimed(`lane ${lane} in ${target.lane.worktree} is giving back ${name} ${by}`, phoneAgain(target));
 }
 
 async function untilUnlocked(paths: EnginePaths, waitMs: number): Promise<void> {
@@ -294,14 +328,44 @@ function coldStartNote(ms: number, idleStop: IdleStop): string {
   return `The driver had stopped after ${describeIdle(idleStop.idleMs)} without a call; this call started it again (${(ms / 1000).toFixed(1)} s).`;
 }
 
-/** Sends a tool call to the lane's engine, starting the engine (and installing Maestro) first if none is running. */
+function screensOfLane({ stateDir, processes = systemProcesses }: EngineTarget, laneId: string): LaneScreen[] {
+  const registry = Registry.open({ dir: stateDir, processes, ports: tcpProbe, devices: {} });
+  try {
+    return registry.screens(laneId);
+  } finally {
+    registry.close();
+  }
+}
+
+/**
+ * Puts an engine of this version in the place of one an older agentlane started on the lane's own phone, once the lane has
+ * another phone: the older one answers a call that doesn't say which phone it is for, and this one refuses it. An engine
+ * that runs a flow is left until the next call.
+ */
+async function replaceOlder(target: EngineTarget): Promise<void> {
+  const { stateDir, lane } = target;
+  const { lane: laneId } = phoneOf(target);
+  const paths = enginePaths(stateDir, laneId);
+  if (engineProtocol(paths.lock) !== FLOWS_PROTOCOL) return;
+  try {
+    const screens = screensOfLane(target, laneId);
+    const own = screens.find(screen => screen.own)?.row;
+    if (screens.filter(isPhone).length < 2 || !own || (await engineFlows(stateDir, own)).length > 0) return;
+    if ((await stopEngine(stateDir, own)) && own.id !== lane.id) await startEngine({ ...target, lane: own }, paths);
+  } catch (error) {
+    target.progress?.(`left the driver an older ${TOOL} started for lane ${laneId} running: ${messageOf(error)}`);
+  }
+}
+
+/** Sends a tool call to a phone's engine, starting the engine (and installing Maestro) first if none is running. */
 export async function callEngine(
   target: EngineTarget,
   request: Omit<ToolRequest, 'lane'> | { op: 'status' },
 ): Promise<EngineResponse> {
   const paths = enginePaths(target.stateDir, target.lane.id);
-  const full = { ...request, lane: refOf(target.lane) } as EngineRequest;
-  const timeoutMs = laneTimeoutMs(target.lane, full.op);
+  const full = { ...request, on: target.on ?? phoneOf(target).name, lane: refOf(target.lane) } as EngineRequest;
+  const timeoutMs = target.answerWithinMs ?? laneTimeoutMs(target.lane, full.op);
+  await replaceOlder(target);
   for (let round = 0; round < ROUNDS; round++) {
     refuseWhileReleasing(target, paths);
     let response = await send(paths, full, timeoutMs);
@@ -329,7 +393,7 @@ export async function callEngine(
     if (response) return coldStart ? { ...response, coldStart } : response;
   }
   refuseWhileReleasing(target, paths);
-  throw new DriverError(`couldn't reach the driver for lane ${target.lane.id}`, `read its log, ${paths.log}`);
+  throw new DriverError(`couldn't reach the driver for ${inWords(target)}`, `read its log, ${paths.log}`);
 }
 
 /** Starts the lane's engine if it isn't running and reads the screen once, so the next call is warm. */
@@ -348,8 +412,6 @@ export async function engineStatus(stateDir: string, lane: Lane): Promise<Engine
   return send(enginePaths(stateDir, lane.id), { op: 'status', lane: refOf(lane) }, CONTROL_TIMEOUT_MS.status);
 }
 
-const FLOWS_PROTOCOL = 1;
-
 /**
  * The runs the lane's engine is running or has queued, without starting an engine; none when no engine runs. An
  * engine that is stopping is waited out, since its stop ends the runs it had.
@@ -358,8 +420,8 @@ export async function engineFlows(stateDir: string, lane: Lane): Promise<Running
   const paths = enginePaths(stateDir, lane.id);
   if (liveHolder(paths.lock, systemProcesses) && (engineProtocol(paths.lock) ?? FLOWS_PROTOCOL) < FLOWS_PROTOCOL) {
     throw new DriverError(
-      `lane ${lane.id}'s driver predates reset-app: an older agentlane started it, and it can't say whether it is running a flow`,
-      `${CLI} driver stop   (it ends any flow the driver is running; the next look or run starts a current driver), then call again`,
+      `${inWords({ stateDir, lane })}'s driver predates reset-app: an older agentlane started it, and it can't say whether it is running a flow`,
+      `${CLI} driver stop${onIt()}   (it ends any flow the driver is running; the next look or run starts a current driver), then call again`,
     );
   }
   const answer = await send(paths, { op: 'flows', lane: refOf(lane) }, CONTROL_TIMEOUT_MS.flows);
@@ -371,7 +433,7 @@ export async function engineFlows(stateDir: string, lane: Lane): Promise<Running
   if (!answer.ok || !answer.flows) {
     throw new DriverError(
       `the driver didn't say which flows it is running: ${answer.error ?? 'its answer has no flows'}`,
-      `${CLI} driver stop, then call again`,
+      `${CLI} driver stop${onIt()}, then call again`,
     );
   }
   return answer.flows;
@@ -437,7 +499,7 @@ export async function stopLaneEngine(stateDir: string, laneId: string, options: 
     }
     if (Date.now() > deadline) {
       throw new DriverError(
-        `the driver of lane ${laneId} (pid ${String(lingering.pid)}) didn't stop within ${String(Math.round((options.waitMs ?? 30_000) / 1000))} s`,
+        `the driver of ${describeRow(laneId, notedTie(stateDir, laneId))} (pid ${String(lingering.pid)}) didn't stop within ${String(Math.round((options.waitMs ?? 30_000) / 1000))} s`,
         `read its log, ${paths.log}`,
       );
     }
@@ -445,6 +507,18 @@ export async function stopLaneEngine(stateDir: string, laneId: string, options: 
   }
   if (options.ending) forgetLaneState(paths);
   return signalled.length > 0;
+}
+
+/**
+ * Lets engines start for a lane that goes on, once `stopLaneEngine` with `ending` has seen its phone given back. The steps
+ * recorded on that phone go: the next one in its row starts a recording of its own.
+ */
+export function letEnginesStart(stateDir: string, laneId: string, processes: ProcessTable): void {
+  const me = identityOf(processes, process.pid);
+  const { releasing, steps } = enginePaths(stateDir, laneId);
+  if (!me || !holdsLock(releasing, me)) return;
+  fs.rmSync(steps, { force: true });
+  unlock(releasing, me);
 }
 
 /** Drops what the engines of an ended lane learned; the log and recorded steps stay until they are pruned. */

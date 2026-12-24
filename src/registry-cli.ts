@@ -1,15 +1,17 @@
 import { stopEndedBrowsers } from './browser/lane-browser.ts';
+import { letEnginesStart } from './driver/client.ts';
 import type { EvidenceSystem } from './evidence/device.ts';
 import { realBrowserTools, type BrowserTools } from './browser/tools.ts';
-import type { AdbFactory } from './devices/adb.ts';
+import { adbTools, type AdbFactory } from './devices/adb.ts';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import type { Clock } from './clock.ts';
 import type { DeviceBackend, Platform } from './devices/backend.ts';
-import { DeviceBackendError } from './devices/backend.ts';
-import { FEATURES, isFeature, type Keep } from './devices/slim.ts';
+import { DeviceBackendError, PLATFORM_NAME } from './devices/backend.ts';
+import { FEATURES, isFeature } from './devices/slim.ts';
+import { ANDROID_FEATURES, isAndroidFeature, isKeepName, type KeepAny } from './devices/slim-android.ts';
 import type { SimTools } from './devices/tools.ts';
 import { laneVariables } from './hooks/env.ts';
 import { CLI, TOOL } from './name.ts';
@@ -36,11 +38,13 @@ import {
 } from './registry/prune.ts';
 import { NotClaimed, Refusal, UsageError } from './registry/refusal.ts';
 import type { Kept } from './registry/registry.ts';
-import { describeWait, readRegistryStatus, Registry } from './registry/registry.ts';
+import { describeWait, readRegistryStatus, Registry, type RegistryOptions } from './registry/registry.ts';
 import type { LaneHold } from './registry/holds.ts';
 import { DEFAULT_HOLD_MS, parseHoldTime } from './registry/holds.ts';
 import { recordCall } from './registry/touch.ts';
-import { describeRestarts } from './registry/parks.ts';
+import { couldNotCome, describeParked, describeRestarts } from './registry/parks.ts';
+import { sameScreen, sharedName, sharingPhone, type LaneScreen } from './registry/screens.ts';
+import { ALL_ON_NAME } from './on-names.ts';
 import type { SharedServiceStatus } from './registry/shared.ts';
 import { SHARED_IDLE_MS } from './registry/shared.ts';
 import type {
@@ -49,8 +53,10 @@ import type {
   LaneOutcome,
   LaneStatus,
   EndedLane,
+  GivenBack,
   ParkStatus,
   PoolDeviceStatus,
+  ScreenStatus,
   ServiceRequest,
   StatusReport,
   TemplateStatus,
@@ -58,12 +64,17 @@ import type {
 import type { ServiceSystem } from './services/system.ts';
 import { realServiceSystem } from './services/system.ts';
 import type { Teardown } from './up/release.ts';
-import { LANE_FILES_KEEP_MS, pruneEndedLaneFiles } from './up/lane-files.ts';
-import { tearDownLane } from './up/release.ts';
+import { laneDir, LANE_FILES_KEEP_MS, noteGivenBack, pruneEndedLaneFiles } from './up/lane-files.ts';
+import { deadHolder } from './up/park.ts';
+import { runPark } from './park-cli.ts';
+import { stopLeftBundlers } from './up/idle-bundlers.ts';
+import { tearDownLane, tearDownScreen } from './up/release.ts';
 import { tearDownEndedResources } from './up/resources.ts';
+import { slimEmulator } from './up/emulator.ts';
 import { slimDevice } from './up/simulator.ts';
 import { sharedLog } from './up/shared.ts';
 import { runSweep, SWEEP_INTERVAL_MS } from './up/sweep.ts';
+import { goneOf, upNamed } from './up/up-command.ts';
 import { systemClock } from './clock.ts';
 import { claudeSessionName } from './plugin/session-name.ts';
 import { groupUsage, helpOf, type UsageGroup } from './usage.ts';
@@ -89,7 +100,7 @@ export interface CliDeps {
   passBy?: () => void;
 }
 
-export const REGISTRY_COMMANDS = ['claim', 'release', 'keep', 'status', 'lanes', 'touch', 'reap', 'prune'] as const;
+export const REGISTRY_COMMANDS = ['claim', 'release', 'park', 'keep', 'status', 'lanes', 'touch', 'reap', 'prune'] as const;
 
 export const REGISTRY_HELP: UsageGroup<(typeof REGISTRY_COMMANDS)[number]> = {
   title: 'Lanes:',
@@ -99,14 +110,15 @@ export const REGISTRY_HELP: UsageGroup<(typeof REGISTRY_COMMANDS)[number]> = {
                --services <list>     comma-separated name[:type]; default metro,api,web; 'none' for no ports
                --no-device           claim ports only
                --platform <name>     ios (default) or android; an Android lane always boots its emulator
-               --device-type <name>  default: the newest iPhone the runtime supports; on Android, pixel_8
+               --device-type <name>  default: the newest iPhone the runtime supports; on Android, pixel_8;
+                                     device types lists the names
                --runtime <name>      default: the newest installed iOS runtime; on Android, the newest
                                      installed Google APIs system image for this Mac's CPU
                --strict              take only the exact device type and runtime; without it, a full pool
                                      hands over a free device of another type
-               --keep <list>         on iOS, the background features to leave on in the simulator, such as
-                                     push,icloud, or 'all'; with --boot, the claim names those it
-                                     starts without
+               --keep <list>         the background features to leave on in the simulator or emulator, such
+                                     as push,icloud on iOS or speech,calls on Android, or 'all'; a claim
+                                     that boots its device names those it goes without
                --boot                boot the simulator and wait until it is ready
                --timeout <seconds>   how long to queue when the pool is full (default 600; 0 = don't wait)
                --worktree <dir>      the folder the lane is for (default: this git worktree)
@@ -118,10 +130,25 @@ export const REGISTRY_HELP: UsageGroup<(typeof REGISTRY_COMMANDS)[number]> = {
              or reap on this Mac tries it again.
              release <id> releases a lane by id: yours, or one whose owner is proven gone. For a
              lane that has ended, it runs the teardowns still pending for it.
+               --on <name>           give back only this phone or browser of the lane, such as android,
+                                     and keep the lane up with its servers and data
                --worktree <dir>      the folder whose lane to release (default: this git worktree)
                --lane <id>           the same as release <id>
                --force               with an id: release it even if its owner is alive or can't be judged;
                                      for an ended lane, drop the record of a teardown that fails again
+`,
+    park: `  park       Put an Android phone of this session's lane away between checks, to free its memory:
+             ${TOOL} park --on android. The emulator saves what it is at and shuts down. The lane stays
+             up with its servers, its data and its other phones and browsers, and still counts the
+             phone as its own: a call that names it brings it back, on the same screen. When another
+             lane used that emulator meanwhile, the phone comes back as up leaves it, and the answer
+             says what was lost. Nothing on the phone goes on while it is away, a background job
+             neither. Refused while a command, a wait, a recording or up uses the phone, or when
+             that can't be read. An adb or maestro started without exec isn't seen, and is cut off.
+             An iPhone and a browser can't be saved like this; for those there is release --on.
+               --on <name>           the phone to put away; not needed for a lane's only phone
+               --worktree <dir>      the folder whose lane to use (default: this git worktree)
+               --json                print what it did as JSON
 `,
     keep: `  keep       Hold this session's lane for this folder up while a person looks at the running
              app, so it is not parked until the hold ends, however long since its last call:
@@ -283,13 +310,18 @@ function renderKept(kept: Kept, deps: CliDeps): void {
 
 export type SessionNames = (lane: LaneStatus) => string | null;
 
-function parkLines(park: ParkStatus, now: number): string[] {
+function parkLines(park: ParkStatus, now: number, screens: readonly ScreenStatus[] = []): string[] {
   const at = park.parkedAt ?? park.since;
   const head =
     park.state === 'parked'
-      ? `      parked       since ${formatTime(at)} (${formatAge(now - at)} ago); its next call brings back ${describeRestarts(park.restarts)}`
+      ? `      parked       since ${formatTime(at)} (${formatAge(now - at)} ago); ${describeParked(park.restarts, awayByName(screens))}`
       : `      ${park.state.padEnd(13)}since ${formatTime(park.since)}, by pid ${String(park.by ?? 'unknown')}`;
   return [head, ...park.problems.map(p => `      problem      ${p}`)];
+}
+
+/** The names of the phones and browsers beside the lane's own that were put away with the lane. */
+function awayByName(screens: readonly ScreenStatus[]): string[] {
+  return screens.filter(s => !s.own && s.state === 'put away' && !s.alone).map(s => s.name);
 }
 
 function goneLine(gone: LaneGone, c: LaneStatus, now: number): string {
@@ -307,7 +339,35 @@ function holdLine(hold: LaneHold, now: number): string {
   return `      held         until ${formatTime(hold.until)} (${formatAge(hold.until - now)} left): ${hold.reason}`;
 }
 
-function laneLines(c: LaneStatus, sessionName: SessionNames, now: number): string[] {
+/** A phone or browser of a lane that has more than its own, by name; `parked` says whether the lane as a whole is. */
+function screenLine(screen: ScreenStatus, now: number, { dir, lane }: { dir: string; lane: LaneStatus }): string {
+  const { name, app, state, device, deviceState, browser, alone } = screen;
+  const isLeft = state === 'lost' || (state === 'put away' && !alone && lane.park === null && couldNotCome(screen));
+  const head = `      ${name.padEnd(12)} ${(isLeft ? 'not up' : state).padEnd(9)}${app === null ? '' : `  app ${app}`}`;
+  if (isLeft) {
+    const release = `${commandIn(lane.worktree)} release --on ${name}`;
+    const up = goneOf(dir, lane, name) === null ? `${upNamed(dir, lane, name)} brings it up again, and ` : '';
+    return `${head}  the lane came back without it; ${up}${release} goes on without it`;
+  }
+  if (browser) {
+    const stream = browser.streamPort === null ? '' : `, stream port ${String(browser.streamPort)}`;
+    return `${head}  ${browser.driver} browser, session ${browser.session}, debugging port ${String(browser.debugPort)}${stream}`;
+  }
+  if (!device) return head;
+  const kind = `${device.name} (${device.deviceTypeName}, ${device.runtimeName})`;
+  if (state === 'running') return `${head}  ${kind} ${device.serial ?? device.id}  ${deviceState ?? ''}`;
+  if (alone?.state === 'parked') {
+    const how = alone.used
+      ? 'without the screen it had, since another lane or run used its emulator'
+      : alone.known
+        ? 'on the screen it had if its emulator saved that'
+        : 'without the screen it had, which could not be read';
+    return `${head}  ${kind} by park ${formatTime(alone.since)} (${formatAge(now - alone.since)} ago); the next use of ${name} brings it back, ${how}`;
+  }
+  return `${head}  ${kind} went back to the pool; the next use of ${name} brings a phone back`;
+}
+
+function laneLines(c: LaneStatus, sessionName: SessionNames, { now, stateDir: dir }: StatusReport): string[] {
   const state = c.ownerState === 'alive' ? 'alive' : describeState(c.ownerState).toUpperCase();
   const name = sessionName(c);
   const lines = [
@@ -316,14 +376,21 @@ function laneLines(c: LaneStatus, sessionName: SessionNames, now: number): strin
     `      started      ${formatTime(c.createdAt)}   idle ${formatAge(c.idleMs)}   last action: ${c.lastAction}`,
     ...(c.ownerGone ? [goneLine(c.ownerGone, c, now)] : []),
     ...(c.hold ? [holdLine(c.hold, now)] : []),
-    ...(c.park ? parkLines(c.park, now) : []),
+    ...(c.park ? parkLines(c.park, now, c.phonesAndBrowsers) : []),
   ];
-  if (c.device) {
+  if (c.phonesAndBrowsers) {
+    lines.push(
+      ...c.phonesAndBrowsers.flatMap(s => [
+        screenLine(s, now, { dir, lane: c }),
+        ...s.problems.map(p => `      problem      ${s.name}: ${p}`),
+      ]),
+    );
+  } else if (c.device) {
     lines.push(
       `      device       ${c.device.name} (${c.device.deviceTypeName}, ${c.device.runtimeName}) ${c.device.serial ?? c.device.id}  ${c.deviceState ?? ''}`,
     );
   }
-  if (c.browser) {
+  if (c.browser && !c.phonesAndBrowsers) {
     lines.push(
       `      browser      ${c.browser.driver}, session ${c.browser.session}, debugging port ${String(c.browser.debugPort)}${c.browser.streamPort === null ? '' : `, stream port ${String(c.browser.streamPort)}`}`,
     );
@@ -445,7 +512,11 @@ function poolLine(report: StatusReport): string {
 }
 
 function poolHolder(d: PoolDeviceStatus, report: StatusReport): string {
-  if (d.laneId) return `lane ${d.laneId}`;
+  if (d.laneId) {
+    if (d.on === undefined) return `lane ${d.laneId}`;
+    const left = report.lanes.some(c => c.id === d.laneId) ? '' : ', which has ended: the next sweep takes it back';
+    return `lane ${d.laneId} (${d.on})${left}`;
+  }
   if (d.template !== null) {
     return report.templates.some(t => t.name === d.template && t.state === 'making')
       ? `used to make template ${d.template}, until a lane needs its place`
@@ -491,7 +562,7 @@ export function renderStatus(report: StatusReport, sessionName: SessionNames = (
   if (report.lanes.length === 0) lines.push('no lanes');
   else {
     lines.push(`lanes (${String(report.lanes.length)}):`);
-    for (const c of report.lanes) lines.push(...laneLines(c, sessionName, report.now));
+    for (const c of report.lanes) lines.push(...laneLines(c, sessionName, report));
   }
   const shared = report.shared.flatMap(s => sharedLines(s, report));
   if (shared.length > 0) lines.push('', ...shared);
@@ -566,14 +637,19 @@ function open(deps: CliDeps): Registry {
     ...(deps.clock ? { clock: deps.clock } : {}),
     ...(deps.pollMs !== undefined ? { pollMs: deps.pollMs } : {}),
     ...(deps.passBy ? { sweepSoon: deps.passBy } : {}),
-    onWait: wait => {
-      deps.stderr(`${TOOL}: ${describeWait(wait)}\n`);
-    },
+    onWait: saysWait(deps),
   });
+}
+
+function saysWait(deps: CliDeps): NonNullable<RegistryOptions['onWait']> {
+  return wait => {
+    deps.stderr(`${TOOL}: ${describeWait(wait)}\n`);
+  };
 }
 
 function teardownDeps(deps: CliDeps) {
   return {
+    onWait: saysWait(deps),
     env: deps.env,
     sim: deps.sim ?? null,
     system: deps.system ?? realServiceSystem,
@@ -694,6 +770,100 @@ async function releaseLanes(deps: CliDeps, who: Owner, target: ReleaseTarget, js
   }
 }
 
+/**
+ * The phone or browser of the lane called exactly `name`, or a refusal that says what the lane has: a platform's name
+ * doesn't find one called something else, so the same command again never gives back another. Of two that share a name,
+ * the pool's name of the phone tells which, as `sharingPhone` says.
+ */
+function screenNamed(screens: readonly LaneScreen[], name: string, lane: string): LaneScreen {
+  const shared = sharedName(lane, screens, name);
+  if (shared) throw shared;
+  const found = screens.find(s => s.name === name) ?? sharingPhone(screens, name);
+  if (found) return found;
+  const [first] = screens;
+  throw new UsageError(
+    `lane ${lane} has ${name === ALL_ON_NAME ? 'nothing' : 'no phone or browser'} called '${name}'; nothing was released`,
+    first
+      ? `name one it has (${screens.map(s => s.name).join(', ')}): ${CLI} release --on ${first.name}   (or ${CLI} release, which ends the lane with all of them)`
+      : `the lane has no phone or browser; ${CLI} release ends the lane`,
+  );
+}
+
+/** Gives back one phone or browser of the caller's lane in `folder`; the lane keeps its servers, data and the others. */
+async function releaseOne(deps: CliDeps, who: Owner, folder: string, name: string, json: boolean): Promise<number> {
+  const dir = stateDir(deps.env);
+  const none = () =>
+    new NotClaimed(`${describeOwner(who)} holds no lane in ${folder}, so there is nothing to release`, `${CLI} status`);
+  if (!fs.existsSync(databasePath(dir))) throw none();
+  const registry = open(deps);
+  try {
+    const lane = registry.takeBack(who, folder);
+    if (!lane) throw none();
+    const ref = { id: lane.id, token: lane.token };
+    const named = () => screenNamed(registry.screens(lane.id), name, lane.id);
+    const chosen = named();
+    return await registry.inTurn(lane.id, chosen.name, async () => {
+      const screen = named();
+      if (!sameScreen(screen, chosen)) {
+        if (json) deps.stdout(`${JSON.stringify({ released: [], givenBack: null, notes: [], teardowns: [] }, null, 2)}\n`);
+        else deps.stderr(`${TOOL}: ${givenBackLine(registry.screens(lane.id), chosen, lane.id, null)}\n`);
+        return 0;
+      }
+      const dead = deadHolder(screen.park, deps.processes);
+      registry.touch(ref, `release --on ${screen.name}`);
+      registry.refuseBusy(ref, screen, dead);
+      const tools = teardownDeps(deps);
+      const notes: string[] = [];
+      let given: GivenBack | null = null;
+      let undone: Teardown;
+      try {
+        undone = await tearDownScreen(tools, dir, lane.id, screen);
+        if (!undone.browserLeft) {
+          given = registry.releaseScreen(ref, screen, who, dead, notes, () => {
+            if (screen.own) noteGivenBack(laneDir(dir, lane.id), screen.platform, now(deps));
+          });
+        }
+      } finally {
+        letEnginesStart(dir, screen.row.id, deps.processes);
+      }
+      const left = given ? [await stopLeftBundlers(tools, registry, ref)] : [];
+      const all = merged([undone, ...left, ...(await stopEndedBrowsers(tools.browser, registry, dir, tools.clock))]);
+      const problems = all.filter(t => t.lane === lane.id).flatMap(t => t.problems);
+      if (json) deps.stdout(`${JSON.stringify({ released: [], givenBack: given, notes, teardowns: all }, null, 2)}\n`);
+      else {
+        printTeardowns(
+          deps,
+          all,
+          id => id === lane.id,
+          () => {
+            for (const note of notes) deps.stderr(`${TOOL}: ${note}\n`);
+            deps.stderr(`${TOOL}: ${givenBackLine(registry.screens(lane.id), screen, lane.id, given, undone.browserLeft)}\n`);
+          },
+        );
+      }
+      return problems.length > 0 ? 1 : 0;
+    });
+  } finally {
+    registry.close();
+  }
+}
+
+function givenBackLine(
+  left: readonly LaneScreen[],
+  { name }: LaneScreen,
+  lane: string,
+  given: GivenBack | null,
+  browserLeft = false,
+): string {
+  if (browserLeft) {
+    return `${name} may still run, so lane ${lane} keeps it; ${CLI} release --on ${name} tries again, and ${CLI} release ends the lane`;
+  }
+  const names = left.map(s => s.name);
+  const keeps = names.length > 0 ? `${names.join(', ')}, its servers and its data` : 'its servers and its data';
+  if (!given) return `lane ${lane} no longer has that ${name}, so nothing was given back; it keeps ${keeps}`;
+  return `gave back ${name}${given.device === null ? '' : `, ${given.device}`}; lane ${lane} keeps ${keeps}`;
+}
+
 export function releaseEveryLaneOf(deps: CliDeps, who: Owner): Promise<number> {
   return releaseLanes(deps, who, { id: null, force: false, folder: null }, false);
 }
@@ -788,18 +958,22 @@ function now(deps: CliDeps): number {
   return deps.clock ? deps.clock.now() : Date.now();
 }
 
-function parseKeep(raw: string | undefined, platform: Platform | null): Keep | undefined {
+function parseKeep(raw: string | undefined, platform: Platform | null): KeepAny | undefined {
   if (raw === undefined) return undefined;
-  if (platform !== 'ios') {
-    throw new UsageError('--keep names background features of an iOS simulator', 'pass it with --platform ios, or leave it out');
+  if (platform === null) {
+    throw new UsageError('--keep names features of a simulator or emulator', 'pass it without --no-device, or leave it out');
   }
   if (raw === 'all') return raw;
   const names = raw.split(',').map(name => name.trim());
-  const unknown = names.filter(name => !isFeature(name));
+  const [known, features] = platform === 'ios' ? [isFeature, FEATURES] : [isAndroidFeature, ANDROID_FEATURES];
+  const unknown = names.filter(name => !known(name));
   if (unknown.length > 0) {
-    throw new UsageError(`--keep names no feature '${unknown.join("', '")}'`, `use 'all', or any of: ${FEATURES.join(', ')}`);
+    throw new UsageError(
+      `--keep names no ${PLATFORM_NAME[platform]} feature '${unknown.join("', '")}'`,
+      `use 'all', or any of: ${features.join(', ')}`,
+    );
   }
-  return names.filter(isFeature);
+  return names.filter(isKeepName);
 }
 
 async function dispatch(command: string, args: string[], deps: CliDeps): Promise<number> {
@@ -848,6 +1022,13 @@ async function dispatch(command: string, args: string[], deps: CliDeps): Promise
                 ...(values.platform === 'ios' && deps.sim
                   ? slimDevice(deps.sim, { state: stateDir(deps.env), folder: start, keep, boots: values.boot })
                   : {}),
+                ...(values.platform === 'android'
+                  ? slimEmulator(deps.devices.android, serial => adbTools(deps, serial), {
+                      state: stateDir(deps.env),
+                      folder: start,
+                      keep,
+                    })
+                  : {}),
               },
           waitMs: parseSeconds(values.timeout, '--timeout'),
           boot: values.boot,
@@ -874,17 +1055,27 @@ async function dispatch(command: string, args: string[], deps: CliDeps): Promise
         allowPositionals: true,
         options: {
           lane: { type: 'string' },
+          on: { type: 'string' },
           force: { type: 'boolean', default: false },
           worktree: { type: 'string' },
           json: { type: 'boolean', default: false },
         },
       });
       const id = releaseId(positionals, values.lane);
+      if (values.on !== undefined && (id !== null || values.force)) {
+        throw new UsageError(
+          "--on gives back a phone or browser of this session's own lane, which no lane id or --force goes with",
+          `${CLI} release --on ${values.on}, run by the session that holds the lane`,
+        );
+      }
       if (values.force && id === null) throw new UsageError('--force needs a lane id', `pass ${CLI} release <id> --force`);
       const who = owner();
       const folder = id === null ? resolveFolder(values.worktree ?? deps.cwd).worktree : null;
+      if (values.on !== undefined && folder !== null) return await releaseOne(deps, who, folder, values.on, values.json);
       return releaseLanes(deps, who, { id, force: values.force, folder }, values.json);
     }
+    case 'park':
+      return runPark(args, deps);
     case 'status':
     case 'lanes': {
       const { values } = parseArgs({ args, strict: true, options: { json: { type: 'boolean', default: false } } });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -170,6 +170,36 @@ function schemaOf(dir: string): { version: number; tables: string[] } {
     store.close();
   }
 }
+
+/** The registry's triggers, by a hash of their text: a registry keeps the text a trigger was first made with. */
+const TRIGGERS: Readonly<Record<string, string>> = {
+  device_hands_lent: '9f7eefd240b5',
+  device_hands_taken: '05ebe72f1ff7',
+  lane_screens_hold: '9321afa50a00',
+  lane_screens_hold_again: '762bfd993519',
+  lane_screens_join: 'b9cba8a2c94e',
+  lane_screens_owner: 'cdba69f67b06',
+  lane_screens_owner_back: '778912fb0fcf',
+  lane_screens_unhold: '652eb99284bf',
+  lane_screens_use: 'cca2002e2286',
+  put_away_claimed: 'f3126b4b9b89',
+  put_away_lent: 'c6ea3f52b4de',
+};
+
+test('no trigger changes under a name that registries already have, since those keep its old text', () => {
+  const store = Store.open(tempDir('triggers'), 5000);
+  try {
+    const made = store.db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'").all();
+    const hash = (sql: unknown) => createHash('sha256').update(String(sql).replace(/\s+/g, ' ')).digest('hex').slice(0, 12);
+    assert.deepEqual(
+      Object.fromEntries(made.map(({ name, sql }) => [String(name), hash(sql)])),
+      TRIGGERS,
+      'give a changed trigger a new name, have the old one dropped, and list both changes here',
+    );
+  } finally {
+    store.close();
+  }
+});
 
 test("the registry is 0.2.x's while only 0.2.x has one on this Mac, and this version's own once it has one", () => {
   const m = mac();

@@ -200,6 +200,7 @@ async function main(args: string[]): Promise<number> {
       stdin: process.stdin,
       output: process.stdout,
       processes: systemProcesses,
+      devices,
       wake: upWaker(envDeps()),
       relaunch: (lane, config) => relaunchApp(envDeps(), lane, config),
       signIn: (lane, config) => signInApp(envDeps(), lane, config),

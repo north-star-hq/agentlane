@@ -12,7 +12,7 @@ A web lane's browser is Chrome for Testing with three things of its own:
 - a **debugging port** from the `browser` block, 41400–41439;
 - a **driver session** named after the lane, such as `agentlane-4b5850b6`.
 
-`up --platform web` starts it on the web app's page and prints the URL. `doctor`'s `browser` line checks that the browser on that port is the one on this lane's profile, not another lane's. When the lane parks, the browser and its driver's daemons stop and the saved login stays, so the next call opens the web app signed in. At release the browser and its driver's daemons stop, and the profile and the saved login are deleted. The evidence folder stays.
+`up --platform web` starts it on the web app's page and prints the URL. `doctor`'s `browser` line checks that the browser on that port is the one on this lane's profile, not another lane's. A lane can have [more than one](#two-signed-in-users). When the lane parks, the browser and its driver's daemons stop and the saved login stays, so the next call opens the web app signed in. At release the browser and its driver's daemons stop, and the profile and the saved login are deleted. The evidence folder stays.
 
 ## Playwright or agent-browser
 
@@ -39,6 +39,8 @@ npx agentlane exec -- playwright-cli click e5
 npx agentlane exec -- agent-browser fill @e2 "ada@example.com"
 ```
 
+In a lane with several browsers, `exec --on seller -- playwright-cli click e5` names the one to drive. Without a name, both CLIs refuse and print the command for each.
+
 The guard hook denies a driver command aimed at another lane's session or port. The pinned wrappers refuse `playwright-cli kill-all`, which stops every Playwright browser on the machine, and the drivers' own install commands, which would replace builds other lanes use.
 
 ## Signing in
@@ -63,6 +65,31 @@ writeFileSync(
 ```
 
 `up` checks the file and keeps its values out of every log. In a project with a mobile app too, one `signin` hook serves both, branching on `$AGENTLANE_PLATFORM`. A page that shows a sign-in form means the hook or the account is wrong; fix that rather than signing in by hand.
+
+## Two signed-in users
+
+To have a buyer and a seller signed in at once, give the lane a second browser and name it:
+
+```sh
+npx agentlane up                               # opens the first browser, called web
+npx agentlane up --platform web --on seller    # opens a second one on the same website
+npx agentlane look --on seller
+npx agentlane exec --on seller -- playwright-cli click e5
+npx agentlane release --on seller              # gives it back, and the first one stays as it is
+```
+
+In a project with several websites in [`apps`](config.md#apps), say which one the second browser is for: `up --on seller --app shop`.
+
+Both are on the lane's servers and data, so an order the buyer places shows up for the seller. Each has its own window, profile folder, debugging port, driver session and evidence, with either driver. `up`, a command or a release for one doesn't touch the other. A call that names neither is refused and lists the names, and each answer starts with the name it came from.
+
+- **The second one starts signed out.** Most `signin` hooks know one test user, so running the hook again would make the seller the buyer. `up` says so and how to go on. Sign in through the app's own page, with the driver commands it prints.
+- **Or let the hook do it.** `up --on seller --signin` runs the `signin` hook for that browser. The hook sees the name in `AGENTLANE_ON`, so it can pick the test user by it.
+- **The sign-in stays until you give the browser back.** When the lane parks, the next call brings it back signed in as it was, and when a driver command closes it, `up --on seller` does. Two things don't come back: what a page keeps in `sessionStorage`, and session cookies of a browser that crashed. A sign-in that ran out meanwhile needs a new one.
+- **Its saved login starts empty.** Playwright tests that start with `AGENTLANE_STORAGE_STATE` start signed out there. To start them as the seller, sign in there and save it with the driver, as in `playwright-cli state-save "$AGENTLANE_STORAGE_STATE"`.
+
+Don't use `playwright-cli tab-new --isolated-context` for this. Its tabs have sign-ins of their own but share one current tab, and every command acts on that tab, so a click meant for the buyer can place the order as the seller. `look` says when it reads such a tab.
+
+A driver session you open yourself with `playwright-cli -s=<name>` or `agent-browser --session <name>` is your own. It starts with an empty profile, `look` and `up` leave it alone, and it is closed when the lane parks or ends.
 
 ## Headed browsers
 

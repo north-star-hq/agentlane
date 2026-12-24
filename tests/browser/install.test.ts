@@ -315,6 +315,17 @@ test('two installs at once, in two processes, take turns on the lock, and the se
   );
 });
 
+test('two browsers of one command download their driver and its browsers once, and a second driver only what it adds', async () => {
+  const s = served();
+  const fetch: Fetcher = async (url, file) => {
+    await new Promise(resolve => setImmediate(resolve));
+    return s.fetch(url, file);
+  };
+  const drivers = ['playwright', 'playwright', 'agent-browser'] as const;
+  await Promise.all(drivers.map(driver => ensureBrowserDriver(driver, s.options({ fetch }))));
+  assert.deepEqual(s.fetched, ['playwright-core-9.9.9.tgz', 'chrome.zip', 'shell.zip', 'ffmpeg.zip', 'agent-browser-1.1.1.tgz']);
+});
+
 test('a host with no pinned build is told to bring its own browsers', async () => {
   const s = served();
   await assert.rejects(
@@ -524,7 +535,7 @@ function laneUp(
   const temp = path.join(s.root, 'tmp');
   const paths = browserPaths(dir, id, browser.session, () => temp);
   assert.ok(!path.relative(s.root, paths.agentBrowserSockets).startsWith('..'), paths.agentBrowserSockets);
-  const setting = { browser, paths, install, headed: false, url: null };
+  const setting = { browser, paths, install, headed: false, url: null, on: null, beside: false };
   writeDriverFiles(setting, id);
   return { paths, vars: browserVariables(setting, '/usr/bin:/bin') };
 }
@@ -837,7 +848,7 @@ function laneVariables(s: Served, install: InstalledDriver, recorded: boolean): 
   if (recorded) return laneUp(s, s.env.AGENTLANE_STATE_DIR ?? '', '0a1b2c3d', 'agent-browser', install).vars;
   const browser = { driver: 'agent-browser' as const, session: 'lane-0a1b2c3d', debugPort: 9333, streamPort: null, createdAt: 0 };
   const paths = browserPaths(path.join(s.root, 'unrecorded'), '0a1b2c3d', browser.session, () => path.join(s.root, 'tmp'));
-  return browserVariables({ browser, paths, install, headed: false, url: null }, '/usr/bin:/bin');
+  return browserVariables({ browser, paths, install, headed: false, url: null, on: null, beside: false }, '/usr/bin:/bin');
 }
 
 test('a running agent-browser keeps the browser its environment names and every older ffmpeg, and a newer install removes the older browsers nothing names', async () => {

@@ -292,15 +292,14 @@ test(
   LIMIT,
   async t => {
     const w = world(t);
-    w.write({ ...CONFIG, app: { ...CONFIG.app, android: { output: 'build/app.apk' } } });
     assert.equal((await up(w.deps(), OPTIONS)).doctor.ok, true, w.lines.join('\n'));
-    const refusal = (lines: string[]) => lines.filter(l => l.includes('up is running for android'));
+    const refusal = (lines: string[]) => lines.filter(l => l.includes('declares no web app'));
 
     w.lines.length = 0;
-    const byUp = await runUpCommand('up', ['--platform', 'android'], w.deps(), () => undefined);
+    const byUp = await runUpCommand('up', ['--platform', 'web'], w.deps(), () => undefined);
     const upSaid = refusal(w.lines);
     w.lines.length = 0;
-    const byExec = await exec(w, ['--platform', 'android', '--', 'touch', 'ran']);
+    const byExec = await exec(w, ['--platform', 'web', '--', 'touch', 'ran']);
     const execSaid = refusal(w.lines);
 
     assert.equal(byUp, 2);

@@ -7,17 +7,20 @@ import { test, type TestContext } from 'node:test';
 import { systemClock } from '../../src/clock.ts';
 import { DeviceBackendError } from '../../src/devices/backend.ts';
 import { DEFAULT_FIXTURE_LOCATION } from '../../src/devices/hygiene.ts';
+import { DEVICE_ENV } from '../../src/hooks/env.ts';
 import { identityOf, systemProcesses, type ProcessIdentity } from '../../src/processes.ts';
 import { consolePortOf } from '../../src/registry/config.ts';
 import { databasePath } from '../../src/registry/paths.ts';
 import { tcpProbe } from '../../src/registry/ports.ts';
 import { runRegistryCommand } from '../../src/registry-cli.ts';
 import { readRegistryStatus, Registry } from '../../src/registry/registry.ts';
+import type { LaneScreen } from '../../src/registry/screens.ts';
 import type { Lane, LaneStatus, PoolDeviceStatus } from '../../src/registry/types.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import type { EnvDeps } from '../../src/up/deps.ts';
 import { laneDir, lastCallFile, readUpRecord, writeUpRecord } from '../../src/up/lane-files.ts';
+import { noPhoneVariables } from '../../src/up/no-phone.ts';
 import { runSweep } from '../../src/up/sweep.ts';
 import { up } from '../../src/up/up.ts';
 import { FakeAdb } from '../devices/fake-adb.ts';
@@ -284,7 +287,7 @@ test(
           setRegistryConfig(s.w, { memoryBudgetGB: 4 });
           return Promise.resolve({});
         },
-        () => 'because the memory budget allows no more emulators: 3.4 GB of 4 GB in use',
+        () => 'because the memory budget allows no more emulators: 4.5 GB of 4.5 GB in use',
       ],
       [
         'ports',
@@ -683,7 +686,16 @@ test(
     await until(() => command !== undefined && !alive(command), 10_000).catch(() => assert.fail('the command outlived exec'));
     await until(() => borrowed(w).every(d => d.borrow?.holder === 'gone'));
 
-    const registry = Registry.open({ dir: w.state, processes: systemProcesses, ports: tcpProbe, devices: w.deps().devices });
+    const lentPorts = new Set(lent.map(consolePortOf).flatMap(port => (port === null ? [] : [port, port + 1])));
+    const onlyThoseFree = {
+      listening: (ports: readonly number[]) => Promise.resolve(new Set(ports.filter(p => !lentPorts.has(p)))),
+    };
+    const registry = Registry.open({
+      dir: w.state,
+      processes: systemProcesses,
+      ports: onlyThoseFree,
+      devices: w.deps().devices,
+    });
     t.after(() => {
       registry.close();
     });
@@ -725,8 +737,11 @@ interface PageRun {
 interface PageLane {
   app?: string | null;
   shard?: string;
-  /** Which device variables the command gets: both, as under exec --devices; AGENTLANE_DEVICE alone, as under exec; or none. */
-  ids?: 'both' | 'own' | 'none';
+  /**
+   * Which device variables the command gets: both, as under exec --devices; AGENTLANE_DEVICE alone, as under exec; none; or
+   * what stands in AGENTLANE_DEVICE under an exec that named none of several phones.
+   */
+  ids?: 'both' | 'own' | 'none' | 'unnamed';
   /** The borrowed devices that have the app from their last use. */
   had?: readonly string[];
   /** The devices whose uninstall fails. */
@@ -734,6 +749,10 @@ interface PageLane {
 }
 
 const PAGE_BUILD = 'the lane build';
+const NO_DEVICE = noPhoneVariables(
+  (['ios', 'android'] as const).map(platform => ({ name: platform, platform }) as LaneScreen),
+  { device: null },
+)[DEVICE_ENV];
 
 /**
  * Runs the devices page's ui-tests.sh, as printed, in a folder of its own with the given flows, on fake devices of
@@ -778,7 +797,7 @@ function runPageScripts(
       [BUILD_ENV]: PAGE_BUILD,
       [READY_ENV]: devices[0],
       AGENTLANE_PLATFORM: 'web',
-      ...(lane.ids === 'none' ? {} : { AGENTLANE_DEVICE: devices[0] }),
+      ...(lane.ids === 'none' ? {} : { AGENTLANE_DEVICE: lane.ids === 'unnamed' ? NO_DEVICE : devices[0] }),
       ...((lane.ids ?? 'both') === 'both' ? { AGENTLANE_DEVICES: devices.join(',') } : {}),
       ...(app === null ? {} : { AGENTLANE_APP: app }),
     },
@@ -889,7 +908,7 @@ test("the devices page's shard fails, running no flows there, on a borrowed devi
   }
 });
 
-test("the devices page's script runs every flow on the lane's own device when AGENTLANE_DEVICES is unset, as under exec without --devices, and fails with neither it nor AGENTLANE_DEVICE set, running nothing", () => {
+test("the devices page's script runs every flow on the lane's own device when AGENTLANE_DEVICES is unset, as under exec without --devices, and fails with neither it nor AGENTLANE_DEVICE set, or with several phones and none named, running nothing", () => {
   for (const [platform, own] of [
     ['ios', 'A1B2C3D4-0000-0000-0000-000000000001'],
     ['android', 'emulator-5584'],
@@ -902,6 +921,11 @@ test("the devices page's script runs every flow on the lane's own device when AG
     const none = runPageScripts(platform, [own], ['a.yaml', 'b.yaml'], { ids: 'none' });
     assert.equal(none.status, 1, `${platform}: the script passed with no device to test on`);
     assert.match(none.stderr, /^no device to test on: run this under agentlane exec$/m, platform);
+
+    const unnamed = runPageScripts(platform, [own], ['a.yaml', 'b.yaml'], { ids: 'unnamed' });
+    assert.equal(unnamed.status, 1);
+    assert.match(unnamed.stderr, /^no phone was named: run this under agentlane exec --on <name>$/m);
+    assert.deepEqual(unnamed.record, { installed: {}, ran: {} }, platform);
     assert.deepEqual(none.record, { installed: {}, ran: {} }, platform);
   }
 });
@@ -978,7 +1002,7 @@ test(
     writeUpRecord(dir, older);
     assert.equal(await appOf(), 'unset');
     without(
-      /because no record names the file up installed the lane's app from, as when up ran from an older agentlane; \S+ up with this version records it$/,
+      /because no record names the file up installed the lane's app from, as when up ran from an older agentlane; \S+ up --platform android with this version records it$/,
     );
 
     const again = await up(w.deps(), { ...OPTIONS, platform: 'android' });
@@ -990,7 +1014,7 @@ test(
 
     fs.rmSync(cached);
     assert.equal(await appOf(), 'unset');
-    without(new RegExp(`because ${cached}, the build up installed, is gone; \\S+ up builds it again$`));
+    without(new RegExp(`because ${cached}, the build up installed, is gone; \\S+ up --platform android builds it again$`));
 
     w.write({ ...ANDROID, hooks: { launch: ANDROID.hooks.launch } });
     const installed = await up(w.deps(), { ...OPTIONS, platform: 'android' });
@@ -1044,7 +1068,7 @@ test(
         l =>
           l.startsWith(
             `agentlane exec: the command gets no AGENTLANE_APP, because ${output} has changed since up installed it on the lane's emulator; `,
-          ) && l.endsWith(' up installs the new build there'),
+          ) && l.endsWith(' up --platform android installs the new build there'),
       ),
       w.lines.join('\n'),
     );
@@ -1103,7 +1127,7 @@ test(
     assert.deepEqual(
       w.lines.filter(l => l.includes('AGENTLANE_APP')),
       [
-        `agentlane exec: the command gets no AGENTLANE_APP, because ${output} is the build of ${BUNDLE} up installed, and the lane's app is ${other} now; node_modules/.bin/agentlane up installs ${other}`,
+        `agentlane exec: the command gets no AGENTLANE_APP, because ${output} is the build of ${BUNDLE} up installed, and the lane's app is ${other} now; node_modules/.bin/agentlane up --platform android installs ${other}`,
       ],
     );
   },
@@ -1119,7 +1143,6 @@ test(
     const first = await up(w.deps(), { ...OPTIONS, platform: 'android' });
     const avd = first.lane.device?.id;
     assert.ok(avd);
-    const output = path.join(w.project, 'build', 'app.apk');
     const dir = laneDir(w.state, first.lane.id);
     assert.equal(readUpRecord(dir)?.appStamp?.device, avd);
 
@@ -1196,8 +1219,8 @@ test(
       w.lines.some(
         l =>
           l.startsWith(
-            `agentlane exec: the command gets no AGENTLANE_APP, because nothing records which build of ${output} up installed on the lane's emulator; `,
-          ) && l.endsWith(' up installs it again'),
+            "agentlane exec: the command gets no AGENTLANE_APP, because no record names the file up installed the lane's app from, ",
+          ) && l.endsWith(' up --platform android with this version records it'),
       ),
       w.lines.join('\n'),
     );
@@ -1540,7 +1563,7 @@ test(
         .filter(l => l.includes('AGENTLANE_APP')),
       [
         `agentlane exec: the command gets no AGENTLANE_APP, because /elsewhere/other.apk is not the file up installed the lane's app from, ${app}`,
-        `agentlane exec: the command gets no AGENTLANE_APP, because ${app}, the build up installed, is gone; node_modules/.bin/agentlane up builds it again`,
+        `agentlane exec: the command gets no AGENTLANE_APP, because ${app}, the build up installed, is gone; node_modules/.bin/agentlane up --platform android builds it again`,
       ],
     );
     allBack(w, [lent]);

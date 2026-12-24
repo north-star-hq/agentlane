@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline';
 interface Request {
   id?: number;
   method?: string;
-  params?: { name: string; arguments: { device_id: string; yaml?: string; files?: string[] } };
+  params?: { name: string; arguments: { device_id: string; yaml?: string; files?: string[]; env?: Record<string, string> } };
 }
 
 const env = process.env;
@@ -22,9 +22,19 @@ if (process.argv.includes('--version')) {
 const screens = path.resolve(import.meta.dirname, '..', 'fixtures', 'ios-26.5');
 const screenText = (name: string) => fs.readFileSync(path.join(screens, `${name}.inspect.json`), 'utf8');
 const taps = JSON.parse(env.FAKE_TAPS ?? '{}') as Record<string, string>;
-const stateFile = env.FAKE_STATE;
+let stateFile = env.FAKE_STATE;
 let screen = env.FAKE_START ?? 'settings';
+const startOn = JSON.parse(env.FAKE_SCREENS ?? '{}') as Record<string, string>;
 if (stateFile && fs.existsSync(stateFile)) screen = fs.readFileSync(stateFile, 'utf8').trim() || screen;
+/** Shows what FAKE_SCREENS says is on this device, kept apart from what the other devices show. */
+let found = false;
+const findDevice = (device: string) => {
+  const start = startOn[device];
+  if (found || start === undefined) return;
+  found = true;
+  if (stateFile) stateFile = `${stateFile}.${device}`;
+  screen = stateFile && fs.existsSync(stateFile) ? fs.readFileSync(stateFile, 'utf8').trim() : start;
+};
 const setScreen = (name: string) => {
   screen = name;
   if (stateFile) fs.writeFileSync(stateFile, name);
@@ -78,6 +88,24 @@ const startDriver = (udid: string) =>
 const send = (message: object) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
 const text = (value: string, isError = false) => ({ content: [{ type: 'text', text: value }], isError });
 
+const withValues = (yaml: string, values: Record<string, string> = {}) =>
+  yaml.replaceAll(/\$\{(\w+)\}/g, (_, name: string) => values[name] ?? 'undefined');
+
+/** Waits, for FAKE_MEET, until another phone's Maestro has been called too, which it never is by calls made one by one. */
+async function meet(name: string, device: string): Promise<boolean> {
+  if (name !== env.FAKE_MEET) return true;
+  const others = () =>
+    fs
+      .readFileSync(env.FAKE_LOG ?? '', 'utf8')
+      .split('\n')
+      .some(line => line.includes('"event":"call"') && line.includes(`"name":"${name}"`) && !line.includes(device));
+  for (let waited = 0; waited < 15_000; waited += 50) {
+    if (others()) return true;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  return false;
+}
+
 function runFlow(yaml: string) {
   const missing = /missing-[\w-]+/.exec(yaml);
   if (missing && !yaml.includes('assertNotVisible')) {
@@ -118,6 +146,7 @@ input.on('line', line => {
     }
     if (!message.params) return;
     const { name, arguments: args } = message.params;
+    findDevice(args.device_id);
     await startDriver(args.device_id);
     calls += 1;
     record({ event: 'call', name, args, n: calls, screen });
@@ -129,13 +158,17 @@ input.on('line', line => {
       });
       return;
     }
-    if (calls > unreachableAfter) {
+    if (calls > unreachableAfter || args.device_id.startsWith(env.FAKE_UNREACHABLE_ON ?? '\0')) {
       send({ id: message.id, result: text('Failed to inspect screen: Device became unreachable during deviceInfo', true) });
       return;
     }
     const hangMark = `${env.FAKE_LOG ?? ''}.hang`;
-    if (name === env.FAKE_HANG_TOOL && !fs.existsSync(hangMark)) {
+    if (name === env.FAKE_HANG_TOOL && (env.FAKE_HANG_ON ?? args.device_id) === args.device_id && !fs.existsSync(hangMark)) {
       fs.writeFileSync(hangMark, String(process.pid));
+      return;
+    }
+    if (!(await meet(name, args.device_id))) {
+      send({ id: message.id, result: text('Failed to run: no other phone was called meanwhile', true) });
       return;
     }
     if (env.FAKE_DELAY_MS) await new Promise(resolve => setTimeout(resolve, Number(env.FAKE_DELAY_MS)));
@@ -166,7 +199,10 @@ input.on('line', line => {
     } else if (name === 'take_screenshot')
       send({ id: message.id, result: { content: [{ type: 'image', data: screenshotOf(screen), mimeType: 'image/jpeg' }] } });
     else if (name === 'run')
-      send({ id: message.id, result: runFlow(args.yaml ?? fs.readFileSync(args.files?.[0] ?? '', 'utf8')) });
+      send({
+        id: message.id,
+        result: runFlow(withValues(args.yaml ?? fs.readFileSync(args.files?.[0] ?? '', 'utf8'), args.env)),
+      });
     else send({ id: message.id, result: text(`unknown tool ${name}`, true) });
   })();
 });
