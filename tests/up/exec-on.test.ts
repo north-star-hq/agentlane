@@ -370,6 +370,10 @@ test('a phone that was put away still makes a command name one, and naming it br
     true,
     "the phone without room kept the other's command from running",
   );
+  const given = await registry(w, 'release', ['--on', 'ios']);
+  assert.equal(given.code, 0, given.said);
+  const alone = await exec('--', 'sh', '-c', 'printf %s "${ANDROID_SERIAL-none}" > alone.log');
+  assert.deepEqual([alone.code, w.read('alone.log')], [0, NO_SERIAL], alone.said);
   fs.writeFileSync(settings, roomy);
   const back = await exec('--on', 'android', '--', 'sh', '-c', 'maestro test a.yaml');
   assert.equal(back.code, 0, back.said);

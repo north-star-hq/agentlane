@@ -308,11 +308,11 @@ async function restoreLocationAfterCommand(
 function withAndroidSerial(
   env: NodeJS.ProcessEnv,
   caller: NodeJS.ProcessEnv,
-  { lane, names, screens }: Pick<CommandLane, 'lane' | 'names' | 'screens'>,
+  { lane, names, bin, screens }: Pick<CommandLane, 'lane' | 'names' | 'bin' | 'screens'>,
   outer: Inherited | null,
 ): NodeJS.ProcessEnv {
   if (lane.device?.platform !== 'android') {
-    const android = names ? screens.filter(s => s.platform === 'android') : [];
+    const android = bin === null ? [] : screens.filter(s => s.platform === 'android');
     if (android.length > 0) return { ...env, ANDROID_SERIAL: noSerial(android) };
     return names ? without(env, ['ANDROID_SERIAL']) : env;
   }
