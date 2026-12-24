@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { identityOf, systemProcesses } from '../../src/processes.ts';
 import type { Owner } from '../../src/registry/owner.ts';
-import { Refusal } from '../../src/registry/refusal.ts';
+import { Refusal, UsageError } from '../../src/registry/refusal.ts';
 import type { Step } from '../../src/registry/registry.ts';
 import { Registry } from '../../src/registry/registry.ts';
 import type { Lane } from '../../src/registry/types.ts';
@@ -209,6 +209,19 @@ async function main(): Promise<void> {
         if (held.device?.platform === 'android' && held.device.serial === null) {
           fail(1, `lane ${held.id} holds emulator ${held.device.id} with no console port`);
         }
+      } else if (op.kind === 'add' && held) {
+        const { name, platform } = op;
+        const { screen } = await registry.addScreen(
+          { id: held.id, token: held.token },
+          platform === 'web' ? { name, browser: { driver: 'playwright' } } : { name, device: { platform }, boot: false },
+        );
+        const { device, browser } = screen.row;
+        if (!device && !browser) fail(1, `${name} of lane ${held.id} was added with no phone and no browser`);
+        fs.writeSync(1, `added ${JSON.stringify({ id: held.id, name, device: device?.id ?? null })}\n`);
+      } else if (op.kind === 'give-back' && held) {
+        const lane = { id: held.id, token: held.token };
+        const screen = registry.screens(held.id).find(s => s.name === op.name);
+        if (screen) registry.releaseScreen(lane, screen, owner, null);
       } else if (op.kind === 'touch' && held) {
         held = registry.touch({ id: held.id, token: held.token }, 'stress touch');
       } else if (op.kind === 'park' && held) {
@@ -239,8 +252,9 @@ async function main(): Promise<void> {
         held = null;
       }
     } catch (error) {
+      if (op.kind === 'add' && error instanceof UsageError) continue;
       if (!(error instanceof Refusal)) throw error;
-      const claimLost = op.kind === 'claim' && (error.code === 'lane-gone' || error.code === 'lane-busy');
+      const claimLost = (op.kind === 'claim' || op.kind === 'add') && (error.code === 'lane-gone' || error.code === 'lane-busy');
       if (error.code === 'lane-gone' || claimLost) {
         verifyHeld();
         if (claimLost && selfOwned)

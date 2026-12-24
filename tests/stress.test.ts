@@ -110,7 +110,11 @@ async function runSeed(
     emulatorPoolSize: 2,
     memoryBudgetMb: 15_400,
     parkMs: 30 * 60_000,
-    blocks: { metro: { first: 48000, last: 48008 }, api: { first: 48100, last: 48108 } },
+    blocks: {
+      metro: { first: 48000, last: 48008 },
+      api: { first: 48100, last: 48108 },
+      browser: { first: 48300, last: 48339 },
+    },
   };
   const immortal = [sleeper(), sleeper(), sleeper()];
   const mortal = [sleeper(), sleeper()];
@@ -175,6 +179,7 @@ async function runSeed(
         script = [
           { kind: 'claim', worktree, platform, device: DEVICE_TYPES[platform][1], strict: true, boot: true, waitMs: 700 },
           { kind: 'touch' },
+          { kind: 'add', name: 'second', platform: platform === 'ios' ? 'android' : 'ios' },
           { kind: 'park' },
           { kind: 'release' },
         ];
@@ -194,7 +199,9 @@ async function runSeed(
               boot: random() < 0.3,
               waitMs: Math.floor(random() * 700),
             });
-          } else if (roll < 0.55) script.push({ kind: 'touch' });
+          } else if (roll < 0.42) script.push({ kind: 'touch' });
+          else if (roll < 0.52) script.push({ kind: 'add', name: 'second', platform: pick(['ios', 'android', 'web'] as const) });
+          else if (roll < 0.55) script.push({ kind: 'give-back', name: 'second' });
           else if (roll < 0.75) script.push({ kind: 'release' });
           else if (roll < 0.85) script.push({ kind: 'park' });
           else script.push({ kind: 'pause', ms: Math.floor(random() * 500) });
@@ -391,7 +398,7 @@ async function runSeed(
       for (const h of history) {
         const where = `seed ${String(seed)}: ${JSON.stringify(h)}`;
         const reason = String(h.reason);
-        const ownerKey = String(h.owner_key);
+        const ownerKey = String(h.owner_key).replace(/#second(~.*)?$/, '');
         if (reason === 'released') assert.equal(h.by_owner_key, ownerKey, `released by someone else: ${where}`);
         else if (reason === 'dead' || reason === 'pid-reused') {
           assert.notEqual(ownerKey, `codex:thread:${THREAD}`, `a can't-tell owner's lane was freed: ${where}`);
@@ -449,9 +456,25 @@ async function runSeed(
         );
       });
       const emulatorLanes = history.filter(h => String(h.device).startsWith(EMULATOR_NAME_PREFIX)).length;
-      const ports = status.lanes.flatMap(c => c.ports.map(p => p.port));
+      const { ports, left } = readRegistry(stateDir, db => ({
+        ports: db
+          .prepare('SELECT port FROM ports')
+          .all()
+          .map(r => Number(r.port)),
+        left: db.prepare('SELECT * FROM lane_screens WHERE lane_id NOT IN (SELECT id FROM claims)').all(),
+      }));
+      assert.deepEqual(left, [], `seed ${String(seed)}: a phone or browser outlived its lane`);
       assert.equal(new Set(ports).size, ports.length, `seed ${String(seed)}: a port is held twice`);
-      const held = status.lanes.flatMap(c => (c.device ? [c.device.id] : []));
+      const held = status.lanes.flatMap(c =>
+        (c.phonesAndBrowsers ?? [{ state: 'running', device: c.device }]).flatMap(p =>
+          p.device && p.state === 'running' ? [p.device.id] : [],
+        ),
+      );
+      assert.deepEqual(
+        [...held].sort(),
+        status.pool.flatMap(d => (d.laneId === null || d.id === null ? [] : [d.id])).sort(),
+        `seed ${String(seed)}: the pool lends a phone no lane shows`,
+      );
       assert.equal(new Set(held).size, held.length, `seed ${String(seed)}: a device is held twice`);
       for (const c of status.lanes) {
         assert.ok(
