@@ -1216,14 +1216,19 @@ const TRACE_NOTE = "; the driver's actions are traced from here, and the trace i
  * Whether the browser at work was added beside another on the same website, which is for a second user then. It is noted
  * in the browser's record, since it stays so once the other is given back.
  */
-function isForAnotherUser({ registry, ref, row, dir }: Ctx, project: ProjectConfig): boolean {
+function isForAnotherUser({ registry, ref, row, dir, config }: Ctx, project: ProjectConfig): boolean {
   if (row.id === ref.id) return false;
   const record = readRowRecord(dir);
   if (record && 'name' in record && record.startsSignedOut) return true;
   const browsers = registry.screens(ref.id).filter(s => s.platform === WEB_PLATFORM);
   const at = browsers.findIndex(s => s.row.id === row.id);
   const [mine] = browsers.slice(at);
-  const second = mine !== undefined && browsers.slice(0, at).some(s => appOn(project, s) === appOn(project, mine));
+  const fileOf = (screen: LaneScreen) => {
+    const known = readRowRecord(laneDir(registry.dir, screen.row.id));
+    return known ? configOf(known, WEB_PLATFORM) : config.file;
+  };
+  const before = browsers.slice(0, at).filter(s => fileOf(s) === config.file);
+  const second = mine !== undefined && before.some(s => appOn(project, s) === appOn(project, mine));
   if (second) changeRowRecord(dir, known => ('name' in known ? { ...known, startsSignedOut: true } : known));
   return second;
 }

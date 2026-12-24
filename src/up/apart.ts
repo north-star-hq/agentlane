@@ -7,7 +7,16 @@ import type { Registry } from '../registry/registry.ts';
 import type { LaneScreen } from '../registry/screens.ts';
 import type { Lane } from '../registry/types.ts';
 import { appOn } from './aim.ts';
-import { laneDir, ownPlatforms, readOnRecord, readUpRecord, type Apart, type OnRecord, type UpRecord } from './lane-files.ts';
+import {
+  configOf,
+  laneDir,
+  ownPlatforms,
+  readOnRecord,
+  readUpRecord,
+  type Apart,
+  type OnRecord,
+  type UpRecord,
+} from './lane-files.ts';
 
 /** A phone of the lane that `up` brought up, by the name `--on` takes, and what it recorded of it. */
 export interface UpPhone {
@@ -15,12 +24,15 @@ export interface UpPhone {
   record: UpRecord | OnRecord;
 }
 
-/** The lane's phones other than the one on `row` that `up` brought up for the same app on the same platform. */
+/**
+ * The lane's phones other than the one on `row` that `up` brought up for the same app on the same platform. An app of
+ * another config is the same one only by its bundle ID.
+ */
 export function samePhones(
   located: ProjectConfig,
   screens: readonly LaneScreen[],
   state: string,
-  { row, config }: { row: Pick<Lane, 'id'>; config: Pick<ProjectConfig, 'platform' | 'appName'> },
+  { row, config }: { row: Pick<Lane, 'id'>; config: Pick<ProjectConfig, 'platform' | 'appName' | 'file' | 'app'> },
 ): UpPhone[] {
   return screens.flatMap(screen => {
     const { name, own, platform } = screen;
@@ -29,6 +41,7 @@ export function samePhones(
     const dir = laneDir(state, screen.row.id);
     const record = own ? readUpRecord(dir) : readOnRecord(dir);
     if (record === null || (own && !ownPlatforms(record).includes(platform))) return [];
+    if (configOf(record, platform) !== config.file && record.bundleId !== config.app?.bundleId) return [];
     return [{ name, record }];
   });
 }

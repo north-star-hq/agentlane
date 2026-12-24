@@ -252,6 +252,20 @@ test('phones of two configs in one worktree share a lane: each is judged, and br
   await check();
 });
 
+test("the first phone of a second config's app is signed in, whatever phones the lane has for another app", async t => {
+  const w = world(t);
+  const at = twoApps(w, name => ({
+    app: { bundleId: `com.example.${name}`, scheme: name },
+    hooks: {
+      build: `mkdir -p build/Fake.app && printf com.example.${name} > build/Fake.app/bundle-id`,
+      signin: `echo ${name} >> ../signins.log`,
+    },
+  }));
+  await up(w.deps({ cwd: at('rider') }), { ...OPTIONS, platform: 'ios' });
+  await up(w.deps({ cwd: at('driver') }), { ...OPTIONS, platform: 'ios', on: 'driver' });
+  assert.deepEqual(lines(w, 'signins.log'), ['rider', 'driver']);
+});
+
 test("a server is told of the one phone that needs it, and never of another's or the caller's", async t => {
   const w = world(t);
   const told = 'echo "$AGENTLANE_PLATFORM $AGENTLANE_DEVICE ${ANDROID_SERIAL:-none}" >> told.log';
