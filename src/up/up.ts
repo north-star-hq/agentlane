@@ -433,23 +433,9 @@ function settleBundleId(ctx: DeviceCtx, first: FirstUp<WorkedOutIos>, file: stri
   changeRowRecord(ctx.dir, record => ({ ...record, bundleId, updatedAt: ctx.deps.clock.now() }));
 }
 
-/** One build hook at a time for one app on one platform of the lane, since each writes the same output. */
-function buildTurn(ctx: DeviceCtx): Turn {
-  const { config, deps, lane, registry } = ctx;
-  const which = [config.platform, ...(config.appName === null ? [] : [config.appName])].join('-');
-  const file = path.join(laneDir(registry.dir, lane.id), `build-${which}.lock`);
-  let told = false;
-  return work =>
-    inTurn({ ...deps, me: identityOf(deps.processes, process.pid) }, file, work, pid => {
-      if (!told) say(ctx, `build: waiting for pid ${String(pid ?? 'unknown')}, which is building the app for another phone`);
-      told = true;
-    });
-}
-
 async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> {
   const { config, target } = ctx;
   const { output } = config.app;
-  const turn = buildTurn(ctx);
   const install = async (file: string, from: string | null = null): Promise<void> => {
     if (target.platform === 'ios') {
       const restarted = await restartForServices(target.sim, target.udid, planFor(ctx, readUses(file)), () => {
@@ -499,14 +485,12 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
     return app;
   };
   if (!cacheConfig) {
-    return turn(async () => {
-      await build();
-      if (expo) {
-        recordExpoApp(ctx, null);
-        await leaveExpoBuilds(builds, ctx.deps.log);
-      }
-      return lent.by === null ? { source: 'build', reason: 'no-cache-config' } : { source: 'lane', name: lent.by };
-    });
+    await build();
+    if (expo) {
+      recordExpoApp(ctx, null);
+      await leaveExpoBuilds(builds, ctx.deps.log);
+    }
+    return lent.by === null ? { source: 'build', reason: 'no-cache-config' } : { source: 'lane', name: lent.by };
   }
   const cache = new BuildCache({ dir: await cacheDirFor(config.dir), config: cacheConfig });
   const builder = identityOf(ctx.deps.processes, process.pid);
@@ -536,7 +520,7 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
       key: () => key(),
       ...(expo ? { builtKey } : {}),
       install,
-      build: () => (expo ? build() : turn(build)),
+      build,
       ...(builder
         ? {
             wait: {
@@ -554,27 +538,25 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
     const result = await run();
     return lent.by === null ? result : { source: 'lane', name: lent.by };
   }
-  return turn(async () => {
-    const runExpo = async (): Promise<CachedBuildResult> => {
-      const result = await run().catch(async (error: unknown) => {
-        if (buildFailed(builds)) await leaveExpoBuilds(builds, ctx.deps.log);
-        throw error;
-      });
-      if (result.source === 'build') {
-        const found = result.storedKey === undefined ? null : await cache.lookup(result.storedKey, config.app.variant);
-        recordExpoApp(ctx, found?.hit ? found.entry.output : null);
-      }
-      return result;
-    };
-    let result = await runExpo();
-    if (result.source === 'build' && (await key()) !== (await builtKey().catch(() => null))) {
-      await leaveExpoBuilds(builds, ctx.deps.log);
-      say(ctx, "the app's native code changed while it was being built, so up builds it again from what is there now");
-      result = await runExpo();
+  const runExpo = async (): Promise<CachedBuildResult> => {
+    const result = await run().catch(async (error: unknown) => {
+      if (buildFailed(builds)) await leaveExpoBuilds(builds, ctx.deps.log);
+      throw error;
+    });
+    if (result.source === 'build') {
+      const found = result.storedKey === undefined ? null : await cache.lookup(result.storedKey, config.app.variant);
+      recordExpoApp(ctx, found?.hit ? found.entry.output : null);
     }
-    await leaveExpoBuilds(builds, ctx.deps.log);
     return result;
-  });
+  };
+  let result = await runExpo();
+  if (result.source === 'build' && (await key()) !== (await builtKey().catch(() => null))) {
+    await leaveExpoBuilds(builds, ctx.deps.log);
+    say(ctx, "the app's native code changed while it was being built, so up builds it again from what is there now");
+    result = await runExpo();
+  }
+  await leaveExpoBuilds(builds, ctx.deps.log);
+  return result;
 }
 
 /** The folder a build hook for Expo's iOS app gets as AGENTLANE_LOGS, where the script links the builds of each `up`. */
@@ -861,7 +843,7 @@ async function deviceSteps(
   const apart = readRowRecord(dir)?.apart ?? null;
   const fresh = apart !== null && (await ownAppData(ctx, run, apart));
   const signs = ctx.config.hooks.signin !== undefined && apart?.signedOut !== true;
-  const build = await run.step('build', () => buildApp(ctx, options.cacheMode), describeBuild);
+  const build = await run.step('build', () => buildTurn(ctx, run)(() => buildApp(ctx, options.cacheMode)), describeBuild);
   const { config } = ctx;
   if (target.platform === 'ios' && build.source !== 'installed') {
     const container = await target.sim.appContainer(udid, config.app.bundleId);
@@ -1519,6 +1501,17 @@ function lanesTurn(deps: EnvDeps, me: ProcessIdentity | undefined, seat: LaneSea
     who: 'another up of this lane',
     doing: `starting lane ${lane.id}'s servers and data`,
     waits: 'starting its servers and data; they are started once',
+  });
+}
+
+/** One `up` at a time builds and installs the app of one platform in a lane: two builds would write the same files. */
+function buildTurn({ deps, registry, ref, lane, target: { platform } }: DeviceCtx, run: Run): Turn {
+  return upTurn(deps, identityOf(deps.processes, process.pid), run, {
+    file: path.join(laneDir(registry.dir, ref.id), `building-${platform}.lock`),
+    folder: lane.worktree,
+    who: 'another up of this lane',
+    doing: `building its ${platform} app`,
+    waits: `building the ${platform} app here`,
   });
 }
 

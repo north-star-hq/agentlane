@@ -8,7 +8,7 @@ import { readRegistryStatus, readScreens } from '../../src/registry/registry.ts'
 import type { LaneScreen } from '../../src/registry/screens.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import { up } from '../../src/up/up.ts';
-import type { FakeDevices } from '../support/fakes.ts';
+import { untilGate, type FakeDevices } from '../support/fakes.ts';
 import { BUNDLE, CONFIG, OPTIONS, parkIdle, registry, until, world, type World } from '../support/up-world.ts';
 
 const SMALL = 'iPhone SE (3rd generation)';
@@ -223,7 +223,7 @@ test('of two phones added at once, one is signed in, and each comes back from a 
 test('one build serves both phones, also without a build cache, until the code it is made from changes', async t => {
   const w = world(t);
   const gate = path.join(w.root, 'gate');
-  const build = `${PROJECT.hooks.build}; while [ ! -e '${gate}' ]; do sleep 0.05; done`;
+  const build = `${PROJECT.hooks.build}; ${untilGate(gate)}`;
   w.write({ ...UNCACHED, hooks: { ...PROJECT.hooks, build } });
   const lines: string[] = [];
   const told = { log: (line: string) => lines.push(line) };
@@ -232,7 +232,8 @@ test('one build serves both phones, also without a build cache, until the code i
     up(w.deps(told), { ...OPTIONS, platform: 'ios', on: 'right' }),
   ]);
   starts.catch(() => undefined);
-  await until(() => ran(w, 'build').length === 2 || lines.some(l => l.includes('which is building the app')), 30_000);
+  const said = (step: string) => lines.filter(l => l.includes(`: ${step}: `)).length;
+  await until(() => ran(w, 'build').length === 2 || (said('boot') === 2 && said('app data') === 1), 30_000);
   fs.writeFileSync(gate, '');
   for (const { doctor } of await starts) assert.equal(doctor.ok, true, lines.join('\n'));
   assert.equal(ran(w, 'build').length, 1, hooks(w).join('\n'));
