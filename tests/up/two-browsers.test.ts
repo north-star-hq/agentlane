@@ -232,6 +232,39 @@ test("up opens the lane's browser when it is closed and another Playwright sessi
   assert.deepEqual(w.browser.table, []);
 });
 
+test("with two websites the first browser of each is signed in by the hook, and a second one for either isn't", async t => {
+  const w = world(t);
+  for (const file of ['site.ts', 'signin.ts']) fs.copyFileSync(path.join(FIXTURE, file), path.join(w.project, file));
+  const hooks = { signin: 'SIGNIN_USER=$AGENTLANE_ON exec node signin.ts' };
+  w.write({
+    apps: { shop: { service: 'site', hooks }, admin: { service: 'site', path: '/admin', hooks } },
+    services: { site: { type: 'web', start: 'exec node site.ts', ready: { kind: 'http', path: '/health' }, timeoutSeconds: 10 } },
+  });
+  const { lane } = await up(w.deps(), OPTIONS);
+  const added = [
+    await up(w.deps(), { ...OPTIONS, on: 'admin' }),
+    await up(w.deps(), { ...OPTIONS, app: 'admin', on: 'auditor', platform: 'web' }),
+  ];
+  assert.deepEqual(
+    added.map(r => [r.on, r.signedOut === undefined]),
+    [
+      ['admin', true],
+      ['auditor', false],
+    ],
+  );
+  assert.deepEqual(
+    ['shop', 'admin', 'auditor'].map(name => [
+      new URL(open(w, lane.id, name).url).pathname,
+      open(w, lane.id, name).cookies.length,
+    ]),
+    [
+      ['/', 1],
+      ['/admin', 1],
+      ['/admin', 0],
+    ],
+  );
+});
+
 test('--signin is refused, and nothing is claimed, in a project without a signin hook', async t => {
   const w = world(t);
   shop(w, 'playwright', false);
