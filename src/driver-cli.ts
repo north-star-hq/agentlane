@@ -37,7 +37,7 @@ import {
   type EvidenceContext,
   type Kept,
 } from './evidence/evidence.ts';
-import { keptFrom, sizeOf } from './evidence/files.ts';
+import { keptByName, keptFrom, sizeOf } from './evidence/files.ts';
 import { addCommand } from './driver/add-command.ts';
 import {
   browserRow,
@@ -64,7 +64,7 @@ import { CLI, TOOL } from './name.ts';
 import { aimedOn, fromIt, jsonFromIt, oneCall, onIt, upIt } from './printed.ts';
 import type { ProcessTable } from './processes.ts';
 import { asMobile, loadLaneConfig, ProjectConfigError, type MobileConfig } from './project/config.ts';
-import { formatTime } from './registry/format.ts';
+import { formatTime, shellQuote } from './registry/format.ts';
 import { NotClaimed, Refusal, UsageError } from './registry/refusal.ts';
 import { touchLane } from './registry/touch.ts';
 import type { Lane } from './registry/types.ts';
@@ -184,6 +184,11 @@ const WHICH = { worktree: { type: 'string' }, on: { type: 'string', multiple: tr
 interface Which {
   worktree?: string | undefined;
   on?: string[] | undefined;
+}
+
+/** The name a command said next is for: the call's, once its lane is known to need one, or else as the call gave it. */
+function sameOn({ on = [] }: Which): string {
+  return onIt() || on.map(name => ` --on ${shellQuote(name)}`).join('');
 }
 
 function callerOf(deps: DriverCliDeps, command: string, args: readonly string[], which: Which, need: ScreenKind): Caller {
@@ -383,7 +388,8 @@ async function run(args: string[], deps: DriverCliDeps): Promise<number> {
   });
   const [source, ...rest] = positionals;
   if (rest.length > 0 || (source === undefined) === (values.yaml === undefined)) {
-    throw new UsageError('run takes one flow', `${CLI} run <flow.yaml>, ${CLI} run --yaml '<yaml>', or ${CLI} run - < flow.yaml`);
+    const again = `${CLI} run${sameOn(values)}`;
+    throw new UsageError('run takes one flow', `${again} <flow.yaml>, ${again} --yaml '<yaml>', or ${again} - < flow.yaml`);
   }
   const runArgs: RunArgs = { quick: values.quick, env: parseEnv(values.env) };
   if (values['app-id'] !== undefined) runArgs.appId = values['app-id'];
@@ -476,7 +482,7 @@ async function record(args: string[], deps: DriverCliDeps): Promise<number> {
     !(action === 'save' || action === 'show' || action === 'clear') ||
     (action === 'save') !== (file !== undefined)
   ) {
-    throw new UsageError('record takes save <file>, show or clear', `${CLI} record save flows/probe.yaml`);
+    throw new UsageError('record takes save <file>, show or clear', `${CLI} record${sameOn(values)} save flows/probe.yaml`);
   }
   const resolved = await enter(callerOf(deps, 'record', args, values, 'device'), deps);
   const response = await callEngine(targetOf(deps, resolved), {
@@ -498,7 +504,8 @@ async function driver(args: string[], deps: DriverCliDeps): Promise<number> {
     options: { from: { type: 'string' }, ...WHICH, json: { type: 'boolean', default: false } },
   });
   const [action, ...rest] = positionals;
-  if (rest.length > 0) throw new UsageError(`unexpected ${rest.join(' ')}`, `${CLI} driver start|status|stop|install`);
+  if (rest.length > 0)
+    throw new UsageError(`unexpected ${rest.join(' ')}`, `${CLI} driver${sameOn(values)} start|status|stop|install`);
   const caller = callerOf(deps, 'driver', args, values, 'device');
   switch (action) {
     case 'install': {
@@ -573,7 +580,10 @@ async function driver(args: string[], deps: DriverCliDeps): Promise<number> {
       return 0;
     }
     default:
-      throw new UsageError(`'driver ${action ?? ''}' is not a driver command`, `${CLI} driver start|status|stop|install`);
+      throw new UsageError(
+        `'driver ${action ?? ''}' is not a driver command`,
+        `${CLI} driver${sameOn(values)} start|status|stop|install`,
+      );
   }
 }
 
@@ -613,19 +623,25 @@ function listEvidence(dir: string): string[] {
   }
 }
 
-function evidenceFix(): string {
-  return `${CLI} evidence${onIt()} screenshot | video start|stop | trace start|stop | logs | list`;
+function evidenceFix(which: Which): string {
+  return `${CLI} evidence${sameOn(which)} screenshot | video start|stop | trace start|stop | logs | list`;
 }
 
 /** The folder with everything kept of the lane, whichever phone or browser it is from, or what is from the one named. */
 function printEvidence(deps: DriverCliDeps, { stateDir, lane }: LaneOfCaller, json: boolean): number {
   const folder = laneEvidence(stateDir, lane.id);
   const on = aimedOn();
-  const entries = listEvidence(folder).filter(entry => on === null || keptFrom(entry, on));
-  if (json) printJson(deps, { folder, entries });
+  const all = listEvidence(folder);
+  const entries = all.filter(entry => on === null || keptFrom(entry, on));
+  const unnamed = on === null ? [] : all.filter(entry => !keptByName(entry));
+  if (json) printJson(deps, { folder, entries, ...(unnamed.length > 0 ? { unnamed } : {}) });
   else {
     const listed = `${folder}\n${entries.map(e => `  ${e}`).join('\n')}${entries.length > 0 ? '\n' : '  (empty)\n'}`;
-    deps.stdout(fromIt(listed));
+    const more =
+      unnamed.length > 0
+        ? `  and ${String(unnamed.length)} that ${unnamed.length === 1 ? "doesn't" : "don't"} say which phone or browser, such as from before the lane had several: ${CLI} evidence list shows all\n`
+        : '';
+    deps.stdout(fromIt(`${listed}${more}`));
   }
   return 0;
 }
@@ -650,13 +666,13 @@ async function evidence(args: string[], deps: DriverCliDeps): Promise<number> {
       json: { type: 'boolean', default: false },
     },
   });
-  if (values.browser && values.device) throw new UsageError('pass one of --browser and --device', evidenceFix());
+  if (values.browser && values.device) throw new UsageError('pass one of --browser and --device', evidenceFix(values));
   const [what = 'list', action, ...rest] = positionals;
-  if (rest.length > 0) throw new UsageError(`unexpected ${rest.join(' ')}`, evidenceFix());
+  if (rest.length > 0) throw new UsageError(`unexpected ${rest.join(' ')}`, evidenceFix(values));
   const named = values.browser || values.device || values.on !== undefined;
   const caller = callerOf(deps, 'evidence', args, values, kindOf(values));
   if (what === 'list') {
-    if (action !== undefined) throw new UsageError(`'evidence list' takes no ${action}`, evidenceFix());
+    if (action !== undefined) throw new UsageError(`'evidence list' takes no ${action}`, evidenceFix(values));
     return printEvidence(deps, named ? resolveCallerLane(caller) : laneOfCaller(caller), values.json);
   }
   const resolved = await enter(caller, deps);
@@ -666,18 +682,19 @@ async function evidence(args: string[], deps: DriverCliDeps): Promise<number> {
   let said: string;
   switch (what) {
     case 'screenshot': {
-      if (action !== undefined) throw new UsageError(`'evidence screenshot' takes no ${action}`, evidenceFix());
+      if (action !== undefined) throw new UsageError(`'evidence screenshot' takes no ${action}`, evidenceFix(values));
       kept = await keepScreenshot(ctx, evidenceTarget(resolved, named));
       said = `Saved ${kept.path}`;
       break;
     }
     case 'video':
     case 'trace': {
-      if (action !== 'start' && action !== 'stop') throw new UsageError(`'evidence ${what}' takes start or stop`, evidenceFix());
+      if (action !== 'start' && action !== 'stop')
+        throw new UsageError(`'evidence ${what}' takes start or stop`, evidenceFix(values));
       const target = evidenceTarget(resolved, named);
       const verb = { video: { start: startVideo, stop: stopVideo }, trace: { start: startTrace, stop: stopTrace } }[what][action];
       kept = await verb(ctx, target);
-      const same = onIt() || (values.on !== undefined ? ` --on ${values.on.join(' --on ')}` : named ? ` --${target}` : '');
+      const same = sameOn(values) || (named ? ` --${target}` : '');
       said =
         action === 'start'
           ? `Started the ${target} ${what === 'video' ? 'recording' : 'trace'}${what === 'video' ? ` into ${kept.path}` : ''}; ${CLI} evidence ${what} stop${same} keeps it.`
@@ -685,7 +702,7 @@ async function evidence(args: string[], deps: DriverCliDeps): Promise<number> {
       break;
     }
     case 'logs': {
-      if (action !== undefined) throw new UsageError(`'evidence logs' takes no ${action}`, evidenceFix());
+      if (action !== undefined) throw new UsageError(`'evidence logs' takes no ${action}`, evidenceFix(values));
       const from = named ? [resolved] : await bothOf(deps, resolved);
       const rows = from.map(({ screen }) => ({ lane: screen.row, target: isPhone(screen) ? 'device' : 'browser' }) as const);
       kept = await keepLogs(ctx, rows, parseSince(values.since));
@@ -693,7 +710,7 @@ async function evidence(args: string[], deps: DriverCliDeps): Promise<number> {
       break;
     }
     default:
-      throw new UsageError(`'evidence ${what}' is not an evidence command`, evidenceFix());
+      throw new UsageError(`'evidence ${what}' is not an evidence command`, evidenceFix(values));
   }
   if (values.json) printJson(deps, { ok: kept.problems.length === 0, ...kept });
   else {

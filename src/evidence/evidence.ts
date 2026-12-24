@@ -13,8 +13,9 @@ import { evidenceDir } from '../hooks/env.ts';
 import { CLI } from '../name.ts';
 import { onIt, upIt } from '../printed.ts';
 import { UsageError } from '../registry/refusal.ts';
+import { notedTie } from '../registry/screens.ts';
 import type { LaneInfo } from '../registry/types.ts';
-import { laneDir, readRowRecord } from '../up/lane-files.ts';
+import { hookLog, laneDir, readRowRecord } from '../up/lane-files.ts';
 import { startDeviceVideo, stopDeviceVideo, writeDeviceLog, type DeviceTarget, type EvidenceSystem } from './device.ts';
 import {
   clearInProgress,
@@ -270,10 +271,11 @@ export async function stopTrace(ctx: EvidenceContext, target: EvidenceTarget): P
   return kept;
 }
 
-function copyLogs(from: string, into: string): string[] {
+function copyLogs(from: string, into: string, wanted: (name: string) => boolean = () => true): string[] {
+  if (!fs.existsSync(from)) return [];
   const copied: string[] = [];
   for (const name of fs.readdirSync(from, { withFileTypes: true })) {
-    if (!name.isFile() || !name.name.endsWith('.log')) continue;
+    if (!name.isFile() || !name.name.endsWith('.log') || !wanted(name.name)) continue;
     fs.mkdirSync(into, { recursive: true, mode: 0o700 });
     fs.copyFileSync(path.join(from, name.name), path.join(into, name.name));
     copied.push(path.join(into, name.name));
@@ -282,8 +284,9 @@ function copyLogs(from: string, into: string): string[] {
 }
 
 /**
- * Keeps the lane's logs as they are now: the services' and hooks' logs, and of each of `from`, a row of the lane and
- * whose logs to take of it, the driver's, the device's over the last `sinceMs`, and the browser's console.
+ * Keeps the lane's logs as they are now: the services' logs and the setup hook's, and of each of `from`, a row of the lane
+ * and whose logs to take of it, those of the hooks that ran for it, the driver's, the device's over the last `sinceMs`, and
+ * the browser's console.
  */
 export async function keepLogs(
   ctx: EvidenceContext,
@@ -293,13 +296,16 @@ export async function keepLogs(
   const dir = newEvidenceFolder(keepsIn(ctx), 'logs', new Date(ctx.clock.now()), ctx.on);
   const kept: Kept = { path: dir, files: [], notes: [], problems: [] };
   const lane = laneDir(ctx.stateDir, ctx.of);
-  if (fs.existsSync(lane)) kept.files.push(...copyLogs(lane, path.join(dir, 'services')));
-  const files = new Set<string>();
-  for (const id of new Set([ctx.of, ...from.map(({ lane: row }) => row.id)])) {
-    const hooks = path.join(laneDir(ctx.stateDir, id), 'hooks');
-    if (fs.existsSync(hooks)) for (const file of copyLogs(hooks, path.join(dir, 'hooks'))) files.add(file);
+  kept.files.push(...copyLogs(lane, path.join(dir, 'services')));
+  const hooks = path.join(dir, 'hooks');
+  const rows = new Set(from.map(({ lane: row }) => row.id));
+  const forLane = path.basename(hookLog(lane, 'setup'));
+  kept.files.push(...copyLogs(path.join(lane, 'hooks'), hooks, name => rows.has(ctx.of) || name === forLane));
+  for (const id of rows) {
+    if (id === ctx.of) continue;
+    const into = rows.size === 1 ? hooks : path.join(hooks, notedTie(ctx.stateDir, id)?.name ?? id);
+    kept.files.push(...copyLogs(path.join(laneDir(ctx.stateDir, id), 'hooks'), into));
   }
-  kept.files.push(...files);
   const driven = from.find(({ lane: row, target }) => target === 'device' || (ctx.on === null && row.device !== null));
   const driverLog = driven && driverFiles({ ...ctx, lane: driven.lane }).log;
   if (driverLog !== undefined && fs.existsSync(driverLog)) {

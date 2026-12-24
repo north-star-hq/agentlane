@@ -28,7 +28,16 @@ function evidenceName(label: string, at: Date, on: string | null): string {
 
 /** Whether `entry` of the evidence folder is what was kept from the phone or browser called `on`. */
 export function keptFrom(entry: string, on: string): boolean {
-  return new RegExp(`^\\d{8}T\\d{6}Z-${on}-(?:screenshot|video|trace|logs|run-failed)(?:-\\d+)?(?:\\.\\w+)?$`).test(entry);
+  return keptUnder(on).test(entry);
+}
+
+/** Whether the name of `entry` says which phone or browser it was kept from. */
+export function keptByName(entry: string): boolean {
+  return keptUnder('[a-z][a-z0-9-]*').test(entry);
+}
+
+function keptUnder(name: string): RegExp {
+  return new RegExp(`^\\d{8}T\\d{6}Z-${name}-(?:screenshot|video|trace|logs|run-failed)(?:-\\d+)?(?:\\.\\w+)?$`);
 }
 
 /** A new folder in the lane's evidence folder, named by when, what and `on`, never one that exists. */
