@@ -183,6 +183,28 @@ test('a service starts in its own group, is ready and ours, and its working dire
   assert.equal(system.groups([proc.pid])?.get(proc.pid), proc.pid, 'the service leads its own process group');
 });
 
+test('a start command that exits while its port is being looked up is not ready, though the server it left answers', async t => {
+  const p = project(t);
+  const port = await freePort();
+  const config = p.service('node server.mjs & until [ -e leave ]; do sleep 0.02; done');
+  const proc = p.start(config, port);
+  const slowLookup: ServiceSystem = {
+    ...system,
+    listeners: asked => {
+      const found = system.listeners(asked);
+      if (!found || found.length === 0) return found;
+      fs.writeFileSync(path.join(p.dir, 'leave'), '');
+      spawnSync('sh', [
+        '-c',
+        `until ps -o stat= -p ${String(proc.pid)} | grep -q Z || ! kill -0 ${String(proc.pid)}; do sleep 0.02; done`,
+      ]);
+      return found;
+    },
+  };
+  await assert.rejects(waitForService(slowLookup, config, port, proc, systemClock, p.log), /exited before it was ready/);
+  assert.equal((await stopService(system, proc, systemClock)).kind, 'stopped');
+});
+
 test('a running service that answers its ready check stays healthy when its listener cannot be read, and is unhealthy once it stops answering', async t => {
   const p = project(t);
   const port = await freePort();

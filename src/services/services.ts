@@ -342,11 +342,15 @@ export async function waitForService(
 ): Promise<ServiceProcess> {
   const deadline = clock.now() + service.timeoutMs;
   let seenReady = false;
-  for (;;) {
-    const checkedAt = clock.now();
+  const stillLeading = () => {
+    const at = clock.now();
     const leader = judgeLeader(system, proc);
     if (leader === 'gone' || leader === 'pid-reused')
       throw new ServiceFailed(service.name, `exited before it was ready (pid ${String(proc.pid)})`, log);
+    return leader === 'alive' ? { aliveAt: at } : {};
+  };
+  for (;;) {
+    stillLeading();
     const listeners = listenersOn(system, port, proc.pid);
     const foreign = listeners?.filter(l => !l.ours) ?? [];
     if (foreign.length > 0) {
@@ -366,7 +370,7 @@ export async function waitForService(
         continue;
       }
       const cwd = system.processes.cwd(proc.pid);
-      return { ...proc, cwd: cwd ?? null, ...(leader === 'alive' ? { aliveAt: checkedAt } : {}) };
+      return { ...proc, cwd: cwd ?? null, ...stillLeading() };
     }
     if (clock.now() >= deadline) {
       throw new ServiceFailed(service.name, `was not ready after ${String(service.timeoutMs / 1000)} s: ${probe.detail}`, log);
