@@ -8,6 +8,8 @@ import { findScreen, type LaneScreen } from '../../src/registry/screens.ts';
 import { runRegistryCommand } from '../../src/registry-cli.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import { up } from '../../src/up/up.ts';
+import { enterLane } from '../../src/up/wake.ts';
+import { upWaker } from '../../src/up/waker.ts';
 import { FakeAdb } from '../devices/fake-adb.ts';
 import type { FakeDevices } from '../support/fakes.ts';
 import { BUNDLE, CONFIG, failures, OPTIONS, parkIdle, registry, until, world, type World } from '../support/up-world.ts';
@@ -122,12 +124,16 @@ for (const names of [
     const status = await registry(w, 'status');
     assert.match(status.said, /saved by park .*the next use of android brings it back, on the same screen/);
 
+    const said: string[] = [];
+    const { row, park } = screen();
+    const entry = { stateDir: w.state, processes: systemProcesses };
+    await enterLane(entry, row, park, upWaker(w.deps()), line => said.push(line));
+    assert.doesNotMatch(said.join(''), /lost/);
+    assert.equal(screen().row.device?.id, device?.id);
+    assert.deepEqual(adb().reverseRules, rules);
     const back = await exec('--platform', 'android', '--', 'sh', '-c', 'echo "$ANDROID_SERIAL" > on.log');
     assert.equal(back.code, 0, back.said);
     assert.equal(w.read('on.log').trim(), screen().row.device?.serial);
-    assert.doesNotMatch(back.said, /lost/);
-    assert.equal(screen().row.device?.id, device?.id);
-    assert.deepEqual(adb().reverseRules, rules);
     assert.equal(adb().starts.length, starts, 'the app was started again');
     assert.deepEqual(servers(), running);
     assert.deepEqual([screen().state, screen().park], ['running', null]);

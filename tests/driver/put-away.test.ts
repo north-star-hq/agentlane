@@ -14,7 +14,7 @@ import { runRegistryCommand } from '../../src/registry-cli.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
 import type { EnvDeps } from '../../src/up/deps.ts';
 import { laneDir } from '../../src/up/lane-files.ts';
-import { IDLE_PHONE_MS } from '../../src/up/phone-use.ts';
+import { IDLE_PHONE_MS, idlePhoneLines } from '../../src/up/phone-use.ts';
 import { upWaker } from '../../src/up/waker.ts';
 import { FakeAdb } from '../devices/fake-adb.ts';
 import { FakeProbe } from '../support/fakes.ts';
@@ -156,8 +156,10 @@ test('an answer mentions a phone without a call for five minutes once, and again
 
 test("a lane's only phone is never mentioned, and a look brings it back", () =>
   withPhones(
-    async ({ cli, park, quietFor, states }) => {
+    async ({ w, cli, park, quietFor, states }) => {
       quietFor(IDLE_PHONE_MS * 2);
+      const site = { stateDir: w.stateDir, processes: systemProcesses };
+      assert.deepEqual(idlePhoneLines(site, w.lane.id, readScreens(w.stateDir, w.lane.id)), []);
       assert.equal((await cli('look')).err, '');
       assert.equal((await park()).code, 0);
       const back = await cli('look');
