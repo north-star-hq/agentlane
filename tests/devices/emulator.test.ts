@@ -651,6 +651,7 @@ test("when the start without the GPU doesn't boot either, the claim ends within 
   );
   assert.ok(e.passed() < 320, `the claim took ${String(e.passed())} s`);
   await assert.rejects(e.boot(second, 5582, { heldFor: 20 }), LANE_ENDED);
+  await until(() => e.starts().length === 3);
   assert.equal(e.starts().at(-1), light(second, 5582));
 });
 
