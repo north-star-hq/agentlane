@@ -24,6 +24,10 @@ export class FakeAdb implements AdbTools {
   /** Each app's own files and preferences, which pm clear deletes. */
   readonly data = new Map<string, Map<string, string>>();
   readonly failing = new Map<string, Error>();
+  /** What is in front, which each start of an app changes. */
+  front = 'the launcher';
+  /** What `mark` left in its memory. */
+  memory = '';
   /** The system image's own apps, and those of them turned off. */
   readonly preinstalled = new Set([...SLIMMABLE_PACKAGES, 'com.google.android.gms']);
   readonly switchedOff = new Set<string>();
@@ -90,6 +94,7 @@ export class FakeAdb implements AdbTools {
     const failure = this.failing.get('start');
     if (failure) return Promise.reject(failure);
     this.starts.push([...args]);
+    this.front = `start ${String(this.starts.length)} of ${args.at(-1) ?? ''}`;
     const last = args.at(-1) ?? '';
     const component = args[args.indexOf('-n') + 1];
     const pkg = args.includes('-n') && component ? (component.split('/')[0] ?? '') : last;
@@ -152,6 +157,18 @@ export class FakeAdb implements AdbTools {
     this.call('pm reset-permissions');
     this.granted.clear();
     return Promise.resolve();
+  }
+  mark(value: string): Promise<void> {
+    this.memory = value;
+    return Promise.resolve();
+  }
+  marked(): Promise<string> {
+    const failure = this.failing.get('screen');
+    return failure ? Promise.reject(failure) : Promise.resolve(this.memory);
+  }
+  screen(): Promise<string> {
+    const failure = this.failing.get('screen');
+    return failure ? Promise.reject(failure) : Promise.resolve(`${this.memory} ${this.front}`);
   }
   declares(pkg: string): Promise<AppDeclares> {
     return Promise.resolve({ permissions: this.declared.get(pkg) ?? new Set(), queries: new Set() });

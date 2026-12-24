@@ -260,10 +260,18 @@ export interface ScreenStatus {
   device: ClaimedDevice | null;
   deviceState: DeviceState | null;
   browser: ClaimedBrowser | null;
+  /**
+   * Set for a phone that `park --on` put away by itself, or is putting away, or a call is bringing back; `used` says whether
+   * anyone else was given the phone since.
+   */
+  alone?: { state: ParkState; since: number; used: boolean };
 }
 
 export interface LaneStatus extends LaneInfo {
-  /** Every phone and browser of the lane by name, `device` and `browser` included; absent while it has only those two. */
+  /**
+   * Every phone and browser of the lane by name, `device` and `browser` included; absent while it has only those two, and
+   * none of them was put away by itself.
+   */
   phonesAndBrowsers?: ScreenStatus[];
   processes: ProcessStatus[];
   ownerState: OwnerState;

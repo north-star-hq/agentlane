@@ -185,6 +185,23 @@ CREATE TABLE IF NOT EXISTS lane_screens (
   UNIQUE (lane_id, name),
   CHECK (claim_id != lane_id)
 ) STRICT;
+CREATE TABLE IF NOT EXISTS put_away (
+  claim_id TEXT PRIMARY KEY REFERENCES claims(id) ON DELETE CASCADE,
+  device TEXT NOT NULL,
+  used INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL,
+  since INTEGER NOT NULL,
+  parked_at INTEGER,
+  holder_pid INTEGER,
+  holder_start TEXT,
+  attempt TEXT,
+  restarts TEXT NOT NULL,
+  problems TEXT NOT NULL,
+  CHECK (used IN (0, 1)),
+  CHECK (state IN ('parking', 'parked', 'waking')),
+  CHECK ((holder_pid IS NULL) = (state = 'parked') AND (holder_pid IS NULL) = (holder_start IS NULL)
+    AND (holder_pid IS NULL) = (attempt IS NULL))
+) STRICT;
 ${DEVICE_HANDS}
 `;
 
@@ -198,8 +215,9 @@ END`;
 
 /**
  * What keeps the rows of a lane's further phones and browsers in step with the lane's own: its last use, its owner, its
- * hold, and an owner found again; and what has a device's app data count as nobody's own once the pool hands the device
- * to another row or lends it to a run. The registry does it itself, so it holds for a write by agentlane 0.8.0 or earlier too,
+ * hold, and an owner found again; what has a device's app data count as nobody's own once the pool hands the device to
+ * another row or lends it to a run; and what notes that a phone put away by itself was handed to someone else since, or that
+ * its lane has a phone in its place. The registry does it itself, so it holds for a write by agentlane 0.8.0 or earlier too,
  * which knows only the lane's own row and judges every row by itself.
  */
 const ADDED_TRIGGERS: Readonly<Record<string, string>> = {
@@ -231,6 +249,13 @@ const ADDED_TRIGGERS: Readonly<Record<string, string>> = {
     BEGIN DELETE FROM holds WHERE claim_id IN ${ROWS_OF('OLD.claim_id')}; END`,
   lane_screens_owner_back: `AFTER DELETE ON owner_checks WHEN EXISTS (SELECT 1 FROM claims WHERE id = OLD.claim_id)
     BEGIN DELETE FROM owner_checks WHERE claim_id IN ${ROWS_OF('OLD.claim_id')}; END`,
+  put_away_claimed: `AFTER UPDATE OF claim_id ON devices WHEN NEW.claim_id IS NOT NULL
+    BEGIN
+      DELETE FROM put_away WHERE claim_id = NEW.claim_id AND state = 'parked';
+      UPDATE put_away SET used = 1 WHERE device = NEW.name AND claim_id != NEW.claim_id;
+    END`,
+  put_away_lent: `AFTER INSERT ON device_leases WHEN NEW.work = 'borrow'
+    BEGIN UPDATE put_away SET used = 1 WHERE device = NEW.name; END`,
   device_hands_taken: `AFTER UPDATE OF claim_id ON devices WHEN NEW.claim_id IS NOT NULL
     BEGIN UPDATE device_hands SET claim_id = NEW.claim_id, apps = '[]' WHERE device_id = NEW.device_id AND claim_id != NEW.claim_id; END`,
   device_hands_lent: `AFTER INSERT ON device_leases WHEN NEW.work = 'borrow'
@@ -250,6 +275,7 @@ const ADDED_TABLES = [
   'device_templates',
   'lane_starts',
   'lane_screens',
+  'put_away',
   'device_hands',
 ];
 const ADDED_COLUMNS: readonly { table: string; column: string; sql: string }[] = [

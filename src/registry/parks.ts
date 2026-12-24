@@ -3,6 +3,7 @@ import type { BrowserDriverName } from '../browser/kinds.ts';
 import type { Platform } from '../devices/backend.ts';
 import { DEVICE_NOUN } from '../devices/backend.ts';
 import type { ProcessIdentity } from '../processes.ts';
+import type { LaneRef } from './types.ts';
 import { names } from './rows.ts';
 import type { Row } from './store.ts';
 import { int, optInt, optText, text } from './store.ts';
@@ -27,6 +28,13 @@ export interface ParkRestarts {
   shared: string[];
   browser: BrowserDriverName | null;
   app: string | null;
+  /** What an emulator that was put away by itself had on its screen, to tell it by when it is back; absent when unread. */
+  screen?: string;
+}
+
+/** A row of the registry, or with `phone` its phone alone, which is put away and comes back while the lane stays up. */
+export interface ParkRef extends LaneRef {
+  phone?: boolean;
 }
 
 export interface LanePark {
@@ -37,6 +45,11 @@ export interface LanePark {
   attempt: string | null;
   restarts: ParkRestarts;
   problems: string[];
+  /**
+   * Set for a phone that `park --on` put away by itself: it comes back when it is next used, not with the lane. `used` says
+   * whether anyone else was given that phone since.
+   */
+  phone?: { used: boolean };
 }
 
 export const NOTHING_TO_RESTART: ParkRestarts = { device: null, services: [], shared: [], browser: null, app: null };
@@ -53,6 +66,7 @@ function restartsOf(raw: string): ParkRestarts {
     shared: strings(parsed.shared),
     browser: parsed.browser ?? null,
     app: typeof parsed.app === 'string' ? parsed.app : null,
+    ...(typeof parsed.screen === 'string' ? { screen: parsed.screen } : {}),
   };
 }
 
@@ -73,6 +87,17 @@ function parkOf(row: Row): LanePark {
 export function readPark(db: DatabaseSync, laneId: string): LanePark | null {
   const row = db.prepare('SELECT * FROM parks WHERE claim_id = ?').get(laneId);
   return row ? parkOf(row) : null;
+}
+
+/** How the phone of the row was put away by itself; null while it wasn't. */
+export function readPhonePark(db: DatabaseSync, rowId: string): LanePark | null {
+  const row = db.prepare('SELECT * FROM put_away WHERE claim_id = ?').get(rowId);
+  return row ? { ...parkOf(row), phone: { used: int(row, 'used') === 1 } } : null;
+}
+
+/** The park a call on this row, or on its phone, ends: `enterLane` takes it with the row. */
+export function parkRef({ id, token }: LaneRef, park: Pick<LanePark, 'phone'> | null): ParkRef {
+  return park?.phone ? { id, token, phone: true } : { id, token };
 }
 
 export interface ParkWrite {
@@ -107,6 +132,43 @@ export function writePark(db: DatabaseSync, laneId: string, park: ParkWrite): vo
 
 export function dropPark(db: DatabaseSync, laneId: string): void {
   db.prepare('DELETE FROM parks WHERE claim_id = ?').run(laneId);
+}
+
+/** As `writePark`, for the phone of the row alone; `device` is the pool's name of the phone it is about. */
+export function writePhonePark(db: DatabaseSync, rowId: string, device: string, park: ParkWrite): void {
+  db.prepare(
+    `INSERT INTO put_away (claim_id, device, state, since, parked_at, holder_pid, holder_start, attempt, restarts, problems)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (claim_id) DO UPDATE SET used = used AND device = excluded.device, device = excluded.device,
+       state = excluded.state, since = excluded.since, parked_at = excluded.parked_at, holder_pid = excluded.holder_pid,
+       holder_start = excluded.holder_start, attempt = excluded.attempt, restarts = excluded.restarts,
+       problems = excluded.problems`,
+  ).run(
+    rowId,
+    device,
+    park.state,
+    park.since,
+    park.parkedAt,
+    park.holder?.pid ?? null,
+    park.holder?.start ?? null,
+    park.attempt,
+    JSON.stringify(park.restarts),
+    JSON.stringify(park.problems),
+  );
+}
+
+export function dropPhonePark(db: DatabaseSync, rowId: string): void {
+  db.prepare('DELETE FROM put_away WHERE claim_id = ?').run(rowId);
+}
+
+/** The pool's names of the phones that were put away by themselves and are still as they were left. */
+export function savedPhones(db: DatabaseSync): Set<string> {
+  return new Set(
+    db
+      .prepare('SELECT device FROM put_away WHERE used = 0')
+      .all()
+      .map(row => text(row, 'device')),
+  );
 }
 
 /** The restarts of two parks of one lane, for a lane parked again before a wake brought everything back. */

@@ -14,7 +14,7 @@ Pool devices belong to agentlane, not to a project: simulators named `agentlane-
 | Emulators          | 5       | `emulatorPoolSize`                          |
 | Memory budget      | 20 GB   | `memoryBudgetGB`, counted at [2 to 4 GB per simulator](#background-services) and [4.5 or 6.5 GB per emulator](#lighter-emulators) |
 
-The pool never touches a simulator or emulator you made yourself. Emulators run headless, without a window, audio or boot animation, and keep Android's Quick Boot snapshot, so a pool emulator that has booted once comes back in seconds. A lane releases its device by shutting it down, and so does a lane that parks after 30 minutes without a call; the next call gets it, or another pool device, back.
+The pool never touches a simulator or emulator you made yourself. Emulators run headless, without a window, audio or boot animation, and keep Android's Quick Boot snapshot, so a pool emulator that has booted once comes back in seconds. A lane releases its device by shutting it down, and so does a lane that parks after 30 minutes without a call; the next call gets it, or another pool device, back. [`park --on`](lanes.md#putting-an-android-phone-away) puts one Android phone away on request while its lane stays up.
 
 On a Mac, agentlane starts emulators with two settings of its own. They draw on the Mac's GPU, with the Android emulator's own `-gpu host`, since an emulator with no window otherwise draws on the processor. And they have [less memory](#lighter-emulators) than the emulator would choose.
 

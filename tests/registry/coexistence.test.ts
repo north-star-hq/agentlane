@@ -182,6 +182,8 @@ const TRIGGERS: Readonly<Record<string, string>> = {
   lane_screens_owner_back: '778912fb0fcf',
   lane_screens_unhold: '652eb99284bf',
   lane_screens_use: 'cca2002e2286',
+  put_away_claimed: 'f3126b4b9b89',
+  put_away_lent: 'c6ea3f52b4de',
 };
 
 test('no trigger changes under a name that registries already have, since those keep its old text', () => {

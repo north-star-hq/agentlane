@@ -11,12 +11,14 @@ import type { LanePark } from '../registry/parks.ts';
 import { databasePath, stateDir } from '../registry/paths.ts';
 import { tcpProbe } from '../registry/ports.ts';
 import { NotClaimed, UsageError } from '../registry/refusal.ts';
-import { Registry } from '../registry/registry.ts';
-import { sameScreen, type LaneScreen } from '../registry/screens.ts';
+import { readScreens, Registry } from '../registry/registry.ts';
+import { sameScreen, screenOnRow, type LaneScreen } from '../registry/screens.ts';
 import { keepTouching, recordCall } from '../registry/touch.ts';
 import type { ClaimedBrowser, Lane, LaneStatus } from '../registry/types.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { laneDir, readUpRecord } from '../up/lane-files.ts';
+import { canPutAway, idlePhoneLines, usePhone } from '../up/phone-use.ts';
+import { lostSince, type ReturnedDeps } from '../up/returned.ts';
 import { upForRow } from '../up/up-command.ts';
 import { enterLane, type LaneWaker } from '../up/wake.ts';
 import { addCommand } from './add-command.ts';
@@ -226,6 +228,44 @@ export function browserRow({ stateDir, lane, screen }: CallerLane): (Lane & { br
   throw new NotClaimed(`lane ${lane.id} came back without ${name}`, addCommand(stateDir, lane, name));
 }
 
+/**
+ * Notes that a call, `what` in words, is at work on the phones it is for, until `done`, so that none is put away under it;
+ * the calls it returns are aimed at those phones as they are once that is noted.
+ */
+export function atWork<T extends readonly CallerLane[]>(called: T, what: string): { called: T; done: () => void } {
+  const phones = called.filter(({ screen }) => canPutAway(screen));
+  const [first] = phones;
+  if (!first) return { called, done: () => undefined };
+  const ends = phones.map(({ stateDir, screen }) => usePhone(stateDir, screen.row.id, what));
+  const done = () => {
+    for (const end of ends) end();
+  };
+  try {
+    const now = readScreens(first.stateDir, first.lane.id);
+    const asNow = (one: CallerLane) => ({ ...one, screen: screenOnRow(now, one.screen) ?? one.screen });
+    return { called: called.map(asNow) as unknown as T, done };
+  } catch (error) {
+    done();
+    throw error;
+  }
+}
+
+/**
+ * What the answer of a call on `called` adds: of a phone it was for, that Android restarted after it came back, and of the
+ * lane's other phones, that nobody calls on one.
+ */
+export async function notesAfter(
+  called: readonly [CallerLane, ...CallerLane[]],
+  deps: Omit<ReturnedDeps, 'clock'> & { processes: ProcessTable },
+): Promise<string[]> {
+  const [{ stateDir, lane, screens }] = called;
+  const phones = called.filter(({ screen }) => canPutAway(screen));
+  const lost = await Promise.all(
+    phones.map(({ screen }) => lostSince({ ...deps, clock: systemClock }, stateDir, screen, lane.id).catch(() => null)),
+  );
+  return [...lost.filter(line => line !== null), ...idlePhoneLines({ stateDir, processes: deps.processes }, lane.id, screens)];
+}
+
 export interface Waking {
   processes: ProcessTable;
   /** Brings back what is parked; without it, a call on something parked is refused. */
@@ -253,11 +293,11 @@ export async function enterCallerLane(
     const other = back !== screen.platform;
     if (other && called.named) throw noLongerHas(called);
     const now = { ...screen, ...(other ? { name: back, platform: back } : {}), row, state: 'running', park: null } as const;
-    const entered = { ...called, lane, park: null, screen: now };
+    const entered = { ...called, lane: screen.own ? row : lane, park: null, screen: now };
     aim(entered);
     return entered;
   };
-  if (called.screen.own) return running(called.screen, lane);
+  if (called.screen.own && !called.screen.park?.phone) return running(called.screen, lane);
   const screen = called.park ? asItIsNow(called, processes) : called.screen;
   return running(screen, await enter(screen.row, screen.park));
 }
@@ -342,7 +382,8 @@ function noLongerHas({ stateDir, lane, screen }: CallerLane): NotClaimed {
 function asItIsNow(called: CallerLane, processes: ProcessTable): LaneScreen {
   const registry = Registry.open({ dir: called.stateDir, processes, ports: tcpProbe, devices: {} });
   try {
-    const now = registry.screens(called.lane.id).find(s => s.row.id === called.screen.row.id);
+    const { row, platform } = called.screen;
+    const now = registry.screens(called.lane.id).find(s => s.row.id === row.id && s.platform === platform);
     if (!now) throw noLongerHas(called);
     return now;
   } finally {

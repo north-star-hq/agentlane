@@ -1,4 +1,4 @@
-import { adbTools } from '../devices/adb.ts';
+import { adbTools, type AdbTools } from '../devices/adb.ts';
 import { CLI, TOOL } from '../name.ts';
 import { NoSuchApp, type ProjectPlatform } from '../project/config.ts';
 import { identityOf } from '../processes.ts';
@@ -7,21 +7,32 @@ import { listed } from '../registry/format.ts';
 import type { LanePark } from '../registry/parks.ts';
 import { stateDir } from '../registry/paths.ts';
 import { Refusal, UsageError } from '../registry/refusal.ts';
-import { describeWait, readTie, Registry } from '../registry/registry.ts';
+import { describeWait, readScreens, readTie, Registry } from '../registry/registry.ts';
 import type { LaneScreen } from '../registry/screens.ts';
-import type { Lane } from '../registry/types.ts';
+import type { ClaimedDevice, Lane } from '../registry/types.ts';
 import { namedOption } from './aim.ts';
 import { hasCompany } from './apart.ts';
 import { goneFix } from './checked.ts';
 import type { EnvDeps } from './deps.ts';
-import { changeUpRecord, laneDir, ownPlatforms, readUpRecord, wakeFolder, withoutPhone, type AppStamp } from './lane-files.ts';
+import {
+  changeUpRecord,
+  laneDir,
+  ownPlatforms,
+  readRowRecord,
+  readUpRecord,
+  wakeFolder,
+  withoutPhone,
+  type AppStamp,
+} from './lane-files.ts';
 import { slimEmulator } from './emulator.ts';
 import { firstLine } from './exec-devices.ts';
 import { deadHolder } from './park.ts';
 import { slimDevice } from './simulator.ts';
 import { sideBySide } from './turns.ts';
-import { up, UP_WAIT_MS, type UpOptions, type UpResult } from './up.ts';
-import { settleWake, takeLane, type LaneEntry, type LaneWaker } from './wake.ts';
+import { reconnectPhone, up, UP_WAIT_MS, type UpOptions, type UpResult } from './up.ts';
+import { untilStarted, watchReturned } from './returned.ts';
+import { upNamed } from './up-command.ts';
+import { laneOf, phoneCalled, settleWake, takeLane, type LaneEntry, type LaneWaker } from './wake.ts';
 
 type Say = (line: string) => void;
 
@@ -81,9 +92,10 @@ async function claimDevice(deps: EnvDeps, lane: Lane, device: LanePark['restarts
 }
 
 /**
- * The own platforms a parked lane comes back with. agentlane 0.8.0 and earlier gave a parked iPhone lane that was asked
- * for Android an emulator in the simulator's place, kept both in its record, and could wake it no more: such a lane comes
- * back with the phone it parked with, and what it lost is said and noted as given back.
+ * The own platforms a parked lane comes back with, without a phone that was put away by itself, which stays so. agentlane
+ * 0.8.0 and earlier gave a parked iPhone lane that was asked for Android an emulator in the simulator's place, kept both in
+ * its record, and could wake it no more: such a lane comes back with the phone it parked with, and what it lost is said and
+ * noted as given back.
  */
 async function ownToBringBack(deps: EnvDeps, lane: Lane, { restarts }: LanePark, say: Say): Promise<ProjectPlatform[]> {
   const dir = laneDir(stateDir(deps.env), lane.id);
@@ -116,7 +128,8 @@ async function ownToBringBack(deps: EnvDeps, lane: Lane, { restarts }: LanePark,
       registry.close();
     }
   }
-  return own.filter(p => p === WEB_PLATFORM || p === kept);
+  const away = readScreens(stateDir(deps.env), lane.id).find(s => s.own && s.park?.phone);
+  return own.filter(p => p !== away?.platform && (p === WEB_PLATFORM || p === kept));
 }
 
 const ofWake = (folder: string) =>
@@ -198,6 +211,92 @@ function withoutApp(lane: Lane, platform: ProjectPlatform, { problem, fix }: NoS
   return `lane ${lane.id} came back without ${without}: ${problem}\nto fix: ${fix}`;
 }
 
+const SCREEN_WAIT_MS = 5000;
+const SCREEN_POLL_MS = 250;
+
+/** Whether the emulator shows what it showed as it was put away: its snapshot may not have been saved, or not have loaded. */
+async function showsAgain({ clock }: EnvDeps, adb: AdbTools, { app, screen }: LanePark['restarts']): Promise<boolean> {
+  if (screen === undefined) return false;
+  const until = clock.now() + SCREEN_WAIT_MS;
+  for (;;) {
+    if ((await adb.screen(app).catch(() => null)) === screen) return true;
+    if (clock.now() >= until) return false;
+    await clock.sleep(SCREEN_POLL_MS);
+  }
+}
+
+/**
+ * Why a phone that was put away by itself is not as it was left, now that the lane has the phone `now`; null when nobody
+ * else was given it since.
+ */
+export function changedSince(park: LanePark, now: ClaimedDevice | null): string | null {
+  const was = park.restarts.device;
+  if (was && now?.id !== was.id)
+    return `${was.name}, the emulator it was on, was not free any more, so it is on ${now?.name ?? 'another'}`;
+  return park.phone?.used ? `another lane or run used ${was?.name ?? 'its emulator'} meanwhile` : null;
+}
+
+/** What a caller hears of a phone that came back without the screen it had. */
+export function notAsItWas(name: string, why: string): string {
+  return `${name} is back as up leaves it, not on the screen it was put away with, since ${why}. What was done on it by hand is lost, such as a sign-in: look at the screen before you go on`;
+}
+
+/**
+ * What a caller hears of an app that came back on its screen and loads its code from a bundler. React Native ends hot
+ * reload for good when the link to the bundler drops, shows nothing of it, and takes it up again only as the app reloads.
+ */
+function withOldCode(name: string, up: string): string {
+  return `${name} is back on the screen it had, running the code it had then. Hot reload doesn't reach it any more, so an edit made since, or from now on, doesn't show: ${up} opens the app with the code as it is now, at its start`;
+}
+
+/**
+ * Brings back a phone that was put away by itself, on the lane's servers, which run already. When its emulator is still as
+ * it was left, it goes on from the screen it had, once its app can reach the servers again: adb drops that way with the
+ * link. In every other case `up` brings the phone up as it would any, and the caller hears what was lost.
+ */
+async function bringBackPhone(deps: EnvDeps, row: Lane, park: LanePark, say: Say): Promise<void> {
+  const state = stateDir(deps.env);
+  const name = phoneCalled(state, row.id, park);
+  const record = readRowRecord(laneDir(state, row.id));
+  const { device } = park.restarts;
+  const registry = openRegistry(deps);
+  let back: Lane;
+  let after: LanePark;
+  try {
+    const { platform = 'android', deviceType, runtime } = device ?? {};
+    const { prepare, stock, settle } = slimEmulator(deps.devices.android, serial => adbTools(deps, serial), { state });
+    const asBefore = async (lane: Lane) => {
+      await settle?.(lane);
+      return [];
+    };
+    const { screen, notes } = await registry.addScreen(row, {
+      name,
+      device: { platform, deviceType, runtime, prepare, stock, settle: asBefore, settlesData: record !== null },
+      action: 'bring back',
+    });
+    for (const note of notes) deps.log(`${TOOL}: ${note}`);
+    back = screen.row;
+    after = registry.parkAt({ id: row.id, phone: true }) ?? park;
+  } finally {
+    registry.close();
+  }
+  let why = changedSince(after, back.device);
+  if (why === null) {
+    const bundled = record?.reversed && record.reversed.length > 0 ? await reconnectPhone(deps, back, record) : false;
+    if (device === null) return;
+    const adb = adbTools(deps, back.device?.serial ?? '');
+    if (await showsAgain(deps, adb, park.restarts)) {
+      watchReturned(state, back, await adb.marked(), deps.clock);
+      if (bundled) say(withOldCode(name, upNamed(state, laneOf(state, row), name)));
+      return;
+    }
+    why = `${device.name} did not start from what it had saved, or Android restarted right after`;
+    await untilStarted(adb, deps.clock);
+  }
+  if (record) await bringBackNamed(deps, { id: row.id, worktree: row.worktree }, name, say);
+  say(notAsItWas(name, why));
+}
+
 /** Brings back one phone or browser beside a lane's own, on the lane's servers, which run already. */
 async function bringBackNamed(
   deps: EnvDeps,
@@ -231,7 +330,7 @@ function firstOfEach(screens: readonly LaneScreen[]): LaneScreen[] {
 }
 
 /**
- * Brings back the phones and browsers beside the lane's own that were put away, all but `except`, side by side: each gets
+ * Brings back the phones and browsers beside the lane's own that were put away with the lane, all but `except`, side by side: each gets
  * its place in the order the lane lists them. One that can't come back stays put away and is said to: the lane goes on
  * without it. With `whole`, for a wake of the lane, its first phone and its first browser come back or the wake fails, as
  * those on its own row do, unless the config has no app for them.
@@ -253,7 +352,7 @@ export async function bringBackBeside(
   }
   const needed = whole ? firstOfEach(screens) : [];
   const away = screens.filter(({ own, name, park }) => {
-    if (own || name === except || park === null) return false;
+    if (own || name === except || park === null || park.phone) return false;
     return park.state === 'parked' || deadHolder(park, deps.processes) !== null;
   });
   const ends = await sideBySide(
@@ -281,11 +380,16 @@ export function failWith(ends: readonly PromiseSettledResult<unknown>[]): void {
 }
 
 /**
- * Wakes a lane with everything it had, or, given the row of a phone or browser beside its own, that one alone. What stands
- * beside its own comes back alongside, once its own phone has its place: with room for one phone, the lane's own gets it.
+ * Wakes a lane with everything it had, but a phone that was put away by itself. Given the row of a phone or browser beside
+ * its own, or a phone that was put away by itself, it wakes that one alone. What stands beside a lane's own comes back
+ * alongside, once its own phone has its place: with room for one phone, the lane's own gets it.
  */
 export function upWaker(deps: EnvDeps): LaneWaker {
   return async (lane, park, say) => {
+    if (park.phone) {
+      await bringBackPhone(deps, lane, park, say);
+      return;
+    }
     const beside = readTie(stateDir(deps.env), lane.id);
     if (beside) {
       await bringBackNamed(deps, { id: beside.lane, worktree: lane.worktree }, beside.name, say);

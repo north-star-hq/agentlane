@@ -1,3 +1,4 @@
+import { TOOL } from '../name.ts';
 import { shellQuote } from '../registry/format.ts';
 import { UsageError } from '../registry/refusal.ts';
 import { findAndroidSdk, MAESTRO_DRIVER_PACKAGE } from './emulator.ts';
@@ -38,6 +39,12 @@ export interface AdbTools {
   permission(action: 'grant' | 'revoke', pkg: string, permission: string): Promise<void>;
   clearPermissionFlags(pkg: string, permission: string): Promise<void>;
   resetPermissions(): Promise<void>;
+  /** Leaves a mark in the emulator's memory, which only a snapshot saved from here on has. */
+  mark(value: string): Promise<void>;
+  /** The mark in its memory; empty once Android has started again. */
+  marked(): Promise<string>;
+  /** What tells the screen from any other: the last mark, the activity in front and the process of `pkg`. */
+  screen(pkg: string | null): Promise<string>;
   /** What the installed app declares in its manifest. */
   declares(pkg: string): Promise<AppDeclares>;
   packages(): Promise<PackageStates>;
@@ -46,6 +53,9 @@ export interface AdbTools {
   now(): Date;
   sleep(ms: number): Promise<void>;
 }
+
+/** Android keeps a debug property in memory alone, and lets the shell set it. */
+const MARK_PROPERTY = `debug.${TOOL}.saved`;
 
 export interface PackageStates {
   installed: string[];
@@ -85,6 +95,11 @@ export function parseNightMode(text: string): Appearance | undefined {
   const match = /Night mode:\s*(yes|no)/i.exec(text);
   if (!match) return undefined;
   return match[1]?.toLowerCase() === 'yes' ? 'dark' : 'light';
+}
+
+/** The activity in front, as this start of Android knows it; undefined when none is, such as behind a locked screen. */
+export function parseResumedActivity(text: string): string | undefined {
+  return /(?:topResumedActivity|mResumedActivity|ResumedActivity)[=:]\s*(ActivityRecord\{[^}]*\})/.exec(text)?.[1];
 }
 
 export function parseResolvedActivity(text: string): string | undefined {
@@ -209,6 +224,21 @@ export function createAdbTools(serial: string, options: { adb: string; exec?: Ex
     },
     async resetPermissions() {
       await shell(['pm', 'reset-permissions']);
+    },
+    async mark(value) {
+      await shell(['setprop', MARK_PROPERTY, value]);
+    },
+    async marked() {
+      return (await shell(['getprop', MARK_PROPERTY])).trim();
+    },
+    async screen(pkg) {
+      const [mark, activities, app] = await Promise.all([
+        tools.marked(),
+        shell(['dumpsys', 'activity', 'activities']),
+        pkg === null ? null : exec(options.adb, ['-s', serial, 'shell', deviceCommand(['pidof', pkg])]),
+      ]);
+      const front = parseResumedActivity(activities) ?? 'nothing in front';
+      return [mark, front, app?.stdout.trim() ?? ''].join(' ');
     },
     async declares(pkg) {
       return parseAppDeclares(await shell(['dumpsys', 'package', pkg]));

@@ -42,10 +42,12 @@ import { keptByName, keptFrom, sizeOf } from './evidence/files.ts';
 import { addCommand } from './driver/add-command.ts';
 import {
   aimAtScreen,
+  atWork,
   browserRow,
   commandInWords,
   enterCallerLane,
   laneOfCaller,
+  notesAfter,
   onEach,
   resolveCallerLanes,
   severalFailed,
@@ -258,25 +260,42 @@ interface CallOptions {
   json?: boolean;
   /** Set for a call that can't be for several at once. */
   alone?: boolean;
+  /** What the call does, for a `park --on` it is in the way of; the command's name when absent. */
+  doing?: string;
   /** Refuses the call, before it touches anything. */
   check?: (called: readonly CallerLane[]) => void;
 }
 
 /** Does `work` on the phone or browser a call is for, or on each at the same time when it names several. */
-async function onThose(
-  deps: DriverCliDeps,
-  caller: Caller,
-  { uses = true, json = false, alone = false, check }: CallOptions,
-  work: Work,
-): Promise<number> {
+async function onThose(deps: DriverCliDeps, caller: Caller, options: CallOptions, work: Work): Promise<number> {
+  const { uses = true, alone = false, check } = options;
   const called = resolveCallerLanes({ ...caller, counts: uses });
   const [first] = called;
   const several = called.length > 1;
   if (several && alone) throw severalRefused(called, caller.words);
   if (!several) aimAtScreen(first);
   check?.(called);
-  if (!several) return work(uses ? await enterCallerLane(first, wakingOf(deps)) : first, deps);
-  const answers = await onEach(called, uses ? wakingOf(deps) : null, one => answerOf(one, deps, work), failedAnswer);
+  if (!uses) return answerFor(deps, caller, called, null, options, work);
+  const { called: now, done } = atWork(called, options.doing ?? caller.words?.what ?? 'a call');
+  try {
+    return await answerFor(deps, caller, now, wakingOf(deps), options, work);
+  } finally {
+    done();
+    for (const note of await notesAfter(called, deps)) deps.stderr(`${TOOL}: ${note}\n`);
+  }
+}
+
+async function answerFor(
+  deps: DriverCliDeps,
+  caller: Caller,
+  called: readonly [CallerLane, ...CallerLane[]],
+  waking: Waking | null,
+  { json = false }: CallOptions,
+  work: Work,
+): Promise<number> {
+  const [first] = called;
+  if (called.length === 1) return work(waking ? await enterCallerLane(first, waking) : first, deps);
+  const answers = await onEach(called, waking, one => answerOf(one, deps, work), failedAnswer);
   return printSeveral(deps, caller.words?.what ?? 'the call', json, answers);
 }
 
@@ -472,7 +491,8 @@ async function look(args: string[], deps: DriverCliDeps): Promise<number> {
   const seconds = limit.trim() === '' ? Number.NaN : Number(limit);
   const wait = waitFor === undefined ? null : waitOf(waitFor, seconds, { option: '--wait-for', limit: `--timeout ${limit}` });
   const caller = { ...callerOf(deps, 'look', args, values, kindOf(values)), takesAll: true };
-  return onThose(deps, caller, { json: values.json }, (resolved, to) => {
+  const waits = waitFor === undefined ? {} : { doing: `look --wait-for ${JSON.stringify(waitFor)}` };
+  return onThose(deps, caller, { json: values.json, ...waits }, (resolved, to) => {
     const doing = `look waited for ${JSON.stringify(waitFor)}`;
     const shown = (still: () => void) => showScreen(to, resolved, lookArgs, { wait, still, json: values.json });
     return wait ? whileWaiting(resolved, to.processes, doing, shown) : shown(() => undefined);
@@ -551,6 +571,7 @@ async function run(args: string[], deps: DriverCliDeps): Promise<number> {
   let envs = new Map<string, Record<string, string>>();
   const options: CallOptions = {
     json: values.json,
+    ...(runArgs.file === undefined ? {} : { doing: `run ${path.basename(runArgs.file)}` }),
     check: called => {
       envs = flowEnvs(called, env, values['app-id']);
     },
@@ -1030,7 +1051,8 @@ async function device(args: string[], deps: DriverCliDeps): Promise<number> {
   });
   let input: Promise<string> | undefined;
   const stdin = () => (input ??= readAll(deps.stdin));
-  return onThose(deps, callerOf(deps, 'device', args, values, 'device'), {}, (resolved, to) =>
+  const doing = positionals[0] === undefined ? 'device' : `device ${positionals[0]}`;
+  return onThose(deps, callerOf(deps, 'device', args, values, 'device'), { doing }, (resolved, to) =>
     controlDevice(to, resolved, positionals, stdin),
   );
 }

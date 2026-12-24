@@ -66,6 +66,7 @@ import { realServiceSystem } from './services/system.ts';
 import type { Teardown } from './up/release.ts';
 import { laneDir, LANE_FILES_KEEP_MS, noteGivenBack, pruneEndedLaneFiles } from './up/lane-files.ts';
 import { deadHolder } from './up/park.ts';
+import { runPark } from './park-cli.ts';
 import { tearDownLane, tearDownScreen } from './up/release.ts';
 import { tearDownEndedResources } from './up/resources.ts';
 import { slimEmulator } from './up/emulator.ts';
@@ -97,7 +98,7 @@ export interface CliDeps {
   passBy?: () => void;
 }
 
-export const REGISTRY_COMMANDS = ['claim', 'release', 'keep', 'status', 'lanes', 'touch', 'reap', 'prune'] as const;
+export const REGISTRY_COMMANDS = ['claim', 'release', 'park', 'keep', 'status', 'lanes', 'touch', 'reap', 'prune'] as const;
 
 export const REGISTRY_HELP: UsageGroup<(typeof REGISTRY_COMMANDS)[number]> = {
   title: 'Lanes:',
@@ -133,6 +134,18 @@ export const REGISTRY_HELP: UsageGroup<(typeof REGISTRY_COMMANDS)[number]> = {
                --lane <id>           the same as release <id>
                --force               with an id: release it even if its owner is alive or can't be judged;
                                      for an ended lane, drop the record of a teardown that fails again
+`,
+    park: `  park       Put an Android phone of this session's lane away between checks, to free its memory:
+             ${TOOL} park --on android. The emulator saves what it is at and shuts down. The lane stays
+             up with its servers, its data and its other phones and browsers, and still counts the
+             phone as its own: a call that names it brings it back, on the same screen. When another
+             lane used that emulator meanwhile, the phone comes back as up leaves it, and the answer
+             says what was lost. Nothing on the phone goes on while it is away, a background job
+             neither. Refused while a command, a wait, a recording or up uses the phone. An iPhone
+             and a browser can't be saved like this; for those there is release --on.
+               --on <name>           the phone to put away; not needed for a lane's only phone
+               --worktree <dir>      the folder whose lane to use (default: this git worktree)
+               --json                print what it did as JSON
 `,
     keep: `  keep       Hold this session's lane for this folder up while a person looks at the running
              app, so it is not parked until the hold ends, however long since its last call:
@@ -303,9 +316,9 @@ function parkLines(park: ParkStatus, now: number, screens: readonly ScreenStatus
   return [head, ...park.problems.map(p => `      problem      ${p}`)];
 }
 
-/** The names of the phones and browsers that a call on the lane itself doesn't bring back, only one by their name. */
+/** The names of the phones and browsers beside the lane's own that were put away with the lane. */
 function awayByName(screens: readonly ScreenStatus[]): string[] {
-  return screens.filter(s => !s.own && s.state === 'put away').map(s => s.name);
+  return screens.filter(s => !s.own && s.state === 'put away' && !s.alone).map(s => s.name);
 }
 
 function goneLine(gone: LaneGone, c: LaneStatus, now: number): string {
@@ -324,7 +337,7 @@ function holdLine(hold: LaneHold, now: number): string {
 }
 
 /** A phone or browser of a lane that has more than its own, by name. */
-function screenLine({ name, app, state, device, deviceState, browser }: ScreenStatus): string {
+function screenLine({ name, app, state, device, deviceState, browser, alone }: ScreenStatus, now: number): string {
   const head = `      ${name.padEnd(12)} ${state.padEnd(9)}${app === null ? '' : `  app ${app}`}`;
   if (browser) {
     const stream = browser.streamPort === null ? '' : `, stream port ${String(browser.streamPort)}`;
@@ -332,9 +345,12 @@ function screenLine({ name, app, state, device, deviceState, browser }: ScreenSt
   }
   if (!device) return head;
   const kind = `${device.name} (${device.deviceTypeName}, ${device.runtimeName})`;
-  return state === 'running'
-    ? `${head}  ${kind} ${device.serial ?? device.id}  ${deviceState ?? ''}`
-    : `${head}  ${kind} went back to the pool; the next use of ${name} brings a phone back`;
+  if (state === 'running') return `${head}  ${kind} ${device.serial ?? device.id}  ${deviceState ?? ''}`;
+  if (alone?.state === 'parked') {
+    const how = alone.used ? 'as up leaves it, since another lane or run used its emulator' : 'on the same screen';
+    return `${head}  ${kind} saved by park ${formatTime(alone.since)} (${formatAge(now - alone.since)} ago); the next use of ${name} brings it back, ${how}`;
+  }
+  return `${head}  ${kind} went back to the pool; the next use of ${name} brings a phone back`;
 }
 
 function laneLines(c: LaneStatus, sessionName: SessionNames, now: number): string[] {
@@ -350,7 +366,7 @@ function laneLines(c: LaneStatus, sessionName: SessionNames, now: number): strin
   ];
   if (c.phonesAndBrowsers) {
     lines.push(
-      ...c.phonesAndBrowsers.flatMap(s => [screenLine(s), ...s.problems.map(p => `      problem      ${s.name}: ${p}`)]),
+      ...c.phonesAndBrowsers.flatMap(s => [screenLine(s, now), ...s.problems.map(p => `      problem      ${s.name}: ${p}`)]),
     );
   } else if (c.device) {
     lines.push(
@@ -1040,6 +1056,8 @@ async function dispatch(command: string, args: string[], deps: CliDeps): Promise
       if (values.on !== undefined && folder !== null) return await releaseOne(deps, who, folder, values.on, values.json);
       return releaseLanes(deps, who, { id, force: values.force, folder }, values.json);
     }
+    case 'park':
+      return runPark(args, deps);
     case 'status':
     case 'lanes': {
       const { values } = parseArgs({ args, strict: true, options: { json: { type: 'boolean', default: false } } });

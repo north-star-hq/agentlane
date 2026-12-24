@@ -21,7 +21,7 @@ export function checkedOf(
   screen: Pick<LaneScreen, 'name' | 'platform' | 'app' | 'own' | 'row' | 'state'>,
   config?: ProjectConfig,
 ): Checked {
-  const { name, platform, own, row } = screen;
+  const { name, platform, row } = screen;
   const again = `${CLI} up${upOptionsFor(located, screen, screens)}`;
   let view: Checked['config'];
   try {
@@ -37,7 +37,7 @@ export function checkedOf(
     lane: seenFrom(lane, screen),
     row: row.id,
     installed: readRowRecord(laneDir(stateDir, row.id))?.installed,
-    ...(!own && screen.state === 'put away' ? { away: true } : {}),
+    ...(screen.state === 'put away' ? { away: true } : {}),
     up: again,
   };
 }
@@ -54,6 +54,7 @@ export function goneFix(error: NoSuchApp, { name, own }: Pick<LaneScreen, 'name'
  */
 export function laneChecked(view: LaneView, record: UpRecord | null): Checked[] {
   const row = view.screens.find(s => s.own)?.row;
+  const alone = view.screens.find(s => s.own && s.park?.phone);
   const recorded = ownPlatforms(record);
   const held = recorded.find(platform => platform === view.lane.device?.platform);
   const kept = recorded.filter(platform => platform === WEB_PLATFORM || held === undefined || platform === held);
@@ -63,7 +64,7 @@ export function laneChecked(view: LaneView, record: UpRecord | null): Checked[] 
     app: null,
     own: true,
     row: row ?? { ...view.lane, token: '' },
-    state: 'running' as const,
+    state: platform === alone?.platform ? alone.state : ('running' as const),
   }));
   return [...own, ...view.screens.filter(s => !s.own)].map(screen => checkedOf(view, screen));
 }
