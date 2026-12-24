@@ -16,15 +16,21 @@ Pool devices belong to agentlane, not to a project: simulators named `agentlane-
 
 The pool never touches a simulator or emulator you made yourself. Emulators run headless, without a window, audio or boot animation, and keep Android's Quick Boot snapshot, so a pool emulator that has booted once comes back in seconds. A lane releases its device by shutting it down, and so does a lane that parks after 30 minutes without a call; the next call gets it, or another pool device, back. [`park --on`](lanes.md#putting-an-android-phone-away) puts one Android phone away on request while its lane stays up.
 
-On a Mac, agentlane starts emulators with two settings of its own. They draw on the Mac's GPU, with the Android emulator's own `-gpu host`, since an emulator with no window otherwise draws on the processor. And they have [less memory](#lighter-emulators) than the emulator would choose.
+On a Mac, agentlane starts emulators with settings of its own:
 
-An emulator that exits when it starts this way is started again with the memory the emulator chooses, and if it still exits, without the GPU too. One that hangs is started again with neither. All of that is in the same claim, and the claim says what it did. An emulator counts as hung when its Android has never answered `adb` 2 minutes 30 seconds after it started, not counting time the Mac slept. When the claim that started it was cut short, the next claim for the lane does the same. Releasing the lane ends a hung emulator too, which takes about a minute.
+- **They draw on the Mac's GPU**, with the Android emulator's own `-gpu host`, since an emulator with no window otherwise draws on the processor.
+- **They have [less memory](#lighter-emulators)** than the emulator would choose.
+- **They send data over `adb` in packets of 16 KB**, where Android's own are 64 KB. This keeps the emulator connected while Maestro reads the screen or `adb pull` copies a large file. For each large packet Android needs a bigger piece of free memory, and when it finds none it drops the connection, so a flow fails halfway. This setting comes with the other two: an emulator that starts with neither of them is left as the Android emulator makes it.
+
+An emulator that is already running when you update agentlane gets these settings the next time it starts.
+
+An emulator that exits when it starts with these settings is started again with the memory the emulator chooses, and if it still exits, without the GPU too. One that hangs is started again with neither. All of that is in the same claim, and the claim says what it did. An emulator counts as hung when its Android has never answered `adb` 2 minutes 30 seconds after it started, not counting time the Mac slept. When the claim that started it was cut short, the next claim for the lane does the same. Releasing the lane ends a hung emulator too, which takes about a minute.
 
 Emulators on that Mac then start without the setting that failed until you update the Android emulator. After a hang that is both, since nothing tells which it was. They also do once an emulator's Android has answered `adb` but not booted within the 5 minutes a claim waits. That claim fails, and the next one starts the emulator again without those settings. While emulators start that way, `up`'s `background services` step and `doctor`'s line of that name say so, with the reason. To try a setting again sooner, delete the file they name, `no-gpu.json` or `no-small-memory.json`.
 
 A claim says so when its emulator hasn't booted after 30 seconds.
 
-An emulator can't load a snapshot it saved with other settings. The first start of each pool emulator after you update agentlane is therefore a cold one, and so is each start where projects on different settings take turns with one emulator: one on agentlane 0.8.0 or older and one on a newer version, or one that keeps [everything on](#lighter-emulators) and one that doesn't. Such a start took 14 to 24 s here, against 6 to 7 s from a snapshot. Update agentlane in every project on the Mac to avoid that.
+An emulator can't load a snapshot saved with another amount of memory. And Android goes on from a snapshot with the packets it had when that was saved, so agentlane skips one saved by a version that didn't set them. The first start of each pool emulator after you update agentlane is therefore a cold one, and so are starts where projects on different settings take turns with one emulator: one on agentlane 0.8.0 or older and one on a newer version, or one that keeps [everything on](#lighter-emulators) and one that doesn't. Such a start took 14 to 24 s here, against 6 to 7 s from a snapshot, which the emulator goes back to from the next start on. Update agentlane in every project on the Mac to avoid taking turns with an older version.
 
 ## How a new simulator starts fast
 
