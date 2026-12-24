@@ -1,18 +1,16 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { test, type TestContext } from 'node:test';
+import { test } from 'node:test';
 import { DeviceBackendError } from '../../src/devices/backend.ts';
 import { Unmet } from '../../src/up/preflight.ts';
 import { asMobile, loadLaneConfig } from '../../src/project/config.ts';
-import { resolveOwner } from '../../src/registry/owner.ts';
-import { Registry } from '../../src/registry/registry.ts';
 import { runnerToken } from '../../src/registry/screens.ts';
 import { laneDir, readUpRecord, writeUpRecord } from '../../src/up/lane-files.ts';
 import { signInApp, up } from '../../src/up/up.ts';
 import type { FakeDevices } from '../support/fakes.ts';
-import { call, laneIds, lines, PHONES, phones, screen, screenStates, servers } from '../support/two-phones.ts';
-import { CONFIG, failures, OPTIONS, parkIdle, registry, sleeper, until, world, type World } from '../support/up-world.ts';
+import { call, claimedElsewhere, laneIds, lines, PHONES, phones, screen, screenStates, servers } from '../support/two-phones.ts';
+import { CONFIG, failures, OPTIONS, parkIdle, registry, until, world, type World } from '../support/up-world.ts';
 
 for (const joined of ['ios', 'web'] as const) {
   test(`an emulator that doesn't boot is given back alone once ${joined} has joined the lane its up made`, async t => {
@@ -75,24 +73,6 @@ test('an up refused before its build gives back its own phone alone once another
   assert.deepEqual(laneIds(w), [kept.lane.id]);
   assert.deepEqual(screenStates(w, kept.lane.id), ['ios running']);
 });
-
-/** Has another session claim a simulator for a folder of its own, and gives its id. */
-async function claimedElsewhere(t: TestContext, w: World): Promise<string> {
-  const session = sleeper();
-  t.after(() => session.kill('SIGKILL'));
-  const folder = path.join(w.root, 'theirs');
-  fs.mkdirSync(folder);
-  const { env, processes, ports, devices, clock, selfPid } = w.deps({ owner: session.pid ?? 0 });
-  const opened = Registry.open({ dir: w.state, processes, ports, devices, clock });
-  try {
-    const owner = resolveOwner(env, processes, selfPid);
-    const place = { owner, worktree: folder, projectRoot: folder, services: [], waitMs: 0 };
-    const { lane } = await opened.claim({ ...place, device: { platform: 'ios' } });
-    return lane.device?.id ?? '';
-  } finally {
-    opened.close();
-  }
-}
 
 for (const [step, joins] of [
   ['setLocation', true],
@@ -205,20 +185,27 @@ test("a phone that an older agentlane's up dropped from up.json keeps its server
   assert.match(all.said, /^ok {4}service push: /m);
 });
 
+interface OwnParts {
+  app?: object;
+  hooks?: object;
+  /** What the app calls its bundler, instead of the app's own name. */
+  bundler?: string;
+}
+
 /** An `agentlane.json` in a folder of its own for each of two apps, each with a bundler of its own and the api shared. */
-function twoApps(w: World, own: (name: string) => { app?: object; hooks?: object } = () => ({})): (name: string) => string {
+function twoApps(w: World, own: (name: string) => OwnParts = () => ({})): (name: string) => string {
   const at = (name: string) => path.join(w.project, name);
   for (const name of ['rider', 'driver']) {
     fs.mkdirSync(at(name));
     for (const file of ['app.json', 'metro.mjs', 'server.mjs']) fs.copyFileSync(at(file), path.join(at(name), file));
+    const { app, hooks, bundler = name } = own(name);
     const metro = {
       ...CONFIG.services.metro,
-      start: `AGENTLANE_METRO_PORT="$AGENTLANE_${name.toUpperCase()}_PORT" exec node metro.mjs`,
+      start: `AGENTLANE_METRO_PORT="$AGENTLANE_${bundler.toUpperCase()}_PORT" exec node metro.mjs`,
     };
-    const { app, hooks } = own(name);
     const config = {
-      app: { ...PHONES.app, bundler: name, ...app },
-      services: { [name]: metro, api: CONFIG.services.api },
+      app: { ...PHONES.app, bundler, ...app },
+      services: { [bundler]: metro, api: CONFIG.services.api },
       hooks: {
         setup: 'mkdir -p node_modules',
         build: `echo "$AGENTLANE_ON by ${name}" >> ../builds.log; ${PHONES.hooks.build}`,
@@ -232,10 +219,13 @@ function twoApps(w: World, own: (name: string) => { app?: object; hooks?: object
 
 test('phones of two configs in one worktree share a lane: each is judged, and brought back, by its own', async t => {
   const w = world(t);
-  const at = twoApps(w);
+  const at = twoApps(w, name => ({ hooks: { teardown: `echo ${name} >> ../teardowns.log` } }));
   const { lane } = await up(w.deps({ cwd: at('rider') }), { ...OPTIONS, platform: 'ios' });
-  const joined = await up(w.deps({ cwd: at('driver') }), { ...OPTIONS, platform: 'android' });
-  assert.equal(joined.lane.id, lane.id);
+  const joined = await call(w, 'up', ['--platform', 'android'], { cwd: at('driver') });
+  assert.equal(joined.code, 0, joined.said);
+  assert.deepEqual(laneIds(w), [lane.id]);
+  const shares = /driver\/agentlane\.json and \S+rider\/agentlane\.json each start a service called api their own way/;
+  assert.equal(joined.said.split('\n').filter(line => shares.test(line)).length, 1, joined.said);
   const check = async () => {
     for (const name of ['rider', 'driver']) {
       const all = await call(w, 'doctor', [], { cwd: at(name) });
@@ -248,9 +238,46 @@ test('phones of two configs in one worktree share a lane: each is judged, and br
   const built = lines(w, 'builds.log').length;
   const woken = await call(w, 'exec', ['--', 'true'], { cwd: at('rider') });
   assert.equal(woken.code, 0, woken.said);
+  assert.doesNotMatch(woken.said, shares);
   assert.deepEqual(lines(w, 'builds.log').slice(built).sort(), ['android by driver', 'ios by rider']);
   await check();
+  assert.equal((await registry(w, 'release')).code, 0);
+  assert.deepEqual(lines(w, 'teardowns.log').sort(), ['driver', 'rider']);
 });
+
+for (const [when, platform] of [
+  ['on a phone beside it', 'ios'],
+  ['on the same phone', 'android'],
+  ["while the first one's phone boots", 'ios'],
+] as const) {
+  test(`an app never gets the bundler of another by the same name, when it comes up ${when}`, async t => {
+    const w = world(t);
+    const at = twoApps(w, () => ({ bundler: 'metro' }));
+    const emulators = w.deps().devices.android as FakeDevices;
+    const boot = Promise.withResolvers<undefined>();
+    let booting = false;
+    if (when.startsWith('while')) {
+      emulators.onBoot = () => {
+        booting = true;
+        return boot.promise;
+      };
+    } else boot.resolve(undefined);
+    const rider = call(w, 'up', ['--platform', 'android'], { cwd: at('rider') });
+    if (when.startsWith('while')) await until(() => booting, 20_000);
+    else await rider;
+    const driver = await call(w, 'up', ['--platform', platform], { cwd: at('driver') });
+    boot.resolve(undefined);
+    const ended = { rider: await rider, driver };
+    const [won, lost] = when.startsWith('while') ? (['driver', 'rider'] as const) : (['rider', 'driver'] as const);
+    assert.equal(ended[won].code, 0, ended[won].said);
+    assert.equal(ended[lost].code, 2, ended[lost].said);
+    assert.match(ended[lost].said, /each start a server of their own called metro, and a lane runs one by each name/);
+    const [lane = ''] = laneIds(w);
+    assert.deepEqual(screenStates(w, lane), [won === 'driver' ? 'ios running' : 'android running']);
+    const again = await call(w, 'up', ['--platform', won === 'driver' ? 'ios' : 'android'], { cwd: at(won) });
+    assert.equal(again.code, 0, again.said);
+  });
+}
 
 test("the first phone of a second config's app is signed in, whatever phones the lane has for another app", async t => {
   const w = world(t);

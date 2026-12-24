@@ -102,7 +102,7 @@ npx agentlane up --on admin,driver  # the admin site and the driver app beside i
 
 **Changing the list.** A lane remembers which app each phone and browser is for. When one of those apps is renamed or removed, the lane keeps its data, its services and its other apps, also after it was parked. A renamed app counts as a new one. `up` and `device reset-app` refuse for the phone or browser whose app is gone. `exec` still runs there, without that app's own values. Each says how to give the phone or browser back, and which command opens an app that is listed.
 
-**A config for each app.** In a monorepo, each app's folder can have an `agentlane.json` of its own instead. Both apps can be up in one worktree's lane. `doctor` checks each by its own config, and a parked lane brings each back with its own hooks. A service that both configs name is one server, so `api` in both is shared. Two apps that each load from a server of their own need a name for each: `up` refuses a second `metro` that starts something else.
+**A config for each app.** In a monorepo, each app's folder can have an `agentlane.json` of its own instead. Both apps can be up in one worktree's lane. `doctor` checks each by its own config, and a parked lane brings each back with its own hooks. A service that both configs name is one server, so `api` in both is shared. When the two start it with other commands or in other folders, `up` says so as the second app joins, and the one that started first serves both. Two apps that each load from a server of their own need a name for each. `up` refuses a second `metro` that starts something else, also when both apps come up at once, and when the second app would take over the first one's phone while its `metro` still runs.
 
 ## services
 

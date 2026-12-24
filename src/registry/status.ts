@@ -12,7 +12,7 @@ import { pendingTeardowns } from './resources.ts';
 import { memoryOf, memoryPids, platformMemory } from './memory.ts';
 import { BESIDE_KEY_GLOB, endedFromHistory, loadLaneInfo } from './rows.ts';
 import type { LaneScreen } from './screens.ts';
-import { screensOf, tieOf } from './screens.ts';
+import { countedScreens, tieOf } from './screens.ts';
 import { readShared } from './shared.ts';
 import type { Row, Store } from './store.ts';
 import { int, optText, text } from './store.ts';
@@ -188,7 +188,7 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
     return { name, platform, app, own, state, problems, device, deviceState, browser, ...(alone ? { alone } : {}) };
   };
   const phonesAndBrowsers = (id: string): Pick<LaneStatus, 'phonesAndBrowsers'> => {
-    const screens = named ? screensOf(db, id) : [];
+    const screens = named ? countedScreens(db, sources.dir, id) : [];
     return screens.some(s => !s.own || s.park?.phone) ? { phonesAndBrowsers: screens.map(s => screenStatus(id, s)) } : {};
   };
   report.lanes = lanes.map((lane): LaneStatus => {

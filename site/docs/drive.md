@@ -19,7 +19,7 @@ npx agentlane look --on all                        # every screen
 
 `look`, `run`, `screenshot`, `record`, `evidence`, `device` and `driver` take it, and so do the [MCP tools](mcp.md), in a field called `on`. Every answer then starts with the name it came from. A command that leaves out the name when more than one phone or browser fits reads and changes nothing, and prints the same command for each of them. `run` and `device` need a phone, so one phone beside two browsers needs no name for those.
 
-A platform's name also finds the only phone or browser of its kind, whatever it is called. A name the lane doesn't have is refused with the names it has, and is never created. A phone that was put away still counts, and naming it brings it back. One that you gave back with `release --on` doesn't.
+A platform's name also finds the only phone or browser of its kind, whatever it is called. A name the lane doesn't have is refused with the names it has, and is never created. A phone that was put away still counts, and naming it brings it back. One that the lane [came back without](lanes.md#parking) counts too, and naming it says how to get it back. One that you gave back with `release --on` doesn't.
 
 Each phone has a driver of its own, so you can read one while a flow runs on the other. The steps it records and the files it keeps are its own too.
 

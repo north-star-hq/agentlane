@@ -615,6 +615,18 @@ test('a command runs and keeps its exit code when nothing can be read or kept of
   assert.match(tests.said.join('\n'), /unverified: Playwright did not tell agentlane where its tests point/);
 });
 
+test("a Playwright config that goes by the lane's id sees it in doctor too, in a lane with a second browser", LIMIT, async t => {
+  const s = await site(t);
+  const seller = await up(s.w.deps(), { ...OPTIONS, platform: 'web', on: 'seller' });
+  assert.equal(seller.doctor.ok, true, failures(seller));
+  const mine = `process.env.AGENTLANE_LANE === '${seller.lane.id}' && process.env.PLAYWRIGHT_TEST_BASE_URL`;
+  playwrightConfig(s.w.project, `${mine} || 'http://localhost:${String(FIXED)}'`);
+  await s.foreign(FIXED);
+  const doctor: string[] = [];
+  assert.equal(await runUpCommand('doctor', [], s.w.deps(), text => doctor.push(text)), 0, doctor.join(''));
+  assert.match(doctor.join(''), /^ok {4}tests playwright\.config\.ts: /m);
+});
+
 test('doctor names the Playwright configs it did not check, and why', LIMIT, async t => {
   const s = await site(t);
   for (const name of ['', '-a', '-b', '-c', '-d', '-e'])

@@ -251,8 +251,9 @@ async function runTeardownHook(deps: TeardownDeps, at: Ended, file: string, seve
 }
 
 /**
- * Undoes all a lane has started, on each of its phones and browsers, and runs the project's teardown hook once. From here
- * on no phone or browser can be added to the lane, and one that a call is still preparing is waited for first.
+ * Undoes all a lane has started, on each of its phones and browsers, and runs the teardown hook of each config it was
+ * brought up with once. From here on no phone or browser can be added to the lane, and one that a call is still preparing
+ * is waited for first.
  */
 export async function tearDownLane(
   deps: TeardownDeps,

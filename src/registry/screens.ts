@@ -7,15 +7,19 @@ import { ALL_ON_NAME, ON_NAME_PATTERN, RESERVED_ON_NAMES } from '../on-names.ts'
 import type { ProjectPlatform } from '../project/config.ts';
 import type { LanePark } from './parks.ts';
 import { readPark, readPhonePark } from './parks.ts';
-import { LAST_CALL_FILE, lanesRoot } from './paths.ts';
+import { LAST_CALL_FILE, lanesRoot, UP_FILE } from './paths.ts';
 import { UsageError } from './refusal.ts';
 import { loadLane } from './rows.ts';
 import type { Row } from './store.ts';
 import { optText, text } from './store.ts';
 import type { Lane } from './types.ts';
 
-/** `put away`: it gave its phone back or stopped its browser, stays the lane's, and comes back when it is next used. */
-export type ScreenState = 'running' | 'put away';
+/**
+ * `put away`: it gave its phone back or stopped its browser, stays the lane's, and comes back when it is next used. `lost`: a
+ * phone of the lane's own that the lane came back without, which counts as the lane's until it is brought up again or given
+ * back.
+ */
+export type ScreenState = 'running' | 'put away' | 'lost';
 
 /** A phone or browser of a lane, under the name `--on` takes. */
 export interface LaneScreen {
@@ -88,7 +92,7 @@ export function insertTie(db: DatabaseSync, id: string, tie: ScreenTie): void {
   );
 }
 
-/** Every phone and browser of the lane, its own row's first, those that were put away included. */
+/** Every phone and browser the lane has, its own row's first, those that were put away included. */
 export function screensOf(db: DatabaseSync, laneId: string): LaneScreen[] {
   const own = loadLane(db, laneId);
   if (!own) return [];
@@ -114,6 +118,41 @@ export function screensOf(db: DatabaseSync, laneId: string): LaneScreen[] {
     screens.push({ name, platform, app, own: false, row, state: away ? 'put away' : 'running', park: rowPark });
   }
   return screens;
+}
+
+/** What `up` recorded of the lane's own row, as far as it says which phone the lane has there. */
+interface OwnRecord {
+  platform?: ProjectPlatform | null;
+  platforms?: ProjectPlatform[];
+  released?: ProjectPlatform[];
+  lostClaim?: ProjectPlatform;
+}
+
+/** The platform of the phone on the lane's own row, by what `up` recorded: the one it brought up there and nobody gave back. */
+function recordedPhone(stateDir: string, laneId: string): ProjectPlatform | null {
+  try {
+    const { platform, platforms, released, lostClaim } = JSON.parse(
+      fs.readFileSync(path.join(lanesRoot(stateDir), laneId, UP_FILE), 'utf8'),
+    ) as OwnRecord;
+    const up = platforms ?? (platform ? [platform] : []);
+    return up.findLast(p => p !== 'web' && !released?.includes(p)) ?? lostClaim ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Every phone and browser that counts as the lane's: those it has, and in a lane that has another phone the one it came back
+ * without, so that a call that names none doesn't go to the phone that is left.
+ */
+export function countedScreens(db: DatabaseSync, stateDir: string, laneId: string): LaneScreen[] {
+  const screens = screensOf(db, laneId);
+  const phones = screens.filter(s => s.platform !== 'web');
+  if (phones.length === 0 || phones.some(s => s.own)) return screens;
+  const name = recordedPhone(stateDir, laneId);
+  const row = loadLane(db, laneId);
+  if (name === null || !row || screens.some(s => s.name === name)) return screens;
+  return [{ name, platform: name, app: null, own: true, row, state: 'lost', park: readPark(db, laneId) }, ...screens];
 }
 
 /**

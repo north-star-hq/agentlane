@@ -63,14 +63,20 @@ export function checkedOf(view: LaneView, screen: Screen, config?: ProjectConfig
 /**
  * Every phone and browser the lane has, or should have since `up` brought it up for them: its own first. One the lane's own
  * row should hold and doesn't is among them, but not a phone that agentlane 0.8.0 or earlier replaced there with one of the
- * other platform, which it left in the record.
+ * other platform, which it left in the record. In a lane with nothing beside its own row, one that is missing counts only
+ * when the last `up` was for it.
  */
 export function laneChecked(view: LaneView, record: UpRecord | null): Checked[] {
   const row = view.screens.find(s => s.own)?.row;
   const alone = view.screens.find(s => s.own && s.park?.phone);
   const recorded = ownPlatforms(record);
   const held = recorded.find(platform => platform === view.lane.device?.platform);
-  const kept = recorded.filter(platform => platform === WEB_PLATFORM || held === undefined || platform === held);
+  const hasBeside = view.screens.some(s => !s.own);
+  const isDue = (platform: UpFor['platform']) =>
+    hasBeside || platform === record?.platform || view.screens.some(s => s.platform === platform);
+  const kept = recorded.filter(
+    platform => (platform === WEB_PLATFORM || held === undefined || platform === held) && isDue(platform),
+  );
   const own = kept.map(platform => ({
     name: platform,
     platform,
