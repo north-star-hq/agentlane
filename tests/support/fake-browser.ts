@@ -122,11 +122,12 @@ export class FakeBrowser implements BrowserTools {
     env: NodeJS.ProcessEnv,
     cwd: string,
     session: string,
+    up: () => string,
     on: string | null,
   ): BrowserControl {
     const fake = new FakeControl(this, driver, shim, env);
     return driver === 'playwright' && this.playwrightCli
-      ? playwrightControl(playwrightCli(this, fake, env, cwd), cwd, session, on)
+      ? playwrightControl(playwrightCli(this, fake, env, cwd), cwd, session, up, on)
       : fake;
   }
 

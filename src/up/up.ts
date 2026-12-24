@@ -172,6 +172,7 @@ import {
 import { inTurn, simulatorSettingsTurn, type SetupTurn } from './turns.ts';
 import { LANE_WAIT_MS, settleWake, takeLane, type LaneEntry, type WakeHandle } from './wake.ts';
 import { bringBackBeside, bringBackOwn, bringBackRest } from './waker.ts';
+import { upForRow } from './up-command.ts';
 
 /** How long `up` queues for a pool device when not told otherwise. */
 export const UP_WAIT_MS = 600_000;
@@ -1194,7 +1195,8 @@ async function browserSteps(
   );
   if (opened.how !== 'hook') {
     if (!opened.maybeSignedOut) return null;
-    return signedOutNote({ name, cli: SHIM[row.browser.driver], hook: hasHook, justAdded });
+    const up = upForRow(browserCtx.stateDir, row, 'browser');
+    return signedOutNote({ name, cli: SHIM[row.browser.driver], up, hook: hasHook, justAdded });
   }
   await run.step(
     'signin',

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
+import { runDriverCommand, type DriverCliDeps } from '../../src/driver-cli.ts';
 import { systemProcesses } from '../../src/processes.ts';
 import { asMobile, loadLaneConfig } from '../../src/project/config.ts';
 import { readRegistryStatus, readScreens, Registry } from '../../src/registry/registry.ts';
@@ -12,6 +14,7 @@ import type { Lane } from '../../src/registry/types.ts';
 import { Unmet } from '../../src/up/preflight.ts';
 import { relaunchApp, signInApp, up } from '../../src/up/up.ts';
 import { settleWake, takeLane } from '../../src/up/wake.ts';
+import { upWaker } from '../../src/up/waker.ts';
 import type { FakeDevices } from '../support/fakes.ts';
 import { BUNDLE, CONFIG, failures, OPTIONS, parkIdle, registry, until, world, type World } from '../support/up-world.ts';
 
@@ -378,6 +381,83 @@ for (const tried of [false, true]) {
     assert.deepEqual(lines(w, 'data.log'), [`create ${lane.id}`]);
   });
 }
+
+async function drive(w: World, args: string[], over: Partial<DriverCliDeps> = {}): Promise<{ code: number; said: string }> {
+  const deps = w.deps();
+  const { env, cwd, processes, sim, adb } = deps;
+  const out: string[] = [];
+  const say = (text: string) => out.push(text);
+  const [command = '', ...rest] = args;
+  const code = await runDriverCommand(command, rest, {
+    ...{ env, cwd, processes, browser: w.browser, wake: upWaker(deps), ...(sim ? { sim } : {}), ...(adb ? { adb } : {}) },
+    ...{ stdout: say, stderr: say, stdin: new PassThrough(), output: new PassThrough() },
+    relaunch: () => Promise.reject(new Error('it does not launch')),
+    signIn: () => Promise.resolve(null),
+    ...over,
+  });
+  return { code, said: out.join('') };
+}
+
+/** Runs the one `up` that `said` prints, and gives what the lane has then. */
+async function paste(w: World, lane: string, said: string): Promise<string[]> {
+  const printed = new Set([...said.matchAll(/agentlane up((?: --\w+ \w+)*)/g)].map(([, options = '']) => options.trim()));
+  assert.equal(printed.size, 1, said);
+  const ran = await call(w, 'up', [...printed].join('').split(' ').filter(Boolean));
+  assert.equal(ran.code, 0, ran.said);
+  return readScreens(w.state, lane).map(s => s.name);
+}
+
+test("in a lane with the project's other phone alone, the up each message prints brings up that phone and adds none", async t => {
+  const w = world(t);
+  phones(w);
+  const { lane } = await up(w.deps(), { ...OPTIONS, platform: 'android' });
+  const reset = await drive(w, ['device', 'reset-app']);
+  assert.match(reset.said, /it does not launch/);
+  assert.deepEqual(await paste(w, lane.id, reset.said), ['android']);
+
+  await parkIdle(w, lane.id);
+  const bar = path.join(w.project, 'no-android-signin');
+  fs.writeFileSync(bar, '');
+  const asleep = await drive(w, ['device', 'appearance', 'dark']);
+  assert.match(asleep.said, /the lane stays parked/);
+  fs.rmSync(bar);
+  assert.deepEqual(await paste(w, lane.id, asleep.said), ['android']);
+});
+
+test('in a lane with a browser alone, the up a failing browser prints opens it again and adds no phone', async t => {
+  const w = world(t);
+  phones(w);
+  w.browser.playwrightCli = true;
+  const { lane } = await up(w.deps(), { ...OPTIONS, platform: 'web' });
+  w.browser.failing.add('snapshot');
+  const looked = await drive(w, ['look']);
+  assert.match(looked.said, /playwright-cli snapshot exited 1/);
+  w.browser.failing.clear();
+  assert.deepEqual(await paste(w, lane.id, looked.said), ['web']);
+});
+
+test('reset-app for a phone the lane no longer has as it wakes wipes nothing, and without a name it is for the one it has', async t => {
+  const w = world(t);
+  phones(w);
+  const { lane } = await up(w.deps(), { ...OPTIONS, platform: 'android' });
+  const dir = laneDir(w.state, lane.id);
+  const record = readUpRecord(dir);
+  assert.ok(record);
+  const wiped = () => [...w.emulators.values()].flatMap(phone => phone.calls).filter(line => line.startsWith('pm clear ')).length;
+  for (const on of [['--on', 'ios'], []]) {
+    writeUpRecord(dir, { ...record, platforms: ['ios', 'android'] });
+    await parkIdle(w, lane.id);
+    await wakeAsBefore(w, lane);
+    const before = wiped();
+    const { code, said } = await drive(w, ['device', 'reset-app', ...on]);
+    assert.notEqual(code, 0, said);
+    assert.equal(wiped() - before, on.length === 0 ? 1 : 0, said);
+    assert.match(
+      said,
+      on.length === 0 ? /up --platform android launches it/ : /no longer has ios\nto recover: .* up --platform ios /,
+    );
+  }
+});
 
 test('a phone given back stays away when the lane wakes, whatever was added since, and doctor never says to release the lane', async t => {
   const w = world(t);

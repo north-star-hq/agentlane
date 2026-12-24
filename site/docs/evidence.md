@@ -62,7 +62,7 @@ What a trace holds depends on what it traces:
 npx agentlane evidence logs --since 5m
 ```
 
-One bundle of the lane's logs over a window: the services, the hooks, the driver, the device's log and the browser console. `--since` takes minutes, seconds or hours, such as `90s` or `2h`. With `--on <name>`, the hooks' logs are those of the hooks that ran for that phone or browser, and the setup hook's, which ran for the lane.
+One bundle of the lane's logs over a window: the services, the hooks, the driver, the device's log and the browser console. `--since` takes minutes, seconds or hours, such as `90s` or `2h`. With `--on <name>`, the hooks' logs are those of the hooks that ran for that phone or browser. The setup hook runs on every `up`, so its log there is from the last `up` for that one, or from the lane's own phone when `up` ran no setup for it.
 
 ## What each run leaves
 

@@ -143,8 +143,17 @@ export function upOptionsFor(
   } catch (error) {
     if (!(error instanceof UsageError)) throw error;
   }
+  return namingOptions(located, screen, screens);
+}
+
+/** The options of the `up` that brings `screen` up again by its name, with what it is when the lane has none by that name. */
+export function namingOptions(
+  located: PlatformConfig | null,
+  screen: Pick<LaneScreen, 'name' | 'platform'>,
+  screens: readonly LaneScreen[],
+): string {
   const { name, platform } = screen;
-  const says = name === platform || screens.some(s => s.name === name) || located.apps.some(a => a.name === name);
+  const says = name === platform || screens.some(s => s.name === name) || (located?.apps ?? []).some(a => a.name === name);
   return `${says ? '' : ` --platform ${platform}`}${namedOption(screen)}`;
 }
 

@@ -1,4 +1,4 @@
-import { CLI, TOOL } from '../name.ts';
+import { TOOL } from '../name.ts';
 import { upIt } from '../printed.ts';
 import type { MobileConfig } from '../project/config.ts';
 import type { Lane } from '../registry/types.ts';
@@ -30,7 +30,7 @@ export function upAppFile(
     if (mobile?.hooks.build && mobile.app.output !== null) {
       return {
         why: `no record names the file up installed the lane's app from, as when up ran from an older ${TOOL}`,
-        fix: `${CLI} up${upIt()} with this version records it`,
+        fix: `${upIt()} with this version records it`,
       };
     }
     return {
@@ -38,19 +38,19 @@ export function upAppFile(
     };
   }
   const now = fileStamp(file);
-  if (now === null) return { why: `${file}, the build up installed, is gone`, fix: `${CLI} up${upIt()} builds it again` };
+  if (now === null) return { why: `${file}, the build up installed, is gone`, fix: `${upIt()} builds it again` };
   const installed = record?.appStamp;
   const there = `the lane's ${deviceNoun(lane)}`;
   if (installed === undefined || installed.device !== lane.device?.id) {
     return {
       why: `nothing records which build of ${file} up installed on ${there}`,
-      fix: `${CLI} up${upIt()} installs it again`,
+      fix: `${upIt()} installs it again`,
     };
   }
   if (installed.bundleId === undefined) {
     return {
       why: `nothing records which app ${file} is a build of, as when up ran from an older ${TOOL}`,
-      fix: `${CLI} up${upIt()} with this version records it`,
+      fix: `${upIt()} with this version records it`,
     };
   }
   const app = mobile?.app.bundleId ?? record?.bundleId;
@@ -63,7 +63,7 @@ export function upAppFile(
   if (installed.size !== now.size || installed.mtimeMs !== now.mtimeMs) {
     return {
       why: `${file} has changed since up installed it on ${there}`,
-      fix: `${CLI} up${upIt()} installs the new build there`,
+      fix: `${upIt()} installs the new build there`,
     };
   }
   return { file };
@@ -72,8 +72,8 @@ export function upAppFile(
 /** How to get `app` onto the lane's device: `up` installs it with a build hook, and only checks it is there without one. */
 export function upInstallsFix(mobile: MobileConfig | null, app: string): string {
   return mobile !== null && !mobile.hooks.build
-    ? `up has no build hook to install ${app} with, so install it the way the project does, then run ${CLI} up${upIt()}`
-    : `${CLI} up${upIt()} installs ${app}`;
+    ? `up has no build hook to install ${app} with, so install it the way the project does, then run ${upIt()}`
+    : `${upIt()} installs ${app}`;
 }
 
 export function untrustedReason(app: { why: string; fix?: string }): string {

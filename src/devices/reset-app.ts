@@ -55,10 +55,6 @@ function again(): string {
   return `run ${CLI} device${onIt()} reset-app again`;
 }
 
-function upCommand(): string {
-  return `${CLI} up${upIt()}`;
-}
-
 function seconds(ms: number): string {
   return `${(ms / 1000).toFixed(1)} s`;
 }
@@ -100,7 +96,7 @@ async function restartSpringBoard(
     if (tools.now().getTime() - killedAt.getTime() >= waitMs) {
       throw new ResetAppError(
         `SpringBoard on ${udid} did not log "${SPRINGBOARD_READY_LINE}" within ${seconds(waitMs)} of its restart, so reset-app left the location as it was and did not launch the app`,
-        `${upCommand()} launches the app and sets the location once SpringBoard is back`,
+        `${upIt()} launches the app and sets the location once SpringBoard is back`,
       );
     }
   }
@@ -148,7 +144,7 @@ interface CleanStart {
 
 async function startInstalledClean(tools: SimTools, options: ResetAppOptions, stopWaitMs: number): Promise<CleanStart> {
   const { udid, bundleId } = options;
-  const relaunch = `${upCommand()} launches the app and sets the location again`;
+  const relaunch = `${upIt()} launches the app and sets the location again`;
   await step("resetting the simulator's keychain", () => tools.resetKeychain(udid), relaunch);
   if (await tools.appRunning(udid, bundleId)) await stopApp(tools, udid, bundleId, stopWaitMs);
   const restart = await step(
@@ -157,7 +153,7 @@ async function startInstalledClean(tools: SimTools, options: ResetAppOptions, st
     relaunch,
   );
   const location = await step('setting the location again', () => setHygieneLocation(tools, udid, options.hygiene), relaunch);
-  const launched = await step('launching the app', options.launch, `${upCommand()} launches it`);
+  const launched = await step('launching the app', options.launch, `${upIt()} launches it`);
   const signedIn = options.signIn && (await signIn(options.signIn, bundleId));
   return { ...restart, location, launched, signedIn };
 }
@@ -192,7 +188,7 @@ export async function resetApp(tools: SimTools, options: ResetAppOptions): Promi
       `nothing on the simulator changed; make room in ${options.scratch}, then ${again()}`,
     );
     await stopApp(tools, udid, bundleId, stopWaitMs);
-    const putBack = `the build is kept in ${build}: 'xcrun simctl install ${udid} ${build}' puts it back, then ${upCommand()} launches it`;
+    const putBack = `the build is kept in ${build}: 'xcrun simctl install ${udid} ${build}' puts it back, then ${upIt()} launches it`;
     removing = true;
     await step('removing the app', () => tools.uninstallApp(udid, bundleId), putBack);
     await step('installing its build again', () => tools.installApp(udid, build), putBack);
@@ -247,7 +243,7 @@ export async function resetAndroidApp(adb: AdbTools, options: ResetAndroidAppOpt
   const launched = await step(
     'launching the app',
     options.launch,
-    `${pkg}'s data is ${installedMissing === undefined ? 'cleared' : 'that of a fresh install'}, and it may not be running; ${upCommand()} launches it`,
+    `${pkg}'s data is ${installedMissing === undefined ? 'cleared' : 'that of a fresh install'}, and it may not be running; ${upIt()} launches it`,
   );
   const signedIn = options.signIn && (await signIn(options.signIn, pkg));
   return { installedMissing, launched, signedIn, ms: adb.now().getTime() - started };
