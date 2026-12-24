@@ -220,7 +220,7 @@ function emulatorTools(env: NodeJS.ProcessEnv, lane: Lane): string | null {
  * device, JDK 17, the device's runner token, and an adb: on a simulator one that fails fast, since Maestro lists adb
  * devices even when it drives iOS, and on an emulator the SDK's, with ANDROID_SERIAL naming the emulator. When the lane
  * can't have its own Maestro (an invalid config, no `driver` block, no running device), the `maestro` first on PATH
- * says why and runs nothing.
+ * says why and runs nothing. `row` is the lane's row that holds the device, which its runner token goes by.
  */
 export async function driverVariables(
   deps: Pick<EnvDeps, 'env' | 'toolchain' | 'log'>,
@@ -228,6 +228,7 @@ export async function driverVariables(
   lane: Lane,
   laneDirPath: string,
   configProblem: string | null = null,
+  row: Pick<Lane, 'id' | 'token'> = lane,
 ): Promise<Record<string, string>> {
   const bin = path.join(laneDirPath, 'bin');
   const base = deps.env.PATH ?? '/usr/bin:/bin';
@@ -267,7 +268,7 @@ export async function driverVariables(
   return {
     PATH: [bin, path.join(java.home, 'bin'), ...(adb === null ? [] : [adb]), base].join(path.delimiter),
     JAVA_HOME: java.home,
-    [RUNNER_TOKEN_ENV]: runnerToken(stateDir(deps.env), lane),
+    [RUNNER_TOKEN_ENV]: runnerToken(stateDir(deps.env), row),
     MAESTRO_CLI_NO_ANALYTICS: '1',
     MAESTRO_DISABLE_UPDATE_CHECK: 'true',
     ...emulatorSerial(lane),

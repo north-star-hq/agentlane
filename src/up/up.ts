@@ -40,6 +40,7 @@ import { readIosBundle } from '../devices/variant.ts';
 import { ensureSchemeApproval, launchApp, launchDevClient } from '../devices/launch.ts';
 import type { FeatureUse, SlimPlan } from '../devices/slim.ts';
 import type { SimTools } from '../devices/tools.ts';
+import { needsNames } from '../driver/choose.ts';
 import {
   BRINGING_UP_ENV,
   laneEnvironment,
@@ -53,7 +54,7 @@ import {
 import type { HookRun } from '../hooks/run.ts';
 import { runHook } from '../hooks/run.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
-import { upAgain, upIt } from '../printed.ts';
+import { aimOn, partOfCall, upAgain, upIt } from '../printed.ts';
 import { identityOf, type ProcessIdentity } from '../processes.ts';
 import type {
   HookName,
@@ -83,7 +84,7 @@ import { keepTouching, laneHasEnded, recordCall } from '../registry/touch.ts';
 import type { ClaimedDevice, Lane, LaneRef } from '../registry/types.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { explainInspection, inspectService } from '../services/services.ts';
-import { aimUp, goesOnOwnRow, seenFrom, upOptionsFor, type Aim } from './aim.ts';
+import { aimUp, goesOnOwnRow, seenFrom, type Aim } from './aim.ts';
 import {
   changeRowRecord,
   changeUpRecord,
@@ -137,6 +138,7 @@ import { checkedOf } from './checked.ts';
 import type { DoctorReport } from './doctor.ts';
 import { bringUpMark, checkVariables, insideBringUp, type LaneSeat } from './exec-up.ts';
 import { attemptId } from './park.ts';
+import { upForRow } from './up-command.ts';
 import { bundlerPort, diagnose, dialArguments, reversePorts } from './doctor.ts';
 import { beginFirstUp, firstUpFailure, isIosStart, isWebStart, proveFirstUp, type FirstUp } from './first-up.ts';
 import {
@@ -747,15 +749,18 @@ async function onLaneDevice<T>(deps: EnvDeps, row: Lane, config: MobileConfig, w
     const beside = readTie(state, row.id);
     const lane = beside ? readLane(state, { id: beside.lane }) : row;
     if (!lane) throw new Error(`lane ${beside?.lane ?? row.id} has ended`);
+    const seat = { state, owner: lane.owner, worktree: lane.worktree };
+    const told = needsNames(registry.screens(lane.id)) ? bringUpMark(seat, identityOf(deps.processes, process.pid)) : {};
+    const base = { ...deps.env, ...told };
     const ctx: Ctx = {
       command: 'device reset-app',
       prefix: beside ? `${beside.name}: ` : '',
       deps,
       registry,
       ref: { id: lane.id, token: lane.token },
-      ...rowOnLane(lane, row, config, { name: beside?.name ?? config.platform, state, base: deps.env }),
+      ...rowOnLane(lane, row, config, { name: beside?.name ?? config.platform, state, base }),
       config,
-      again: () => `${CLI} up${upIt()}`,
+      again: () => upIt(),
     };
     return await work({ ...ctx, config, target: deviceTarget(ctx) });
   } finally {
@@ -792,8 +797,7 @@ export function signInApp(deps: EnvDeps, row: Lane, config: MobileConfig): Promi
 }
 
 async function signIn(ctx: DeviceCtx): Promise<HookRun | null> {
-  const driven = { ...ctx.lane, token: ctx.row.token };
-  return hook(ctx, 'signin', await driverVariables(ctx.deps, ctx.config, driven, ctx.dir));
+  return hook(ctx, 'signin', await driverVariables(ctx.deps, ctx.config, ctx.lane, ctx.dir, null, ctx.row));
 }
 
 function deviceOf(lane: Lane): ClaimedDevice {
@@ -1417,7 +1421,11 @@ function noteOthers(error: unknown, { aimed }: Attempt): void {
   if (others.length > 0 && (!mine?.own || others.some(s => !s.own))) besideOthers.set(error, { name, there: mine !== undefined });
 }
 
-export async function up(deps: EnvDeps, options: UpOptions): Promise<UpResult> {
+export function up(deps: EnvDeps, options: UpOptions): Promise<UpResult> {
+  return partOfCall(() => bringUp(deps, options));
+}
+
+async function bringUp(deps: EnvDeps, options: UpOptions): Promise<UpResult> {
   const attempt: Attempt = {
     me: identityOf(deps.processes, process.pid),
     platform: options.app === false ? null : (options.platform ?? null),
@@ -1611,7 +1619,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
   attempt.platform = config.platform;
   attempt.dir = rowDirNow();
   const others = (held?.screens ?? []).filter(s => s.name !== aim?.name);
-  const named = aim !== null && others.length > 0 && (!goesOnOwnRow(aim, held?.screens ?? []) || others.some(s => !s.own));
+  let named = aim !== null && others.length > 0 && (!goesOnOwnRow(aim, held?.screens ?? []) || others.some(s => !s.own));
   if (aim) attempt.aimed = { seat, name: aim.name };
   if (aim && named) {
     run.prefix = `${aim.name}: `;
@@ -1753,7 +1761,15 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       attempt.dir = laneDir(state, row.id);
       return previous;
     };
-    const claiming = claimTurn(deps, me, seat, aim?.name ?? null, run);
+    let claiming = claimTurn(deps, me, seat, aim?.name ?? null, run);
+    /** Goes on under the name this up gets instead of the one that another gave its own phone or browser just before. */
+    const goBy = (name: string) => {
+      if (upFor) upFor.name = name;
+      if (attempt.aimed) attempt.aimed.name = name;
+      run.prefix = `${name}: `;
+      named = true;
+      claiming = claimTurn(deps, me, seat, name, run);
+    };
     const placed = await run
       .step(
         'claim',
@@ -1764,14 +1780,24 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
           });
           try {
             const wanted = { owner, worktree: folder.worktree, projectRoot: folder.projectRoot, waitMs: options.waitMs };
-            return await claiming(async () => {
-              const lane = held && registry.rowOf(held.lane);
-              const there = lane && { lane, screens: registry.screens(lane.id) };
-              const got = await place(registry, { ...wanted, services: needed(recordNow()), aim }, there, ref => {
-                made.lane = ref;
+            for (;;) {
+              const got = await claiming(async () => {
+                const lane = held ? registry.rowOf(held.lane) : aim && registry.find(owner, folder.worktree);
+                const there = lane && { lane, screens: registry.screens(lane.id) };
+                held ??= there;
+                if (aim && upFor && !aim.screen) {
+                  const now = aimUp(located, asked, there?.screens ?? []);
+                  aim = { ...aim, name: now.name, screen: now.screen };
+                  if (now.name !== upFor.name) return null;
+                }
+                const placed = await place(registry, { ...wanted, services: needed(recordNow()), aim }, there, ref => {
+                  made.lane = ref;
+                });
+                return { ...placed, previous: noteStarting(placed) };
               });
-              return { ...got, previous: noteStarting(got) };
-            });
+              if (got) return got;
+              goBy(aim?.name ?? '');
+            }
           } finally {
             stop?.();
           }
@@ -1804,11 +1830,9 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     pruneEndedLaneFiles(state, registry.keptLaneIds(deps.clock.now() - LANE_FILES_KEEP_MS), deps.clock.now(), deps.env);
     const ref: LaneRef = { id: lane.id, token: lane.token };
     const seen = (from: Lane) => rowOnLane(from, row, config, { name: upFor?.name ?? null, state, base: runEnv });
-    const again = () => {
-      const { name = '', platform = located.platform } = upFor ?? {};
-      return `${CLI} up${upOptionsFor(project(), { name, platform }, registry.screens(lane.id))}`;
-    };
-    const ctx: Ctx = { command: 'up', prefix: run.prefix, deps, registry, ref, config, ...seen(lane), again };
+    const again = (plain?: string) => upForRow(state, row, config.platform === WEB_PLATFORM ? 'browser' : 'phone', plain);
+    aimOn(null, again);
+    const ctx: Ctx = { command: 'up', prefix: run.prefix, deps, registry, ref, config, ...seen(lane), again: () => again() };
     atWork = ctx;
     const target = mobile ? deviceTarget(ctx) : null;
     const leftover =

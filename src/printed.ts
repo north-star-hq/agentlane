@@ -214,6 +214,11 @@ export function oneCall<T>(work: () => T): T {
   return calls.run({ on: null, up: null }, work);
 }
 
+/** Runs a part of this call, whose own `aimOn` holds for that part alone. */
+export function partOfCall<T>(work: () => T): T {
+  return calls.run({ ...(calls.getStore() ?? { on: null, up: null }) }, work);
+}
+
 /**
  * Aims what this call prints from here on at the phone or browser called `name`, in a lane whose calls need a name: its
  * answer, and the commands it says to run next. Null for a lane whose calls need none. `up` gives the `up` for that phone

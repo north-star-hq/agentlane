@@ -144,9 +144,10 @@ test('a phone that fails to join leaves the lane and its first phone as they wer
   await same('giving android back');
 });
 
-test('two ups at once in one lane bring up a phone each, and start the servers and make the data once', async t => {
+test('two ups at once in one lane bring up a phone each, set up one at a time, and start the servers and make the data once', async t => {
   const w = world(t);
-  phones(w);
+  const alone = 'mkdir setting-up && sleep 0.3 && rmdir setting-up';
+  phones(w, { ...PHONES, hooks: { ...PHONES.hooks, setup: `${alone} && ${PHONES.hooks.setup}` } });
   const { lane } = await up(w.deps(), { ...OPTIONS, app: false });
   const [ios, android] = await Promise.all([
     up(w.deps(), { ...OPTIONS, platform: 'ios' }),

@@ -241,7 +241,7 @@ async function backgroundServicesCheck(
     return {
       name,
       ok: lacking === null,
-      detail: lacking ?? describeServices(plan, off, device.runtimeName),
+      detail: lacking ?? describeServices(plan, off, device.runtimeName, up),
       fix: `${up} (it restarts the simulator with what it lacks on)`,
     };
   } catch (error) {

@@ -4,10 +4,12 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { DeviceBackendError } from '../../src/devices/backend.ts';
 import { Unmet } from '../../src/up/preflight.ts';
+import { asMobile, loadLaneConfig } from '../../src/project/config.ts';
 import { resolveOwner } from '../../src/registry/owner.ts';
 import { Registry } from '../../src/registry/registry.ts';
+import { runnerToken } from '../../src/registry/screens.ts';
 import { laneDir, readUpRecord, writeUpRecord } from '../../src/up/lane-files.ts';
-import { up } from '../../src/up/up.ts';
+import { signInApp, up } from '../../src/up/up.ts';
 import type { FakeDevices } from '../support/fakes.ts';
 import { call, laneIds, lines, PHONES, phones, screen, screenStates, servers } from '../support/two-phones.ts';
 import { CONFIG, failures, OPTIONS, parkIdle, registry, sleeper, until, world, type World } from '../support/up-world.ts';
@@ -330,4 +332,82 @@ test('up for the browser of a parked lane waits for no phone when none is free, 
   assert.equal(web.code, 0, web.said);
   assert.match(web.said, /came back without ios: .*\nto fix: .* up --platform ios /);
   assert.ok(ahead < 60_000, `it waited ${String(ahead / 1000)} s`);
+});
+
+test('two ups at the same instant whose phones would both be called rider get a phone each, as one after the other', async t => {
+  const w = world(t);
+  const { setup, build } = PHONES.hooks;
+  phones(w, { apps: { rider: PHONES.app }, services: CONFIG.services, hooks: { setup, build } });
+  const both = await Promise.all([call(w, 'up', ['--platform', 'ios']), call(w, 'up', ['--platform', 'android'])]);
+  for (const { code, said } of both) assert.equal(code, 0, said);
+  const [lane = '', ...others] = laneIds(w);
+  assert.deepEqual(others, []);
+  const names = screenStates(w, lane);
+  assert.equal(names[0], 'rider running');
+  assert.match(names[1] ?? '', /^rider-(ios|android) running$/);
+  const all = await call(w, 'doctor');
+  assert.equal(all.code, 0, all.said);
+});
+
+test('two iPhones coming up at once lose none of the settings that every simulator of the Mac shares', async t => {
+  const w = world(t);
+  phones(w);
+  const setLocation = w.sim.setLocation.bind(w.sim);
+  const both = Promise.withResolvers<undefined>();
+  const arrived = new Set<string>();
+  w.sim.setLocation = async (udid, at) => {
+    arrived.add(udid);
+    if (arrived.size === 2) both.resolve(undefined);
+    await both.promise;
+    await setLocation(udid, at);
+  };
+  let shared: string[] = [];
+  const writeHardwareKeyboard = w.sim.writeHardwareKeyboard.bind(w.sim);
+  w.sim.writeHardwareKeyboard = async (udid, connected) => {
+    const read = shared;
+    await new Promise(resolve => setTimeout(resolve, 300));
+    shared = [...read, udid];
+    await writeHardwareKeyboard(udid, connected);
+  };
+  const ups = [{ ...OPTIONS, platform: 'ios' } as const, { ...OPTIONS, platform: 'ios', on: 'tablet' } as const];
+  const [ios, tablet] = await Promise.all(ups.map(options => up(w.deps(), options)));
+  assert.ok(ios && tablet);
+  assert.deepEqual([failures(ios), failures(tablet)], ['', '']);
+  assert.deepEqual([...shared].sort(), [...arrived].sort());
+});
+
+test("exec --platform ios in an older agentlane's lane that lost its iPhone to an emulator adds an iPhone, and never runs on Android", async t => {
+  const w = world(t);
+  phones(w);
+  const { lane } = await up(w.deps(), { ...OPTIONS, platform: 'android' });
+  const dir = laneDir(w.state, lane.id);
+  const record = readUpRecord(dir);
+  assert.ok(record);
+  writeUpRecord(dir, { ...record, platforms: ['ios', 'android'] });
+  await parkIdle(w, lane.id);
+  const ran = await call(w, 'exec', ['--platform', 'ios', '--', 'sh', '-c', 'echo "$AGENTLANE_PLATFORM" > ran.log']);
+  assert.equal(ran.code, 0, ran.said);
+  assert.deepEqual(lines(w, 'ran.log'), ['ios']);
+  assert.deepEqual(screenStates(w, lane.id), ['android running', 'ios running']);
+});
+
+test("exec inside a hook that reset-app runs acts on the hook's phone, and the hook has that phone's runner token", async t => {
+  const w = world(t);
+  const cli = path.resolve('src/cli.ts');
+  const nested = `${process.execPath} '${cli}' exec -- sh -c 'echo "$AGENTLANE_PLATFORM" >> nested.log'`;
+  const signin = `if [ -e reset ]; then ${nested}; fi; echo "$MAESTRO_RUNNER_TOKEN" > token.log`;
+  const maestro = path.join(w.root, 'maestro');
+  fs.writeFileSync(maestro, '#!/bin/sh\n', { mode: 0o755 });
+  phones(w, { ...PHONES, driver: {}, hooks: { ...PHONES.hooks, signin } });
+  const deps = w.deps({ env: { ...w.deps().env, AGENTLANE_MAESTRO: maestro } });
+  await up(deps, { ...OPTIONS, platform: 'android' });
+  const { lane } = await up(deps, { ...OPTIONS, platform: 'ios' });
+  const { row } = screen(w, lane.id, 'ios');
+  assert.deepEqual(lines(w, 'token.log'), [runnerToken(w.state, row)]);
+  fs.writeFileSync(path.join(w.project, 'reset'), '');
+  const config = asMobile(loadLaneConfig(path.join(w.project, 'agentlane.json'), 'ios'));
+  assert.ok(config);
+  await signInApp(deps, row, config);
+  assert.deepEqual(lines(w, 'nested.log'), ['ios']);
+  assert.deepEqual(lines(w, 'token.log'), [runnerToken(w.state, row)]);
 });

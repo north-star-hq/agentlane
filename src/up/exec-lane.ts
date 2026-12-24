@@ -3,12 +3,13 @@ import type { ProjectPlatform } from '../project/config.ts';
 import { PROJECT_PLATFORMS, WEB_PLATFORM } from '../project/schema.ts';
 import { EMULATOR_SERVICE } from '../registry/config.ts';
 import { listed } from '../registry/format.ts';
-import { UsageError } from '../registry/refusal.ts';
+import { NotClaimed, UsageError } from '../registry/refusal.ts';
 import { readScreens } from '../registry/registry.ts';
 import { findScreen, type LaneScreen } from '../registry/screens.ts';
 import type { Lane } from '../registry/types.ts';
 import { configOf, configPlatform, laneDir, readRowRecord, type UpRecord } from './lane-files.ts';
 import { NOT_SERVICES } from './lane-services.ts';
+import { upNamed } from './up-command.ts';
 
 /** A lane as a command under `exec` sees it: with the one phone and the one browser of it that the command gets. */
 export interface CommandLane {
@@ -37,7 +38,8 @@ function usual(some: readonly LaneScreen[]): LaneScreen | null {
 
 /**
  * The lane for a command under `exec`: with the phone or browser `asked` for by its platform, or by its name in what `up`
- * runs for it. A lane whose phone and browser are on its own row is seen as it is.
+ * runs for it. A lane whose phone and browser are on its own row is seen as it is. Refuses a platform the lane has nothing
+ * running of rather than give the command another phone.
  */
 export function laneForCommand(stateDir: string, lane: Lane, record: UpRecord | null, asked: string | undefined): CommandLane {
   const screens = readScreens(stateDir, lane.id).filter(s => s.state === 'running');
@@ -56,6 +58,13 @@ export function laneForCommand(stateDir: string, lane: Lane, record: UpRecord | 
   };
   const phone = of(false);
   const site = of(true);
+  const platform = PROJECT_PLATFORMS.find(p => p === asked);
+  if (platform && !chosen && (platform === WEB_PLATFORM ? site : phone)) {
+    throw new NotClaimed(
+      `lane ${lane.id} has no ${platform} running, only ${listed(screens.map(s => s.name))}, and the command did not run`,
+      `${upNamed(stateDir, lane, platform)}   (it brings ${platform} up in this lane, on the same servers and data)`,
+    );
+  }
   const dir = (row: Lane) => laneDir(stateDir, row.id);
   const beside = [phone, site].filter((s): s is LaneScreen => s !== null && !s.own);
   const first = chosen ?? (record?.platform ? null : (phone ?? site));
@@ -82,7 +91,7 @@ export function laneForCommand(stateDir: string, lane: Lane, record: UpRecord | 
     phoneDir: dir(by(phone)),
     onBrowser: by(site),
     evidenceOf: dir(by(first)),
-    platform: first?.platform ?? PROJECT_PLATFORMS.find(p => p === asked) ?? configPlatform(record, lane),
+    platform: first?.platform ?? platform ?? configPlatform(record, lane),
     app: first?.app ?? null,
     config: goesBy ? configOf(goesBy, first?.platform) : record?.config,
     phoneApp: phone?.app ?? null,
