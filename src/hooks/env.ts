@@ -25,6 +25,9 @@ export const EVIDENCE_ENV = envName('EVIDENCE');
  * is for, as `--on` takes it.
  */
 export const ON_ENV = envName('ON');
+export const PLATFORM_ENV = envName('PLATFORM');
+/** For a flow under `run`: the app id `up` installed on its phone. */
+export const APP_ID_ENV = envName('APP_ID');
 /**
  * For a command that named none of several phones or browsers: how to run it again for one, which the lane's `maestro`,
  * `adb` and browser drivers print as they refuse. What starts the call is on the first line, and the command follows.
@@ -85,8 +88,8 @@ export function laneVariables(
   const vars: Record<string, string> = { [envName('LANE')]: lane.id };
   if (lane.token !== undefined) vars[LANE_TOKEN_ENV] = lane.token;
   vars[envName('WORKTREE')] = lane.worktree;
-  if (config?.platform === WEB_PLATFORM) vars[envName('PLATFORM')] = WEB_PLATFORM;
-  else if (lane.device) vars[envName('PLATFORM')] = lane.device.platform;
+  if (config?.platform === WEB_PLATFORM) vars[PLATFORM_ENV] = WEB_PLATFORM;
+  else if (lane.device) vars[PLATFORM_ENV] = lane.device.platform;
   if (lane.device) vars[envName('DEVICE')] = lane.device.serial ?? lane.device.id;
   for (const p of lane.ports) vars[portVariable(p.service)] = String(p.port);
   for (const type of BUILT_IN_SERVICE_TYPES) {

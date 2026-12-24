@@ -18,10 +18,10 @@ import { tcpProbe } from '../../src/registry/ports.ts';
 import type { Lane } from '../../src/registry/types.ts';
 import { runRegistryCommand } from '../../src/registry-cli.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
-import { laneDir, writeOnRecord, writeUpRecord, type UpRecord } from '../../src/up/lane-files.ts';
+import { hookLog, laneDir, writeOnRecord, writeUpRecord, type UpRecord } from '../../src/up/lane-files.ts';
 import { driverVariables } from '../../src/up/maestro-env.ts';
 import { FakeAdb } from '../devices/fake-adb.ts';
-import { FakeSim } from '../devices/fake.ts';
+import { FAKE_BUNDLE_ID_FILE, FakeSim } from '../devices/fake.ts';
 import { tempDir } from '../support/fakes.ts';
 import { FakeRecorders } from '../support/fake-recorders.ts';
 import { driverWorld, until, type DriverWorld, type WorldOptions } from '../support/driver-world.ts';
@@ -39,7 +39,10 @@ interface Several {
   adb: FakeAdb;
   deps: DriverCliDeps;
   cli: (...args: string[]) => Promise<{ code: number; out: string; err: string }>;
-  tool: (name: string, args: Record<string, unknown>) => Promise<{ failed: boolean; text: string; first: string }>;
+  tool: (
+    name: string,
+    args: Record<string, unknown>,
+  ) => Promise<{ failed: boolean; text: string; first: string } & Pick<ToolResult, 'content'>>;
   release: (name: string) => Promise<void>;
   /** What reached each phone since the last time this was asked: Maestro's calls by name, simctl's and adb's by line. */
   reached: () => { ios: string[]; android: string[] };
@@ -104,7 +107,13 @@ async function withPhones(body: (s: Several) => Promise<void>, options: WorldOpt
       tool: async (name, args) => {
         const result = await call(name, args);
         const [first] = result.content;
-        return { failed: result.isError === true, text: textOf(result), first: first?.type === 'text' ? first.text : '' };
+        const { content } = result;
+        return {
+          failed: result.isError === true,
+          text: textOf(result),
+          first: first?.type === 'text' ? first.text : '',
+          content,
+        };
       },
       release: async name => {
         const said: string[] = [];
@@ -166,10 +175,25 @@ test('in a lane with two phones a call that names neither reaches neither, and o
         assert.ok(refused.err.includes(`agentlane ${typed.replace('NAME', name)}\n`), refused.err);
       }
     }
-    const both = await cli('run', '--on', 'ios', '--on', 'android', '--yaml', tap(SHEET));
-    assert.equal(both.code, 2);
-    assert.match(both.err, /run is for one at a time, not ios and android; nothing was read or changed/);
-    assert.deepEqual(reached(), { ios: [], android: [] });
+    for (const [command, says] of [
+      [['device', 'appearance', 'dark', '--on', 'all'], /to fix: .* device appearance dark --on ios,android\n/],
+      [['run', 'flow.yaml', '--on', 'all'], /no flow file/],
+      [['run', '--on', 'all', '--yaml', tap(SHEET)], /to fix: .* run --on ios,android \.\.\./],
+      [['run', '--on', 'android,andriod', '--yaml', tap(SHEET)], /no phone or browser called 'andriod'/],
+      [['run', '--on', 'android,', '--yaml', tap(SHEET)], /no phone or browser called ''/],
+      [
+        ['run', '--on', 'android', '--env', 'ios:USER=anna-secret', '--yaml', tap(SHEET)],
+        /ios:USER is for ios, and this run is for/,
+      ],
+      [['record', 'save', 'one.yaml', '--on', 'ios,android'], /is for one at a time, not ios and android/],
+      [['screenshot', '--out', 'one.jpg', '--on', 'all'], /--out one\.jpg is one file/],
+    ] as const) {
+      const refused = await cli(...command);
+      assert.equal(refused.code, 2, command.join(' '));
+      assert.match(refused.err, says);
+      assert.doesNotMatch(refused.err, /anna-secret/);
+      assert.deepEqual([refused.out, reached()], ['', { ios: [], android: [] }], command.join(' '));
+    }
     for (const [name, other] of [
       ['android', 'ios'],
       ['ios', 'android'],
@@ -203,6 +227,137 @@ test('in a lane with two phones a call that names neither reaches neither, and o
     assert.match(failed.err, /^android:\nRun failed/);
   }));
 
+test('a read of all and a run on two reach both phones at the same time, and each answer stands under its name, in the order named', () =>
+  withPhones(
+    async ({ cli, tool }) => {
+      const all = await cli('look', '--interactive', '--on', 'all');
+      assert.equal(all.code, 0, all.err);
+      assert.match(all.out, /^ios:\n[^]*"General"[^]*\n\nandroid:\n[^]*home-increment/);
+      const [first = '', second = ''] = all.out.split('\n\nandroid:');
+      assert.doesNotMatch(first, /home-increment/);
+      assert.doesNotMatch(second, /"General"/);
+      const turned = await cli('look', '--on', 'android,ios', '--json');
+      const { answers } = JSON.parse(turned.out) as { answers: { on: string; ok: boolean; text: string }[] };
+      assert.deepEqual(
+        answers.map(({ on, ok, text }) => [on, ok, text.includes('home-increment'), text.includes('General')]),
+        [
+          ['android', true, true, false],
+          ['ios', true, false, true],
+        ],
+      );
+
+      const looked = await tool('look', { on: 'all' });
+      assert.match(looked.first, /^ios:\n[^]*\n\nandroid:\n[^]*home-increment/);
+      const { content, first: said } = await tool('screenshot', { on: 'android,ios' });
+      assert.deepEqual(
+        content.map(c => (c.type === 'text' ? c.text : c.mimeType)),
+        [said, 'android:', 'image/jpeg', 'ios:', 'image/jpeg'],
+      );
+      const home = fs.readFileSync(path.join(import.meta.dirname, '..', 'fixtures', 'ios-26.5', 'example-home.screenshot.jpg'));
+      const pictures = content.flatMap(c => (c.type === 'image' ? [c.data === home.toString('base64')] : []));
+      assert.deepEqual(pictures, [true, false], "a phone's picture stands under the other's name");
+    },
+    { env: { FAKE_MEET: 'inspect_screen' } },
+  ));
+
+/** What each phone's Maestro was given for its flows, by name. */
+function givenTo(w: DriverWorld, rows: Record<string, Lane>): Record<string, Record<string, string>[]> {
+  const runs = w.events().flatMap(e => (e.event === 'call' && e.name === 'run' ? [e.args] : []));
+  const of = ({ device }: Lane) =>
+    (runs as { device_id: string; env: Record<string, string> }[]).filter(a => a.device_id === (device?.serial ?? device?.id));
+  return Object.fromEntries(Object.entries(rows).map(([name, row]) => [name, of(row).map(a => a.env)]));
+}
+
+test("one flow run on two phones gets each phone's own values, and the failure of one stands beside the pass of the other", () =>
+  withPhones(
+    async ({ w, ios, android, cli, tool }) => {
+      const flow = path.join(w.root, 'sign-in.yaml');
+      fs.writeFileSync(flow, 'appId: ${AGENTLANE_APP_ID}\n---\n- tapOn:\n    id: ${BUTTON}\n');
+      const buttons = ['--env', `ios:BUTTON=${SETTINGS}`, '--env', 'BUTTON=missing-button', '--env', 'WHO=anyone'];
+      const ran = await cli('run', flow, '--on', 'ios,android', '--app-id', 'com.example.app', ...buttons);
+      assert.equal(ran.code, 1);
+      assert.match(
+        ran.out,
+        /^ios:\nPassed 1 step[^]*\n\nandroid:\nRun failed \(selector-miss\)[^]*missing-button[^]*-android-run-failed\n$/,
+      );
+      assert.equal(ran.err, 'agentlane: run failed on android, and went through on ios\n');
+      const common = { AGENTLANE_APP_ID: 'com.example.app', WHO: 'anyone' };
+      assert.deepEqual(givenTo(w, { ios, android }), {
+        ios: [{ ...common, AGENTLANE_ON: 'ios', AGENTLANE_PLATFORM: 'ios', BUTTON: SETTINGS }],
+        android: [{ ...common, AGENTLANE_ON: 'android', AGENTLANE_PLATFORM: 'android', BUTTON: 'missing-button' }],
+      });
+
+      const env = { 'android:BUTTON': SHEET, BUTTON: 'missing-button' };
+      const told = await tool('run', { file: flow, on: 'android,ios', env });
+      assert.equal(told.failed, true);
+      assert.match(
+        told.first,
+        /^run failed on ios, and went through on android\.\n\nandroid:\nPassed 1 step[^]*\n\nios:\nRun failed/,
+      );
+    },
+    { env: { FAKE_MEET: 'run' } },
+  ));
+
+test("a phone that can't be read leaves the others' answers standing, and the call fails and names it", () =>
+  withPhones(
+    async ({ cli, tool }) => {
+      const read = await cli('look', '--on', 'android,ios');
+      assert.equal(read.code, 1);
+      assert.match(read.out, /^android: Maestro's session failed \(unreachable\)[^]*\n\nios:\n[^]*"General"/);
+      assert.equal(read.err, 'agentlane: look failed on android, and went through on ios\n');
+      const json = JSON.parse((await cli('look', '--on', 'all', '--json')).out) as { ok: boolean; failed: string[] };
+      assert.deepEqual([json.ok, json.failed], [false, ['android']]);
+      const told = await tool('look', { on: 'all' });
+      assert.equal(told.failed, true);
+      assert.match(
+        told.first,
+        /^look failed on android, and went through on ios\.\n\nios:\n[^]*"General"[^]*\n\nandroid: Maestro/,
+      );
+    },
+    { env: { FAKE_UNREACHABLE_ON: 'emulator-' } },
+  ));
+
+test('a look waits for what another call brings on that phone, runs out with the screen as it is, and ends when the phone is given back', () =>
+  withPhones(async ({ w, android, cli, tool, release }) => {
+    const target = { ...w.target(), lane: android };
+    assert.equal((await callEngine(target, { op: 'look', args: {} })).ok, true);
+    const reads = () => w.events().filter(e => e.event === 'call' && e.name === 'inspect_screen').length;
+    const later = async (then: () => Promise<unknown>) => {
+      const before = reads();
+      await until(() => reads() >= before + 3, 10_000, 'the wait to look more than once');
+      await then();
+    };
+    const [met] = await Promise.all([
+      tool('look', { on: 'android', waitFor: 'bottom SHEET', timeoutSeconds: 60 }),
+      later(() => callEngine(target, { op: 'run', args: { yaml: tap(SHEET), appId: 'com.example.app' } })),
+    ]);
+    assert.equal(met.failed, false, met.text);
+    assert.match(
+      met.text,
+      /^android:\n<image.jpeg>\n"bottom SHEET" appeared after [\d.]+ s: \[text\] id=sheet-title "A bottom sheet"\n[^]*sheet-close/,
+    );
+    const there = await cli('look', '--on', 'android', '--wait-for', 'sheet-close', '--interactive');
+    assert.match(there.out, /^android:\n"sheet-close" is there already: /);
+
+    const late = await cli('look', '--on', 'android', '--wait-for', 'Order received', '--timeout', '1');
+    assert.equal(late.code, 1);
+    assert.match(late.err, /^android:\n"Order received" didn't appear within 1 s\. The screen now:\n[^]*id=sheet-close/);
+
+    const [gone] = await Promise.all([
+      cli('look', '--on', 'android', '--wait-for', 'Order received', '--timeout', '60'),
+      later(() => release('android')),
+    ]);
+    assert.equal(gone.code, 3, gone.err);
+    assert.match(gone.err, /android of lane \w+ was given back while look waited for "Order received"|is giving back android/);
+    for (const args of [
+      ['--timeout', '5'],
+      ['--wait-for', ''],
+      ['--wait-for', 'x', '--timeout', 'soon'],
+    ]) {
+      assert.equal((await cli('look', '--on', 'ios', ...args)).code, 2, args.join(' '));
+    }
+  }));
+
 test("each phone's Maestro has a runner token of its own, the same under exec as in the driver, and the first keeps the lane's", () =>
   withPhones(async ({ w, ios, android, deps, cli }) => {
     const file = path.join(tempDir('runner-token'), 'agentlane.json');
@@ -225,6 +380,22 @@ test("each phone's Maestro has a runner token of its own, the same under exec as
     assert.equal(tokens.ios, ios.token, "an older version's driver on the lane's first phone would be refused");
     assert.notEqual(tokens.android, tokens.ios, "one phone's Maestro could drive the other phone");
   }));
+
+test('two tool calls at once in one server each answer with their own name and screen', () =>
+  withPhones(
+    async ({ tool }) => {
+      for (const names of [
+        ['ios', 'android'],
+        ['android', 'ios'],
+      ]) {
+        const answers = await Promise.all(names.map(async on => ({ on, ...(await tool('look', { on })) })));
+        for (const { on, first } of answers) {
+          assert.match(first, new RegExp(`^${on}:\\n[^]*${on === 'ios' ? 'Settings' : 'Expo Example'}`));
+        }
+      }
+    },
+    { env: { FAKE_DELAY_MS: '300' } },
+  ));
 
 test('each of two phones has its own recorded flow, screenshots and evidence, under its name', () =>
   withPhones(async ({ w, ios, android, deps, cli }) => {
@@ -256,6 +427,30 @@ test('each of two phones has its own recorded flow, screenshots and evidence, un
     const listed = await cli('evidence', 'list', '--on', 'android', '--json');
     const { entries } = JSON.parse(listed.out) as { entries: string[] };
     assert.equal(entries.length === 2 && entries.every(entry => entry.includes('-android-')), true, listed.out);
+    fs.writeFileSync(path.join(laneEvidence(w.stateDir, ios.id), '20260101T000000Z-screenshot-device.jpg'), '');
+    assert.match(
+      (await cli('evidence', 'list', '--on', 'android')).out,
+      /and 1 that doesn't say which .*evidence list shows all/,
+    );
+
+    for (const [row, hook] of [
+      [ios, 'setup'],
+      [ios, 'launch'],
+      [ios, 'signin'],
+      [android, 'launch'],
+    ] as const) {
+      const log = hookLog(laneDir(w.stateDir, row.id), hook);
+      fs.mkdirSync(path.dirname(log), { recursive: true });
+      fs.writeFileSync(log, `${hook} of ${row === ios ? 'ios' : 'android'}`);
+    }
+    const hooksOf = async (name: string) => {
+      const { files } = JSON.parse((await cli('evidence', 'logs', '--on', name, '--json')).out) as { files: string[] };
+      return files.filter(file => file.includes('/hooks/')).map(file => fs.readFileSync(file, 'utf8'));
+    };
+    assert.deepEqual((await hooksOf('android')).sort(), ['launch of android', 'setup of ios']);
+    fs.writeFileSync(hookLog(laneDir(w.stateDir, android.id), 'setup'), 'setup of android');
+    assert.deepEqual((await hooksOf('android')).sort(), ['launch of android', 'setup of android']);
+    assert.deepEqual((await hooksOf('ios')).sort(), ['launch of ios', 'setup of ios', 'signin of ios']);
 
     const recorders = new FakeRecorders();
     deps.evidence = recorders;
@@ -270,15 +465,15 @@ test('each of two phones has its own recorded flow, screenshots and evidence, un
     );
   }));
 
-/** A request as the tool server of agentlane 0.8.0 sends it, with no name. */
-function sentByOlder(w: DriverWorld, op: string, args: object): Promise<EngineResponse> {
+/** A request to the driver of the lane's own phone: with no name, as the tool server of agentlane 0.8.0 sends it, or for `on`. */
+function sentToOwn(w: DriverWorld, op: string, args: object, on?: string): Promise<EngineResponse> {
   return new Promise((resolve, reject) => {
     const socket = net.connect(enginePaths(w.stateDir, w.lane.id).socket);
     socket.on('error', reject);
     createInterface({ input: socket }).once('line', line => {
       resolve(JSON.parse(line) as EngineResponse);
     });
-    socket.write(`${JSON.stringify({ op, args, lane: { id: w.lane.id, token: w.lane.token } })}\n`);
+    socket.write(`${JSON.stringify({ op, on, args, lane: { id: w.lane.id, token: w.lane.token } })}\n`);
   });
 }
 
@@ -290,11 +485,19 @@ test("an older tool server's call names no phone, so the driver refuses it while
       ['look', {}],
       ['run', { yaml: tap(SETTINGS) }],
     ] as const) {
-      const refused = await sentByOlder(w, op, args);
+      const refused = await sentToOwn(w, op, args);
       assert.equal(refused.ok, false);
       assert.match(refused.error ?? '', /has ios and android,.* nothing was read or changed\nto fix: run it from a shell/);
       assert.match(refused.error ?? '', new RegExp(`cd ${w.worktree} && \\S.* ${op} --on android`));
     }
+    const misnamed = await sentToOwn(w, 'run', { yaml: tap(SETTINGS) }, 'android');
+    assert.equal(misnamed.ok, false);
+    assert.match(
+      misnamed.error ?? '',
+      /^run is for android, .* the driver of ios, .*; nothing was read or changed\nto fix: .*\n.* run --on android /,
+    );
+    const wrongRow = await callEngine({ ...w.target(), on: 'android' }, { op: 'run', args: { yaml: tap(SETTINGS) } });
+    assert.match(wrongRow.error ?? '', /^run is for android, .* the driver of ios, /);
     assert.deepEqual(reached(), { ios: [], android: [] });
 
     const { lock } = enginePaths(w.stateDir, w.lane.id);
@@ -303,9 +506,24 @@ test("an older tool server's call names no phone, so the driver refuses it while
     assert.equal(engineProtocol(lock), ENGINE_PROTOCOL, "an older version's driver still answers calls without a name");
 
     await release('android');
-    const answered = await sentByOlder(w, 'look', {});
+    const answered = await sentToOwn(w, 'look', {});
     assert.equal(answered.ok, true, answered.error);
   }));
+
+test('one phone beside one browser keeps the driver an older version started, since its calls need no name', async () => {
+  const w = await driverWorld();
+  try {
+    await w.registry().addScreen({ id: w.lane.id, token: w.lane.token }, { name: 'web', browser: { driver: 'playwright' } });
+    await callEngine(w.target(), { op: 'look', args: {} });
+    const { lock } = enginePaths(w.stateDir, w.lane.id);
+    const before = lockHolder(lock);
+    fs.writeFileSync(lock, JSON.stringify({ ...(before ?? {}), protocol: FLOWS_PROTOCOL }));
+    assert.equal((await callEngine(w.target(), { op: 'look', args: {} })).ok, true);
+    assert.equal(lockHolder(lock)?.pid, before?.pid);
+  } finally {
+    await w.close();
+  }
+});
 
 test('a lane that gave back a phone needs no name, and one that gave back both is told the up that brings a phone back', () =>
   withPhones(async ({ w, ios, cli, tool, release }) => {
@@ -323,6 +541,8 @@ test('a lane that gave back a phone needs no name, and one that gave back both i
     const gone = await cli('look', '--on', 'ios');
     assert.equal(gone.code, 2);
     assert.match(gone.err, /no phone or browser called 'ios': it has android;[^]*agentlane up --platform ios /);
+    const noBrowser = await cli('look', '--browser', '--on', 'android');
+    assert.match(noBrowser.err, /android is a phone, and this look needs a browser;.*\nto fix: \S*agentlane up --platform web /);
     await release('android');
     for (const said of [(await cli('look')).err, (await cli('run', '--yaml', '- back')).err, (await tool('look', {})).text]) {
       assert.match(said, /agentlane up --platform ios {3}\(/);
@@ -339,17 +559,72 @@ test('a lane that gave back a phone needs no name, and one that gave back both i
     );
   }));
 
+/** Records that `up` brought the example app up on both phones, and puts it on each. */
+function broughtUp({ w, ios, android, sim, adb }: Several, hooks: Record<string, string>): void {
+  const bundleId = 'com.example.app';
+  const config = path.join(w.worktree, 'agentlane.json');
+  const app = { platform: 'ios', bundleId, launch: 'hook', android: {} };
+  fs.writeFileSync(config, JSON.stringify({ app, hooks }));
+  const common = { version: 1, lane: ios.id, config, bundleId, launch: 'hook', updatedAt: 0 } as const;
+  writeUpRecord(laneDir(w.stateDir, ios.id), { ...common, platform: 'ios', platforms: ['ios'], pinned: false });
+  const on = { ...common, name: 'android', appName: null, platform: 'android', pinned: false } as const;
+  writeOnRecord(laneDir(w.stateDir, android.id), on);
+  adb.installed.set(bundleId, ['/data/app/base.apk']);
+  const container = path.join(w.root, 'Fake.app');
+  fs.mkdirSync(container, { recursive: true });
+  fs.writeFileSync(path.join(container, FAKE_BUNDLE_ID_FILE), bundleId);
+  sim.install(bundleId, ios.device?.id).container = container;
+}
+
+test('whatever step of reset-app fails on one of two phones, each command it prints is for that phone', () =>
+  withPhones(async s => {
+    const { sim, adb, cli, deps } = s;
+    const broke = new Error('it broke');
+    const reset = async (name: string, step: string) => {
+      const { code, err } = await cli('device', 'reset-app', '--on', name);
+      assert.equal(code, 1, `${name}, ${step}: ${err}`);
+      const printed = [...err.matchAll(/agentlane (?:up|device)\b.{0,24}/g)].map(([command]) => command);
+      assert.notEqual(printed.length, 0, `${name}, ${step}: ${err}`);
+      for (const command of printed) {
+        assert.match(command, new RegExp(`^agentlane (?:up --platform|device --on) ${name}\\b`), `${name}, ${step}`);
+      }
+    };
+    deps.relaunch = () => Promise.resolve('launched');
+    deps.signIn = () => Promise.reject(broke);
+    for (const name of ['ios', 'android']) {
+      broughtUp(s, { launch: 'true', signin: 'true' });
+      await reset(name, 'signin');
+    }
+    const steps = {
+      ios: ['uninstallApp', 'installApp', 'resetKeychain', 'restartSpringBoard'],
+      android: ['forceStop', 'clearData'],
+    };
+    for (const [name, { failing }] of [
+      ['ios', sim],
+      ['android', adb],
+    ] as const) {
+      for (const step of steps[name]) {
+        broughtUp(s, { launch: 'true' });
+        failing.set(step, broke);
+        await reset(name, step);
+        failing.delete(step);
+      }
+    }
+    deps.relaunch = () => Promise.reject(broke);
+    for (const name of ['ios', 'android']) {
+      broughtUp(s, { launch: 'true' });
+      await reset(name, 'launch');
+    }
+    sim.springBoardReadyMs = null;
+    broughtUp(s, { launch: 'true' });
+    await reset('ios', 'the wait for SpringBoard');
+  }));
+
 test('reset-app on one phone goes ahead while the other runs a flow, launches its own app, and is refused under a flow of its own', () =>
   withPhones(
-    async ({ w, ios, android, adb, cli, deps }) => {
-      const config = path.join(w.worktree, 'agentlane.json');
-      const app = { platform: 'ios', bundleId: 'com.example.app', launch: 'hook', android: {} };
-      fs.writeFileSync(config, JSON.stringify({ app, hooks: { launch: 'true' } }));
-      const common = { version: 1, lane: ios.id, config, bundleId: 'com.example.app', launch: 'hook', updatedAt: 0 } as const;
-      writeUpRecord(laneDir(w.stateDir, ios.id), { ...common, platform: 'ios', platforms: ['ios'], pinned: false });
-      const on = { ...common, name: 'android', appName: null, platform: 'android', pinned: false } as const;
-      writeOnRecord(laneDir(w.stateDir, android.id), on);
-      adb.installed.set('com.example.app', ['/data/app/base.apk']);
+    async s => {
+      const { w, android, cli, deps } = s;
+      broughtUp(s, { launch: 'true' });
       const launched: string[] = [];
       deps.relaunch = lane => {
         launched.push(lane.id);

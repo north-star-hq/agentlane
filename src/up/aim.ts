@@ -35,7 +35,7 @@ const KIND: Readonly<Record<ProjectPlatform, string>> = { ios: 'an iOS phone', a
 const names = (screens: readonly LaneScreen[]) => listed(screens.map(s => s.name));
 
 /** The app of the config's `apps` that runs on `screen`: the one it was added for, else the only one that can. */
-function appOn(config: ProjectConfig, { platform, app }: LaneScreen): string | null {
+export function appOn(config: ProjectConfig, { platform, app }: LaneScreen): string | null {
   if (app !== null) return app;
   try {
     return forPlatform(config, platform).appName;
@@ -143,8 +143,17 @@ export function upOptionsFor(
   } catch (error) {
     if (!(error instanceof UsageError)) throw error;
   }
+  return namingOptions(located, screen, screens);
+}
+
+/** The options of the `up` that brings `screen` up again by its name, with what it is when the lane has none by that name. */
+export function namingOptions(
+  located: PlatformConfig | null,
+  screen: Pick<LaneScreen, 'name' | 'platform'>,
+  screens: readonly LaneScreen[],
+): string {
   const { name, platform } = screen;
-  const says = name === platform || screens.some(s => s.name === name) || located.apps.some(a => a.name === name);
+  const says = name === platform || screens.some(s => s.name === name) || (located?.apps ?? []).some(a => a.name === name);
   return `${says ? '' : ` --platform ${platform}`}${namedOption(screen)}`;
 }
 

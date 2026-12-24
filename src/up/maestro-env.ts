@@ -5,7 +5,7 @@ import { ensureMaestro, MAESTRO_OVERRIDE_ENV } from '../driver/install.ts';
 import { maestroRunsDir } from '../driver/maestro-runs.ts';
 import { DEVICES_ENV, emulatorSerial, evidenceDir, LOAN_ENV } from '../hooks/env.ts';
 import { CONFIG_FILE, TOOL } from '../name.ts';
-import { commandAnywhere, upOptionsFor } from '../printed.ts';
+import { commandAnywhere } from '../printed.ts';
 import type { Platform } from '../devices/backend.ts';
 import { findAndroidSdk } from '../devices/emulator.ts';
 import { declaredPlatforms, type ProjectConfig } from '../project/config.ts';
@@ -17,6 +17,7 @@ import { stateDir } from '../registry/paths.ts';
 import { shellQuote } from '../registry/format.ts';
 import type { EnvDeps } from './deps.ts';
 import { loansDir } from './loans.ts';
+import { upForRowAnywhere } from './up-command.ts';
 
 /** The `adb` of a command for a simulator. */
 export const NO_ADB = '#!/bin/sh\nexit 1\n';
@@ -216,7 +217,7 @@ function maestroDevice(
   config: ProjectConfig | null,
   configProblem: string | null,
   lane: Lane,
-  on: string | null,
+  up: () => string,
 ): { device: string; platform: Platform } | { refusal: string } {
   const off = maestroOff(config, configProblem, lane.worktree);
   if (off !== null || !config) return { refusal: off ?? '' };
@@ -225,7 +226,7 @@ function maestroDevice(
   if (held.platform !== 'android') return { device: held.id, platform: held.platform };
   if (held.serial === null) {
     return {
-      refusal: `its emulator ${held.name} isn't running (adb has no serial for it)\nto fix: ${commandAnywhere()} up ${upOptionsFor(on ?? held.platform)}   (it starts it again, and the lane's servers and data stay)`,
+      refusal: `its emulator ${held.name} isn't running (adb has no serial for it)\nto fix: ${up()}   (it starts it again, and the lane's servers and data stay)`,
     };
   }
   return { device: held.serial, platform: held.platform };
@@ -288,7 +289,9 @@ export async function maestroVariables(
 ): Promise<Record<string, string>> {
   const base = deps.env.PATH ?? '/usr/bin:/bin';
   const adb = emulatorTools(deps.env, lane);
-  const target = maestroDevice(config, configProblem, lane, on);
+  const target = maestroDevice(config, configProblem, lane, () =>
+    upForRowAnywhere(stateDir(deps.env), { ...lane, id: row.id }, 'phone'),
+  );
   if ('refusal' in target) {
     fs.mkdirSync(bin, { recursive: true, mode: 0o700 });
     writeExecutable(path.join(bin, 'maestro'), refusingMaestro(lane.id, target.refusal));

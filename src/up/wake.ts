@@ -2,7 +2,7 @@ import type { Clock } from '../clock.ts';
 import { systemClock } from '../clock.ts';
 import { DriverError, messageOf } from '../driver/errors.ts';
 import { CLI, TOOL } from '../name.ts';
-import { commandIn } from '../printed.ts';
+import { aimOn, oneCall } from '../printed.ts';
 import type { ProcessIdentity, ProcessTable } from '../processes.ts';
 import { formatAge, formatTime } from '../registry/format.ts';
 import type { LanePark } from '../registry/parks.ts';
@@ -10,9 +10,10 @@ import { describeRestarts } from '../registry/parks.ts';
 import { tcpProbe } from '../registry/ports.ts';
 import { NotClaimed, Refusal } from '../registry/refusal.ts';
 import { Registry } from '../registry/registry.ts';
+import { notedTie } from '../registry/screens.ts';
 import type { Lane, LaneRef } from '../registry/types.ts';
-import { wakeFolder } from './lane-files.ts';
 import { attemptId, deadHolder } from './park.ts';
+import { upForParked, upForRow } from './up-command.ts';
 
 /** How long a call waits on another call parking or waking its lane. */
 export const LANE_WAIT_MS = 30 * 60_000;
@@ -115,6 +116,7 @@ export function settleWake(entry: LaneEntry, handle: WakeHandle, failure: unknow
 
 let waking: Promise<unknown> = Promise.resolve();
 
+/** Wakes one lane at a time in this process; the phones and browsers of a lane come back side by side. */
 function oneAtATime<T>(work: () => Promise<T>): Promise<T> {
   const next = waking.then(work, work);
   waking = next.catch(() => undefined);
@@ -136,10 +138,11 @@ export async function enterLane(
   say: (line: string) => void = log,
 ): Promise<Lane> {
   if (!park) return lane;
+  const up = upForParked(entry.stateDir, lane);
   if (!wake) {
     throw new NotClaimed(
       `lane ${lane.id} is parked: it went unused, so its device went back to the pool and its services stopped, and this call can't bring them back`,
-      `${commandIn(wakeFolder(entry.stateDir, lane))} up   (it brings back ${describeRestarts(park.restarts)})`,
+      `${up()}   (it brings back ${describeRestarts(park.restarts)})`,
     );
   }
   const handle = await takeLane(entry, { id: lane.id, token: lane.token });
@@ -149,7 +152,12 @@ export async function enterLane(
     log(`${handle.what} was parked${since}; bringing back ${describeRestarts(handle.park.restarts)}`);
     let failure: unknown = null;
     try {
-      await oneAtATime(() => wake(lane, handle.park, say));
+      const bringBack = () =>
+        oneCall(() => {
+          aimOn(null, plain => upForRow(entry.stateDir, lane, 'phone', plain));
+          return wake(lane, handle.park, say);
+        });
+      await (notedTie(entry.stateDir, lane.id) ? bringBack() : oneAtATime(bringBack));
     } catch (error) {
       failure = error;
     }
@@ -157,7 +165,7 @@ export async function enterLane(
     if (failure !== null) {
       throw new DriverError(
         `could not bring ${handle.what} back: ${messageOf(failure)}`,
-        `fix that and call again: the lane stays parked, and its next call tries again (${commandIn(wakeFolder(entry.stateDir, lane))} up shows each step)`,
+        `fix that and call again: ${notedTie(entry.stateDir, lane.id)?.name ?? 'the lane'} stays parked, and its next call tries again (${up()} shows each step)`,
       );
     }
   }
@@ -165,7 +173,7 @@ export async function enterLane(
   try {
     const own = registry.find(lane.owner, lane.worktree);
     const now = own?.id === lane.id || registry.isBeside(lane.id, own?.id) ? registry.rowOf(lane) : null;
-    if (!now) throw new NotClaimed(`${registry.describeRow(lane.id)} has ended`, `${commandIn(lane.worktree)} up`);
+    if (!now) throw new NotClaimed(`${registry.describeRow(lane.id)} has ended`, up());
     return now;
   } finally {
     registry.close();

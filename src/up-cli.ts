@@ -5,7 +5,7 @@ import type { CacheMode } from './cache/build.ts';
 import { DeviceBackendError } from './devices/backend.ts';
 import { DeviceStateError } from './devices/common.ts';
 import { DeviceCommandError } from './devices/xcrun.ts';
-import { DriverError } from './driver/errors.ts';
+import { DriverError, messageOf } from './driver/errors.ts';
 import { blindDoctorLine, machineFailure, sandboxLine, type Attempt } from './failure.ts';
 import { APP_ENV, DEVICES_ENV, ON_ENV } from './hooks/env.ts';
 import { HookFailed } from './hooks/run.ts';
@@ -15,6 +15,7 @@ import type { PlatformConfig, ProjectConfig, ProjectPlatform } from './project/c
 import { findProjectConfig, forPlatform, loadProjectConfig, NoSuchApp, ProjectConfigError } from './project/config.ts';
 import { CantWorkOut, isExpo, readProject, workOutIos, workOutWeb } from './project/detect.ts';
 import { PROJECT_PLATFORMS, schemaText, WEB_PLATFORM } from './project/schema.ts';
+import { namesIn } from './on-names.ts';
 import { lookAgain, upAgain } from './printed.ts';
 import { listed, shellQuote } from './registry/format.ts';
 import { ownerKey, resolveOwner } from './registry/owner.ts';
@@ -29,6 +30,7 @@ import { checkedOf, givenBackOf, laneChecked, type LaneView } from './up/checked
 import { configPlatform, laneDir, laneUpFor, readUpRecord, type UpRecord } from './up/lane-files.ts';
 import { laneConfig, laneServices } from './up/lane-services.ts';
 import type { EnvDeps } from './up/deps.ts';
+import { upTogether, type UpTarget } from './up/together.ts';
 import { diagnose, renderDoctor, withChecks, type Checked, type DoctorInput } from './up/doctor.ts';
 import { testChecks } from './up/doctor-tests.ts';
 import { scriptChecks } from './up/script-bypass.ts';
@@ -65,12 +67,18 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
                --platform <name>     ios, android or web (default: the config's app.platform, or
                                      web when it declares only a web app). In a config with apps,
                                      the only app that can run there (default: the first listed)
+                                     Several with commas, as in ios,android, come up side by side
+                                     in one lane, its setup, servers and data once. One that fails
+                                     leaves the others up, and up says which are ready
                                      In a lane that has another phone or browser, it brings this
                                      one up beside it, on the same servers and data
                --on <name>           the phone or browser to bring up, by its name: ios, android or
                                      web, an app of the config's apps, or a name of your own with
                                      --platform, as in up --platform ios --on tablet. The lane's
                                      others stay as they are; release --on <name> gives one back
+               --signin              run the signin hook on a second browser for the same website,
+                                     which otherwise starts signed out, for another user. The
+                                     hook sees its name in ${ON_ENV}
                --no-app              bring up the project's data alone, for commands that need
                                      only its resources (tests, say): preflight, setup, the shared
                                      services the resources need, and the resources. No device,
@@ -189,7 +197,14 @@ function excludedByNoApp(given: readonly (readonly [string, boolean])[]): void {
   if (clash) throw new UsageError(`--no-app and ${clash} are exclusive`, 'pass one of them');
 }
 
-async function report(error: unknown, command: string, attempt: Attempt, deps: EnvDeps): Promise<number> {
+/** Says what `error` ended a command with, and gives the code to exit with. `beside` is the phone or browser of a lane that has others. */
+async function report(
+  error: unknown,
+  command: string,
+  attempt: Attempt,
+  deps: Pick<EnvDeps, 'log'>,
+  beside = command === 'up' ? failedBeside(error) : null,
+): Promise<number> {
   lookAgain();
   const say = (text: string) => {
     deps.log(text.startsWith(TOOL) ? text : `${TOOL}: ${text}`);
@@ -233,10 +248,9 @@ async function report(error: unknown, command: string, attempt: Attempt, deps: E
     error instanceof DriverError
   ) {
     say(error.message);
-    const on = command === 'up' ? failedBeside(error) : null;
-    if (on !== null) {
+    if (beside !== null) {
       say(
-        `the lane's servers, its data and its other phones and browsers stay as they are: fix this and run ${upAgain()} again, or give ${on} back with ${CLI} release --on ${on}`,
+        `the lane's servers, its data and its other phones and browsers stay as they are: fix this and run ${upAgain()} again, or give ${beside} back with ${CLI} release --on ${beside}`,
       );
     } else if (command === 'up') say(`the lane stays: fix this and run ${upAgain()} again, or ${CLI} release`);
     await saySandbox();
@@ -261,50 +275,138 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
       worktree: { type: 'string' },
       platform: { type: 'string' },
       on: { type: 'string' },
+      signin: { type: 'boolean', default: false },
       json: { type: 'boolean', default: false },
     },
   });
-  const platform = parsePlatform(values.platform);
+  const targets = targetsOf(values);
+  const [{ platform, on }] = targets;
   if (values['no-app']) {
     excludedByNoApp([
       ['--platform', platform !== undefined],
       ['--on', values.on !== undefined],
+      ['--signin', values.signin],
       ['--no-cache', values['no-cache']],
       ['--refresh-cache', values['refresh-cache']],
       ['--timeout', values.timeout !== undefined],
     ]);
   }
   if (values.worktree !== undefined) resolveFolder(values.worktree);
-  const result = await up(deps, {
-    platform,
-    on: values.on,
-    app: !values['no-app'],
+  const options = {
+    signin: values.signin,
     setup: !values['no-setup'],
     cacheMode: cacheMode(values['no-cache'], values['refresh-cache']),
     waitMs: values.timeout === undefined ? UP_WAIT_MS : parseSeconds(values.timeout, '--timeout'),
     worktree: values.worktree,
-  });
+  };
+  if (targets.length > 1) {
+    const ends = await upTogether(deps, options, targets, (target, run) => endOf(target, run, args, deps));
+    return printEnds(ends, values.json, deps, stdout);
+  }
+  const result = await up(deps, { ...options, platform, on, app: !values['no-app'] });
   const { ok } = result.doctor;
   const summary = upSummary(result);
-  if (values.json) {
-    const shown = { ...result, lane: { ...result.lane, token: undefined }, ...(ok ? {} : { error: summary.join('\n') }) };
-    stdout(`${JSON.stringify(shown, null, 2)}\n`);
-  } else {
-    for (const [key, value] of Object.entries(result.env)) stdout(`export ${key}=${shellQuote(value)}\n`);
-  }
+  if (values.json) stdout(`${JSON.stringify(shownOf(result, summary), null, 2)}\n`);
+  else for (const [key, value] of Object.entries(result.env)) stdout(`export ${key}=${shellQuote(value)}\n`);
   if (!values.json || !ok) for (const line of summary) deps.log(line);
   return ok ? 0 : EXIT_FAILED;
 }
 
-function upSummary({ doctor, totalMs, logs, url, next, on }: UpResult): string[] {
+/** The phones and browsers an `up` names: one of each platform listed, or one of each name. */
+function targetsOf(values: { platform?: string | undefined; on?: string | undefined }): [UpTarget, ...UpTarget[]] {
+  const [platform, ...platforms] = [...new Set(values.platform?.split(',').map(p => p.trim()))].map(parsePlatform);
+  const [on, ...names] = [...new Set(values.on === undefined ? [] : namesIn(values.on))];
+  if (platforms.length > 0 && on !== undefined) {
+    throw new UsageError(
+      `--on ${values.on ?? ''} names one thing, and --platform ${values.platform ?? ''} asks for several`,
+      `bring up each by itself, as in ${CLI} up --platform ${platform ?? ''} --on ${on}`,
+    );
+  }
+  return [{ platform, on }, ...platforms.map(p => ({ platform: p })), ...names.map(name => ({ platform, on: name }))];
+}
+
+/** How the `up` of one phone or browser ended, among those of one call. */
+interface UpEnd {
+  name: string;
+  code: number;
+  said: string[];
+  result: UpResult | null;
+}
+
+async function endOf(target: UpTarget, run: () => Promise<UpResult>, args: string[], { env }: EnvDeps): Promise<UpEnd> {
+  const name = target.on ?? target.platform ?? '';
+  try {
+    const result = await run();
+    const { ok } = result.doctor;
+    return { name: result.on ?? name, code: ok ? 0 : EXIT_FAILED, said: readiness(result), result };
+  } catch (error) {
+    const said: string[] = [];
+    const attempt = { command: 'up', args, env };
+    const code = await report(error, 'up', attempt, { log: line => said.push(line) }, name).catch((unknown: unknown) => {
+      said.push(`${TOOL}: ${messageOf(unknown)}`);
+      return EXIT_FAILED;
+    });
+    return { name, code, said, result: null };
+  }
+}
+
+/** The variables all of `results` have the same value for: those of one phone alone would aim a shell at it. */
+function sharedVariables(results: readonly UpResult[]): [string, string][] {
+  const all = results.flatMap(({ env }) => Object.entries(env));
+  return Object.entries(Object.fromEntries(all)).filter(([key, value]) => results.every(({ env }) => env[key] === value));
+}
+
+function printEnds(ends: readonly UpEnd[], json: boolean, deps: EnvDeps, stdout: (text: string) => void): number {
+  const failed = ends.filter(({ code }) => code !== 0);
+  const ready = ends.filter(({ code }) => code === 0).map(({ name }) => name);
+  if (json) {
+    const answers = ends.map(({ name, code, said, result }) => ({
+      on: name,
+      ok: code === 0,
+      ...(result ? shownOf(result, said) : { error: said.join('\n') }),
+    }));
+    stdout(`${JSON.stringify({ ok: failed.length === 0, failed: failed.map(({ name }) => name), answers }, null, 2)}\n`);
+  } else
+    for (const [key, value] of sharedVariables(ends.flatMap(({ result }) => result ?? [])))
+      stdout(`export ${key}=${shellQuote(value)}\n`);
+  const [first] = failed;
+  if (json && !first) return 0;
+  for (const { name, said } of ends) for (const line of ['', `${name}:`, ...said]) deps.log(line);
+  const are = (names: readonly string[]) => `${listed(names)} ${names.length === 1 ? 'is' : 'are'}`;
+  const not = first ? `${are(failed.map(({ name }) => name))} NOT ready` : '';
+  deps.log('');
+  deps.log(`${TOOL} up: ${[...(ready.length > 0 ? [`${are(ready)} ready`] : []), ...(first ? [not] : [])].join(', and ')}`);
+  const last = ends.findLast(({ code }) => code === 0)?.result;
+  if (last) for (const line of whatNow(last)) deps.log(line);
+  if (!first) return 0;
+  return failed.every(({ code }) => code === first.code) ? first.code : EXIT_FAILED;
+}
+
+/** An `up`'s result as `--json` prints it. */
+function shownOf(result: UpResult, summary: readonly string[]): object {
+  const { ok } = result.doctor;
+  return { ...result, lane: { ...result.lane, token: undefined }, ...(ok ? {} : { error: summary.join('\n') }) };
+}
+
+function upSummary(result: UpResult): string[] {
+  return [...readiness(result), ...(result.doctor.ok ? whatNow(result) : [])];
+}
+
+/** How one phone or browser came up. */
+function readiness({ doctor, totalMs, logs, url, on, signedOut }: UpResult): string[] {
   const time = `in ${(totalMs / 1000).toFixed(1)} s; logs in ${logs}`;
   const which = on === undefined ? '' : `${on}: `;
   const report = renderDoctor(doctor).trimEnd();
   if (!doctor.ok) return [report, `${TOOL} up: ${which}NOT ready ${time}`];
-  const at = url === null ? [] : [`the web app is at ${url}`];
+  const at = url === null ? [] : [`${TOOL} up: the web app is at ${url}`];
+  const out = (signedOut?.split('\n') ?? []).map(line => `${TOOL} up: ${line}`);
+  return [report, `${TOOL} up: ${which}ready ${time}`, ...at, ...out];
+}
+
+/** What to do in the lane from here on. */
+function whatNow({ next }: UpResult): string[] {
   const end = `when your task is done, end this lane: ${CLI} release   (${TOOL} also ends it once your session ends)`;
-  const said = [`${which}ready ${time}`, ...at, ...(next === null ? [] : describeNext(next)), end];
-  return [report, ...said.map(line => `${TOOL} up: ${line}`)];
+  return [...(next === null ? [] : describeNext(next)), end].map(line => `${TOOL} up: ${line}`);
 }
 
 async function runExec(args: string[], deps: EnvDeps, stdout: (text: string) => void): Promise<number> {

@@ -12,7 +12,7 @@ import {
 import { ON_ENV } from '../hooks/env.ts';
 import { CLI, envName } from '../name.ts';
 import type { ProjectPlatform } from '../project/config.ts';
-import { ALL_ON_NAME } from '../on-names.ts';
+import { ALL_ON_NAME, namesIn } from '../on-names.ts';
 import { listed, shellQuote } from '../registry/format.ts';
 import { UsageError } from '../registry/refusal.ts';
 import { findScreen, type LaneScreen } from '../registry/screens.ts';
@@ -30,7 +30,7 @@ export interface Named {
 
 /** The names `--on` gave, separated by commas or each with an `--on` of its own. */
 export function parseOn(given: readonly string[] | undefined): string[] {
-  return (given ?? []).flatMap(names => names.split(',').map(name => name.trim()));
+  return (given ?? []).flatMap(namesIn);
 }
 
 /** An `exec` as it is said to run again: what comes before its `--on`, and its command, where no word of it may be secret. */
@@ -79,7 +79,7 @@ export function aimsOf(
 ): Aims {
   const need: ScreenKind = devices === undefined ? 'either' : 'device';
   const refuse = (choice: Exclude<Choice, { kind: 'chosen' | 'none' }>) =>
-    unchosen(choice, { id: lane.id, screens, need }, inWords(call), name => addCommand(stateDir, lane, name));
+    unchosen(choice, { id: lane.id, screens, need, takesAll: false }, inWords(call), name => addCommand(stateDir, lane, name));
   if (on.includes(ALL_ON_NAME)) {
     const names = screens.map(s => s.name).join(',');
     throw new UsageError(

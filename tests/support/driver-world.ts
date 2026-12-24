@@ -135,7 +135,7 @@ export async function driverWorld(options: WorldOptions = {}): Promise<DriverWor
       processes: systemProcesses,
       ports: new FakeProbe(),
       devices: backends,
-      config: { ...DEFAULT_CONFIG, blocks: { metro: { first: 47900, last: 47903 } } },
+      config: { ...DEFAULT_CONFIG, blocks: { metro: { first: 47900, last: 47903 }, browser: { first: 20400, last: 20405 } } },
     });
     open.push(opened);
     return opened;

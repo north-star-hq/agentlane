@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import { hasBrowser } from '../browser/lane-browser.ts';
 import { systemClock, type Clock } from '../clock.ts';
 import { CLI } from '../name.ts';
-import { aimAt, aimOn, commandIn, sameCallOn } from '../printed.ts';
+import { ALL_ON_NAME } from '../on-names.ts';
+import { aimAt, aimOn, commandIn, oneCall, sameCallOn } from '../printed.ts';
 import type { ProcessTable } from '../processes.ts';
 import { listed } from '../registry/format.ts';
 import { describeOwner, ownerKey, resolveOwner, type Owner } from '../registry/owner.ts';
@@ -11,11 +12,12 @@ import { databasePath, stateDir } from '../registry/paths.ts';
 import { tcpProbe } from '../registry/ports.ts';
 import { NotClaimed, UsageError } from '../registry/refusal.ts';
 import { Registry } from '../registry/registry.ts';
-import type { LaneScreen } from '../registry/screens.ts';
-import { recordCall } from '../registry/touch.ts';
+import { sameScreen, type LaneScreen } from '../registry/screens.ts';
+import { keepTouching, recordCall } from '../registry/touch.ts';
 import type { ClaimedBrowser, Lane, LaneStatus } from '../registry/types.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { laneDir, readUpRecord } from '../up/lane-files.ts';
+import { upForRow } from '../up/up-command.ts';
 import { enterLane, type LaneWaker } from '../up/wake.ts';
 import { addCommand } from './add-command.ts';
 import {
@@ -43,6 +45,8 @@ export interface Caller {
   need?: ScreenKind;
   /** What `--on` gave: names, `all`, or nothing for the only one that fits. */
   on?: readonly string[];
+  /** The call only reads, so it can be for `all`. One that acts needs its names spelled out. */
+  takesAll?: boolean;
   /** How a refusal names the call and says to make it again. */
   words?: CallInWords;
   /** The call is a use of the lane: it is recorded as the lane's last call before the lane's park is read. */
@@ -64,6 +68,8 @@ export interface LaneOfCaller {
 export interface CallerLane extends LaneOfCaller {
   /** The phone or browser the call is for. Its driver, recordings and browser session go by its `row`. */
   screen: LaneScreen;
+  /** Whether the call is for the one called that, and not for whichever phone or browser the lane has. */
+  named: boolean;
 }
 
 function claimCommand(worktree: string): string {
@@ -120,17 +126,23 @@ export function laneOfCaller(caller: Caller): LaneOfCaller {
   }
 }
 
-function noneFits({ lane, stateDir }: LaneOfCaller, need: ScreenKind): NotClaimed {
-  const has = `lane ${lane.id} in ${lane.worktree} holds`;
-  if (need === 'browser') {
-    return new NotClaimed(`${has} no browser`, `${CLI} up --platform web   (it claims a browser and opens the web app in it)`);
-  }
-  if (need === 'device') return new NotClaimed(`${has} ports but no simulator`, addCommand(stateDir, lane, null));
+/** The command that gives a lane what a call needs, when it has nothing of that kind. */
+function addFitting({ lane, stateDir }: LaneOfCaller, need: ScreenKind): string {
+  if (need === 'browser') return `${CLI} up --platform web   (it claims a browser and opens the web app in it)`;
+  if (need === 'device') return addCommand(stateDir, lane, null);
   const last = readUpRecord(laneDir(stateDir, lane.id))?.released?.at(-1);
-  return new NotClaimed(
-    `${has} ports but no simulator and no browser`,
-    last === undefined ? `${CLI} up` : addCommand(stateDir, lane, last),
-  );
+  return last === undefined ? `${CLI} up` : addCommand(stateDir, lane, last);
+}
+
+const LACKS: Record<ScreenKind, string> = {
+  browser: 'no browser',
+  device: 'ports but no simulator',
+  either: 'ports but no simulator and no browser',
+};
+
+function noneFits(found: LaneOfCaller, need: ScreenKind): NotClaimed {
+  const { id, worktree } = found.lane;
+  return new NotClaimed(`lane ${id} in ${worktree} holds ${LACKS[need]}`, addFitting(found, need));
 }
 
 const ANY_CALL: CallInWords = { what: 'the call', again: names => `name one with --on: ${names.join(', ')}` };
@@ -141,17 +153,58 @@ export function commandInWords(command: string, args: readonly string[]): CallIn
 }
 
 function refusal(found: LaneOfCaller, caller: Caller, choice: Exclude<Choice, { kind: 'chosen' }>): Error {
-  const { need = 'device', words = ANY_CALL } = caller;
+  const { need = 'device', words = ANY_CALL, takesAll = false } = caller;
   if (choice.kind === 'none') return noneFits(found, need);
   const { lane, stateDir, screens } = found;
-  return unchosen(choice, { id: lane.id, screens, need }, words, name => addCommand(stateDir, lane, name));
+  return unchosen(choice, { id: lane.id, screens, need, takesAll }, words, name =>
+    name === null ? addFitting(found, need) : addCommand(stateDir, lane, name),
+  );
 }
 
 /** Every phone and browser of the lane the call is for: those it named, or the only one that fits. Refuses any other call. */
 export function screensFor(found: LaneOfCaller, caller: Caller): [LaneScreen, ...LaneScreen[]] {
+  if (!caller.takesAll && caller.on?.includes(ALL_ON_NAME)) throw allRefused(found, caller);
   const choice = chooseScreens(found.screens, { on: caller.on ?? [], need: caller.need ?? 'device' });
   if (choice.kind === 'chosen') return choice.screens;
   throw refusal(found, caller, choice);
+}
+
+function allRefused({ screens }: LaneOfCaller, { need = 'device', words: { what, again } = ANY_CALL }: Caller): UsageError {
+  const all = chooseScreens(screens, { on: [ALL_ON_NAME], need });
+  const names = all.kind === 'chosen' ? all.screens.map(({ name }) => name) : [];
+  return new UsageError(
+    `${what} takes no '${ALL_ON_NAME}', only names; ${UNTOUCHED}`,
+    names.length === 0 ? 'name the phones' : again([names.join(',')]),
+  );
+}
+
+/** The caller's lane, once for each phone or browser the call is for, in the order named. */
+export function resolveCallerLanes(caller: Caller): [CallerLane, ...CallerLane[]] {
+  const found = laneOfCaller(caller);
+  const [first, ...others] = screensFor(found, caller);
+  const all = { ...found, named: needsNames(found.screens) || (caller.on ?? []).length > 0 };
+  return [{ ...all, screen: first }, ...others.map(screen => ({ ...all, screen }))];
+}
+
+/** The refusal of a call that can't be for several at once. */
+export function severalRefused(called: readonly CallerLane[], { what, again }: CallInWords = ANY_CALL): UsageError {
+  const names = called.map(({ screen }) => screen.name);
+  return new UsageError(`${what} is for one at a time, not ${listed(names)}; ${UNTOUCHED}`, again(names));
+}
+
+/** Which of `names` a call failed on, and which it went through on. */
+export function severalFailed(what: string, failed: readonly string[], names: readonly string[]): string {
+  const passed = names.filter(name => !failed.includes(name));
+  return `${what} failed on ${listed(failed)}${passed.length > 0 ? `, and went through on ${listed(passed)}` : ''}`;
+}
+
+/** Aims what the call prints from here on at its phone or browser, by `name`, which only a lane whose calls need one has. */
+export function aimAtScreen(
+  { stateDir, screens, screen }: Pick<CallerLane, 'stateDir' | 'screens' | 'screen'>,
+  name = needsNames(screens) ? screen.name : null,
+): void {
+  const part = isPhone(screen) ? 'phone' : 'browser';
+  aimOn(name, plain => upForRow(stateDir, screen.row, part, plain));
 }
 
 /**
@@ -159,15 +212,10 @@ export function screensFor(found: LaneOfCaller, caller: Caller): [LaneScreen, ..
  * call that names several is refused.
  */
 export function resolveCallerLane(caller: Caller): CallerLane {
-  const found = laneOfCaller(caller);
-  const [screen, ...others] = screensFor(found, caller);
-  if (others.length > 0) {
-    const names = [screen, ...others].map(({ name }) => name);
-    const { what, again } = caller.words ?? ANY_CALL;
-    throw new UsageError(`${what} is for one at a time, not ${listed(names)}; ${UNTOUCHED}`, again(names));
-  }
-  aimOn(needsNames(found.screens) ? screen.name : null);
-  return { ...found, screen };
+  const called = resolveCallerLanes(caller);
+  if (called.length > 1) throw severalRefused(called, caller.words);
+  aimAtScreen(called[0]);
+  return called[0];
 }
 
 /** The row of the browser a call is for, once it is entered; null when the call is for a phone. */
@@ -196,22 +244,99 @@ export async function enterCallerLane(called: CallerLane, { processes, wake, log
   const { stateDir } = called;
   const enter = (row: Lane, park: LanePark | null) => enterLane({ stateDir, processes }, row, park, wake, log, say);
   const lane = await enter(called.lane, called.park);
-  const running = (screen: LaneScreen, row: Lane): CallerLane => ({
-    ...called,
-    lane,
-    park: null,
-    screen: { ...screen, row, state: 'running', park: null },
-  });
+  const running = (screen: LaneScreen, row: Lane): CallerLane => {
+    const back = isPhone(screen) ? (row.device?.platform ?? screen.platform) : screen.platform;
+    const other = back !== screen.platform;
+    if (other && called.named) throw noLongerHas(called);
+    const now = { ...screen, ...(other ? { name: back, platform: back } : {}), row, state: 'running', park: null } as const;
+    const entered = { ...called, lane, park: null, screen: now };
+    aimAtScreen(entered);
+    return entered;
+  };
   if (called.screen.own) return running(called.screen, lane);
   const screen = called.park ? asItIsNow(called, processes) : called.screen;
   return running(screen, await enter(screen.row, screen.park));
 }
 
-function asItIsNow({ stateDir, lane, screen }: CallerLane, processes: ProcessTable): LaneScreen {
+/**
+ * Makes a call on several phones and browsers at the same time, and gives what each came to, in the order named. A parked
+ * lane is brought back first, once for all; with `waking` null, nothing is. What goes wrong with one is `failed`'s to
+ * answer, and the others go on.
+ */
+export async function onEach<T>(
+  called: readonly CallerLane[],
+  waking: Waking | null,
+  work: (one: CallerLane) => Promise<T>,
+  failed: (error: unknown) => T,
+): Promise<T[]> {
+  const parked = waking && called.find(({ park }) => park !== null);
+  if (parked) {
+    const { processes, wake, log, say = log } = waking;
+    await enterLane({ stateDir: parked.stateDir, processes }, parked.lane, parked.park, wake, log, say);
+  }
+  return Promise.all(
+    called.map(one =>
+      oneCall(async () => {
+        aimAtScreen(one, one.screen.name);
+        try {
+          return await work(waking ? await enterCallerLane(one, waking) : one);
+        } catch (error) {
+          return failed(error);
+        }
+      }),
+    ),
+  );
+}
+
+/** Why a call that goes on for a while can't: the lane no longer has the phone or browser it began on. Null while it has. */
+function goneMeanwhile({ stateDir, lane, screen }: CallerLane, processes: ProcessTable, doing: string): NotClaimed | null {
   const registry = Registry.open({ dir: stateDir, processes, ports: tcpProbe, devices: {} });
   try {
-    const now = registry.screens(lane.id).find(s => s.row.id === screen.row.id);
-    if (!now) throw new NotClaimed(`lane ${lane.id} no longer has ${screen.name}`, addCommand(stateDir, lane, screen.name));
+    if (registry.rowOf(lane) === null) {
+      return new NotClaimed(`lane ${lane.id} has ended while ${doing}`, `${commandIn(lane.worktree)} up`);
+    }
+    const now = registry.screens(lane.id).find(s => sameScreen(s, screen));
+    if (now?.state === 'running') return null;
+    return new NotClaimed(
+      `${screen.name} of lane ${lane.id} was ${now ? 'put away' : 'given back'} while ${doing}`,
+      addCommand(stateDir, lane, screen.name),
+    );
+  } finally {
+    registry.close();
+  }
+}
+
+/**
+ * Runs `work`, which waits on the phone or browser of `called` for as long as `doing` says, counting as a use of the lane
+ * all the while. `work` gets a check that throws once the lane no longer has that phone or browser.
+ */
+export async function whileWaiting<T>(
+  called: CallerLane,
+  processes: ProcessTable,
+  doing: string,
+  work: (still: () => void) => Promise<T>,
+): Promise<T> {
+  const { stateDir, lane } = called;
+  const stopTouching = keepTouching({ dir: stateDir, processes }, { id: lane.id, token: lane.token }, 'look');
+  try {
+    return await work(() => {
+      const gone = goneMeanwhile(called, processes, doing);
+      if (gone) throw gone;
+    });
+  } finally {
+    stopTouching();
+  }
+}
+
+function noLongerHas({ stateDir, lane, screen }: CallerLane): NotClaimed {
+  return new NotClaimed(`lane ${lane.id} no longer has ${screen.name}`, addCommand(stateDir, lane, screen.name));
+}
+
+function asItIsNow(called: CallerLane, processes: ProcessTable): LaneScreen {
+  const registry = Registry.open({ dir: called.stateDir, processes, ports: tcpProbe, devices: {} });
+  try {
+    const now = registry.screens(called.lane.id).find(s => s.row.id === called.screen.row.id);
+    if (!now) throw noLongerHas(called);
     return now;
   } finally {
     registry.close();

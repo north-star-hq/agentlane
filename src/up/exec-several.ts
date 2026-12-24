@@ -1,6 +1,5 @@
 import type { Readable } from 'node:stream';
 import { TOOL } from '../name.ts';
-import { aimOn, oneCall } from '../printed.ts';
 import { listed } from '../registry/format.ts';
 import type { EnvDeps } from './deps.ts';
 
@@ -105,10 +104,7 @@ export async function forEachName(
         return all;
       };
       try {
-        return await oneCall(() => {
-          aimOn(on);
-          return work(index, own, { output, ready });
-        });
+        return await work(index, own, { output, ready });
       } finally {
         come();
       }

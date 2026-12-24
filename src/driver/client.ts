@@ -14,6 +14,7 @@ import type { Lane } from '../registry/types.ts';
 import { isEnding, laneDir } from '../up/lane-files.ts';
 import { addCommand } from './add-command.ts';
 import type { EngineConfig, EngineRequest, EngineResponse, RunningFlow } from './engine.ts';
+import { isPhone } from './choose.ts';
 import { DriverError, messageOf } from './errors.ts';
 import { isAlive, tail } from './exec.ts';
 import { describeIdle, readDriverSettings, takeIdleStop, type IdleStop } from './idle.ts';
@@ -33,6 +34,8 @@ export interface EngineTarget {
   stateDir: string;
   /** The registry row that holds the phone: a lane's own, or one beside it. */
   lane: Lane;
+  /** The name of the phone the call chose, which its driver checks against its own; the row's when nothing chose. */
+  on?: string;
   env: NodeJS.ProcessEnv;
   /** Progress lines for a slow first start (the first-use Maestro download). */
   progress?: (line: string) => void;
@@ -55,6 +58,8 @@ export interface EngineTarget {
     | 'callTimeouts'
     | 'runnerStartupMs'
   >;
+  /** How long to wait for an answer, in place of the operation's own limit. */
+  answerWithinMs?: number;
   /** For judging whether a release in progress still runs; the system's process table when absent. */
   processes?: ProcessTable;
 }
@@ -334,7 +339,7 @@ function screensOfLane({ stateDir, processes = systemProcesses }: EngineTarget, 
 
 /**
  * Puts an engine of this version in the place of one an older agentlane started on the lane's own phone, once the lane has
- * more than that: the older one answers a call that doesn't say which phone it is for, and this one refuses it. An engine
+ * another phone: the older one answers a call that doesn't say which phone it is for, and this one refuses it. An engine
  * that runs a flow is left until the next call.
  */
 async function replaceOlder(target: EngineTarget): Promise<void> {
@@ -345,7 +350,7 @@ async function replaceOlder(target: EngineTarget): Promise<void> {
   try {
     const screens = screensOfLane(target, laneId);
     const own = screens.find(screen => screen.own)?.row;
-    if (screens.length < 2 || !own || (await engineFlows(stateDir, own)).length > 0) return;
+    if (screens.filter(isPhone).length < 2 || !own || (await engineFlows(stateDir, own)).length > 0) return;
     if ((await stopEngine(stateDir, own)) && own.id !== lane.id) await startEngine({ ...target, lane: own }, paths);
   } catch (error) {
     target.progress?.(`left the driver an older ${TOOL} started for lane ${laneId} running: ${messageOf(error)}`);
@@ -358,8 +363,8 @@ export async function callEngine(
   request: Omit<ToolRequest, 'lane'> | { op: 'status' },
 ): Promise<EngineResponse> {
   const paths = enginePaths(target.stateDir, target.lane.id);
-  const full = { ...request, on: phoneOf(target).name, lane: refOf(target.lane) } as EngineRequest;
-  const timeoutMs = laneTimeoutMs(target.lane, full.op);
+  const full = { ...request, on: target.on ?? phoneOf(target).name, lane: refOf(target.lane) } as EngineRequest;
+  const timeoutMs = target.answerWithinMs ?? laneTimeoutMs(target.lane, full.op);
   await replaceOlder(target);
   for (let round = 0; round < ROUNDS; round++) {
     refuseWhileReleasing(target, paths);

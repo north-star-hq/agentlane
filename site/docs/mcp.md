@@ -12,7 +12,7 @@ You don't start it yourself: each agent starts it from the entry `init` wrote. B
 npx agentlane mcp
 ```
 
-The server speaks MCP over stdio. It finds the lane from the agent session that started it and the folder it runs in, so no tool takes a device id or a browser session, and no tool can reach another lane. In a lane with [several phones or browsers](drive.md#several-phones-in-one-lane), `on` names the one a call is for. A tool called before the session has a lane answers with the command that makes one. A tool called on a parked lane brings the lane back first, and every call counts toward the lane's last use.
+The server speaks MCP over stdio. It finds the lane from the agent session that started it and the folder it runs in, so no tool takes a device id or a browser session, and no tool can reach another lane. In a lane with [several phones or browsers](drive.md#several-phones-in-one-lane), `on` names the one a call is for, or several with commas, which are then called at the same time. `look` and `screenshot` also take `all`. The answers come in one text, each under its name, with the pictures after it. A tool called before the session has a lane answers with the command that makes one. A tool called on a parked lane brings the lane back first, and every call counts toward the lane's last use.
 
 While it runs, the server checks every minute whether the lanes on the machine need the sweep, which parks unused lanes and ends those whose owner is gone, and starts it in a process of its own when they do, so its tool calls never wait on it. [What a lane holds](lanes.md#the-sweep) describes the sweep.
 

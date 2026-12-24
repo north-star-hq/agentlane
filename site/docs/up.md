@@ -162,7 +162,7 @@ An env file that git ignores isn't in a fresh worktree. When another worktree ha
 
 ## Choosing a platform
 
-`--platform` picks `ios`, `android` or `web`. Without it, `up` uses `app.platform` from the config, or `web` when the config declares only a web app. In a config with [`apps`](config.md#apps), `up` opens the first app listed, and `--platform` the only app that can run there. When several can, `up` starts nothing and names them. When none can, it says which line in the config lets one. What the lane has already stays: `up --platform web` after `up --platform ios` keeps the simulator and adds the browser.
+`--platform` picks `ios`, `android` or `web`. Without it, `up` uses `app.platform` from the config, or `web` when the config declares only a web app. In a config with [`apps`](config.md#apps), `up` opens the first app listed, and `--platform` the only app that can run there. When several can, `up` starts nothing and names them. When none can, it says which line in the config lets one. Several platforms with commas [come up side by side](#a-second-phone-in-the-same-lane). What the lane has already stays: `up --platform web` after `up --platform ios` keeps the simulator and adds the browser.
 
 ```sh
 npx agentlane up --platform android
@@ -184,9 +184,11 @@ The Android phone gets the app installed, launched and signed in. It uses the la
 
 - **Names.** A phone goes by its platform, `ios` or `android`, and the browser is `web`. In a project with [`apps`](config.md#apps) each goes by its app's name. To give one another name, pass it with the platform: `up --platform ios --on tablet`. `up --on tablet` brings that one up again later. A name the lane doesn't have is refused unless you say what it is, since it may be a typo.
 - **Your hooks.** Each hook runs for one phone, and gets that phone's `AGENTLANE_DEVICE`, `AGENTLANE_PLATFORM` and `ANDROID_SERIAL`, and its name in [`AGENTLANE_ON`](environment.md#only-in-some-commands).
-- **No room.** When the pool or the memory budget is full, `up` refuses at once and says what uses the room. It doesn't wait, and the lane and its other phone stay as they were.
+- **No room.** When there is room for one of two, the first one named gets it. When the pool or the memory budget is full, `up` refuses at once and says what uses the room. It doesn't wait, and the lane and its other phone stay as they were.
 - **A step that fails.** The phone that was joining stays in the lane, and the next `up --platform android` goes on from there. The first phone and the servers aren't touched. `release --on android` gives the new one back.
-- **Two at once.** Two calls may bring up a phone each at the same time. One starts the servers and makes the data, and the other waits for that and uses them.
+- **Two at once.** `up --platform ios,android` brings up both side by side, in a new lane or one that has either. The setup hook runs once, with the variables of the first one named, and the servers and data are started once. If a phone needs an install of its own, have the hook do it for both, or bring them up one after the other. When one phone fails, the other stays up, and `up` says which is ready and how to try the other again. The exports it prints are the ones both share, so `AGENTLANE_DEVICE` isn't among them. Two separate calls may bring up a phone each at the same time too.
+
+A second browser works the same way, for [two signed-in users](browsers.md#two-signed-in-users) of one website: `up --platform web --on seller`. It starts signed out unless you add `--signin`.
 
 Lines about one phone start with its name once the lane has another. [What a lane holds](lanes.md#several-phones-and-browsers) says how they live and end together, and [`doctor`](doctor.md#a-lane-with-several-phones) checks them all.
 

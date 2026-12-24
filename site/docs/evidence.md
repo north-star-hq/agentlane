@@ -14,7 +14,7 @@ npx agentlane evidence list
 
 Each `evidence` command prints the path of what it wrote, so an agent can cite the file in its report. When the lane holds a device and a browser, `--device` and `--browser` pick which one.
 
-A lane with [several phones or browsers](drive.md#several-phones-in-one-lane) keeps the evidence of all of them in this one folder. `--on <name>` says which one a command is for, and the name is in the name of what it keeps, such as `20261224T101500Z-android-screenshot.jpg`. `evidence list` shows everything, and `evidence list --on android` what came from that phone. You can record two phones at once.
+A lane with [several phones or browsers](drive.md#several-phones-in-one-lane) keeps the evidence of all of them in this one folder. `--on <name>` says which one a command is for, and the name is in the name of what it keeps, such as `20261224T101500Z-android-screenshot.jpg`. `evidence list` shows everything, and `evidence list --on android` what is kept under that phone's name. Files from before the lane had several carry no name, so that list only says how many there are. You can record two phones at once.
 
 ## Screenshots
 
@@ -62,7 +62,7 @@ What a trace holds depends on what it traces:
 npx agentlane evidence logs --since 5m
 ```
 
-One bundle of the lane's logs over a window: the services, the hooks, the driver, the device's log and the browser console. `--since` takes minutes, seconds or hours, such as `90s` or `2h`.
+One bundle of the lane's logs over a window: the services, the hooks, the driver, the device's log and the browser console. `--since` takes minutes, seconds or hours, such as `90s` or `2h`. With `--on <name>`, the hooks' logs are those of the hooks that ran for that phone or browser. The setup hook runs on every `up`, so its log there is from the last `up` for that one, or from the lane's own phone when `up` ran no setup for it.
 
 ## What each run leaves
 

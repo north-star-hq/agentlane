@@ -12,6 +12,7 @@ import { describeRestored, restoreReverse } from '../devices/android.ts';
 import { setHygieneLocation, stoppedByTestSession, type HygieneOptions } from '../devices/hygiene.ts';
 import type { SimTools } from '../devices/tools.ts';
 import { addCommand } from '../driver/add-command.ts';
+import { aimAtScreen } from '../driver/caller.ts';
 import { isPhone, needsNames } from '../driver/choose.ts';
 import { RUNNER_TOKEN_ENV } from '../driver/maestro-child.ts';
 import {
@@ -26,7 +27,7 @@ import {
   webUrl,
 } from '../hooks/env.ts';
 import { CLI, envName, TOOL } from '../name.ts';
-import { aimOn, oneCall } from '../printed.ts';
+import { aimOn, oneCall, upIt } from '../printed.ts';
 import type { MobileConfig, ProjectConfig, ProjectPlatform } from '../project/config.ts';
 import { asMobile, findProjectConfig, loadLaneConfig } from '../project/config.ts';
 import { PROJECT_PLATFORMS } from '../project/schema.ts';
@@ -64,6 +65,7 @@ import { browserVariablesFor, phoneVariables } from './exec-tools.ts';
 import { insideBringUp, throughDoor, type Door, type LaneSeat } from './exec-up.ts';
 import { insideRun, RUN_ENV, RunCheck, webUrlVariable } from './run-check.ts';
 import { untrustedReason, upAppFile } from './up-app.ts';
+import { upForRow } from './up-command.ts';
 import { enterLane } from './wake.ts';
 import { upWaker } from './waker.ts';
 
@@ -272,7 +274,7 @@ async function restoreLocationAfterCommand(
   const udid = device.id;
   const log = quiet ? () => undefined : deps.log;
   const since = new Date(Math.max(ran.start.getTime(), ran.end.getTime() - LOCATION_WINDOW_MS));
-  const fix = `if ${CLI} doctor's hygiene line warns, ${CLI} up sets it again`;
+  const fix = `if ${CLI} doctor's hygiene line warns, ${upIt()} sets it again`;
   let stopped: boolean;
   try {
     if ((await sim.device(udid))?.state !== 'Booted') return;
@@ -292,7 +294,7 @@ async function restoreLocationAfterCommand(
     );
   } catch (error) {
     log(
-      `${TOOL} exec: could not set the simulated location on ${udid} back after an XCTest session that ended while the command ran stopped it (${firstLine(error)}); ${CLI} up sets it again`,
+      `${TOOL} exec: could not set the simulated location on ${udid} back after an XCTest session that ended while the command ran stopped it (${firstLine(error)}); ${upIt()} sets it again`,
     );
   }
 }
@@ -431,7 +433,11 @@ interface Aim {
  * same time. When the process that started exec, or any process above it, goes away while the command runs, exec ends the
  * command and every process below it, and returns 129 as a hung-up command would.
  */
-export async function execInLane(deps: EnvDeps, argv: readonly string[], options: ExecOptions = {}): Promise<number> {
+export function execInLane(deps: EnvDeps, argv: readonly string[], options: ExecOptions = {}): Promise<number> {
+  return oneCall(() => execute(deps, argv, options));
+}
+
+async function execute(deps: EnvDeps, argv: readonly string[], options: ExecOptions): Promise<number> {
   const [command, ...args] = argv;
   if (command === undefined) throw new UsageError('exec needs a command', `${CLI} exec -- <command> [args...]`);
   const caller = callerOf(deps);
@@ -470,31 +476,34 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   const aims = aimsOf({ stateDir: state, lane, screens, inside }, { on, platform, devices }, deps.env, call);
   const record = readUpRecord(laneDir(state, lane.id));
   const entered = { caller, state, lane, record, screens, inside, unwritten, argv, call, devices, platform };
-  const aimed = async (own: EnvDeps, screen: LaneScreen, together: Together | null): Promise<Ended> => {
-    try {
-      return await execFor(own, entered, { screen: await awake(own, entered, screen), told: aims.told }, together);
-    } catch (error) {
-      if (!options.refused) throw error;
-      return { code: await options.refused(error, own), command: null };
-    }
-  };
+  const aimed = (own: EnvDeps, screen: LaneScreen, together: Together | null): Promise<Ended> =>
+    oneCall(async () => {
+      aimAtScreen({ stateDir: state, screens, screen });
+      try {
+        return await execFor(own, entered, { screen: await awake(own, entered, screen), told: aims.told }, together);
+      } catch (error) {
+        if (!options.refused) throw error;
+        return { code: await options.refused(error, own), command: null };
+      }
+    });
   const [first = null, ...others] = aims.screens;
-  if (first === null) return (await execFor(deps, entered, { screen: null, told: false }, null)).code;
+  if (first === null) {
+    aimOn(null, plain => upForRow(state, lane, 'phone', plain));
+    return (await execFor(deps, entered, { screen: null, told: false }, null)).code;
+  }
   if (others.length > 0) {
     const stdout = options.stdout ?? (text => process.stdout.write(text));
     const names = aims.screens.map(s => s.name);
     return forEachName(deps, names, stdout, (index, own, together) => aimed(own, aims.screens[index] ?? first, together));
   }
-  if (!needsNames(screens)) return (await aimed(deps, first, null)).code;
-  return oneCall(async () => {
-    aimOn(first.name);
-    return (await aimed(namedDeps(deps, first.name), first, null)).code;
-  });
+  return (await aimed(needsNames(screens) ? namedDeps(deps, first.name) : deps, first, null)).code;
 }
 
 /** A phone the command could reach, with what `exec` puts right on it. */
 interface KeptPhone {
   ref: LaneRef;
+  /** Does some work with what it prints aimed at this phone. */
+  aimed: (work: () => Promise<void>) => Promise<void>;
   network: DeviceNetwork | null;
   /** Whether the emulator answered before the command. */
   answered: boolean;
@@ -508,14 +517,14 @@ async function tidyPhones(
   ran: { state: string; action: string; ending: Ending; commandStart: Date | null; quiet: boolean },
 ): Promise<void> {
   const { state, action, ending, commandStart, quiet } = ran;
-  for (const { network, answered, ref } of phones) {
-    if (network && answered) await restoreAfterCommand(deps, network, state, ref, action);
+  for (const { network, answered, ref, aimed } of phones) {
+    if (network && answered) await aimed(() => restoreAfterCommand(deps, network, state, ref, action));
   }
   if (!commandStart || (ending.kind === 'exited' && !ending.started)) return;
-  for (const { location, ref } of phones) {
+  for (const { location, ref, aimed } of phones) {
     if (!location) continue;
     const during = { start: commandStart, end: location.sim.now() };
-    await restoreLocationAfterCommand(deps, location, during, state, ref, action, quiet);
+    await aimed(() => restoreLocationAfterCommand(deps, location, during, state, ref, action, quiet));
   }
 }
 
@@ -557,10 +566,15 @@ async function execFor(deps: EnvDeps, entered: Entered, aim: Aim, together: Toge
     config: config && names && !aim.screen ? { ...config, services: laneServices(config, laneUpFor(record)) } : config,
   };
   const check = outerRun !== null || inside ? null : new RunCheck(deps, checked.lane, dir, checked.config, argv, on);
-  const phones = kept.map(({ row, dir: phoneDir, app }) => {
+  const phones = kept.map(({ row, dir: phoneDir, app, name }): KeptPhone => {
     const mobile = deviceConfig(config, row, app);
     return {
       ref: { id: row.id, token: row.token },
+      aimed: work =>
+        oneCall(() => {
+          aimOn(names ? name : null, plain => upForRow(state, row, 'phone', plain));
+          return work();
+        }),
       network: deviceNetwork(mobile, row, phoneDir),
       location: deviceLocation(deps, mobile, row, readRowRecord(phoneDir)),
       answered: false,
@@ -572,10 +586,12 @@ async function execFor(deps: EnvDeps, entered: Entered, aim: Aim, together: Toge
   if (on !== null && aim.screen) env = { ...env, [ON_ENV]: on, [envName('PLATFORM')]: aim.screen.platform };
   if (seen.openPhones.length + seen.openBrowsers.length > 0) env[EXEC_CALL_ENV] = `${call.start}\n${call.command}`;
   await Promise.all(
-    phones.map(async kept => {
-      if (!kept.network) return;
-      kept.answered = await restoreDeviceNetwork(deps, kept.network, 'since the last command', 'before the command');
-    }),
+    phones.map(kept =>
+      kept.aimed(async () => {
+        if (!kept.network) return;
+        kept.answered = await restoreDeviceNetwork(deps, kept.network, 'since the last command', 'before the command');
+      }),
+    ),
   );
   const browser =
     site && hasBrowser(site)

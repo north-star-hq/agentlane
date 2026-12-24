@@ -9,11 +9,11 @@ import { aimsOfCommand } from '../plugin/aims.ts';
 import { splitCommands, type Word } from '../plugin/shell.ts';
 import type { ProjectConfig } from '../project/config.ts';
 import { hasPhoneApp } from '../project/config.ts';
-import { upOptionsFor } from '../printed.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
 import { shellQuote } from '../registry/format.ts';
 import type { LaneScreen } from '../registry/screens.ts';
 import type { LaneInfo } from '../registry/types.ts';
+import { namedOption } from './aim.ts';
 import { SCRIPT_CHECK, type DoctorCheck } from './doctor.ts';
 import { inside, lanePackages, mayStartServer, type LanePackage, type PackageScript } from './lane-packages.ts';
 import { MAESTRO_VALUE_OPTIONS } from './maestro-env.ts';
@@ -141,7 +141,7 @@ class ScriptReading {
     const phone = phones.find(p => p.platform === platform);
     if (!phone) return ` --platform ${platform}`;
     if (phones.length === 1) return '';
-    return verb === 'exec' ? ` --on ${phone.name}` : ` ${upOptionsFor(phone.name)}`;
+    return verb === 'exec' ? ` --on ${phone.name}` : namedOption(phone);
   }
 
   private holds(device: string): boolean {
