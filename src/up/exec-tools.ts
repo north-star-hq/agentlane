@@ -6,7 +6,7 @@ import { isPhone, screenNames, UNTOUCHED } from '../driver/choose.ts';
 import { RUNNER_TOKEN_ENV } from '../driver/maestro-child.ts';
 import { findAndroidSdk } from '../devices/emulator.ts';
 import { evidenceDir, EXEC_CALL_ENV } from '../hooks/env.ts';
-import { TOOL } from '../name.ts';
+import { CLI, TOOL } from '../name.ts';
 import { commandAnywhere } from '../printed.ts';
 import type { ProjectConfig } from '../project/config.ts';
 import { STORAGE_STATE_ENV } from '../project/schema.ts';
@@ -50,7 +50,7 @@ const NO_SERIAL = 'none - name the Android phone with';
 /** The ANDROID_SERIAL of a command that got none of the lane's `android` phones: no phone's, and it says how to name one. */
 export function noSerial(android: readonly LaneScreen[]): string {
   const named = namesOf(android).map(name => `--on ${name}`);
-  return `${NO_SERIAL} ${TOOL} exec ${named.join(' or ')}`;
+  return `${NO_SERIAL} ${CLI} exec ${named.join(' or ')}`;
 }
 
 /** Shell that takes the ANDROID_SERIAL of `noSerial` as none. */

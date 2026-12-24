@@ -3,6 +3,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { CLI } from '../../src/name.ts';
 import { readScreens, Registry } from '../../src/registry/registry.ts';
 import { runnerToken, type LaneScreen } from '../../src/registry/screens.ts';
 import type { Lane } from '../../src/registry/types.ts';
@@ -39,7 +40,7 @@ const PHONES = {
 };
 
 /** What Gradle's device tasks get for a serial, and answer that they didn't find. */
-const NO_SERIAL = 'none - name the Android phone with agentlane exec --on android';
+const NO_SERIAL = `none - name the Android phone with ${CLI} exec --on android`;
 
 /** A project's own test script, which names no phone: what it sees, and a Maestro and an adb call. */
 const E2E = `echo "on=\${AGENTLANE_ON-none} platform=\${AGENTLANE_PLATFORM-none} device=\${AGENTLANE_DEVICE-none} serial=\${ANDROID_SERIAL-none} lane=$AGENTLANE_LANE api=$AGENTLANE_API_PORT db=$DATABASE_URL"

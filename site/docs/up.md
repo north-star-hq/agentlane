@@ -274,7 +274,7 @@ Each line starts with the name it came from, and the last one, on stderr, says h
 Without a name, a database script or a unit test runs as in any lane. A command that needs a phone doesn't get one by guesswork:
 
 - With several phones, `AGENTLANE_DEVICE` and `AGENTLANE_PLATFORM` are unset. The lane's `maestro` and `adb` run only when they are given the id of a phone the lane holds, as in `maestro --udid` and `adb -s`. Otherwise they refuse, list the names and print the command to run instead. `adb devices` and other calls that need no phone still work.
-- `./gradlew connectedCheck` and Gradle's other device tasks fail too, since on their own they would run on every emulator on the machine. In a lane with an Android phone, a command that isn't for one gets an `ANDROID_SERIAL` that no phone has and that says what to do: `Connected device with serial 'none - name the Android phone with agentlane exec --on android' not found!`
+- `./gradlew connectedCheck` and Gradle's other device tasks fail too, since on their own they would run on every emulator on the machine. In a lane with an Android phone, a command that isn't for one gets an `ANDROID_SERIAL` that no phone has and that says what to do: `Connected device with serial 'none - name the Android phone with npx agentlane exec --on android' not found!`
 - With several browsers, `playwright-cli` and `agent-browser` refuse in the same way. The project's own Playwright tests get the saved sign-in of the first browser.
 - A phone that was put away counts too. Naming it brings it back.
 
