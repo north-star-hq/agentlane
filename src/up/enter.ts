@@ -142,6 +142,7 @@ export async function enterScreen(
       return screenOnRow(readScreens(stateDir, lane.id), screen) ?? now;
     }
     if (now.park) await enterLane(entry, now.row, now.park, wake, log, say, call);
-    else await untilUpEnds(entering, lane, now);
+    else if (step === 'wait') await untilUpEnds(entering, lane, now);
+    else throw cameWithout(stateDir, lane, now);
   }
 }

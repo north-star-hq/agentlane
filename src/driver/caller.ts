@@ -365,7 +365,7 @@ async function enterOne(
   const screens = park ? readScreens(stateDir, lane.id) : called.screens.map(s => (sameScreen(s, screen) ? screen : s));
   const now = await enterScreen(entering, { lane, screens }, screen, { ...call, names: [screen.name] });
   const gone = called.inside ? null : goneApp(stateDir, now);
-  if (gone && needsNames(called.screens)) {
+  if (gone && (needsNames(called.screens) || screen.park?.phone)) {
     entering.say(`${now.name} is up, but ${gone.problem}, so this call takes it as it is\nto fix: ${gone.fix}`);
   }
   return running(now, now.row);

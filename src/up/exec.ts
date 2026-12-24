@@ -932,7 +932,7 @@ function lostMeanwhile(state: string, lane: Lane, screen: LaneScreen, lockWaitMs
   const { name, row } = screen;
   const now = readScreens(state, lane.id, lockWaitMs).find(s => s.row.id === row.id && s.name === name);
   const still = now?.state === 'running' && sameScreen(now, screen);
-  if (still && now.row.device?.serial === row.device?.serial) return null;
+  if (still && (!isPhone(screen) || now.row.device?.serial === row.device?.serial)) return null;
   return new NotClaimed(
     `lane ${lane.id} gave ${name} back while exec prepared the command for it, so that command did not run`,
     addCommand(state, lane, name),

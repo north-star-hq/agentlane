@@ -79,6 +79,7 @@ import {
   isOthersBundler,
   loadLaneConfig,
   loadProjectConfig,
+  viewOrNull,
   withoutApp,
 } from '../project/config.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
@@ -1898,6 +1899,76 @@ function lanesTurn(deps: EnvDeps, me: ProcessIdentity | undefined, seat: LaneSea
   });
 }
 
+/**
+ * Starts the servers that the phone or browser called `name`, on row `row`, needs and that don't run, as its `up` would, for
+ * one that comes back without an `up`: a lane that comes back without it leaves down those that only it needs. Of one whose
+ * app has left the config, it starts those that belong to no app and the one its app was opened on. Returns the names of
+ * those the lane has no port for yet, which only an `up` claims.
+ */
+export async function startServersFor(deps: EnvDeps, row: Lane, name: string): Promise<string[]> {
+  const state = stateDir(deps.env);
+  const beside = readTie(state, row.id);
+  const lane = beside ? readLane(state, { id: beside.lane }) : row;
+  if (!lane) throw new Error(`lane ${beside?.lane ?? row.id} has ended`);
+  const seat = { state, owner: lane.owner, worktree: lane.worktree };
+  const dir = laneDir(state, lane.id);
+  const { processes, ports, devices, clock } = deps;
+  const me = identityOf(processes, process.pid);
+  const run = new Run(deps);
+  const registry = Registry.open({ dir: state, processes, ports, devices, clock });
+  const lacking = () => {
+    const known = registry.rowOf(lane) ?? registry.touch(lane, 'bring back');
+    const screens = registry.screens(lane.id);
+    const ups = laneUps(state, readUpRecord(dir), screens, deps.system);
+    const mine = ups.find(up => up.name === name);
+    if (!mine || !fs.existsSync(mine.config)) return null;
+    const project = loadProjectConfig(mine.config);
+    const has = laneHas(known, registry.needsOf(lane.id), registry.parkOf(lane.id), name);
+    const its = laneServices(project, [mine], has);
+    const opened = project.allServices.filter(service => service.name === mine.opened && !its.includes(service));
+    const services = [...its, ...opened].filter(service => {
+      const recorded = recordedProcess(known, service.name);
+      return recorded === null || !stillRuns(deps.system, recorded);
+    });
+    const { shared } = laneNeeds(project, ups, has);
+    const sharedToo = shared.some(service => !has.shared.includes(service.name));
+    const isUnclaimed = (service: ServiceConfig) => claimedPort(known, service.name) === undefined;
+    return { known, screens, ups, mine, project, shared, sharedToo, services, unclaimed: services.filter(isUnclaimed) };
+  };
+  try {
+    const found = lacking();
+    if (!found || (found.services.length === 0 && !found.sharedToo)) return [];
+    if (found.unclaimed.length > 0) return found.unclaimed.map(service => service.name);
+    await lanesTurn(
+      deps,
+      me,
+      seat,
+      lane,
+      run,
+    )(async () => {
+      const now = lacking() ?? found;
+      const { known, ups, screens, mine, project } = now;
+      const config = beside ? project : (viewOrNull(project, mine) ?? withoutApp(project));
+      const whole = (service: ServiceConfig | null): Whole => {
+        const seen = forServer({ lane: known, config, ups, screens }, service);
+        const env = serverEnvironment({ ...deps.env, ...bringUpMark(seat, me) }, { ...seen, screens }, dir);
+        return { deps, registry, ref: lane, dir, ...seen, env };
+      };
+      if (now.sharedToo) await sharedStep(whole(null), run, now.shared, checkVariables(seat, me));
+      for (const service of now.services) {
+        await run.step(
+          `service ${service.name}`,
+          () => ensureService(whole(service), service),
+          detail => detail,
+        );
+      }
+    });
+    return [];
+  } finally {
+    registry.close();
+  }
+}
+
 /** One `up` at a time builds and installs the app of one platform in a lane: two builds would write the same files. */
 function buildTurn({ deps, registry, ref, lane, target: { platform } }: DeviceCtx, run: Run): Turn {
   return upTurn(deps, identityOf(deps.processes, process.pid), run, {
@@ -2215,7 +2286,8 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
         const [first, ...others] = (held?.screens ?? []).filter(s => s.platform === mobile.platform);
         const own = first && options.pairedBeside?.includes(first.name) !== false;
         const alone = own && others.length === 0 && !hasCompany(previous, [], mobile.platform, first.name) ? first.row : null;
-        if (alone && registry.screens(lane.id).some(s => s.row.id === alone.id)) registry.takeData(alone, null);
+        const isOwed = alone && readRowRecord(laneDir(state, alone.id))?.appData?.owed === true;
+        if (alone && !isOwed && registry.screens(lane.id).some(s => s.row.id === alone.id)) registry.takeData(alone, null);
       }
       if (row.id === lane.id) {
         const madeLane = created || previous?.unwritten?.madeLane === true;

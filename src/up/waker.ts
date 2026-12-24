@@ -1,6 +1,6 @@
 import { adbTools, markIn, type AdbTools } from '../devices/adb.ts';
 import { CLI, TOOL } from '../name.ts';
-import { isPhone } from '../driver/choose.ts';
+import { isPhone, needsNames } from '../driver/choose.ts';
 import { NoSuchApp, type ProjectPlatform } from '../project/config.ts';
 import { identityOf } from '../processes.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
@@ -9,7 +9,7 @@ import { parkRef, type LanePark } from '../registry/parks.ts';
 import { stateDir } from '../registry/paths.ts';
 import { Refusal, UsageError } from '../registry/refusal.ts';
 import { describeWait, readBeside, readLane, readScreens, readTie, Registry } from '../registry/registry.ts';
-import type { LaneScreen } from '../registry/screens.ts';
+import { notedTie, type LaneScreen } from '../registry/screens.ts';
 import type { ClaimedDevice, Lane } from '../registry/types.ts';
 import { GoneApp, goneFix, namedOption } from './aim.ts';
 import { changeDataNote } from './app-data.ts';
@@ -20,6 +20,7 @@ import { returningEmulator, slimEmulator } from './emulator.ts';
 import {
   changeUpRecord,
   configOf,
+  endOfLastUp,
   laneDir,
   ownPlatforms,
   readOnRecord,
@@ -36,7 +37,7 @@ import { bootedNow } from './park.ts';
 import { slimDevice } from './simulator.ts';
 import { goneApp, laneAt } from './standing.ts';
 import { sideBySide } from './turns.ts';
-import { configOfPhone, reconnectPhone, up, UP_WAIT_MS, type UpOptions, type UpResult } from './up.ts';
+import { configOfPhone, reconnectPhone, startServersFor, up, UP_WAIT_MS, type UpOptions, type UpResult } from './up.ts';
 import { markOn, untilStarted, watchReturned } from './returned.ts';
 import { upForRow, upNamed } from './up-command.ts';
 import { laneOf, phoneCalled, settleWake, takeLane, type LaneEntry, type LaneWaker, type WakeCall } from './wake.ts';
@@ -58,14 +59,22 @@ function openRegistry(deps: EnvDeps, waits?: () => void): Registry {
   });
 }
 
+/** A phone of a lane, by the row that holds it and the name `--on` takes: its platform's on the lane's own row. */
+interface PhoneOnRow {
+  row: Lane;
+  name: string;
+  own: boolean;
+}
+
 /**
- * Gives a waking lane the device it had when it parked, booted if it was: it waits `inLine` for one, or is refused at
- * once. In a lane that has another phone of the platform it says so when what was on it is gone, and what is there instead
+ * Gives a waking lane the device a phone of it had when it parked, booted if it was: it waits `inLine` for one, or is refused
+ * at once. In a lane that has another phone of the platform it says so when what was on it is gone, and what is there instead
  * stays another's until an `up` clears it; `app` says whether the config has one that `up` can bring up there.
  */
 async function claimDevice(
   deps: EnvDeps,
-  lane: Lane,
+  { id: laneId }: Pick<Lane, 'id'>,
+  { row, name, own }: PhoneOnRow,
   device: LanePark['restarts']['device'],
   say: Say,
   { app = true, inLine }: { app?: boolean; inLine: InLine | null },
@@ -74,41 +83,43 @@ async function claimDevice(
   const registry = openRegistry(deps, inLine?.waits);
   try {
     const { platform } = device;
-    const dir = laneDir(registry.dir, lane.id);
-    const company = hasCompany(readUpRecord(dir), registry.screens(lane.id), platform, platform);
-    const kept = registry.hadLast(lane.id, device.id);
-    const { lane: back, notes } = await registry.claim({
-      owner: lane.owner,
-      worktree: lane.worktree,
-      projectRoot: lane.projectRoot,
-      services: [],
-      device: {
-        platform: device.platform,
-        deviceType: device.deviceType,
-        runtime: device.runtime,
-        prefer: device.name,
-        strict: company,
-        company,
-        ...(device.platform === 'ios' && deps.sim ? slimDevice(deps.sim, { state: registry.dir, boots: device.booted }) : {}),
-        ...(device.platform === 'android'
-          ? slimEmulator(deps.devices.android, serial => adbTools(deps, serial), { state: registry.dir })
-          : {}),
-      },
-      waitMs: inLine ? UP_WAIT_MS : 0,
-      boot: device.booted,
-      action: 'wake',
-    });
+    const dir = laneDir(registry.dir, row.id);
+    const company = hasCompany(readUpRecord(laneDir(registry.dir, laneId)), registry.screens(laneId), platform, name);
+    const kept = registry.hadLast(row.id, device.id);
+    const asked = {
+      platform: device.platform,
+      deviceType: device.deviceType,
+      runtime: device.runtime,
+      prefer: device.name,
+      strict: company,
+      company,
+      ...(device.platform === 'ios' && deps.sim ? slimDevice(deps.sim, { state: registry.dir, boots: device.booted }) : {}),
+      ...(device.platform === 'android'
+        ? slimEmulator(deps.devices.android, serial => adbTools(deps, serial), { state: registry.dir })
+        : {}),
+    };
+    const how = { device: asked, waitMs: inLine ? UP_WAIT_MS : 0, boot: device.booted, action: 'wake' };
+    const claim = async () => {
+      const { owner, worktree, projectRoot } = row;
+      const { lane, notes } = await registry.claim({ ...how, owner, worktree, projectRoot, services: [] });
+      return { back: lane, notes };
+    };
+    const add = async () => {
+      const { screen, notes } = await registry.addScreen(row, { ...how, name });
+      return { back: screen.row, notes };
+    };
+    const { back, notes } = await (own ? claim() : add());
     for (const note of notes) deps.log(`${TOOL}: ${note}`);
     if (!company) return;
     if (!(kept && back.device?.id === device.id)) {
-      const lost = `${platform} came back without what was on it, any sign-in included, since another lane has used its device or it got another one`;
+      const lost = `${name} came back without what was on it, any sign-in included, since another lane has used its device or it got another one`;
       const next =
-        registry.dataOn(lane.id).of !== "another's"
+        registry.dataOn(row.id).of !== "another's"
           ? '; install its app again and sign in there'
           : `. Somebody else may be signed in on the one it has now: ${app ? `${upForRow(registry.dir, back, 'phone')} starts its app with no data, and then sign in there` : 'look at who that is before you go on'}`;
       changeDataNote(dir, () => ({ say: lost + next, ...(back.device ? { told: back.device.id } : {}) }));
     }
-    const untold = readUpRecord(dir)?.appData?.say;
+    const untold = readRowRecord(dir)?.appData?.say;
     if (untold !== undefined) say(untold);
   } finally {
     registry.close();
@@ -270,15 +281,20 @@ async function bringBackOwn(
   }
   if (device && (gone.has(device.platform) || !platforms.includes(device.platform))) {
     const { platform } = device;
+    const mine = { row: lane, name: platform, own: true };
     try {
-      await claimDevice(deps, lane, device, say, { app: !gone.has(platform), inLine: inLineFor(waking, platform, waits) });
+      await claimDevice(deps, lane, mine, device, say, { app: !gone.has(platform), inLine: inLineFor(waking, platform, waits) });
+      if (gone.has(platform) && waking.screens.some(s => !s.own)) await startServersFor(deps, lane, platform);
       waking.ended.set(platform, 'came');
     } catch (error) {
       const line = gone.has(platform) ? null : () => leftClaimed(lane, device, error);
       without(waking, platform, error instanceof Refusal ? 'no room' : 'failed', error, line, say);
     }
   }
-  for (const [platform, error] of gone) say(withoutApp(lane, platform, error));
+  for (const [platform, error] of gone) {
+    const isAsked = waking.call.names?.includes(platform) === true;
+    if (!waking.lane.several || !isAsked) say(withoutApp(lane, platform, error, readUpRecord(dir), waking.lane.several));
+  }
   noteLostClaim(deps, lane, park);
 }
 
@@ -313,7 +329,9 @@ export async function bringBackRest(
     try {
       tellSignedOut(await up({ ...deps, cwd: folder }, { ...ofWake(folder, null), on: platform, stampOfWake, placed }), say);
     } catch (error) {
-      say(error instanceof NoSuchApp ? withoutApp(lane, platform, error) : leftOwn(lane, platform, error));
+      const several = needsNames(screensNow(deps, lane));
+      const record = readUpRecord(laneDir(state, lane.id));
+      say(error instanceof NoSuchApp ? withoutApp(lane, platform, error, record, several) : leftOwn(lane, platform, error));
     }
   }
   noteLostClaim(deps, lane, park);
@@ -334,9 +352,14 @@ function tellSignedOut({ signedOut }: UpResult, say: Say): void {
   if (signedOut !== undefined) say(signedOut);
 }
 
-function withoutApp(lane: Lane, platform: ProjectPlatform, { problem, fix }: NoSuchApp): string {
+/**
+ * What a call hears of the lane's own phone or browser whose app has left its config. In a lane with `several`, where that
+ * one still makes calls need a name, it is told how to give it back.
+ */
+function withoutApp(lane: Lane, platform: ProjectPlatform, error: NoSuchApp, record: UpRecord | null, several: boolean): string {
   const without = platform === WEB_PLATFORM ? 'its browser' : `its app on ${platform}`;
-  return `lane ${lane.id} came back without ${without}: ${problem}\nto fix: ${fix}`;
+  const fix = several && record ? goneFix(error, { name: platform }, configOf(record, platform)) : error.fix;
+  return `lane ${lane.id} came back without ${without}: ${error.problem}\nto fix: ${fix}`;
 }
 
 const SCREEN_WAIT_MS = 5000;
@@ -416,9 +439,13 @@ function withOldCode(name: string, up: string): string {
   return `${backAsItWas(name)} Hot reload doesn't reach it any more, so an edit made since, or from now on, doesn't show: ${up} opens the app with the code as it is now, at its start`;
 }
 
-/** What a caller hears of a phone that only a claim gave the lane, when it came back without what was on it. */
-function asOthersLeftIt(name: string, why: string): string {
-  return `${name} is back, but not on the screen it was put away with, since ${why}. No up has run for it, so nothing was opened or cleared on it: it shows what was last done on that emulator, which another lane may have left. Look at the screen before you go on`;
+/**
+ * What a caller hears of a phone that came back without what was on it, and that no `up` opens an app on: one that only a
+ * claim gave the lane, or whose app has left the config.
+ */
+function asOthersLeftIt(name: string, why: string, isClaimed: boolean): string {
+  const since = isClaimed ? 'No up has run for it' : 'Its config has no app for it any more';
+  return `${name} is back, but not on the screen it was put away with, since ${why}. ${since}, so nothing was opened or cleared on it: it shows what was last done on that emulator, which another lane may have left. Look at the screen before you go on`;
 }
 
 /** What `up` recorded of the Android phone on row `id`; null when it never ran for it. */
@@ -428,10 +455,10 @@ function recordOfPhone(state: string, id: string): UpRecord | OnRecord | null {
 }
 
 /**
- * Brings back a phone that was put away by itself, on the lane's servers, which run already. When its emulator is still as
- * it was left, it goes on from the screen it had, once its app can reach the servers again: adb drops that way with the
- * link. In every other case `up` brings the phone up as it would any, and the caller hears what was lost. A phone `up`
- * never ran for is left as its emulator has it then, and the caller hears that.
+ * Brings back a phone that was put away by itself, on the lane's servers, those only it needs included. When its emulator is
+ * still as it was left, it goes on from the screen it had, once its app can reach the servers again: adb drops that way with
+ * the link. In every other case `up` brings the phone up as it would any, and the caller hears what was lost. A phone `up`
+ * never ran for, and one whose app its config has no more, is left as its emulator has it then, and the caller hears that.
  */
 async function bringBackPhone(deps: EnvDeps, row: Lane, park: LanePark, say: Say, waits?: () => void): Promise<void> {
   const state = stateDir(deps.env);
@@ -443,6 +470,7 @@ async function bringBackPhone(deps: EnvDeps, row: Lane, park: LanePark, say: Say
   let back: Lane;
   let after: LanePark;
   let ran: boolean;
+  let several: boolean;
   try {
     ran = stillRan(deps, registry.rowOf(row), park);
     const emulator = returningEmulator(deps.devices.android, serial => adbTools(deps, serial), { state, config, say });
@@ -454,27 +482,32 @@ async function bringBackPhone(deps: EnvDeps, row: Lane, park: LanePark, say: Say
     });
     for (const note of notes) deps.log(`${TOOL}: ${note}`);
     back = screen.row;
+    several = needsNames(registry.screens(notedTie(state, row.id)?.lane ?? row.id));
     after = registry.parkAt({ id: row.id, phone: true }) ?? park;
   } finally {
     registry.close();
   }
   let why = changedSince(after, back.device) ?? (await startedAnew(deps, back, park, ran));
-  if (why === null && record && !config && record.openedOn?.android === undefined)
-    why = `${configOf(record, 'android')} has no app for it any more`;
+  if (why === null && config && several && endOfLastUp(record, 'android', deps.system) === 'failed') {
+    why = 'the last up of it failed, so it was brought up again';
+  }
+  const unclaimed = record && (config || why === null) ? await startServersFor(deps, back, name) : [];
+  if (why === null && config && unclaimed.length > 0) {
+    why = `its config names ${listed(unclaimed)} since, and the lane has no port for ${unclaimed.length === 1 ? 'that' : 'those'} yet`;
+  }
   if (why === null) {
     const bundled = record?.reversed && record.reversed.length > 0 ? await reconnectPhone(deps, back, record) : false;
     if (ran) return;
     if (park.restarts.device === null || (await showsAgain(deps, adbTools(deps, back.device?.serial ?? ''), park.restarts))) {
       watchReturned(state, back, markOf(park) ?? '', deps.clock);
-      if (record && !config) {
-        say(`${backAsItWas(name)} ${configOf(record, 'android')} has that app no more: ${CLI} doctor says how to go on`);
-      } else if (bundled) say(withOldCode(name, upNamed(state, laneOf(state, row), name)));
+      if (bundled && config) say(withOldCode(name, upNamed(state, laneOf(state, row), name)));
+      else if (record && !config) say(backAsItWas(name));
       return;
     }
     why = 'its app ended as it came back, or something else is in front of it';
   }
-  if (record) await bringBackNamed(deps, laneOf(state, row), { id: row.id, name, platform: 'android' }, { inLine: {}, say });
-  say(record ? notAsItWas(name, why) : asOthersLeftIt(name, why));
+  if (config) await bringBackNamed(deps, laneOf(state, row), { id: row.id, name, platform: 'android' }, { inLine: {}, say });
+  say(config ? notAsItWas(name, why) : asOthersLeftIt(name, why, record === null));
 }
 
 /**
@@ -523,6 +556,21 @@ const entryOf = (deps: EnvDeps): LaneEntry => ({
   clock: deps.clock,
 });
 
+/**
+ * Brings back a phone or browser beside the lane's own whose app its config has no more: on the lane's servers, and as it
+ * was, since `up` has nothing to open there.
+ */
+async function bringBackBare(
+  deps: EnvDeps,
+  lane: Pick<Lane, 'id'>,
+  screen: LaneScreen,
+  { restarts }: LanePark,
+  { inLine, say }: { inLine: InLine | null; say: Say },
+): Promise<void> {
+  await claimDevice(deps, lane, screen, restarts.device, say, { app: false, inLine });
+  await startServersFor(deps, screen.row, screen.name);
+}
+
 /** Brings back one that has a park of its own: a phone or browser beside the lane's own, or a phone put away by itself. */
 async function bringBackOne(
   deps: EnvDeps,
@@ -541,11 +589,10 @@ async function bringBackOne(
     say(line);
   };
   try {
+    const inLine = inLineFor(waking, name, waits);
     if (handle.park.phone) await bringBackPhone(deps, row, handle.park, tell, waits);
-    else {
-      const inLine = inLineFor(waking, name, waits);
-      await bringBackNamed(deps, lane, { id: row.id, name }, { inLine, say: tell, placed });
-    }
+    else if (goneApp(entry.stateDir, screen)) await bringBackBare(deps, lane, screen, handle.park, { inLine, say: tell });
+    else await bringBackNamed(deps, lane, { id: row.id, name }, { inLine, say: tell, placed });
   } catch (error) {
     settleWake(entry, handle, error);
     const end = error instanceof Refusal ? 'no room' : 'failed';
@@ -674,6 +721,8 @@ export function upWaker(deps: EnvDeps): LaneWaker {
       return;
     }
     const at = { id: beside.lane, worktree: row.worktree };
-    await bringBackNamed(deps, at, { id: row.id, name: beside.name }, { inLine: {}, say });
+    const screen = screensNow(deps, at).find(s => s.row.id === row.id);
+    if (screen && goneApp(stateDir(deps.env), screen)) await bringBackBare(deps, at, screen, park, { inLine: {}, say });
+    else await bringBackNamed(deps, at, { id: row.id, name: beside.name }, { inLine: {}, say });
   };
 }
