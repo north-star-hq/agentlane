@@ -1,7 +1,7 @@
 import type { DeviceBackend, DeviceSpec } from '../devices/backend.ts';
 import { CLI } from '../name.ts';
-import { asMobile, type DeviceConfig } from '../project/config.ts';
-import { shellQuote } from '../registry/format.ts';
+import { asMobile, type DeviceConfig, type ProjectPlatform } from '../project/config.ts';
+import { listed, shellQuote } from '../registry/format.ts';
 import { UsageError } from '../registry/refusal.ts';
 import type { LaneScreen } from '../registry/screens.ts';
 import type { ClaimedDevice } from '../registry/types.ts';
@@ -10,12 +10,17 @@ import type { Aim } from './aim.ts';
 /** How simctl's own identifiers of device types begin, which resolve beside the names. */
 const SIMCTL_ID = 'com.apple.coresimulator.';
 
-type Phone = Pick<ClaimedDevice, 'platform' | 'name' | 'deviceType' | 'deviceTypeName' | 'runtime' | 'runtimeName'>;
+export type Phone = Pick<ClaimedDevice, 'platform' | 'name' | 'deviceType' | 'deviceTypeName' | 'runtime' | 'runtimeName'>;
 
 /** The phone a lane has by a name, or the one it gave back when it was put away. */
 export function phoneOf(screen: Pick<LaneScreen, 'row' | 'park' | 'platform'> | null | undefined): Phone | null {
   if (!screen || screen.platform === 'web') return null;
   return screen.row.device ?? screen.park?.restarts.device ?? null;
+}
+
+/** What a phone is made as again, for a record of it. */
+export function typeOf({ platform, name, deviceType, deviceTypeName, runtime, runtimeName }: ClaimedDevice): Phone {
+  return { platform, name, deviceType, deviceTypeName, runtime, runtimeName };
 }
 
 /** Refuses an `up` that names a device type for a phone the lane has as another. */
@@ -33,7 +38,8 @@ export function refuseOtherType(name: string, phone: Phone | null, asked: Device
 function specOf(backend: DeviceBackend, asked: string, runtime: string | undefined): DeviceSpec {
   const wanted = asked.trim().toLowerCase();
   const known = backend.deviceTypes({ runtime });
-  const type = wanted.startsWith(SIMCTL_ID) ? asked : known.find(name => name.toLowerCase() === wanted);
+  const isId = backend.platform === 'ios' && wanted.startsWith(SIMCTL_ID);
+  const type = isId ? asked : known.find(name => name.toLowerCase() === wanted);
   if (type === undefined) {
     throw new UsageError(
       `this machine can't make a phone of the type '${asked}'; nothing was changed`,
@@ -64,16 +70,24 @@ export interface Typed {
   asked: DeviceSpec | null;
 }
 
+/** What `up` recorded of the phone an `up` is for. */
+export interface KnownType {
+  /** The type `--device-type` named for the lane's own phone. */
+  type?: string | undefined;
+  /** The phone a name beside the lane's own had last, which it is made as again when that simulator is gone. */
+  phone?: Phone | undefined;
+}
+
 /**
  * The phone an `up` is for, with the device type it goes by in its config: the one `--device-type` names, else the one its
  * name has already, else what the project's config asks for. The lane's own phone has a type of its own only once one was
- * named for it, which `recorded` tells; until then it goes by the config each time, as a lane with one phone does. A
- * type that was named or that a name has is never swapped for another model.
+ * named for it, as `recorded` tells; until then it goes by the config each time, as a lane with one phone does. A type that
+ * was named or that a name has is never swapped for another model.
  */
 export function withType(
   aim: Aim,
   backend: DeviceBackend | undefined,
-  { asked, recorded }: { asked: string | undefined; recorded: string | undefined },
+  { asked, recorded = {} }: { asked: string | undefined; recorded?: KnownType },
 ): Typed {
   const mobile = asMobile(aim.config);
   if (!mobile) {
@@ -85,14 +99,31 @@ export function withType(
   }
   if (!backend) return { aim, asked: null };
   const { runtime } = mobile.app.device;
-  const phone = phoneOf(aim.screen);
+  const phone = phoneOf(aim.screen) ?? recorded.phone ?? null;
   const spec = asked === undefined ? null : specOf(backend, asked, runtime);
   if (spec) refuseOtherType(aim.name, phone, spec);
   const own = aim.screen?.own === true;
-  const type = spec?.deviceType ?? (own ? recorded : undefined);
+  const type = spec?.deviceType ?? (own ? recorded.type : undefined);
   let device: DeviceConfig | null = null;
   if (phone && !own) device = keptType(backend, aim.name, phone);
   else if (type !== undefined) device = { ...mobile.app.device, type, strict: true };
   if (device === null) return { aim, asked: null };
   return { aim: { ...aim, config: { ...mobile, app: { ...mobile.app, device } } }, asked: spec };
+}
+
+/**
+ * Refuses a `--device-type` that not every phone an `up` for several is for can have, before any of them is touched. Each
+ * of `targets` comes with what its call named it by.
+ */
+export function refuseTypeForSeveral(
+  asked: string,
+  targets: readonly { platform: ProjectPlatform | undefined; options: readonly string[] }[],
+): void {
+  const platforms = [...new Set(targets.map(t => t.platform))].filter(p => p !== undefined);
+  const [first] = targets;
+  if (platforms.length < 2 || !first) return;
+  throw new UsageError(
+    `--device-type ${asked} is for phones of one platform, and this up is for ${listed(platforms)}; nothing was changed`,
+    `bring up each by itself, as in ${[CLI, 'up', ...first.options, '--device-type'].join(' ')} ${shellQuote(asked)}`,
+  );
 }

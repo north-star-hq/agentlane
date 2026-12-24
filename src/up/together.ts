@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { findProjectConfig, type ProjectPlatform } from '../project/config.ts';
 import { TOOL } from '../name.ts';
 import { oneUp } from '../printed.ts';
+import { WEB_PLATFORM } from '../project/schema.ts';
 import { resolveOwner } from '../registry/owner.ts';
 import { databasePath, stateDir } from '../registry/paths.ts';
 import { Registry } from '../registry/registry.ts';
@@ -10,6 +11,7 @@ import { recordCall } from '../registry/touch.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { aimUp } from './aim.ts';
 import type { EnvDeps } from './deps.ts';
+import { refuseTypeForSeveral, withType } from './phone-type.ts';
 import { setupTurns, sideBySide } from './turns.ts';
 import { locateConfig, up, type UpOptions, type UpResult } from './up.ts';
 import { enterLane } from './wake.ts';
@@ -62,10 +64,22 @@ export async function upTogether<T>(
 ): Promise<T[]> {
   const start = options.worktree ?? deps.cwd;
   const known = findProjectConfig(start) !== null;
+  const { deviceType: asked } = options;
+  const refuseType = (platformOf: (target: UpTarget) => ProjectPlatform | undefined) => {
+    if (asked === undefined) return;
+    const named = targets.map(target => ({ platform: platformOf(target), options: optionsOf(target) }));
+    refuseTypeForSeveral(asked, named);
+  };
+  refuseType(({ platform }) => platform);
   if (known) {
     const located = locateConfig(start);
     await wakeLane(deps, start, screens => {
-      for (const target of targets) aimUp(located, target, screens);
+      const aims = new Map(targets.map(target => [target, aimUp(located, target, screens)]));
+      refuseType(target => aims.get(target)?.config.platform);
+      for (const aim of asked === undefined ? [] : aims.values()) {
+        const { platform } = aim.config;
+        withType(aim, platform === WEB_PLATFORM ? undefined : deps.devices[platform], { asked });
+      }
     });
   }
   const turns = setupTurns(targets.length);

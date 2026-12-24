@@ -154,7 +154,7 @@ import { bundleCode, proveApp, takeBundleId } from './first-ios.ts';
 import { driverVariables } from './maestro-env.ts';
 import { whatsNext, type Next } from './next.ts';
 import { androidBuildEnvironment, projectFindings, toolchainFindings, Unmet } from './preflight.ts';
-import { phoneOf, refuseOtherType, withType } from './phone-type.ts';
+import { phoneOf, refuseOtherType, typeOf, withType } from './phone-type.ts';
 import { clearDeviceState, type Teardown } from './release.ts';
 import { createResources, tearDownEndedResources } from './resources.ts';
 import { startSharedForLane, type SharedStarted } from './shared.ts';
@@ -1646,11 +1646,13 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
   };
   let type: DeviceSpec | null = null;
   if (aim) {
+    const { platform: kind } = aim.config;
     const recorded = held ? readUpRecord(laneDir(state, held.lane.id)) : null;
-    const known = aim.config.platform !== WEB_PLATFORM && ownPlatforms(recorded).includes(aim.config.platform);
-    const typed = withType(aim, aim.config.platform === WEB_PLATFORM ? undefined : deps.devices[aim.config.platform], {
+    const known = kind !== WEB_PLATFORM && ownPlatforms(recorded).includes(kind);
+    const beside = aim.screen && !aim.screen.own ? readOnRecord(laneDir(state, aim.screen.row.id)) : null;
+    const typed = withType(aim, kind === WEB_PLATFORM ? undefined : deps.devices[kind], {
       asked: options.deviceType,
-      recorded: known ? recorded?.deviceType : undefined,
+      recorded: { type: known ? recorded?.deviceType : undefined, phone: beside?.phone },
     });
     aim = typed.aim;
     type = typed.asked;
@@ -1798,6 +1800,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
             platform: upFor.platform,
             bundleId: mobile?.app.bundleId ?? null,
             launch: mobile?.app.launch ?? null,
+            ...(row.device ? { phone: typeOf(row.device) } : {}),
             ...(record?.startsSignedOut ? { startsSignedOut: true } : {}),
             ...keptFacts(record, stays),
             ...apartNow(record),

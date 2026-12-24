@@ -14,6 +14,7 @@ import { LAST_CALL_FILE, lanesRoot } from '../registry/paths.ts';
 import { notedTie } from '../registry/screens.ts';
 import type { ServiceSystem } from '../services/system.ts';
 import { HISTORY_KEEP_MS } from '../registry/registry.ts';
+import type { Phone } from './phone-type.ts';
 
 export { isEnding, noteEnding } from '../registry/ending.ts';
 
@@ -115,6 +116,8 @@ export interface OnRecord extends Omit<UpRecord, 'unwritten' | 'platforms' | 're
   platform: ProjectPlatform;
   /** Which app of the project's `apps` runs there; null for the project's one app. */
   appName: string | null;
+  /** The phone it had last; absent for a browser. */
+  phone?: Phone;
   /**
    * Set for one that was added beside another with the same app, for a second user: the signin hook, which most projects
    * write for one test user, runs on it only when `up` is asked to.

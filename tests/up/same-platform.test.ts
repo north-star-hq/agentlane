@@ -81,9 +81,16 @@ test('a small iPhone beside a large one keeps its size, whatever the config asks
   const none = await call(w, ['up', '--platform', 'ios', '--on', 'small', '--device-type', 'iPhone 3']);
   assert.equal(none.code, 2, none.said);
   assert.match(none.said, /iPhone 17 Pro, .*iPhone SE \(3rd generation\)/, 'the refusal does not name the types there are');
-  const both = await call(w, ['up', '--platform', 'ios,android', '--device-type', SMALL]);
-  assert.equal(both.code, 2, both.said);
-  assert.deepEqual(Object.keys(await phones(w)), ['ios']);
+  for (const args of [
+    ['--platform', 'ios,android', '--device-type', SMALL],
+    ['--on', 'ios,android', '--device-type', 'pixel_8'],
+    ['--platform', 'ios', '--on', 'ios,small', '--device-type', SMALL],
+  ]) {
+    const both = await call(w, ['up', ...args]);
+    assert.equal(both.code, 2, both.said);
+    assert.match(both.said, /nothing was changed/);
+    assert.deepEqual(Object.keys(await phones(w)), ['ios'], args.join(' '));
+  }
 
   const added = await ok(w, 'up', '--platform', 'ios', '--on', 'small', '--device-type', SMALL);
   assert.match(added, /small: claim: added to lane .*iPhone SE \(3rd generation\)/);
@@ -101,9 +108,17 @@ test('a small iPhone beside a large one keeps its size, whatever the config asks
   const unnamed = await call(w, ['up', '--platform', 'ios', '--device-type', SMALL]);
   assert.equal(unnamed.code, 2, 'the first phone was handed out as another type');
 
+  const sims = w.deps().devices.ios as FakeDevices;
+  sims.delete((await phones(w)).small?.row.device?.id ?? '');
+  sims.failCreate = true;
+  assert.equal((await call(w, ['up', '--on', 'small'])).code, 1);
+  sims.failCreate = false;
+  await ok(w, 'up', '--on', 'small');
+  assert.equal(await type('small'), SMALL, 'the name lost its type while its phone could not be made');
+
   const small = (await phones(w)).small?.row.device?.id ?? '';
   await parkIdle(w, await lane(w));
-  (w.deps().devices.ios as FakeDevices).delete(small);
+  sims.delete(small);
   const other = { owner: process.ppid };
   w.write({ ...PROJECT, app: { ...PROJECT.app, device: { type: 'iPhone Air', strict: true } } });
   assert.equal((await call(w, ['up'], other)).code, 0);
@@ -280,10 +295,12 @@ test('two emulators have a serial and ports of their own, also once one of them 
   assert.deepEqual(first.calls.slice(calls), [], "the first phone was touched by the other's up");
   await ok(w, 'doctor');
 
-  const wrong = await call(w, ['up', '--platform', 'android', '--on', 'big', '--device-type', 'pixel_99']);
-  assert.equal(wrong.code, 2, wrong.said);
-  assert.match(wrong.said, /medium_tablet, pixel_8, small_phone/);
-  assert.equal(avds.all().length, 2);
+  for (const type of ['pixel_99', 'com.apple.CoreSimulator.SimDeviceType.iPhone-17']) {
+    const wrong = await call(w, ['up', '--platform', 'android', '--on', 'big', '--device-type', type]);
+    assert.equal(wrong.code, 2, wrong.said);
+    assert.match(wrong.said, /medium_tablet, pixel_8, small_phone/);
+    assert.equal(avds.all().length, 2);
+  }
 
   await ok(w, 'up', '--platform', 'ios');
   await ok(w, 'up', '--platform', 'ios', '--on', 'se', '--device-type', SMALL);

@@ -290,15 +290,8 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
     ]);
   }
   if (values.worktree !== undefined) resolveFolder(values.worktree);
-  const type = values['device-type'];
-  if (type !== undefined && new Set(targets.map(t => t.platform)).size > 1) {
-    throw new UsageError(
-      `--device-type ${type} is for phones of one platform, and --platform ${values.platform ?? ''} asks for several`,
-      `bring up each by itself, as in ${CLI} up --platform ${platform ?? ''} --device-type ${shellQuote(type)}`,
-    );
-  }
   const options = {
-    deviceType: type,
+    deviceType: values['device-type'],
     signin: values.signin,
     setup: !values['no-setup'],
     cacheMode: cacheMode(values['no-cache'], values['refresh-cache']),
