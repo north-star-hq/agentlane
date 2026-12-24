@@ -137,12 +137,7 @@ function claimCommand(w: World, folder: string, seconds: number): ClaimCommand {
 
 /** The lane whose app data the registry has simulator `id` hold. */
 function leftOn(w: World, id: string): string | null {
-  const db = new DatabaseSync(databasePath(w.dir), { readOnly: true });
-  try {
-    return dataHolder(db, id)?.row ?? null;
-  } finally {
-    db.close();
-  }
+  return readRegistry(w.dir, db => dataHolder(db, id)?.row ?? null);
 }
 
 /** Moves the clock on until the claim command exits, and returns its exit code and what it printed. */
