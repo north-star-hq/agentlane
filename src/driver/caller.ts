@@ -23,7 +23,7 @@ import { canPutAway, idlePhoneLines, usePhone } from '../up/phone-use.ts';
 import { lostSince, type ReturnedDeps } from '../up/returned.ts';
 import { upForRow } from '../up/up-command.ts';
 import { enterLane, type LaneWaker } from '../up/wake.ts';
-import { addBrowserCommand, addCommand } from './add-command.ts';
+import { addBrowserCommand, addCommand, isAppFor } from './add-command.ts';
 import {
   chooseScreens,
   isPhone,
@@ -173,8 +173,12 @@ function refusal(found: LaneOfCaller, caller: Caller, choice: Exclude<Choice, { 
   const { need = 'device', words = ANY_CALL, takesAll = false } = caller;
   if (choice.kind === 'none') return noneFits(found, need);
   const { lane, stateDir, screens } = found;
-  return unchosen(choice, { id: lane.id, screens, need, takesAll }, words, name =>
-    name === null ? addFitting(found, need) : addCommand(stateDir, lane, name),
+  return unchosen(
+    choice,
+    { id: lane.id, screens, need, takesAll },
+    words,
+    name => (name === null ? addFitting(found, need) : addCommand(stateDir, lane, name)),
+    name => isAppFor(stateDir, lane, need, name),
   );
 }
 

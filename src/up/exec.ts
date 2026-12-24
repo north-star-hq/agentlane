@@ -116,11 +116,16 @@ function configAt(file: string): ProjectConfig | null {
   }
 }
 
-/** The config a phone or browser of the lane was brought up with, or `config`, the one at hand, for one that wasn't. */
-function configOfScreen(state: string, config: ProjectConfig, { row, platform, own }: LaneScreen): ProjectConfig | null {
+/** The config file a phone or browser of the lane was brought up with; null for one that wasn't, such as one only claimed. */
+function upConfigOf(state: string, { row, platform, own }: LaneScreen): string | null {
   const record = readRowRecord(laneDir(state, row.id));
-  if (record === null || (own && 'platforms' in record && !ownPlatforms(record).includes(platform))) return config;
-  const file = configOf(record, platform);
+  if (record === null || (own && 'platforms' in record && !ownPlatforms(record).includes(platform))) return null;
+  return configOf(record, platform);
+}
+
+/** The config a phone or browser of the lane was brought up with, or `config`, the one at hand, for one that wasn't. */
+function configOfScreen(state: string, config: ProjectConfig, screen: LaneScreen): ProjectConfig | null {
+  const file = upConfigOf(state, screen) ?? config.file;
   return file === config.file ? config : configAt(file);
 }
 
@@ -138,6 +143,7 @@ function sayGone(
   if (config === null) return;
   const given = screens.filter(s => s.state === 'running' && (isPhone(s) ? openPhones : openBrowsers).length === 0);
   for (const screen of named ? [named] : given) {
+    if (upConfigOf(state, screen) === null) continue;
     const { name } = screen;
     const its = configOfScreen(state, config, screen);
     const gone = its && goneFrom(its, screen);

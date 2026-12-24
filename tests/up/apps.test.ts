@@ -317,6 +317,17 @@ test('the commands a refusal prints for a platform that several apps fit each op
   }
 });
 
+test("exec says nothing of a phone that was only claimed, and gives an app that isn't up its own up", async t => {
+  const w = world(t);
+  phones(w, DELIVERY);
+  assert.equal((await registry(w, 'claim', [])).code, 0);
+  assert.doesNotMatch(await ok(w, 'exec', '--', 'true'), /to fix/);
+  await ok(w, 'up', '--on', 'kitchen');
+  const unknown = await call(w, 'exec', ['--on', 'courier', '--', 'true']);
+  assert.equal(unknown.code, 2, unknown.said);
+  assert.match(unknown.said, /to fix: .* up --on courier /);
+});
+
 test('one of two phones of an app that fails to come up is named as the lane has it', async t => {
   const w = world(t);
   const { kitchen } = DELIVERY.apps;
