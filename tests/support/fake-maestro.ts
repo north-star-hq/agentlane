@@ -22,9 +22,19 @@ if (process.argv.includes('--version')) {
 const screens = path.resolve(import.meta.dirname, '..', 'fixtures', 'ios-26.5');
 const screenText = (name: string) => fs.readFileSync(path.join(screens, `${name}.inspect.json`), 'utf8');
 const taps = JSON.parse(env.FAKE_TAPS ?? '{}') as Record<string, string>;
-const stateFile = env.FAKE_STATE;
+let stateFile = env.FAKE_STATE;
 let screen = env.FAKE_START ?? 'settings';
+const startOn = JSON.parse(env.FAKE_SCREENS ?? '{}') as Record<string, string>;
 if (stateFile && fs.existsSync(stateFile)) screen = fs.readFileSync(stateFile, 'utf8').trim() || screen;
+/** Shows what FAKE_SCREENS says is on this device, kept apart from what the other devices show. */
+let found = false;
+const findDevice = (device: string) => {
+  const start = startOn[device];
+  if (found || start === undefined) return;
+  found = true;
+  if (stateFile) stateFile = `${stateFile}.${device}`;
+  screen = stateFile && fs.existsSync(stateFile) ? fs.readFileSync(stateFile, 'utf8').trim() : start;
+};
 const setScreen = (name: string) => {
   screen = name;
   if (stateFile) fs.writeFileSync(stateFile, name);
@@ -118,6 +128,7 @@ input.on('line', line => {
     }
     if (!message.params) return;
     const { name, arguments: args } = message.params;
+    findDevice(args.device_id);
     await startDriver(args.device_id);
     calls += 1;
     record({ event: 'call', name, args, n: calls, screen });
@@ -134,7 +145,7 @@ input.on('line', line => {
       return;
     }
     const hangMark = `${env.FAKE_LOG ?? ''}.hang`;
-    if (name === env.FAKE_HANG_TOOL && !fs.existsSync(hangMark)) {
+    if (name === env.FAKE_HANG_TOOL && (env.FAKE_HANG_ON ?? args.device_id) === args.device_id && !fs.existsSync(hangMark)) {
       fs.writeFileSync(hangMark, String(process.pid));
       return;
     }

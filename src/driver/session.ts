@@ -47,6 +47,8 @@ export interface RunArgs {
   env?: Record<string, string>;
   quick?: boolean;
   appId?: string;
+  /** Put before the names of the screenshots the flow takes: the phone's name, in a lane with several. */
+  label?: string;
 }
 
 export interface RecordArgs {
@@ -349,7 +351,7 @@ export class DriverSession {
   }
 
   /** Moves the images a flow's takeScreenshot wrote into Maestro's working folder to the lane's shots folder. */
-  private keepScreenshots(since: number): string[] {
+  private keepScreenshots(since: number, label: string | undefined): string[] {
     const kept: string[] = [];
     let entries: fs.Dirent[];
     try {
@@ -364,7 +366,8 @@ export class DriverSession {
       if (INTERNAL_DIRS.has(relative.split(path.sep)[0] ?? '')) continue;
       try {
         if (fs.statSync(from).mtimeMs < since - 1000) continue;
-        const to = freePath(path.join(this.shotsDir, relative));
+        const name = label === undefined ? entry.name : `${label}-${entry.name}`;
+        const to = freePath(path.join(this.shotsDir, path.dirname(relative), name));
         fs.mkdirSync(path.dirname(to), { recursive: true, mode: 0o700 });
         moveFile(from, to);
         kept.push(to);
@@ -464,7 +467,7 @@ export class DriverSession {
     const after = this.actedSinceRead || !this.lastRead ? (await this.inspect()).read : this.lastRead;
     const seconds = ((Date.now() - started) / 1000).toFixed(2);
     const notes = before.respawned ? [`${RESPAWN_NOTE}.`] : [];
-    const screenshots = this.keepScreenshots(started);
+    const screenshots = this.keepScreenshots(started, args.label);
     const kept = screenshots.length > 0 ? [`Screenshots (kept after release): ${screenshots.join(', ')}`] : [];
     const data = { screenshots };
     if (error === undefined) {

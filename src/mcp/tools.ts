@@ -1,19 +1,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { hasBrowser } from '../browser/lane-browser.ts';
 import { lookAtBrowser, screenshotBrowser, type BrowserScreenTarget } from '../browser/screen.ts';
 import { realBrowserTools, type BrowserTools } from '../browser/tools.ts';
 import { callEngine, type EngineTarget } from '../driver/client.ts';
-import { resolveCallerLane, type Caller } from '../driver/caller.ts';
-import { DriverError, messageOf } from '../driver/errors.ts';
+import { browserRow, enterCallerLane, resolveCallerLane } from '../driver/caller.ts';
+import { messageOf } from '../driver/errors.ts';
 import type { EngineResponse } from '../driver/engine.ts';
 import type { LookArgs, RunArgs, ScreenshotArgs } from '../driver/session.ts';
 import { CLI, TOOL } from '../name.ts';
+import { aimedOn, fromIt, oneCall } from '../printed.ts';
 import type { ProcessTable } from '../processes.ts';
 import { resolveOwner, type Owner } from '../registry/owner.ts';
-import { NotClaimed, Refusal, UsageError } from '../registry/refusal.ts';
+import { UsageError } from '../registry/refusal.ts';
 import { LaneToucher } from '../registry/touch.ts';
-import { enterLane, type LaneWaker } from '../up/wake.ts';
+import type { LaneWaker } from '../up/wake.ts';
 
 export interface ToolDefinition {
   name: string;
@@ -21,6 +21,11 @@ export interface ToolDefinition {
   inputSchema: Record<string, unknown>;
   annotations: Record<string, unknown>;
 }
+
+const ON = {
+  type: 'string',
+  description: 'Which phone or browser, by name: ios, android, web. Needed only when the lane has several.',
+};
 
 export const TOOLS: ToolDefinition[] = [
   {
@@ -37,6 +42,7 @@ export const TOOLS: ToolDefinition[] = [
         depth: { type: 'integer', minimum: 1, description: 'How many levels of elements to show.' },
         bounds: { type: 'boolean', description: "Add each element's bounds in points, [x1,y1][x2,y2]. Simulator only." },
         browser: { type: 'boolean', description: "Read the lane's browser, when the lane holds a simulator as well." },
+        on: ON,
       },
       additionalProperties: false,
     },
@@ -60,6 +66,7 @@ export const TOOLS: ToolDefinition[] = [
         appId: { type: 'string', description: 'The bundle id for YAML without a header.' },
         quick: { type: 'boolean', description: 'Tap without waiting for the screen to settle; for exploring, not for proof.' },
         env: { type: 'object', additionalProperties: { type: 'string' }, description: 'Flow variables, read as ${NAME}.' },
+        on: ON,
       },
       additionalProperties: false,
     },
@@ -82,6 +89,7 @@ export const TOOLS: ToolDefinition[] = [
           required: ['x', 'y', 'width', 'height'],
           additionalProperties: false,
         },
+        on: ON,
       },
       additionalProperties: false,
     },
@@ -142,17 +150,19 @@ function onlyKeys(tool: string, args: Record<string, unknown>): void {
   }
 }
 
-function wantsBrowser(args: Record<string, unknown>): boolean {
-  return optional(args, 'browser', isBoolean, 'true or false') === true;
+/** The names a call gives; an empty one counts as none, since some agents fill in every field. */
+function namesIn(args: Record<string, unknown>): string[] {
+  const on = optional(args, 'on', isString, "a phone's or browser's name");
+  return on === undefined || on === '' ? [] : [on];
 }
 
-function withoutBrowser(args: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(args).filter(([key]) => key !== 'browser'));
+/** How the answer to a call that leaves open which phone or browser it is for says to make it again. */
+function again(tool: string, names: readonly string[]): string {
+  return `call ${tool} again with ${names.map(name => `on: ${JSON.stringify(name)}`).join(' or ')}`;
 }
 
 export function lookArgs(args: Record<string, unknown>): LookArgs {
   onlyKeys('look', args);
-  args = withoutBrowser(args);
   const out: LookArgs = {};
   const interactiveOnly = optional(args, 'interactiveOnly', isBoolean, 'true or false');
   const within = optional(args, 'within', isString, 'a string');
@@ -191,7 +201,6 @@ export function runArgs(args: Record<string, unknown>, base: string): RunArgs {
 
 export function screenshotArgs(args: Record<string, unknown>): ScreenshotArgs {
   onlyKeys('screenshot', args);
-  args = withoutBrowser(args);
   const out: ScreenshotArgs = {};
   const scale = optional(args, 'scale', isNumber, 'a number');
   if (scale !== undefined) {
@@ -239,65 +248,83 @@ async function browserScreenshot(target: BrowserScreenTarget, args: ScreenshotAr
   };
 }
 
-function errorResult(text: string): ToolResult {
-  return { content: [{ type: 'text', text }], isError: true };
+function errorResult(error: unknown): ToolResult {
+  return { content: [{ type: 'text', text: `${aimedOn() ?? TOOL}: ${messageOf(error)}` }], isError: true };
+}
+
+/** The answer starting with the name of the phone or browser it came from, ahead of an image too. */
+function named({ content, ...rest }: ToolResult): ToolResult {
+  const name = aimedOn();
+  if (name === null) return { ...rest, content };
+  const [first, ...others] = content;
+  if (first?.type === 'text') return { ...rest, content: [{ type: 'text', text: fromIt(first.text) }, ...others] };
+  return { ...rest, content: [{ type: 'text', text: `${name}:` }, ...content] };
 }
 
 /** The MCP tools' handler. It resolves the owner once, and the lane on every call, so a new lane is picked up. */
 export function createToolHandler(context: ToolContext): (name: string, args: Record<string, unknown>) => Promise<ToolResult> {
+  const { env, cwd, processes } = context;
   let owner: Owner | undefined;
   let toucher: LaneToucher | undefined;
-  const call = async (name: string, args: Record<string, unknown>, say: (line: string) => void): Promise<ToolResult> => {
-    try {
-      owner ??= resolveOwner(context.env, context.processes);
-      const screen = name === 'look' || name === 'screenshot';
-      const asked = screen && wantsBrowser(args);
-      const caller: Caller = {
-        env: context.env,
-        cwd: context.cwd,
-        processes: context.processes,
-        owner,
-        need: !screen ? 'device' : asked ? 'browser' : 'either',
-        counts: true,
+  const answer = async (name: string, args: Record<string, unknown>, say: (line: string) => void): Promise<ToolResult> => {
+    owner ??= resolveOwner(env, processes);
+    const reads = name === 'look' || name === 'screenshot';
+    const asked = reads && optional(args, 'browser', isBoolean, 'true or false') === true;
+    const called = resolveCallerLane({
+      env,
+      cwd,
+      processes,
+      owner,
+      need: !reads ? 'device' : asked ? 'browser' : 'either',
+      on: namesIn(args),
+      words: { what: name, again: names => again(name, names) },
+      counts: true,
+    });
+    const entered = await enterCallerLane(called, {
+      processes,
+      wake: context.wake,
+      log: line => process.stderr.write(`${TOOL}: ${line}\n`),
+      say,
+    });
+    const { stateDir, lane } = entered;
+    const web = browserRow(entered);
+    if (web) {
+      toucher ??= new LaneToucher({ dir: stateDir, processes }, context.touchRetryMs);
+      toucher.touch({ id: lane.id, token: lane.token }, `${name}: browser`);
+      const browser: BrowserScreenTarget = {
+        tools: context.browser ?? realBrowserTools,
+        stateDir,
+        lane: web,
+        env,
+        on: aimedOn(),
       };
-      const resolved = resolveCallerLane(caller);
-      const { stateDir } = resolved;
-      const lane = await enterLane(
-        { stateDir, processes: context.processes },
-        resolved.lane,
-        resolved.park,
-        context.wake,
-        line => process.stderr.write(`${TOOL}: ${line}\n`),
-        say,
-      );
-      if (screen && hasBrowser(lane) && (asked || lane.device === null)) {
-        toucher ??= new LaneToucher({ dir: stateDir, processes: context.processes }, context.touchRetryMs);
-        toucher.touch({ id: lane.id, token: lane.token }, `${name}: browser`);
-        const browser: BrowserScreenTarget = { tools: context.browser ?? realBrowserTools, stateDir, lane, env: context.env };
-        return name === 'look'
-          ? await browserLook(browser, lookArgs(args))
-          : await browserScreenshot(browser, screenshotArgs(args));
-      }
-      const target: EngineTarget = { stateDir, lane, env: context.env };
-      if (name === 'look') return contentOf(await callEngine(target, { op: 'look', args: lookArgs(args) }));
-      if (name === 'run') return contentOf(await callEngine(target, { op: 'run', args: runArgs(args, lane.worktree) }));
-      if (name === 'screenshot') return contentOf(await callEngine(target, { op: 'screenshot', args: screenshotArgs(args) }));
-      return errorResult(`Unknown tool ${JSON.stringify(name)}; this server has ${TOOLS.map(tool => tool.name).join(', ')}.`);
+      return name === 'look'
+        ? await browserLook(browser, lookArgs(args))
+        : await browserScreenshot(browser, screenshotArgs(args));
+    }
+    const target: EngineTarget = { stateDir, lane: entered.screen.row, env };
+    if (name === 'look') return contentOf(await callEngine(target, { op: 'look', args: lookArgs(args) }));
+    if (name === 'screenshot') return contentOf(await callEngine(target, { op: 'screenshot', args: screenshotArgs(args) }));
+    const label = aimedOn();
+    const run = { ...runArgs(args, lane.worktree), ...(label === null ? {} : { label }) };
+    return contentOf(await callEngine(target, { op: 'run', args: run }));
+  };
+  const call = async (name: string, args: Record<string, unknown>): Promise<ToolResult> => {
+    const notes: ToolContent[] = [];
+    const noted = (result: ToolResult): ToolResult => ({ ...result, content: [...notes, ...result.content] });
+    try {
+      const result = await answer(name, args, text => notes.push({ type: 'text', text }));
+      return named(noted(result));
     } catch (error) {
-      if (
-        error instanceof NotClaimed ||
-        error instanceof Refusal ||
-        error instanceof UsageError ||
-        error instanceof DriverError
-      ) {
-        return errorResult(`${TOOL}: ${error.message}`);
-      }
-      return errorResult(`${TOOL}: ${messageOf(error)}`);
+      return noted(errorResult(error));
     }
   };
-  return async (name, args) => {
-    const notes: string[] = [];
-    const result = await call(name, args, note => notes.push(note));
-    return { ...result, content: [...notes.map(text => ({ type: 'text' as const, text })), ...result.content] };
+  return (name, args) => {
+    if (TOOLS.some(tool => tool.name === name)) return oneCall(() => call(name, args));
+    const known = TOOLS.map(tool => tool.name).join(', ');
+    return Promise.resolve({
+      content: [{ type: 'text', text: `Unknown tool ${JSON.stringify(name)}; this server has ${known}.` }],
+      isError: true,
+    });
   };
 }

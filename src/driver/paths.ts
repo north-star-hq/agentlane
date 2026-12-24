@@ -91,11 +91,12 @@ export function enginePaths(stateDir: string, laneId: string, temp: string = per
   };
 }
 
-/**
- * The requests an engine answers, as a number it writes into its lock: 1 adds `flows`. Engines from agentlane 0.6.4
- * and before write no number, and queue a request they don't know behind the call they are running.
- */
-export const ENGINE_PROTOCOL = 1;
+/** The protocol that adds `flows`. Engines before it write no number, and queue `flows` behind the call they are running. */
+export const FLOWS_PROTOCOL = 1;
+/** The protocol from which an engine refuses a call that names no phone once its lane has several. */
+export const NAMES_PROTOCOL = 2;
+/** The requests an engine answers, as a number it writes into its lock. */
+export const ENGINE_PROTOCOL = NAMES_PROTOCOL;
 
 export interface EngineLock extends ProcessIdentity {
   protocol: number;

@@ -14,6 +14,8 @@ npx agentlane evidence list
 
 Each `evidence` command prints the path of what it wrote, so an agent can cite the file in its report. When the lane holds a device and a browser, `--device` and `--browser` pick which one.
 
+A lane with [several phones or browsers](drive.md#several-phones-in-one-lane) keeps the evidence of all of them in this one folder. `--on <name>` says which one a command is for, and the name is in the name of what it keeps, such as `20261224T101500Z-android-screenshot.jpg`. `evidence list` shows everything, and `evidence list --on android` what came from that phone. You can record two phones at once.
+
 ## Screenshots
 
 ```sh

@@ -18,7 +18,6 @@ import { resetAndroidApp, resetApp, type UpBuild } from './devices/reset-app.ts'
 import type { HookRun } from './hooks/run.ts';
 import type { SimTools } from './devices/tools.ts';
 import { createXcrunTools, DeviceCommandError } from './devices/xcrun.ts';
-import { hasBrowser } from './browser/lane-browser.ts';
 import { lookAtBrowser, screenshotBrowser, type BrowserScreenTarget } from './browser/screen.ts';
 import { describeInstallState, ensureBrowserDriver } from './browser/install.ts';
 import { BROWSER_DRIVERS, DEFAULT_BROWSER_DRIVER, isBrowserDriver } from './browser/kinds.ts';
@@ -38,8 +37,19 @@ import {
   type EvidenceContext,
   type Kept,
 } from './evidence/evidence.ts';
-import { sizeOf, type EvidenceTarget } from './evidence/files.ts';
-import { resolveCallerLane, type Caller, type CallerLane } from './driver/caller.ts';
+import { keptFrom, sizeOf } from './evidence/files.ts';
+import { addCommand } from './driver/add-command.ts';
+import {
+  browserRow,
+  commandInWords,
+  enterCallerLane,
+  laneOfCaller,
+  resolveCallerLane,
+  type Caller,
+  type CallerLane,
+  type LaneOfCaller,
+} from './driver/caller.ts';
+import { isPhone, type ScreenKind } from './driver/choose.ts';
 import { callEngine, engineFlows, engineStatus, stopEngine, type EngineTarget } from './driver/client.ts';
 import type { EngineResponse } from './driver/engine.ts';
 import { DriverError } from './driver/errors.ts';
@@ -51,16 +61,17 @@ import type { LookArgs, RunArgs, ScreenshotArgs } from './driver/session.ts';
 import { serveMcp, type Every } from './mcp/server.ts';
 import { createToolHandler, TOOLS } from './mcp/tools.ts';
 import { CLI, TOOL } from './name.ts';
+import { aimedOn, fromIt, jsonFromIt, oneCall, onIt, upIt } from './printed.ts';
 import type { ProcessTable } from './processes.ts';
 import { asMobile, loadLaneConfig, ProjectConfigError, type MobileConfig } from './project/config.ts';
 import { formatTime } from './registry/format.ts';
 import { NotClaimed, Refusal, UsageError } from './registry/refusal.ts';
 import { touchLane } from './registry/touch.ts';
 import type { Lane } from './registry/types.ts';
-import { laneDir, readUpRecord, upPlatforms, type UpRecord } from './up/lane-files.ts';
+import { laneDir, readRowRecord, recordedApps, upPlatforms, type OnRecord, type UpRecord } from './up/lane-files.ts';
 import { upAppFile, upInstallsFix } from './up/up-app.ts';
 import { SWEEP_INTERVAL_MS } from './up/sweep.ts';
-import { enterLane, type LaneWaker } from './up/wake.ts';
+import type { LaneWaker } from './up/wake.ts';
 import { groupUsage, helpOf, type UsageGroup } from './usage.ts';
 
 export interface DriverCliDeps {
@@ -143,7 +154,9 @@ export const DRIVER_HELP: UsageGroup<(typeof DRIVER_COMMANDS)[number]> = {
     mcp: `  mcp        Serve look, run and screenshot over MCP on stdio (look and screenshot read a browser lane too).
 `,
   },
-  footer: `  Each of these takes --worktree <dir> to name the folder whose lane to use.
+  footer: `  Each of these takes --worktree <dir> to name the folder whose lane to use. In a lane with several phones or
+  browsers, --on <name> says which one look, run, screenshot, record, evidence, device and driver are for: ios,
+  android, web, or the name it was added under. A lane with one needs no name.
 `,
 };
 
@@ -165,30 +178,47 @@ function stamp(): string {
     .replace(/\.\d+Z$/, 'Z');
 }
 
-function laneFor(deps: DriverCliDeps, worktree: string | undefined, need: Caller['need'] = 'device'): CallerLane {
-  return resolveCallerLane({ env: deps.env, cwd: deps.cwd, worktree, processes: deps.processes, need });
+/** The options that say whose lane a command is for and which of its phones and browsers. */
+const WHICH = { worktree: { type: 'string' }, on: { type: 'string' } } as const;
+
+interface Which {
+  worktree?: string | undefined;
+  on?: string | undefined;
 }
 
-/** The caller's lane for a call on it: the call is recorded, and a parked lane is brought back first. */
-async function enter(deps: DriverCliDeps, worktree: string | undefined, need: Caller['need'] = 'device'): Promise<CallerLane> {
-  const resolved = resolveCallerLane({ env: deps.env, cwd: deps.cwd, worktree, processes: deps.processes, need, counts: true });
-  const lane = await enterLane(
-    { stateDir: resolved.stateDir, processes: deps.processes },
-    resolved.lane,
-    resolved.park,
-    deps.wake,
-    line => {
+function callerOf(deps: DriverCliDeps, command: string, args: readonly string[], which: Which, need: ScreenKind): Caller {
+  return {
+    env: deps.env,
+    cwd: deps.cwd,
+    worktree: which.worktree,
+    processes: deps.processes,
+    need,
+    on: which.on === undefined ? [] : [which.on],
+    words: commandInWords(command, args),
+  };
+}
+
+/** Brings back the lane and the phone or browser a call is for, whichever was put away, once the call is recorded. */
+function wake(deps: DriverCliDeps, called: CallerLane): Promise<CallerLane> {
+  return enterCallerLane(called, {
+    processes: deps.processes,
+    wake: deps.wake,
+    log: line => {
       deps.stderr(`${TOOL}: ${line}\n`);
     },
-  );
-  return { ...resolved, lane, park: null };
+  });
 }
 
-/** The lane's browser when asked for, or when the lane holds no device; else null, for the device. */
-function browserTarget(deps: DriverCliDeps, resolved: CallerLane, asked: boolean): BrowserScreenTarget | null {
-  const { lane } = resolved;
-  if (!hasBrowser(lane) || (!asked && lane.device !== null)) return null;
-  return { tools: deps.browser ?? realBrowserTools, stateDir: resolved.stateDir, lane, env: deps.env };
+/** The phone or browser a call is for, for a call on it: the call is recorded, and what was put away is brought back first. */
+function enter(caller: Caller, deps: DriverCliDeps): Promise<CallerLane> {
+  return wake(deps, resolveCallerLane({ ...caller, counts: true }));
+}
+
+/** The browser a call is for; null when it is for a phone. */
+function browserTarget(deps: DriverCliDeps, called: CallerLane): BrowserScreenTarget | null {
+  const lane = browserRow(called);
+  if (!lane) return null;
+  return { tools: deps.browser ?? realBrowserTools, stateDir: called.stateDir, lane, env: deps.env, on: aimedOn() };
 }
 
 function notOnBrowser(flags: Record<string, unknown>, command: string): void {
@@ -198,7 +228,7 @@ function notOnBrowser(flags: Record<string, unknown>, command: string): void {
   if (used.length > 0) {
     throw new UsageError(
       `${used.join(', ')} ${used.length === 1 ? 'reads' : 'read'} a device screen; the lane's browser has no ${command === 'look' ? 'bounds or Maestro output' : 'crop or scale'}`,
-      `drop ${used.join(' ')}, or pass --device for the lane's simulator or emulator`,
+      `drop ${used.join(' ')}, or ${aimedOn() === null ? "pass --device for the lane's simulator or emulator" : 'name one of the phones with --on'}`,
     );
   }
 }
@@ -206,7 +236,7 @@ function notOnBrowser(flags: Record<string, unknown>, command: string): void {
 function targetOf(deps: DriverCliDeps, resolved: CallerLane): EngineTarget {
   return {
     stateDir: resolved.stateDir,
-    lane: resolved.lane,
+    lane: resolved.screen.row,
     env: deps.env,
     progress: line => {
       deps.stderr(`${TOOL}: ${line}\n`);
@@ -214,22 +244,29 @@ function targetOf(deps: DriverCliDeps, resolved: CallerLane): EngineTarget {
   };
 }
 
-function saveImage(resolved: CallerLane, prefix: string, data: string, out?: string): string {
-  const file = out ?? path.join(enginePaths(resolved.stateDir, resolved.lane.id).shots, `${prefix}-${stamp()}.jpg`);
+function saveImage({ stateDir, screen }: CallerLane, prefix: string, data: string, out?: string): string {
+  const name = [...(aimedOn() === null ? [] : [screen.name]), prefix, stamp()].join('-');
+  const file = out ?? path.join(enginePaths(stateDir, screen.row.id).shots, `${name}.jpg`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, Buffer.from(data, 'base64'));
   return file;
 }
 
+function printJson(deps: DriverCliDeps, answer: object): void {
+  deps.stdout(`${JSON.stringify(jsonFromIt(answer), null, 2)}\n`);
+}
+
 function print(deps: DriverCliDeps, response: EngineResponse, json: boolean, extra: Record<string, unknown> = {}): number {
   if (json) {
     const { image, ...rest } = response;
-    deps.stdout(
-      `${JSON.stringify({ ...rest, ...(image ? { image: { mimeType: image.mimeType, bytes: Math.round((image.data.length * 3) / 4) } } : {}), ...extra }, null, 2)}\n`,
-    );
+    printJson(deps, {
+      ...rest,
+      ...(image ? { image: { mimeType: image.mimeType, bytes: Math.round((image.data.length * 3) / 4) } } : {}),
+      ...extra,
+    });
   } else {
     const text = response.text ?? response.error ?? '';
-    if (text) (response.ok ? deps.stdout : deps.stderr)(`${text}\n`);
+    if (text) (response.ok ? deps.stdout : deps.stderr)(`${fromIt(text)}\n`);
   }
   return response.ok ? 0 : EXIT_FAILED;
 }
@@ -264,6 +301,10 @@ function parseEnv(pairs: readonly string[]): Record<string, string> {
   return env;
 }
 
+function kindOf({ device, browser }: { device: boolean; browser: boolean }): ScreenKind {
+  return device ? 'device' : browser ? 'browser' : 'either';
+}
+
 async function look(args: string[], deps: DriverCliDeps): Promise<number> {
   const { values } = parseArgs({
     args,
@@ -276,7 +317,7 @@ async function look(args: string[], deps: DriverCliDeps): Promise<number> {
       raw: { type: 'boolean', default: false },
       browser: { type: 'boolean', default: false },
       device: { type: 'boolean', default: false },
-      worktree: { type: 'string' },
+      ...WHICH,
       json: { type: 'boolean', default: false },
     },
   });
@@ -288,8 +329,8 @@ async function look(args: string[], deps: DriverCliDeps): Promise<number> {
       throw new UsageError(`--depth ${values.depth} is not a level count`, 'pass --depth 2');
     lookArgs.depth = depth;
   }
-  const resolved = await enter(deps, values.worktree, values.device ? 'device' : values.browser ? 'browser' : 'either');
-  const browser = values.device ? null : browserTarget(deps, resolved, values.browser);
+  const resolved = await enter(callerOf(deps, 'look', args, values, kindOf(values)), deps);
+  const browser = browserTarget(deps, resolved);
   if (browser) {
     notOnBrowser({ bounds: values.bounds, raw: values.raw }, 'look');
     touch(deps, resolved, 'look: browser');
@@ -299,10 +340,9 @@ async function look(args: string[], deps: DriverCliDeps): Promise<number> {
       ...(lookArgs.depth === undefined ? {} : { depth: lookArgs.depth }),
     });
     if (values.json) {
-      deps.stdout(
-        `${JSON.stringify({ ok: true, text: page.text, url: page.url, title: page.title, driver: page.driver, shown: page.shown, interactive: page.interactive }, null, 2)}\n`,
-      );
-    } else deps.stdout(`${page.text}\n`);
+      const { text, url, title, driver, shown, interactive } = page;
+      printJson(deps, { ok: true, text, url, title, driver, shown, interactive });
+    } else deps.stdout(`${fromIt(page.text)}\n`);
     return 0;
   }
   const response = await callEngine(targetOf(deps, resolved), { op: 'look', args: lookArgs });
@@ -337,7 +377,7 @@ async function run(args: string[], deps: DriverCliDeps): Promise<number> {
       quick: { type: 'boolean', default: false },
       'app-id': { type: 'string' },
       env: { type: 'string', multiple: true, default: [] },
-      worktree: { type: 'string' },
+      ...WHICH,
       json: { type: 'boolean', default: false },
     },
   });
@@ -355,8 +395,11 @@ async function run(args: string[], deps: DriverCliDeps): Promise<number> {
       throw new UsageError(`no flow file at ${file}`, 'pass the path of a Maestro flow');
     runArgs.file = file;
   }
-  const resolved = await enter(deps, values.worktree);
-  const driverLogFrom = sizeOf(enginePaths(resolved.stateDir, resolved.lane.id).log);
+  const resolved = await enter(callerOf(deps, 'run', args, values, 'device'), deps);
+  const { stateDir, lane, screen } = resolved;
+  const on = aimedOn();
+  if (on !== null) runArgs.label = on;
+  const driverLogFrom = sizeOf(enginePaths(stateDir, screen.row.id).log);
   const response = await callEngine(targetOf(deps, resolved), { op: 'run', args: runArgs });
   let screenshot: string | undefined;
   if (response.image) {
@@ -365,12 +408,13 @@ async function run(args: string[], deps: DriverCliDeps): Promise<number> {
   }
   let kept: string | undefined;
   if (!response.ok) {
-    kept = keepRunFailure(resolved.stateDir, resolved.lane.id, {
+    const run = {
       flow: runArgs.yaml ?? (runArgs.file === undefined ? '' : fs.readFileSync(runArgs.file, 'utf8')),
       failure: response.text ?? response.error ?? '',
       screenshot: response.image ? Buffer.from(response.image.data, 'base64') : null,
       driverLogFrom,
-    });
+    };
+    kept = keepRunFailure(stateDir, screen.row.id, run, { of: lane.id, on });
     if (!values.json) response.text = `${response.text ?? response.error ?? ''}\nKept (after release too): ${kept}`;
   }
   return print(deps, response, values.json, { ...(screenshot ? { screenshot } : {}), ...(kept ? { evidence: kept } : {}) });
@@ -386,7 +430,7 @@ async function screenshot(args: string[], deps: DriverCliDeps): Promise<number> 
       crop: { type: 'string' },
       browser: { type: 'boolean', default: false },
       device: { type: 'boolean', default: false },
-      worktree: { type: 'string' },
+      ...WHICH,
       json: { type: 'boolean', default: false },
     },
   });
@@ -397,14 +441,14 @@ async function screenshot(args: string[], deps: DriverCliDeps): Promise<number> 
     shotArgs.scale = scale;
   }
   if (values.crop !== undefined) shotArgs.crop = parseCrop(values.crop);
-  const resolved = await enter(deps, values.worktree, values.device ? 'device' : values.browser ? 'browser' : 'either');
-  const browser = values.device ? null : browserTarget(deps, resolved, values.browser);
+  const resolved = await enter(callerOf(deps, 'screenshot', args, values, kindOf(values)), deps);
+  const browser = browserTarget(deps, resolved);
   if (browser) {
     notOnBrowser({ scale: values.scale, crop: values.crop }, 'screenshot');
     touch(deps, resolved, 'screenshot: browser');
     const file = await screenshotBrowser(browser, values.out === undefined ? undefined : path.resolve(deps.cwd, values.out));
-    if (values.json) deps.stdout(`${JSON.stringify({ ok: true, file, mimeType: 'image/png' }, null, 2)}\n`);
-    else deps.stdout(`Screenshot of the lane's browser saved to ${file}\n`);
+    if (values.json) printJson(deps, { ok: true, file, mimeType: 'image/png' });
+    else deps.stdout(`${fromIt(`Screenshot of the lane's browser saved to ${file}`)}\n`);
     return 0;
   }
   const response = await callEngine(targetOf(deps, resolved), { op: 'screenshot', args: shotArgs });
@@ -424,7 +468,7 @@ async function record(args: string[], deps: DriverCliDeps): Promise<number> {
     args,
     strict: true,
     allowPositionals: true,
-    options: { worktree: { type: 'string' }, json: { type: 'boolean', default: false } },
+    options: { ...WHICH, json: { type: 'boolean', default: false } },
   });
   const [action, file, ...rest] = positionals;
   if (
@@ -434,11 +478,15 @@ async function record(args: string[], deps: DriverCliDeps): Promise<number> {
   ) {
     throw new UsageError('record takes save <file>, show or clear', `${CLI} record save flows/probe.yaml`);
   }
-  const resolved = await enter(deps, values.worktree);
+  const resolved = await enter(callerOf(deps, 'record', args, values, 'device'), deps);
   const response = await callEngine(targetOf(deps, resolved), {
     op: 'record',
     args: { action, ...(file === undefined ? {} : { file: path.resolve(deps.cwd, file) }) },
   });
+  if (action === 'show' && response.ok && !values.json && aimedOn() !== null) {
+    deps.stdout(`# ${resolved.screen.name}\n${response.text ?? ''}\n`);
+    return 0;
+  }
   return print(deps, response, values.json);
 }
 
@@ -447,10 +495,11 @@ async function driver(args: string[], deps: DriverCliDeps): Promise<number> {
     args,
     strict: true,
     allowPositionals: true,
-    options: { from: { type: 'string' }, worktree: { type: 'string' }, json: { type: 'boolean', default: false } },
+    options: { from: { type: 'string' }, ...WHICH, json: { type: 'boolean', default: false } },
   });
   const [action, ...rest] = positionals;
   if (rest.length > 0) throw new UsageError(`unexpected ${rest.join(' ')}`, `${CLI} driver start|status|stop|install`);
+  const caller = callerOf(deps, 'driver', args, values, 'device');
   switch (action) {
     case 'install': {
       const before = installedMaestro(deps.env);
@@ -483,45 +532,44 @@ async function driver(args: string[], deps: DriverCliDeps): Promise<number> {
       return 0;
     }
     case 'start': {
-      const resolved = await enter(deps, values.worktree);
+      const resolved = await enter(caller, deps);
       const started = Date.now();
       const response = await callEngine(targetOf(deps, resolved), { op: 'look', args: { interactiveOnly: true } });
       const seconds = (Date.now() - started) / 1000;
-      if (values.json)
-        deps.stdout(`${JSON.stringify({ ok: response.ok, pid: response.pid, seconds, error: response.error }, null, 2)}\n`);
-      else if (response.ok)
-        deps.stdout(
-          `Driver ready for lane ${resolved.lane.id} (${resolved.lane.device?.name ?? ''}): first read in ${seconds.toFixed(2)} s.\n`,
-        );
-      else deps.stderr(`${response.error ?? response.text ?? 'the driver failed'}\n`);
+      if (values.json) printJson(deps, { ok: response.ok, pid: response.pid, seconds, error: response.error });
+      else if (response.ok) {
+        const { lane, screen } = resolved;
+        const ready = `Driver ready for lane ${lane.id} (${screen.row.device?.name ?? ''}): first read in ${seconds.toFixed(2)} s.`;
+        deps.stdout(`${fromIt(ready)}\n`);
+      } else deps.stderr(`${fromIt(response.error ?? response.text ?? 'the driver failed')}\n`);
       return response.ok ? 0 : EXIT_FAILED;
     }
     case 'status': {
-      const resolved = laneFor(deps, values.worktree);
-      const response = await engineStatus(resolved.stateDir, resolved.lane);
-      if (values.json) deps.stdout(`${JSON.stringify(response?.status ?? { running: false }, null, 2)}\n`);
+      const { stateDir, lane, screen } = resolveCallerLane(caller);
+      const response = await engineStatus(stateDir, screen.row);
+      if (values.json) printJson(deps, response?.status ?? { running: false });
       else if (!response?.status)
-        deps.stdout(`No driver runs for lane ${resolved.lane.id}; the next look, run or screenshot starts one.\n`);
+        deps.stdout(`${fromIt(`No driver runs for lane ${lane.id}; the next look, run or screenshot starts one.`)}\n`);
       else {
         const s = response.status;
-        deps.stdout(
+        const said = fromIt(
           [
             `Driver for lane ${s.laneId} on ${s.device}: engine pid ${String(s.enginePid)}, up ${String(Math.round((Date.now() - s.startedAt) / 1000))} s`,
             `  maestro pid ${String(s.maestroPid ?? 'none')}, runner pid ${String(s.runnerPid ?? 'none')}${s.runnerPorts.length ? ` on port ${s.runnerPorts.join(', ')}` : ''}`,
             `  Maestro started ${String(s.starts)} time${s.starts === 1 ? '' : 's'}${s.restarts.length ? `; restarts: ${s.restarts.join('; ')}` : ''}`,
             `  log: ${s.log}`,
-          ].join('\n') + '\n',
+          ].join('\n'),
         );
+        deps.stdout(`${said}\n`);
       }
       return 0;
     }
     case 'stop': {
-      const resolved = laneFor(deps, values.worktree);
+      const resolved = resolveCallerLane(caller);
+      const { stateDir, lane, screen } = resolved;
       touch(deps, resolved, 'driver stop');
-      const stopped = await stopEngine(resolved.stateDir, resolved.lane);
-      deps.stdout(
-        stopped ? `Stopped the driver for lane ${resolved.lane.id}.\n` : `No driver ran for lane ${resolved.lane.id}.\n`,
-      );
+      const stopped = await stopEngine(stateDir, screen.row);
+      deps.stdout(`${fromIt(stopped ? `Stopped the driver for lane ${lane.id}.` : `No driver ran for lane ${lane.id}.`)}\n`);
       return 0;
     }
     default:
@@ -538,7 +586,9 @@ function parseSince(raw: string): number {
 function evidenceContext(deps: DriverCliDeps, resolved: CallerLane): EvidenceContext {
   return {
     stateDir: resolved.stateDir,
-    lane: resolved.lane,
+    lane: resolved.screen.row,
+    of: resolved.lane.id,
+    on: aimedOn(),
     env: deps.env,
     clock: systemClock,
     system: deps.evidence ?? realEvidenceSystem,
@@ -563,7 +613,29 @@ function listEvidence(dir: string): string[] {
   }
 }
 
-const EVIDENCE_FIX = `${CLI} evidence screenshot | video start|stop | trace start|stop | logs | list`;
+function evidenceFix(): string {
+  return `${CLI} evidence${onIt()} screenshot | video start|stop | trace start|stop | logs | list`;
+}
+
+/** The folder with everything kept of the lane, whichever phone or browser it is from, or what is from the one named. */
+function printEvidence(deps: DriverCliDeps, { stateDir, lane }: LaneOfCaller, json: boolean): number {
+  const folder = laneEvidence(stateDir, lane.id);
+  const on = aimedOn();
+  const entries = listEvidence(folder).filter(entry => on === null || keptFrom(entry, on));
+  if (json) printJson(deps, { folder, entries });
+  else {
+    const listed = `${folder}\n${entries.map(e => `  ${e}`).join('\n')}${entries.length > 0 ? '\n' : '  (empty)\n'}`;
+    deps.stdout(fromIt(listed));
+  }
+  return 0;
+}
+
+/** The phone and the browser whose logs a call that names neither keeps, in a lane with one of each. */
+async function bothOf(deps: DriverCliDeps, called: CallerLane): Promise<CallerLane[]> {
+  const both = [called];
+  for (const screen of called.screens) if (screen.name !== called.screen.name) both.push(await wake(deps, { ...called, screen }));
+  return both;
+}
 
 async function evidence(args: string[], deps: DriverCliDeps): Promise<number> {
   const { values, positionals } = parseArgs({
@@ -574,60 +646,58 @@ async function evidence(args: string[], deps: DriverCliDeps): Promise<number> {
       browser: { type: 'boolean', default: false },
       device: { type: 'boolean', default: false },
       since: { type: 'string', default: '10m' },
-      worktree: { type: 'string' },
+      ...WHICH,
       json: { type: 'boolean', default: false },
     },
   });
-  if (values.browser && values.device) throw new UsageError('pass one of --browser and --device', EVIDENCE_FIX);
+  if (values.browser && values.device) throw new UsageError('pass one of --browser and --device', evidenceFix());
   const [what = 'list', action, ...rest] = positionals;
-  if (rest.length > 0) throw new UsageError(`unexpected ${rest.join(' ')}`, EVIDENCE_FIX);
-  const asked: EvidenceTarget | undefined = values.browser ? 'browser' : values.device ? 'device' : undefined;
-  const resolved =
-    what === 'list' ? laneFor(deps, values.worktree, asked ?? 'either') : await enter(deps, values.worktree, asked ?? 'either');
-  if (what !== 'list') touch(deps, resolved, `evidence ${what}${action ? ` ${action}` : ''}`);
+  if (rest.length > 0) throw new UsageError(`unexpected ${rest.join(' ')}`, evidenceFix());
+  const named = values.browser || values.device || values.on !== undefined;
+  const caller = callerOf(deps, 'evidence', args, values, kindOf(values));
+  if (what === 'list') {
+    if (action !== undefined) throw new UsageError(`'evidence list' takes no ${action}`, evidenceFix());
+    return printEvidence(deps, named ? resolveCallerLane(caller) : laneOfCaller(caller), values.json);
+  }
+  const resolved = await enter(caller, deps);
+  touch(deps, resolved, `evidence ${what}${action ? ` ${action}` : ''}`);
   const ctx = evidenceContext(deps, resolved);
-  const folder = laneEvidence(resolved.stateDir, resolved.lane.id);
   let kept: Kept;
   let said: string;
   switch (what) {
-    case 'list': {
-      if (action !== undefined) throw new UsageError(`'evidence list' takes no ${action}`, EVIDENCE_FIX);
-      const entries = listEvidence(folder);
-      if (values.json) deps.stdout(`${JSON.stringify({ folder, entries }, null, 2)}\n`);
-      else deps.stdout(`${folder}\n${entries.map(e => `  ${e}`).join('\n')}${entries.length > 0 ? '\n' : '  (empty)\n'}`);
-      return 0;
-    }
     case 'screenshot': {
-      if (action !== undefined) throw new UsageError(`'evidence screenshot' takes no ${action}`, EVIDENCE_FIX);
-      kept = await keepScreenshot(ctx, evidenceTarget(resolved.lane, asked));
+      if (action !== undefined) throw new UsageError(`'evidence screenshot' takes no ${action}`, evidenceFix());
+      kept = await keepScreenshot(ctx, evidenceTarget(resolved, named));
       said = `Saved ${kept.path}`;
       break;
     }
     case 'video':
     case 'trace': {
-      if (action !== 'start' && action !== 'stop') throw new UsageError(`'evidence ${what}' takes start or stop`, EVIDENCE_FIX);
-      const target = evidenceTarget(resolved.lane, asked);
+      if (action !== 'start' && action !== 'stop') throw new UsageError(`'evidence ${what}' takes start or stop`, evidenceFix());
+      const target = evidenceTarget(resolved, named);
       const verb = { video: { start: startVideo, stop: stopVideo }, trace: { start: startTrace, stop: stopTrace } }[what][action];
       kept = await verb(ctx, target);
+      const same = onIt() || (values.on !== undefined ? ` --on ${values.on}` : named ? ` --${target}` : '');
       said =
         action === 'start'
-          ? `Started the ${target} ${what === 'video' ? 'recording' : 'trace'}${what === 'video' ? ` into ${kept.path}` : ''}; ${CLI} evidence ${what} stop${asked ? ` --${asked}` : ''} keeps it.`
+          ? `Started the ${target} ${what === 'video' ? 'recording' : 'trace'}${what === 'video' ? ` into ${kept.path}` : ''}; ${CLI} evidence ${what} stop${same} keeps it.`
           : `Kept the ${target} ${what === 'video' ? 'recording' : 'trace'}: ${kept.path}`;
       break;
     }
     case 'logs': {
-      if (action !== undefined) throw new UsageError(`'evidence logs' takes no ${action}`, EVIDENCE_FIX);
-      const targets: EvidenceTarget[] = asked ? [asked] : (['device', 'browser'] as const).filter(t => resolved.lane[t] !== null);
-      kept = await keepLogs(ctx, targets, parseSince(values.since));
+      if (action !== undefined) throw new UsageError(`'evidence logs' takes no ${action}`, evidenceFix());
+      const from = named ? [resolved] : await bothOf(deps, resolved);
+      const rows = from.map(({ screen }) => ({ lane: screen.row, target: isPhone(screen) ? 'device' : 'browser' }) as const);
+      kept = await keepLogs(ctx, rows, parseSince(values.since));
       said = `Kept the lane's logs in ${kept.path}: ${kept.files.map(f => path.relative(kept.path, f)).join(', ') || 'none were found'}`;
       break;
     }
     default:
-      throw new UsageError(`'evidence ${what}' is not an evidence command`, EVIDENCE_FIX);
+      throw new UsageError(`'evidence ${what}' is not an evidence command`, evidenceFix());
   }
-  if (values.json) deps.stdout(`${JSON.stringify({ ok: kept.problems.length === 0, ...kept }, null, 2)}\n`);
+  if (values.json) printJson(deps, { ok: kept.problems.length === 0, ...kept });
   else {
-    deps.stdout(`${said}\n${kept.notes.map(n => `  ${n}\n`).join('')}`);
+    deps.stdout(`${fromIt([said, ...kept.notes.map(n => `  ${n}`)].join('\n'))}\n`);
     for (const problem of kept.problems) deps.stderr(`${TOOL}: ${problem}\n`);
   }
   return kept.problems.length === 0 ? 0 : EXIT_FAILED;
@@ -686,6 +756,10 @@ async function browserCommand(args: string[], deps: DriverCliDeps): Promise<numb
   }
 }
 
+function deviceCommand(): string {
+  return `${CLI} device${onIt()}`;
+}
+
 function notAControl(positionals: readonly string[], fix: string): never {
   throw new UsageError(`'device ${positionals.join(' ')}' is not a device control`, fix);
 }
@@ -695,24 +769,22 @@ async function device(args: string[], deps: DriverCliDeps): Promise<number> {
     args,
     strict: true,
     allowPositionals: true,
-    options: { worktree: { type: 'string' } },
+    options: WHICH,
   });
   const [control, ...rest] = positionals;
-  const resolved = await enter(deps, values.worktree);
+  const resolved = await enter(callerOf(deps, 'device', args, values, 'device'), deps);
+  const { stateDir, lane, screen } = resolved;
   touch(deps, resolved, control === undefined ? 'device' : `device ${control}`);
-  const claimed = resolved.lane.device;
+  const claimed = screen.row.device;
   if (claimed?.platform === 'android') {
     if (!claimed.serial)
-      throw new DriverError(
-        `the lane's emulator ${claimed.name} is not running`,
-        `${CLI} release, then ${CLI} claim --platform android`,
-      );
+      throw new DriverError(`the lane's emulator ${claimed.name} is not running`, addCommand(stateDir, lane, screen.name));
     const adb = adbTools(deps, claimed.serial);
     await requireEmulatorBooted(adb);
-    if (control === 'reset-app' && rest.length > 0) notAControl(positionals, `${CLI} device reset-app`);
+    if (control === 'reset-app' && rest.length > 0) notAControl(positionals, `${deviceCommand()} reset-app`);
     const said =
       control === 'reset-app' ? await resetLaneAndroidApp(deps, resolved, adb) : await androidControl(adb, positionals);
-    deps.stdout(`${said}\n`);
+    deps.stdout(`${fromIt(said)}\n`);
     return 0;
   }
   const sim = deps.sim ?? createXcrunTools();
@@ -724,7 +796,7 @@ async function device(args: string[], deps: DriverCliDeps): Promise<number> {
     case 'location': {
       const [where] = rest;
       if (rest.length !== 1 || where === undefined)
-        notAControl(positionals, `${CLI} device location 37.3349,-122.009 (or: clear)`);
+        notAControl(positionals, `${deviceCommand()} location 37.3349,-122.009 (or: clear)`);
       if (where === 'clear') {
         await controls.clearLocation(udid);
         said = 'Cleared the simulated location.';
@@ -737,7 +809,7 @@ async function device(args: string[], deps: DriverCliDeps): Promise<number> {
         more.length > 0 ||
         !(Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180)
       ) {
-        notAControl(positionals, `${CLI} device location 37.3349,-122.009`);
+        notAControl(positionals, `${deviceCommand()} location 37.3349,-122.009`);
       }
       await sim.setLocation(udid, { latitude, longitude });
       said = `Location set to ${String(latitude)},${String(longitude)}.`;
@@ -753,11 +825,11 @@ async function device(args: string[], deps: DriverCliDeps): Promise<number> {
       ) {
         notAControl(
           positionals,
-          `${CLI} device permission grant|revoke|reset <service> [<bundle id>]; services: ${PRIVACY_SERVICES.join(', ')}`,
+          `${deviceCommand()} permission grant|revoke|reset <service> [<bundle id>]; services: ${PRIVACY_SERVICES.join(', ')}`,
         );
       }
       if (action !== 'reset' && bundleId === undefined)
-        notAControl(positionals, `${CLI} device permission ${action} ${service} <bundle id>`);
+        notAControl(positionals, `${deviceCommand()} permission ${action} ${service} <bundle id>`);
       await controls.privacy(udid, action, service, bundleId);
       said = `Permission ${service}: ${action}${bundleId === undefined ? ' for every app' : ` for ${bundleId}`}.`;
       break;
@@ -765,7 +837,7 @@ async function device(args: string[], deps: DriverCliDeps): Promise<number> {
     case 'appearance': {
       const [mode] = rest;
       if (rest.length !== 1 || (mode !== 'light' && mode !== 'dark'))
-        notAControl(positionals, `${CLI} device appearance light|dark`);
+        notAControl(positionals, `${deviceCommand()} appearance light|dark`);
       await sim.setAppearance(udid, mode);
       const now = await sim.readAppearance(udid);
       if (now !== mode)
@@ -779,7 +851,7 @@ async function device(args: string[], deps: DriverCliDeps): Promise<number> {
     case 'push': {
       const [bundleId, payloadFile] = rest;
       if (rest.length !== 2 || bundleId === undefined || payloadFile === undefined)
-        notAControl(positionals, `${CLI} device push <bundle id> <payload.json | ->`);
+        notAControl(positionals, `${deviceCommand()} push <bundle id> <payload.json | ->`);
       const payload =
         payloadFile === '-' ? await readAll(deps.stdin) : fs.readFileSync(path.resolve(deps.cwd, payloadFile), 'utf8');
       try {
@@ -794,10 +866,10 @@ async function device(args: string[], deps: DriverCliDeps): Promise<number> {
     case 'clipboard': {
       const [action, ...words] = rest;
       if (action === 'get' && words.length === 0) {
-        deps.stdout(await controls.readClipboard(udid));
+        deps.stdout(fromIt(await controls.readClipboard(udid)));
         return 0;
       }
-      if (action !== 'set' || words.length === 0) notAControl(positionals, `${CLI} device clipboard set <text> | get`);
+      if (action !== 'set' || words.length === 0) notAControl(positionals, `${deviceCommand()} clipboard set <text> | get`);
       const text = words.join(' ');
       await controls.writeClipboard(udid, text);
       const back = await controls.readClipboard(udid);
@@ -808,52 +880,55 @@ async function device(args: string[], deps: DriverCliDeps): Promise<number> {
     case 'open': {
       const [url] = rest;
       if (rest.length !== 1 || url === undefined || !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(url))
-        notAControl(positionals, `${CLI} device open https://example.com`);
+        notAControl(positionals, `${deviceCommand()} open https://example.com`);
       await sim.openUrl(udid, url);
       said = `Opened ${url}.`;
       break;
     }
     case 'reset-app': {
-      if (rest.length > 0) notAControl(positionals, `${CLI} device reset-app`);
+      if (rest.length > 0) notAControl(positionals, `${deviceCommand()} reset-app`);
       said = await resetLaneApp(deps, resolved, sim, udid);
       break;
     }
     default:
-      notAControl(positionals, `${CLI} device location|permission|appearance|push|clipboard|open|reset-app ...`);
+      notAControl(positionals, `${deviceCommand()} location|permission|appearance|push|clipboard|open|reset-app ...`);
   }
-  deps.stdout(`${said}\n`);
+  deps.stdout(`${fromIt(said)}\n`);
   return 0;
 }
 
-async function refuseWhileFlowsRun(resolved: CallerLane, underIt: string): Promise<void> {
-  const { lane } = resolved;
-  const flows = await engineFlows(resolved.stateDir, lane);
+async function refuseWhileFlowsRun({ stateDir, lane, screen }: CallerLane, underIt: string): Promise<void> {
+  const flows = await engineFlows(stateDir, screen.row);
   if (flows.length === 0) return;
   throw new Refusal(
     'lane-busy',
     `lane ${lane.id}'s driver is running ${flows.length === 1 ? 'a flow' : `${String(flows.length)} flows`}, and reset-app would ${underIt} under it`,
     flows.map(f => ({ who: `the lane's driver, running ${f.flow}`, folder: lane.worktree, since: formatTime(f.since) })),
     [
-      `${CLI} device reset-app   (again, once the flow has ended)`,
-      `${CLI} driver stop   (ends the flow now; the next look or run starts the driver again)`,
+      `${deviceCommand()} reset-app   (again, once the flow has ended)`,
+      `${CLI} driver stop${onIt()}   (ends the flow now; the next look or run starts the driver again)`,
     ],
   );
 }
 
-function laneAppConfig(stateDir: string, lane: Lane, platform: Platform): { config: MobileConfig; record: UpRecord } {
+function laneAppConfig(
+  { stateDir, lane, screen }: CallerLane,
+  platform: Platform,
+): { config: MobileConfig; record: UpRecord | OnRecord } {
   const name = PLATFORM_NAME[platform];
-  const record = readUpRecord(laneDir(stateDir, lane.id));
+  const up = `${CLI} up${upIt()}`;
+  const record = readRowRecord(laneDir(stateDir, screen.row.id));
   if (!record || !upPlatforms(record).includes(platform)) {
     throw new DriverError(
       `up has not brought lane ${lane.id} up for ${name}, so it has no app that reset-app could put back`,
-      `${CLI} up   (it installs and launches the app; reset-app starts it clean after that)`,
+      `${up}   (it installs and launches the app; reset-app starts it clean after that)`,
     );
   }
   if (!fs.existsSync(record.config)) {
-    throw new DriverError(`${record.config}, which up read for lane ${lane.id}, is gone`, `${CLI} up`);
+    throw new DriverError(`${record.config}, which up read for lane ${lane.id}, is gone`, up);
   }
-  const config = asMobile(loadLaneConfig(record.config, platform, record.apps));
-  if (config?.platform !== platform) throw new DriverError(`${record.config} no longer declares an ${name} app`, `${CLI} up`);
+  const config = asMobile(loadLaneConfig(record.config, platform, recordedApps(record)));
+  if (config?.platform !== platform) throw new DriverError(`${record.config} no longer declares an ${name} app`, up);
   if (config.app.bundleId !== record.bundleId) {
     throw new DriverError(
       `${record.config} now names the app ${config.app.bundleId}, and up brought lane ${lane.id} up with ${record.bundleId ?? 'no app'}, so reset-app would reset an app the lane didn't install`,
@@ -872,27 +947,27 @@ interface LaneApp {
 
 /** The lane's app and up's way of launching it and signing in, once no flow of the lane's driver is running. */
 async function laneApp(deps: DriverCliDeps, resolved: CallerLane, platform: Platform, underIt: string): Promise<LaneApp> {
-  const { lane, stateDir } = resolved;
+  const { row } = resolved.screen;
   await refuseWhileFlowsRun(resolved, underIt);
   const { relaunch, signIn } = deps;
-  const { config, record } = laneAppConfig(stateDir, lane, platform);
+  const { config, record } = laneAppConfig(resolved, platform);
   if (!relaunch || (config.hooks.signin && !signIn)) {
     throw new DriverError(
       "this agentlane process can't launch the lane's app and sign in, so it can't reset it",
-      `run ${CLI} device reset-app from a shell`,
+      `run ${deviceCommand()} reset-app from a shell`,
     );
   }
   return {
     config,
     upBuild: () => {
-      const build = upAppFile(record, lane, config);
+      const build = upAppFile(record, row, config);
       return 'file' in build ? build : { why: build.why, fix: build.fix ?? upInstallsFix(config, 'it') };
     },
-    launch: () => relaunch(lane, config),
+    launch: () => relaunch(row, config),
     ...(config.hooks.signin && signIn
       ? {
           signIn: async () => {
-            const run = await signIn(lane, config);
+            const run = await signIn(row, config);
             return run ? `ran the signin hook (log: ${run.log})` : 'no signin hook to run';
           },
         }
@@ -916,7 +991,7 @@ async function resetLaneApp(deps: DriverCliDeps, resolved: CallerLane, sim: SimT
     bundleId,
     upBuild: app.upBuild,
     hygiene: app.config.hygiene,
-    scratch: laneDir(resolved.stateDir, resolved.lane.id),
+    scratch: laneDir(resolved.stateDir, resolved.screen.row.id),
     launch: app.launch,
     ...(app.signIn ? { signIn: app.signIn } : {}),
   });
@@ -930,7 +1005,7 @@ async function resetLaneApp(deps: DriverCliDeps, resolved: CallerLane, sim: SimT
         ]
       : [];
   return [
-    resetTook(bundleId, resolved.lane.device?.name ?? udid, report.ms),
+    resetTook(bundleId, resolved.screen.row.device?.name ?? udid, report.ms),
     report.installedMissing === undefined
       ? `  stopped it, removed it and installed its build (${report.build}) again; reset the simulator's keychain`
       : `  ${installedMissing(report.installedMissing)}; reset the simulator's keychain`,
@@ -952,7 +1027,7 @@ async function resetLaneAndroidApp(deps: DriverCliDeps, resolved: CallerLane, ad
     ...(app.signIn ? { signIn: app.signIn } : {}),
   });
   return [
-    resetTook(bundleId, resolved.lane.device?.name ?? adb.serial, report.ms),
+    resetTook(bundleId, resolved.screen.row.device?.name ?? adb.serial, report.ms),
     report.installedMissing === undefined
       ? '  stopped it and cleared its data with pm clear, which also took back its runtime permissions (up grants none)'
       : `  ${installedMissing(report.installedMissing)}`,
@@ -973,14 +1048,14 @@ async function androidPermission(adb: AdbTools, words: readonly string[], positi
   if (extra.length > 0 || !(action === 'grant' || action === 'revoke' || action === 'reset') || !permissions) {
     notAControl(
       positionals,
-      `${CLI} device permission grant|revoke|reset <service> [<package>]; services on Android: ${ANDROID_SERVICES.join(', ')}`,
+      `${deviceCommand()} permission grant|revoke|reset <service> [<package>]; services on Android: ${ANDROID_SERVICES.join(', ')}`,
     );
   }
   if (action === 'reset' && pkg === undefined) {
     await adb.resetPermissions();
     return 'Reset the runtime permissions of every app.';
   }
-  if (pkg === undefined) notAControl(positionals, `${CLI} device permission ${action} ${service ?? ''} <package>`);
+  if (pkg === undefined) notAControl(positionals, `${deviceCommand()} permission ${action} ${service ?? ''} <package>`);
   const skipped: string[] = [];
   for (const permission of permissions) {
     try {
@@ -1016,11 +1091,11 @@ async function androidControl(adb: AdbTools, positionals: readonly string[]): Pr
       if (rest[0] === 'clear') {
         throw new UsageError(
           "an emulator's GPS always has a fix, so it can't be cleared",
-          `set another one: ${CLI} device location 37.3349,-122.009`,
+          `set another one: ${deviceCommand()} location 37.3349,-122.009`,
         );
       }
       const at = rest.length === 1 ? parseLocation(rest[0]) : undefined;
-      if (!at) notAControl(positionals, `${CLI} device location 37.3349,-122.009`);
+      if (!at) notAControl(positionals, `${deviceCommand()} location 37.3349,-122.009`);
       await adb.setLocation(at);
       return `Location set to ${String(at.latitude)},${String(at.longitude)}.`;
     }
@@ -1029,7 +1104,7 @@ async function androidControl(adb: AdbTools, positionals: readonly string[]): Pr
     case 'appearance': {
       const [mode] = rest;
       if (rest.length !== 1 || (mode !== 'light' && mode !== 'dark'))
-        notAControl(positionals, `${CLI} device appearance light|dark`);
+        notAControl(positionals, `${deviceCommand()} appearance light|dark`);
       await adb.setNightMode(mode);
       const now = await adb.nightMode();
       if (now !== mode)
@@ -1047,17 +1122,17 @@ async function androidControl(adb: AdbTools, positionals: readonly string[]): Pr
     case 'clipboard':
       throw new UsageError(
         'an emulator has no shell command for the clipboard: Android lets only the focused app or the keyboard read or write it',
-        `type the text with ${CLI} run (inputText), or use a simulator`,
+        `type the text with ${CLI} run${onIt()} (inputText), or use a simulator`,
       );
     case 'open': {
       const [url] = rest;
       if (rest.length !== 1 || url === undefined || !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(url))
-        notAControl(positionals, `${CLI} device open https://example.com`);
+        notAControl(positionals, `${deviceCommand()} open https://example.com`);
       await adb.start(['-a', 'android.intent.action.VIEW', '-d', url]);
       return `Opened ${url}.`;
     }
     default:
-      notAControl(positionals, `${CLI} device location|permission|appearance|open ...`);
+      notAControl(positionals, `${deviceCommand()} location|permission|appearance|open ...`);
   }
 }
 
@@ -1083,7 +1158,12 @@ async function mcp(args: string[], deps: DriverCliDeps): Promise<number> {
   return 0;
 }
 
-export async function runDriverCommand(command: string, args: string[], deps: DriverCliDeps): Promise<number> {
+export function runDriverCommand(command: string, args: string[], deps: DriverCliDeps): Promise<number> {
+  return oneCall(() => dispatch(command, args, deps));
+}
+
+async function dispatch(command: string, args: string[], deps: DriverCliDeps): Promise<number> {
+  const from = () => aimedOn() ?? TOOL;
   try {
     switch (command) {
       case 'look':
@@ -1113,15 +1193,15 @@ export async function runDriverCommand(command: string, args: string[], deps: Dr
       return EXIT_USAGE;
     }
     if (error instanceof UsageError || error instanceof ProjectConfigError) {
-      deps.stderr(`${TOOL}: ${error.message}\n`);
+      deps.stderr(`${from()}: ${error.message}\n`);
       return EXIT_USAGE;
     }
     if (error instanceof NotClaimed || error instanceof Refusal) {
-      deps.stderr(`${TOOL}: ${error.message}\n`);
+      deps.stderr(`${from()}: ${error.message}\n`);
       return EXIT_REFUSED;
     }
     if (error instanceof DriverError || error instanceof DeviceStateError || error instanceof DeviceCommandError) {
-      deps.stderr(`${TOOL}: ${error.message}\n`);
+      deps.stderr(`${from()}: ${error.message}\n`);
       return EXIT_FAILED;
     }
     throw error;

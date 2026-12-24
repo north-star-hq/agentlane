@@ -6,6 +6,21 @@ summary: "Ask for the interactive controls on a screen. Tap one and see what cha
 
 Use [`look` and `screenshot`](mcp.md) on web and mobile through the CLI or MCP. On mobile, `run` drives the lane's device with Maestro YAML. On web, the agent uses [Playwright or agent-browser](browsers.md#playwright-or-agent-browser) through `exec`. Each call uses your session and folder to find its target.
 
+## Several phones in one lane
+
+With one phone, one browser, or one of each, no command needs a name. A lane with more takes `--on` with the name of the one you mean, which is its platform unless it was added under another name:
+
+```sh
+npx agentlane look --on android
+npx agentlane run checkout.yaml --on ios
+```
+
+`look`, `run`, `screenshot`, `record`, `evidence`, `device` and `driver` take it, and so do the [MCP tools](mcp.md), in a field called `on`. Every answer then starts with the name it came from. A command that leaves out the name when more than one phone or browser fits reads and changes nothing, and prints the same command for each of them. `run` and `device` need a phone, so one phone beside two browsers needs no name for those.
+
+A platform's name also finds the only phone or browser of its kind, whatever it is called. A name the lane doesn't have is refused with the names it has, and is never created. A phone that was put away still counts, and naming it brings it back. One that you gave back with `release --on` doesn't.
+
+Each phone has a driver of its own, so you can read one while a flow runs on the other. The steps it records and the files it keeps are its own too.
+
 ## Reading the screen
 
 ```sh
@@ -33,7 +48,7 @@ On a device, `look` prints one line per element with its role, its id (the testI
 
 Elements below the fold are summed up on a last `Off-screen:` line. A read that comes back nearly empty, as on a map or a canvas, comes with a screenshot, so the agent can tap what it shows by point.
 
-In a browser, the first line is `Page: "<title>" at <url>`, then one line per element, indented by nesting, as `[role] ref=eN "name"`. The ref is what the driver's CLI acts on, and it changes after navigation. A browser look has no bounds or raw mode. When the lane holds a device and a browser, `--browser` and `--device` pick one.
+In a browser, the first line is `Page: "<title>" at <url>`, then one line per element, indented by nesting, as `[role] ref=eN "name"`. The ref is what the driver's CLI acts on, and it changes after navigation. A browser look has no bounds or raw mode. When the lane holds a device and a browser, `look` reads the device, and `--browser` picks the browser. `--on ios` and `--on web` work too.
 
 ## Running a flow
 
@@ -74,7 +89,7 @@ A device's screenshot is a JPEG and a browser's is a PNG. `--crop` takes a regio
 
 ## Recording a flow
 
-Every passing `run` step of the session is recorded. Once a probe works, save the steps as a flow and commit it:
+Every passing `run` step of the session is recorded, on each phone by itself. Once a probe works, save the steps as a flow and commit it:
 
 ```sh
 npx agentlane record show

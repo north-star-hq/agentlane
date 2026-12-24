@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { EngineTarget, Toolchain } from '../../src/driver/client.ts';
 import { stopEngine } from '../../src/driver/client.ts';
+import type { Platform } from '../../src/devices/backend.ts';
 import { identityOf, systemProcesses, type ProcessIdentity } from '../../src/processes.ts';
 import { DEFAULT_CONFIG } from '../../src/registry/config.ts';
 import type { Owner } from '../../src/registry/owner.ts';
@@ -27,7 +28,11 @@ export interface DriverWorld {
   owner: ChildProcess;
   ownerIdentity: ProcessIdentity;
   lane: Lane;
+  /** The phone beside the lane's own, by its row; null without `beside`. */
+  beside: Lane | null;
   devices: FakeDevices;
+  /** The stand-in simulators and emulators, by platform. */
+  backends: Partial<Record<Platform, FakeDevices>>;
   toolchain: Toolchain;
   env: NodeJS.ProcessEnv;
   events(): FakeEvent[];
@@ -98,7 +103,9 @@ export function writeFakeAndroidSdk(root: string): { sdk: string; log: string } 
 }
 
 export interface WorldOptions {
-  platform?: 'ios' | 'android';
+  platform?: Platform;
+  /** Adds a phone of the other platform, called by it, and says which screen each of the two shows. */
+  beside?: { own: string; other: string };
   tuning?: EngineTarget['tuning'];
   start?: string;
   taps?: Record<string, string>;
@@ -117,6 +124,9 @@ export async function driverWorld(options: WorldOptions = {}): Promise<DriverWor
   if (!ownerIdentity) throw new Error('no owner identity');
   const platform = options.platform ?? 'ios';
   const devices = new FakeDevices(path.join(root, 'devices'), platform);
+  const other = platform === 'ios' ? 'android' : 'ios';
+  const backends: DriverWorld['backends'] = { [platform]: devices };
+  if (options.beside) backends[other] = new FakeDevices(path.join(root, 'other-devices'), other);
   const fakeSdk = writeFakeAndroidSdk(root);
   const open: Registry[] = [];
   const registry = () => {
@@ -124,7 +134,7 @@ export async function driverWorld(options: WorldOptions = {}): Promise<DriverWor
       dir: stateDir,
       processes: systemProcesses,
       ports: new FakeProbe(),
-      devices: platform === 'ios' ? { ios: devices } : { android: devices },
+      devices: backends,
       config: { ...DEFAULT_CONFIG, blocks: { metro: { first: 47900, last: 47903 } } },
     });
     open.push(opened);
@@ -139,6 +149,11 @@ export async function driverWorld(options: WorldOptions = {}): Promise<DriverWor
     device: { platform },
     waitMs: 0,
   });
+  const ref = { id: outcome.lane.id, token: outcome.lane.token };
+  const beside = options.beside
+    ? (await registry().addScreen(ref, { name: other, device: { platform: other } })).screen.row
+    : null;
+  const shownOn = (row: Lane | null) => row?.device?.serial ?? row?.device?.id ?? '';
   const toolchain = writeFakeToolchain(root);
   const log = path.join(root, 'maestro-events.jsonl');
   const env: NodeJS.ProcessEnv = {
@@ -149,6 +164,14 @@ export async function driverWorld(options: WorldOptions = {}): Promise<DriverWor
     FAKE_START: options.start ?? 'settings',
     FAKE_TAPS: JSON.stringify(options.taps ?? {}),
     ANDROID_HOME: fakeSdk.sdk,
+    ...(options.beside
+      ? {
+          FAKE_SCREENS: JSON.stringify({
+            [shownOn(outcome.lane)]: options.beside.own,
+            [shownOn(beside)]: options.beside.other,
+          }),
+        }
+      : {}),
     ...options.env,
   };
   const events = (): FakeEvent[] =>
@@ -167,7 +190,9 @@ export async function driverWorld(options: WorldOptions = {}): Promise<DriverWor
     owner,
     ownerIdentity,
     lane: outcome.lane,
+    beside,
     devices,
+    backends,
     toolchain,
     env,
     events,
@@ -188,7 +213,7 @@ export async function driverWorld(options: WorldOptions = {}): Promise<DriverWor
     }),
     registry,
     async close() {
-      await stopEngine(stateDir, world.lane, 15_000).catch(() => false);
+      for (const row of [world.lane, world.beside]) if (row) await stopEngine(stateDir, row, 15_000).catch(() => false);
       owner.kill('SIGKILL');
       for (const r of open) r.close();
       for (const event of events()) {

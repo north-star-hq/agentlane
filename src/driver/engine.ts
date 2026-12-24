@@ -6,11 +6,15 @@ import { createInterface } from 'node:readline';
 import { adbPath, createAdbTools, forceStopMaestro, type AdbTools } from '../devices/adb.ts';
 import type { Platform } from '../devices/backend.ts';
 import { findAndroidSdk } from '../devices/emulator.ts';
+import { TOOL } from '../name.ts';
 import { identityOf, systemProcesses, type ProcessIdentity, type ProcessTable } from '../processes.ts';
-import { isProven, judgeProcess, worktreeState, type Owner } from '../registry/owner.ts';
+import { isProven, judgeProcess, ownerKey, worktreeState, type Owner } from '../registry/owner.ts';
+import { listed, shellQuote } from '../registry/format.ts';
 import { tcpProbe } from '../registry/ports.ts';
 import { Registry } from '../registry/registry.ts';
+import { describeRow } from '../registry/screens.ts';
 import { HEARTBEAT_MS, landTouch, laneHasEnded, recordCall, TOUCH_WAIT_MS } from '../registry/touch.ts';
+import { isPhone } from './choose.ts';
 import { messageOf } from './errors.ts';
 import { IdleWatch, writeIdleStop, describeIdle } from './idle.ts';
 import { sipsImages, type ImageTools } from './images.ts';
@@ -21,10 +25,15 @@ import { DriverSession, type LookArgs, type OpResult, type RecordArgs, type RunA
 import { SessionFailure, Supervisor, type SupervisorStatus } from './supervisor.ts';
 
 export interface EngineConfig {
+  /** The registry row that holds the phone: a lane's own, or one beside it. */
   laneId: string;
   token: string;
+  /** The phone's name, and the lane it belongs to. */
+  phone: { name: string; lane: string };
+  /** What starts a printed command for the lane's folder, in whatever folder the caller reads it. */
+  cli: string;
   platform: Platform;
-  /** The lane's device: a simulator's UDID, or an emulator's AVD name. */
+  /** The phone: a simulator's UDID, or an emulator's AVD name. */
   deviceId: string;
   /** An emulator's adb serial, which is also the id Maestro knows it by; null for a simulator. */
   serial: string | null;
@@ -54,7 +63,8 @@ export interface LaneRef {
   token: string;
 }
 
-export type EngineRequest =
+/** `on` is the name of the phone the caller means; agentlane 0.8.0 and earlier send none. */
+export type EngineRequest = { on?: string } & (
   | { op: 'ping'; lane: LaneRef }
   | { op: 'status'; lane: LaneRef }
   | { op: 'stop'; lane: LaneRef }
@@ -62,7 +72,8 @@ export type EngineRequest =
   | { op: 'look'; lane: LaneRef; args: LookArgs }
   | { op: 'screenshot'; lane: LaneRef; args: ScreenshotArgs }
   | { op: 'run'; lane: LaneRef; args: RunArgs }
-  | { op: 'record'; lane: LaneRef; args: RecordArgs };
+  | { op: 'record'; lane: LaneRef; args: RecordArgs }
+);
 
 /** A run the engine is running, or has queued behind the call it is running. */
 export interface RunningFlow {
@@ -135,6 +146,24 @@ const ACTIONS: Record<ToolOp, string> = {
   record: 'record',
 };
 
+function isToolCall(op: EngineRequest['op']): op is ToolOp {
+  return Object.hasOwn(ACTIONS, op);
+}
+
+/** A request as the command that makes it for the phone called `on`; the text of a flow and its values stay out of it. */
+function asCommand(request: EngineRequest, on: string): string {
+  if (request.op === 'record')
+    return [
+      'record',
+      request.args.action,
+      ...(request.args.file === undefined ? [] : [shellQuote(request.args.file)]),
+      '--on',
+      on,
+    ].join(' ');
+  if (request.op !== 'run') return `${request.op} --on ${on}`;
+  return `run --on ${on} ${request.args.file === undefined ? "--yaml '...'" : shellQuote(request.args.file)}`;
+}
+
 function flowName(args: RunArgs): string {
   if (args.file !== undefined) return args.file;
   const step = (args.yaml ?? '')
@@ -151,9 +180,9 @@ function sessionFailureText(error: SessionFailure): string {
 }
 
 /**
- * The long-lived driver engine of one lane. It owns the lane's `maestro mcp` session, answers tool calls on a Unix
- * socket one at a time, records activity on the lane, and stops (freeing Maestro, its xcodebuild and its runner)
- * when the lane ends or its owner is proven gone.
+ * The long-lived driver engine of one phone of a lane. It owns that phone's `maestro mcp` session, answers tool calls on
+ * a Unix socket one at a time, records activity on the lane, and stops (freeing Maestro, its xcodebuild and its runner)
+ * when the lane ends or gives the phone back, or its owner is proven gone.
  */
 export async function runEngine(config: EngineConfig, deps: EngineDeps = {}): Promise<string> {
   const processes = deps.processes ?? systemProcesses;
@@ -167,7 +196,7 @@ export async function runEngine(config: EngineConfig, deps: EngineDeps = {}): Pr
   const releaser = liveHolder(paths.releasing, processes);
   if (releaser) {
     unlock(paths.lock, me);
-    return `lane ${config.laneId} is being released (by pid ${String(releaser.pid)})`;
+    return `lane ${config.phone.lane} is being released (by pid ${String(releaser.pid)})`;
   }
 
   const logFd = fs.openSync(paths.log, 'a', 0o600);
@@ -183,23 +212,25 @@ export async function runEngine(config: EngineConfig, deps: EngineDeps = {}): Pr
     fs.closeSync(logFd);
   };
   const device = config.serial ?? config.deviceId;
-  log(`starting for lane ${config.laneId} on ${device} in ${config.worktree}`);
+  const laneId = config.phone.lane;
+  const what = describeRow(config.laneId, laneId === config.laneId ? null : config.phone);
+  log(`starting for ${what} on ${device} in ${config.worktree}`);
 
   const registry = Registry.open({ dir: config.stateDir, processes, ports: tcpProbe, devices: {}, lockWaitMs: TOUCH_WAIT_MS });
   const held = (): boolean => {
-    const lane = registry.find(config.owner, config.worktree);
+    const row = registry.rowOf({ id: config.laneId, token: config.token });
     return (
-      lane?.id === config.laneId &&
-      lane.token === config.token &&
-      lane.device?.id === config.deviceId &&
-      (lane.device.serial ?? null) === config.serial
+      row?.ownerKey === ownerKey(config.owner) &&
+      row.worktree === config.worktree &&
+      row.device?.id === config.deviceId &&
+      (row.device.serial ?? null) === config.serial
     );
   };
   if (!held()) {
     registry.close();
     unlock(paths.lock, me);
     closeLog();
-    return `lane ${config.laneId} is not held for ${device}`;
+    return `${what} is not held for ${device}`;
   }
   const androidSdk = config.platform === 'android' ? (findAndroidSdk(config.env)?.root ?? undefined) : undefined;
   const adb =
@@ -298,7 +329,7 @@ export async function runEngine(config: EngineConfig, deps: EngineDeps = {}): Pr
   const laneGone = (): EngineResponse => ({
     pid: process.pid,
     ok: false,
-    error: `lane ${config.laneId} no longer holds ${device}, so the driver stopped without acting`,
+    error: `${what} no longer holds ${device}, so the driver stopped without acting`,
   });
   const stoppingAnswer = (reason: string): EngineResponse => ({
     pid: process.pid,
@@ -308,7 +339,23 @@ export async function runEngine(config: EngineConfig, deps: EngineDeps = {}): Pr
   });
   const endLane = () => {
     laneEnded = true;
-    void shutdown(`lane ${config.laneId} has ended`);
+    void shutdown(`${what} has ended`);
+  };
+  const unnamed = (request: EngineRequest): EngineResponse | null => {
+    if (request.on !== undefined || !isToolCall(request.op)) return null;
+    let names: string[];
+    try {
+      names = registry.screens(laneId).flatMap(screen => (isPhone(screen) ? [screen.name] : []));
+    } catch (error) {
+      return { pid: process.pid, ok: false, error: messageOf(error) };
+    }
+    if (names.length < 2) return null;
+    const again = names.map(on => `  ${config.cli} ${asCommand(request, on)}`).join('\n');
+    return {
+      pid: process.pid,
+      ok: false,
+      error: `${request.op} needs a name here: lane ${laneId} has ${listed(names)}, and the ${TOOL} this call came from is too old to say which; nothing was read or changed\nto fix: run it from a shell, with the rest of the call as it was:\n${again}\nor restart this session, so that its tools come from the ${TOOL} this project has now`,
+    };
   };
   const refusal = (request: EngineRequest, reason: string): EngineResponse =>
     laneEnded && actsOnDevice(request.op) ? laneGone() : stoppingAnswer(reason);
@@ -339,7 +386,7 @@ export async function runEngine(config: EngineConfig, deps: EngineDeps = {}): Pr
             ...(await supervisor.status()),
             enginePid: process.pid,
             device,
-            laneId: config.laneId,
+            laneId,
             startedAt,
             log: paths.log,
           },
@@ -389,8 +436,6 @@ export async function runEngine(config: EngineConfig, deps: EngineDeps = {}): Pr
     }, config.idleSampleMs ?? 1500);
     sampleTimer.unref();
   };
-
-  const isToolCall = (op: EngineRequest['op']): op is ToolOp => Object.hasOwn(ACTIONS, op);
 
   const serialized = (request: Exclude<EngineRequest, { op: 'stop' | 'flows' }>): Promise<EngineResponse> => {
     clearTimeout(sampleTimer);
@@ -449,13 +494,15 @@ export async function runEngine(config: EngineConfig, deps: EngineDeps = {}): Pr
       return Promise.resolve({
         pid: process.pid,
         ok: false,
-        error: `this driver serves lane ${config.laneId}, with its own token`,
+        error: `this driver serves ${what}, with its own token`,
       });
     }
     if (request.op === 'stop') {
       void shutdown('asked to stop');
       return Promise.resolve({ pid: process.pid, ok: true, text: 'Stopping the driver.' });
     }
+    const refused = unnamed(request);
+    if (refused) return Promise.resolve(refused);
     if (request.op === 'flows') return Promise.resolve({ pid: process.pid, ok: true, flows: [...flows.values()] });
     return serialized(request);
   };

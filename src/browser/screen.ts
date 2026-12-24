@@ -9,8 +9,11 @@ import type { BrowserTools } from './tools.ts';
 export interface BrowserScreenTarget {
   tools: BrowserTools;
   stateDir: string;
+  /** The registry row that holds the browser: a lane's own, or one beside it. */
   lane: LaneInfo & { browser: ClaimedBrowser };
   env: NodeJS.ProcessEnv;
+  /** The browser's name, for its screenshots, in a lane whose calls need one. */
+  on?: string | null;
 }
 
 export interface PageLook extends BrowserLook {
@@ -29,7 +32,8 @@ export async function lookAtBrowser(target: BrowserScreenTarget, options: Browse
 /** A PNG of the lane's browser viewport, taken by its driver; kept with the lane's logs unless `out` names a file. */
 export async function screenshotBrowser(target: BrowserScreenTarget, out?: string): Promise<string> {
   const { control, setting } = await browserOfLane(target.tools, target.stateDir, target.lane, target.env);
-  const file = out ?? path.join(path.dirname(setting.paths.evidence), 'shots', `browser-${evidenceStamp()}.png`);
+  const name = `${target.on ? `${target.on}-` : ''}browser-${evidenceStamp()}.png`;
+  const file = out ?? path.join(path.dirname(setting.paths.evidence), 'shots', name);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   await control.screenshot(file);
   return file;

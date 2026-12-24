@@ -1,17 +1,23 @@
 import fs from 'node:fs';
+import { hasBrowser } from '../browser/lane-browser.ts';
 import { systemClock, type Clock } from '../clock.ts';
 import { CLI } from '../name.ts';
-import { aimAt, commandIn } from '../printed.ts';
+import { aimAt, aimOn, commandIn, sameCallOn } from '../printed.ts';
 import type { ProcessTable } from '../processes.ts';
 import { describeOwner, ownerKey, resolveOwner, type Owner } from '../registry/owner.ts';
-import type { LanePark, ParkRestarts } from '../registry/parks.ts';
+import type { LanePark } from '../registry/parks.ts';
 import { databasePath, stateDir } from '../registry/paths.ts';
 import { tcpProbe } from '../registry/ports.ts';
 import { NotClaimed } from '../registry/refusal.ts';
 import { Registry } from '../registry/registry.ts';
+import type { LaneScreen } from '../registry/screens.ts';
 import { recordCall } from '../registry/touch.ts';
-import type { Lane } from '../registry/types.ts';
+import type { ClaimedBrowser, Lane, LaneStatus } from '../registry/types.ts';
 import { resolveFolder } from '../registry-cli.ts';
+import { laneDir, readUpRecord } from '../up/lane-files.ts';
+import { enterLane, type LaneWaker } from '../up/wake.ts';
+import { addCommand } from './add-command.ts';
+import { chooseScreens, isPhone, needsNames, unchosen, type CallInWords, type Choice, type ScreenKind } from './choose.ts';
 
 export interface Caller {
   env: NodeJS.ProcessEnv;
@@ -23,29 +29,51 @@ export interface Caller {
   selfPid?: number;
   /** A resolved owner, for a long-lived caller such as the MCP server. */
   owner?: Owner;
-  /** What the lane must hold: a device (the default), a browser, or either. A parked lane holds what it gets back. */
-  need?: 'device' | 'browser' | 'either';
+  /** What the call can act on: a phone (the default), a browser, or either. One that was put away counts. */
+  need?: ScreenKind;
+  /** What `--on` gave: names, `all`, or nothing for the only one that fits. */
+  on?: readonly string[];
+  /** How a refusal names the call and says to make it again. */
+  words?: CallInWords;
   /** The call is a use of the lane: it is recorded as the lane's last call before the lane's park is read. */
   counts?: boolean;
 }
 
-export interface CallerLane {
+/** The caller's lane, with everything it has. */
+export interface LaneOfCaller {
+  /** The lane's own row, which has its folder, services and data. */
   lane: Lane;
   stateDir: string;
   owner: Owner;
-  /** Null while the lane is awake. */
+  /** How the lane itself is parked; null while it is awake. */
   park: LanePark | null;
+  /** Every phone and browser of the lane, those that were put away included. */
+  screens: LaneScreen[];
+}
+
+export interface CallerLane extends LaneOfCaller {
+  /** The phone or browser the call is for. Its driver, recordings and browser session go by its `row`. */
+  screen: LaneScreen;
 }
 
 function claimCommand(worktree: string): string {
   return `${commandIn(worktree)} claim --boot   (it claims a simulator for this session), then call again`;
 }
 
+/** What a lane in `status` has, those a parked lane gets back included. */
+function holds(lane: LaneStatus, need: ScreenKind): boolean {
+  const others = lane.phonesAndBrowsers ?? [];
+  const back = lane.park?.restarts;
+  const device = lane.device !== null || (back?.device ?? null) !== null || others.some(s => s.platform !== 'web');
+  const browser = lane.browser !== null || (back?.browser ?? null) !== null || others.some(s => s.platform === 'web');
+  return need === 'device' ? device : need === 'browser' ? browser : device || browser;
+}
+
 /**
- * The caller's own lane: the one its session holds for its folder, or, when the session holds exactly one lane
- * with a simulator, that one. The device always comes from the lane, never from the caller.
+ * The caller's own lane: the one its session holds for its folder, or, when the session holds exactly one lane with what
+ * the call needs, that one. The phone or browser always comes from the lane, never from an id the caller gives.
  */
-export function resolveCallerLane(caller: Caller): CallerLane {
+export function laneOfCaller(caller: Caller): LaneOfCaller {
   const owner = caller.owner ?? resolveOwner(caller.env, caller.processes, caller.selfPid);
   const folder = resolveFolder(caller.worktree ?? caller.cwd);
   const dir = stateDir(caller.env);
@@ -60,16 +88,10 @@ export function resolveCallerLane(caller: Caller): CallerLane {
     ...(caller.clock ? { clock: caller.clock } : {}),
   });
   try {
-    const need = caller.need ?? 'device';
-    const holds = (c: { device: unknown; browser: unknown }, parked: ParkRestarts | null = null) => {
-      const device = c.device !== null || (parked?.device ?? null) !== null;
-      const browser = c.browser !== null || (parked?.browser ?? null) !== null;
-      return need === 'device' ? device : need === 'browser' ? browser : device || browser;
-    };
     let lane = registry.takeBack(owner, folder.worktree);
     if (!lane && caller.worktree === undefined) {
       const key = ownerKey(owner);
-      const own = registry.status().lanes.filter(c => c.ownerKey === key && holds(c, c.park?.restarts));
+      const own = registry.status().lanes.filter(c => c.ownerKey === key && holds(c, caller.need ?? 'device'));
       const only = own.length === 1 ? own[0] : undefined;
       if (only) lane = registry.find(owner, only.worktree);
       else if (own.length > 1) {
@@ -82,20 +104,98 @@ export function resolveCallerLane(caller: Caller): CallerLane {
     if (!lane) throw new NotClaimed(`${describeOwner(owner)} holds no lane in ${folder.worktree}`, claimCommand(folder.worktree));
     aimAt(lane.worktree);
     if (caller.counts) recordCall(dir, { id: lane.id, token: lane.token }, (caller.clock ?? systemClock).now());
-    const park = registry.parkOf(lane.id);
-    if (need === 'browser' && !lane.browser) {
-      throw new NotClaimed(
-        `lane ${lane.id} in ${lane.worktree} holds no browser`,
-        `${CLI} up --platform web   (it claims a browser and opens the web app in it)`,
-      );
-    }
-    if (!holds(lane, park?.restarts)) {
-      throw new NotClaimed(
-        `lane ${lane.id} in ${lane.worktree} holds ports but no simulator${need === 'either' ? ' and no browser' : ''}`,
-        need === 'either' ? `${CLI} up` : `${CLI} release, then ${CLI} claim --boot`,
-      );
-    }
-    return { lane, stateDir: dir, owner, park };
+    return { lane, stateDir: dir, owner, park: registry.parkOf(lane.id), screens: registry.screens(lane.id) };
+  } finally {
+    registry.close();
+  }
+}
+
+function noneFits({ lane, stateDir }: LaneOfCaller, need: ScreenKind): NotClaimed {
+  const has = `lane ${lane.id} in ${lane.worktree} holds`;
+  if (need === 'browser') {
+    return new NotClaimed(`${has} no browser`, `${CLI} up --platform web   (it claims a browser and opens the web app in it)`);
+  }
+  if (need === 'device') return new NotClaimed(`${has} ports but no simulator`, addCommand(stateDir, lane, null));
+  const last = readUpRecord(laneDir(stateDir, lane.id))?.released?.at(-1);
+  return new NotClaimed(
+    `${has} ports but no simulator and no browser`,
+    last === undefined ? `${CLI} up` : addCommand(stateDir, lane, last),
+  );
+}
+
+const ANY_CALL: CallInWords = { what: 'the call', again: names => `name one with --on: ${names.join(', ')}` };
+
+/** How a command says to make it again. */
+export function commandInWords(command: string, args: readonly string[]): CallInWords {
+  return { what: command, again: names => sameCallOn(command, args, names) };
+}
+
+function refusal(found: LaneOfCaller, caller: Caller, choice: Exclude<Choice, { kind: 'chosen' }>): Error {
+  const { need = 'device', words = ANY_CALL } = caller;
+  if (choice.kind === 'none') return noneFits(found, need);
+  const { lane, stateDir, screens } = found;
+  return unchosen(choice, { id: lane.id, screens, need }, words, name => addCommand(stateDir, lane, name));
+}
+
+/** Every phone and browser of the lane the call is for: those it named, or the only one that fits. Refuses any other call. */
+export function screensFor(found: LaneOfCaller, caller: Caller): [LaneScreen, ...LaneScreen[]] {
+  const choice = chooseScreens(found.screens, { on: caller.on ?? [], need: caller.need ?? 'device' });
+  if (choice.kind === 'chosen') return choice.screens;
+  throw refusal(found, caller, choice);
+}
+
+/** The caller's lane and the one phone or browser its call is for, which what the call prints from here on is aimed at. */
+export function resolveCallerLane(caller: Caller): CallerLane {
+  const found = laneOfCaller(caller);
+  const [screen, ...others] = screensFor(found, caller);
+  if (others.length > 0) throw refusal(found, caller, { kind: 'unnamed', fit: [screen, ...others] });
+  aimOn(needsNames(found.screens) ? screen.name : null);
+  return { ...found, screen };
+}
+
+/** The row of the browser a call is for, once it is entered; null when the call is for a phone. */
+export function browserRow({ stateDir, lane, screen }: CallerLane): (Lane & { browser: ClaimedBrowser }) | null {
+  const { row, name } = screen;
+  if (isPhone(screen)) return null;
+  if (hasBrowser(row)) return row;
+  throw new NotClaimed(`lane ${lane.id} came back without ${name}`, addCommand(stateDir, lane, name));
+}
+
+export interface Waking {
+  processes: ProcessTable;
+  /** Brings back what is parked; without it, a call on something parked is refused. */
+  wake?: LaneWaker | undefined;
+  log: (line: string) => void;
+  /** Gets what the caller has to be told of a lane that came back without something; `log` when absent. */
+  say?: (line: string) => void;
+}
+
+/**
+ * Brings back what a call needs, once `resolveCallerLane` has recorded the call: the lane itself when it is parked,
+ * since every phone and browser uses its servers, then the phone or browser when that was put away. The others stay as
+ * they are.
+ */
+export async function enterCallerLane(called: CallerLane, { processes, wake, log, say = log }: Waking): Promise<CallerLane> {
+  const { stateDir } = called;
+  const enter = (row: Lane, park: LanePark | null) => enterLane({ stateDir, processes }, row, park, wake, log, say);
+  const lane = await enter(called.lane, called.park);
+  const running = (screen: LaneScreen, row: Lane): CallerLane => ({
+    ...called,
+    lane,
+    park: null,
+    screen: { ...screen, row, state: 'running', park: null },
+  });
+  if (called.screen.own) return running(called.screen, lane);
+  const screen = called.park ? asItIsNow(called, processes) : called.screen;
+  return running(screen, await enter(screen.row, screen.park));
+}
+
+function asItIsNow({ stateDir, lane, screen }: CallerLane, processes: ProcessTable): LaneScreen {
+  const registry = Registry.open({ dir: stateDir, processes, ports: tcpProbe, devices: {} });
+  try {
+    const now = registry.screens(lane.id).find(s => s.row.id === screen.row.id);
+    if (!now) throw new NotClaimed(`lane ${lane.id} no longer has ${screen.name}`, addCommand(stateDir, lane, screen.name));
+    return now;
   } finally {
     registry.close();
   }
