@@ -45,8 +45,8 @@ export interface WatchedStarts {
   write(id: string, start: Omit<WatchedStart, 'shared'>): WatchedStart;
   /**
    * Takes the start away from every other claim that waits for it; false when another took it first, or heard it answer
-   * since `start` was read.
-   * Its file stays, under this process's name, so that the next claim finds it when this one dies before `ended`.
+   * since `start` was read. Its file stays, under this process's name, so that the next claim finds it when this one dies
+   * before `ended`.
    */
   take(id: string, start: WatchedStart): boolean;
   /** Forgets a start this process took, whose emulator has stopped. */

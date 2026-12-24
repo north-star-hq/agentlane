@@ -36,9 +36,9 @@ export const EMULATOR_FLAGS = ['-no-window', '-no-audio', '-no-boot-anim'] as co
 
 const BOOT_TIMEOUT_MS = 300_000;
 /**
- * How old a start with agentlane's settings is when silence from its Android means a hang: twice the 75 s the slowest healthy
- * one on the GPU took to answer adb, on a Mac at a load of 380. It leaves as long again of BOOT_TIMEOUT_MS for a start without agentlane's
- * settings, which took up to 125 s there.
+ * How old a start with agentlane's settings is when silence from its Android means a hang: twice the 75 s the slowest
+ * healthy one on the GPU took to answer adb, on a Mac at a load of 380. It leaves as long again of BOOT_TIMEOUT_MS for a
+ * start without them, which took up to 125 s there.
  */
 const HUNG_AFTER_MS = 150_000;
 /** How long a claim listens to an emulator it finds running, whose Android may have answered with no claim there to hear it. */
