@@ -42,7 +42,7 @@ import { describeWait, readRegistryStatus, Registry, type RegistryOptions } from
 import type { LaneHold } from './registry/holds.ts';
 import { DEFAULT_HOLD_MS, parseHoldTime } from './registry/holds.ts';
 import { recordCall } from './registry/touch.ts';
-import { describeParked, describeRestarts } from './registry/parks.ts';
+import { couldNotCome, describeParked, describeRestarts } from './registry/parks.ts';
 import { sameScreen, sharedName, sharingPhone, type LaneScreen } from './registry/screens.ts';
 import { ALL_ON_NAME } from './on-names.ts';
 import type { SharedServiceStatus } from './registry/shared.ts';
@@ -338,11 +338,13 @@ function holdLine(hold: LaneHold, now: number): string {
   return `      held         until ${formatTime(hold.until)} (${formatAge(hold.until - now)} left): ${hold.reason}`;
 }
 
-/** A phone or browser of a lane that has more than its own, by name. */
-function screenLine({ name, app, state, device, deviceState, browser, alone }: ScreenStatus, now: number): string {
-  const head = `      ${name.padEnd(12)} ${(state === 'lost' ? 'not up' : state).padEnd(9)}${app === null ? '' : `  app ${app}`}`;
-  if (state === 'lost') {
-    return `${head}  the lane came back without it; ${CLI} up --platform ${name} brings it up again, and ${CLI} release --on ${name} goes on without it`;
+/** A phone or browser of a lane that has more than its own, by name; `parked` says whether the lane as a whole is. */
+function screenLine(screen: ScreenStatus, now: number, parked: boolean): string {
+  const { name, platform, app, state, device, deviceState, browser, alone } = screen;
+  const isLeft = state === 'lost' || (state === 'put away' && !alone && !parked && couldNotCome(screen));
+  const head = `      ${name.padEnd(12)} ${(isLeft ? 'not up' : state).padEnd(9)}${app === null ? '' : `  app ${app}`}`;
+  if (isLeft) {
+    return `${head}  the lane came back without it; ${CLI} up ${name === platform ? '--platform' : '--on'} ${name} brings it up again, and ${CLI} release --on ${name} goes on without it`;
   }
   if (browser) {
     const stream = browser.streamPort === null ? '' : `, stream port ${String(browser.streamPort)}`;
@@ -375,7 +377,10 @@ function laneLines(c: LaneStatus, sessionName: SessionNames, now: number): strin
   ];
   if (c.phonesAndBrowsers) {
     lines.push(
-      ...c.phonesAndBrowsers.flatMap(s => [screenLine(s, now), ...s.problems.map(p => `      problem      ${s.name}: ${p}`)]),
+      ...c.phonesAndBrowsers.flatMap(s => [
+        screenLine(s, now, c.park !== null),
+        ...s.problems.map(p => `      problem      ${s.name}: ${p}`),
+      ]),
     );
   } else if (c.device) {
     lines.push(

@@ -209,7 +209,7 @@ npx agentlane doctor --on android
 
 One that was [put away](lanes.md#parking) while the lane is up is a warning, with the command that brings it back. So is a lane that gave its last phone back: its servers and data are still there. So is a phone that was only claimed, in a lane that `up` ran in for something else: `up` has put no app on it.
 
-In a lane with several phones, one whose last `up` failed is not ready, also when everything on it looks right: after a build that failed, the app on it is the one from before. `doctor` fails it as `up`, with the command that brings it up again. One that was put away and had no room to come back is still only a warning.
+In a lane with several phones, one whose last `up` failed is not ready, also when everything on it looks right: after a build that failed, the app on it is the one from before. `doctor` fails it as `up`, with the command that brings it up again. One that the lane came back without is only a warning, which names the `up` that brings it back.
 
 ## Checking one platform
 

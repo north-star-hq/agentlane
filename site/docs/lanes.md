@@ -45,7 +45,7 @@ They live and end together:
 - A call on any of them counts as a call on the lane, so none is parked while another is in use, and `keep` holds them all.
 - A parked lane [comes back](#parking) with all of them.
 - When the lane ends, each goes back to the pool, and the project's teardown hook runs once. In a lane with apps that each have a [config of their own](config.md#apps), each config's hook runs once.
-- Each counts toward the pool's size and the memory budget. Another phone never waits in the [queue](#queues): the lane gets it at once, or a refusal that names what holds the room and leaves the lane as it was.
+- Each counts toward the pool's size and the memory budget. A phone added beside another never waits in the [queue](#queues): the lane gets it at once, or a refusal that names what holds the room and leaves the lane as it was.
 - `status` lists each under its lane, with its name, whether it is running, put away or not up, and its device.
 
 `release --on <name>` gives one back and frees its name. The lane keeps its servers, its data and the others, also when that was its only phone:
@@ -145,7 +145,7 @@ Simulators and emulators come from a pool that every project on the machine shar
 
 ## Queues
 
-When the pool is full, `claim` and `up` wait in a queue, first come first served, for up to 600 seconds (`--timeout`). While it waits, the command names the lanes ahead of it and the holders of the devices. That is for a lane's first phone. [Another phone](#several-phones-and-browsers) is given or refused at once, and never goes ahead of a lane that waits for its first.
+When the pool is full, `claim` and `up` wait in a queue, first come first served, for up to 600 seconds (`--timeout`). While it waits, the command names the lanes ahead of it and the holders of the devices. That is for a lane's first phone, and for one that a call brings back to a parked lane by name. [Another phone](#several-phones-and-browsers) is given or refused at once, and never goes ahead of a lane that waits for its first.
 
 No lane takes over another, however long it has gone unused. A claim short of a device waits in the queue, and one short of ports is refused, naming the lanes that hold them. Lanes nobody uses give their devices back by parking, so the queue moves without anyone ending them.
 
@@ -174,9 +174,17 @@ For a five-minute idle window, set `"parkMinutes": 5` in the machine's [`config.
 
 A parked lane has stopped its dev servers, its browser, its driver and Maestro, and any screen recording. It has shut its simulator or emulator down and given it back to the pool, and removed the bundler pin, the dial defaults and the `adb reverse` rules it set. It keeps its ports, its resources such as its database, its browser's saved login, and its record. `status` says since when it has been parked and what its next call brings back, and `lanes --json` has a `park` field.
 
-The next call brings everything back before it runs: `exec`, `restart`, `up`, any MCP tool, and the CLI's `look`, `run`, `screenshot`, `record`, `driver start`, `evidence` and `device`. The lane gets its own device back when that is still free, and another from the pool when it isn't, waiting in the queue as `up` does when the pool is full. A call for one phone or browser, such as `up --platform web`, waits for that one alone. It skips the setup hook and the resources' `create`, since the lane still has what they made. A lane's other phones and browsers come back with it, side by side. They don't wait in the queue: one with no room stays put away, and the call says so and goes on. Naming it tries again. One whose build or `signin` hook fails is left out in the same way, as long as another comes back. One you gave back with `release --on` stays away. `doctor` doesn't wake a lane: it warns `parked` and names the calls that do. A call that comes while the lane is being parked or brought back waits for that to finish, for up to 30 minutes, then refuses with `lane-busy`.
+The next call brings everything back before it runs: `exec`, `restart`, `up`, any MCP tool, and the CLI's `look`, `run`, `screenshot`, `record`, `driver start`, `evidence` and `device`. The lane gets its own device back when that is still free, and another from the pool when it isn't, waiting in the queue as `up` does when the pool is full. It skips the setup hook and the resources' `create`, since the lane still has what they made. One you gave back with `release --on` stays away. `doctor` doesn't wake a lane: it warns `parked` and names the calls that do. A call that comes while the lane is being parked or brought back waits for that to finish, for up to 30 minutes, then refuses with `lane-busy`.
 
-The lane's first phone gets its place before the others, so with room for one phone it is the one that comes back. When there is no room for it at all, a call for it, or for no phone or browser in particular, waits, then fails and leaves the lane parked. A call for others goes on without it and says so. The phone still counts as the lane's: a call that names no phone asks for a name, and never reaches the one that is left. `up --platform ios` brings it up again, and `release --on ios` goes on without it.
+In a lane with several phones and browsers, the ones a call names, such as `exec --on android` or `up --platform android`, get their places first and wait in the queue. When none of them can come back, the call fails and the lane stays parked with all it had. When a call names several and only some come back, it goes on for those and says why the others didn't.
+
+The lane's other phones and browsers come back beside them and don't wait in the queue. One with no room, or whose build or `signin` hook fails, is left out, and the call says so and goes on. A call that names nothing waits for the lane's first phone and first browser, and leaves the lane parked when there is no room for one of those.
+
+A phone the lane came back without still counts as the lane's: a call that names no phone asks for a name, and never reaches the one that is left. `status` shows it as `not up`, and naming it is refused with the two commands that go on: `up --platform ios` brings it up again, and `release --on ios` goes on without it.
+
+A phone whose last `up` failed, such as at its `signin` hook, is brought up again by the next call that names it, before the call runs. That goes for lanes with several phones or browsers. A call for another one leaves it as it is.
+
+When a phone's app has left `agentlane.json`, the phone comes back as it was, without an `up`. Each call on it says so, with the `release --on` that gives it back.
 
 A parked lane no longer needs its shared services. When the last lane that needs one parks, the shared service stops 5 minutes later, and its data stays. Waking a lane starts its shared services again before its services start, so the lane comes back to the same database.
 
@@ -190,13 +198,13 @@ npx agentlane park --on android
 
 The emulator saves what it is at, shuts down and goes back to the pool. The lane keeps its servers, its data and its other phones and browsers. The phone keeps its name and still counts as the lane's, so a call that names no phone still asks for one, and never reaches the one that is left. `status` says since when it has been put away.
 
-The next call that names it brings it back, such as `look --on android` or `exec --platform android`. It opens on the screen it was on, with the way to the lane's servers open again, and with the memory and the preinstalled apps that the config it was brought up with asks for. The app runs the code it had, and hot reload no longer reaches it, because React Native takes that up again only when the app reloads. So after an edit, run `up --platform android`, which opens the app with the current code. The answer says so.
+The next call that names it brings it back, such as `look --on android` or `exec --platform android`. The servers only it needs start first. It opens on the screen it was on, with the way to the lane's servers open again, and with the memory and the preinstalled apps that the config it was brought up with asks for. The app runs the code it had, and hot reload no longer reaches it, because React Native takes that up again only when the app reloads. So after an edit, run `up --platform android`, which opens the app with the current code. The answer says so.
 
 If another lane used that emulator meanwhile, or the emulator didn't start from what it had saved, the phone comes back as `up` leaves it, with the app at its start. The answer then says so, because what was done by hand is lost, such as a sign-in. Every call that waited for the phone hears it, not only the one that brought it back. The pool lends an emulator that was put away only when no other free one fits.
 
 When the phone came from `claim` and `up` never ran for it, there is no app to open again. The answer then says that the phone shows what was last done on that emulator, which another lane may have left.
 
-While a phone is on its way back, a call for something else in the lane, such as `exec --on web` or `up --platform web`, goes on without waiting for it. A hook of that `up` can use agentlane on the phone too.
+While a phone is on its way back, a call for something else in the lane, such as `exec --on web` or `up --platform web`, goes on without waiting for it. The command gets no serial of the phone and doesn't keep `park` from putting it away again. A hook of the `up` that brings it back can use agentlane on the phone too, `agentlane exec` and `agentlane restart` included.
 
 - **When Android restarts by itself.** An emulator does that now and then after it has loaded what it saved, mostly on a busy Mac, and the screen is lost. Each call on the phone in the first 10 minutes looks for it, and its answer says so with the command that opens the app again.
 - **While something uses the phone.** `park` refuses with exit 3, changes nothing and names what uses it: a command under `exec` that got the phone, a `look --wait-for`, a flow, each `up` at work on it, or a recording. It also refuses when it can't read what uses the phone.
@@ -204,7 +212,7 @@ While a phone is on its way back, a call for something else in the lane, such as
 - **A recording whose note was cut short.** `park` refuses for it, and `evidence video stop` can't end it. Start a new recording and stop that one.
 - **While it is away.** Nothing on the phone runs, so a background job, a timer or a download in the app stops until it is back.
 - **When the whole lane parks.** The phone stays away when the lane comes back, until a call names it.
-- **A lane's only phone.** It can be put away too, without its name: `npx agentlane park`. The next call that needs a phone brings it back, and so does any command under `exec` that names no browser, `exec -- node --version` included, because such a command gets the phone. When the pool is full, that call waits in line for up to 10 minutes, as `up` does.
+- **A lane's only phone.** It can be put away too, without its name: `npx agentlane park`. The next call that needs a phone brings it back. So does any command under `exec` when the lane has nothing but that phone, `exec -- node --version` included, because such a command gets the phone. In a lane that has a browser too, a command that names nothing runs without the phone, and `exec --on android` brings it back. When the pool is full, the call waits in line for up to 10 minutes, as `up` does.
 - **`claim`.** It refuses to take the lane's own phone while that is put away, since it can't tell whether the phone is still as it was, and prints the call that brings it back. It never brings back a phone beside the lane's own: there it gives the lane's own phone again.
 - **When the emulator doesn't shut down.** `park` says so and exits with 1, because its memory isn't free then.
 - **An iPhone or a browser.** `park` refuses both and changes nothing. A simulator can't save the screen it is on, and neither can a browser its page. `release --on <name>` frees an iPhone's memory while the lane keeps its servers and data, and `up` brings one up again with the app at its start. A browser takes little memory, so leave it open.

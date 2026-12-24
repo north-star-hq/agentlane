@@ -9,8 +9,9 @@ import {
   type ProjectConfig,
 } from '../project/config.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
+import { couldNotCome } from '../registry/parks.ts';
 import type { LaneScreen } from '../registry/screens.ts';
-import type { LaneInfo } from '../registry/types.ts';
+import type { LaneInfo, ParkStatus } from '../registry/types.ts';
 import { goneFix, goneFrom, openedElsewhere, seenFrom, upOptionsFor } from './aim.ts';
 import type { Checked } from './doctor.ts';
 import { configOf, laneDir, laneUpFor, ownPlatforms, readRowRecord, type UpFor, type UpRecord } from './lane-files.ts';
@@ -20,7 +21,8 @@ import { upForRow, upNamed } from './up-command.ts';
 export interface LaneView {
   stateDir: string;
   located: PlatformConfig;
-  lane: LaneInfo;
+  /** The lane, with how it is parked when that was read. */
+  lane: LaneInfo & { park?: ParkStatus | null };
   screens: readonly LaneScreen[];
 }
 
@@ -31,6 +33,11 @@ export function configAt({ stateDir, located }: LaneView, { row, platform }: Pic
   const record = readRowRecord(laneDir(stateDir, row.id));
   const file = record ? configOf(record, platform) : located.file;
   return file === located.file || !fs.existsSync(file) ? located : loadProjectConfig(file);
+}
+
+/** Whether a lane that is up came back without this one, which its `up` brings back, and not its next use. */
+function isLeftBehind(screen: LaneScreen | undefined): boolean {
+  return screen?.state === 'put away' && !screen.park?.phone && couldNotCome(screen.park);
 }
 
 /** One phone or browser of the lane, as `doctor` checks it; `config` is what it goes by when that is known already. */
@@ -59,6 +66,7 @@ export function checkedOf(view: LaneView, screen: Screen, config?: ProjectConfig
     row: row.id,
     installed: readRowRecord(laneDir(stateDir, row.id))?.installed,
     ...(screen.state === 'put away' ? { away: true } : {}),
+    ...(lane.park || !isLeftBehind(screens.find(s => s.row.id === row.id && s.name === name)) ? {} : { left: true }),
     up: elsewhere
       ? upForRow(stateDir, row, part)
       : `${CLI} up${upOptionsFor(located, screen, screens, openedElsewhere(stateDir, located))}`,
