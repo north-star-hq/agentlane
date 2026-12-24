@@ -297,6 +297,11 @@ test('a parked lane whose phone app was renamed comes back with the rest, says w
   const gone =
     /came back without driver: .* lists no app driver; .*\nto fix: run \S+ release --on driver, .* keeps the lane; then run \S+ up --platform ios, which brings up courier/;
   assert.match(await wake(named('driver')), gone);
+  const called: string[] = [];
+  const onGone = { ...w.deps(), log: (line: string) => called.push(line) };
+  assert.equal(await runUpCommand('exec', ['--on', 'driver', '--', 'true'], onGone, () => undefined), 1);
+  assert.match(called.join('\n'), /could not bring driver .* back: .* lists no app driver; /);
+  assert.equal(called.join('\n').split('to fix: ').length, 2, 'it says one thing to do');
   const services_ = w.processes().map(p => p.service);
   assert.deepEqual(services_.sort(), ['api', 'site']);
   const plain = await up(w.deps(), OPTIONS);

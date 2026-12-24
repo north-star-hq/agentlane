@@ -10,7 +10,7 @@ import { Refusal, UsageError } from '../registry/refusal.ts';
 import { describeWait, readLane, readScreens, readTie, Registry } from '../registry/registry.ts';
 import type { LaneScreen } from '../registry/screens.ts';
 import type { ClaimedDevice, Lane } from '../registry/types.ts';
-import { namedOption } from './aim.ts';
+import { GoneApp, goneFix, namedOption } from './aim.ts';
 import { hasCompany } from './apart.ts';
 import type { EnvDeps } from './deps.ts';
 import { slimEmulator } from './emulator.ts';
@@ -354,7 +354,8 @@ function whyNot(error: unknown): string {
 function leftAway(lane: Lane, screen: LaneScreen, error: unknown): string {
   const { name } = screen;
   if (error instanceof NoSuchApp) {
-    return `lane ${lane.id} came back without ${name}: ${error.problem}\nto fix: ${error.fix}`;
+    const fix = error instanceof GoneApp ? error.fix : goneFix(error, screen);
+    return `lane ${lane.id} came back without ${name}: ${error.problem}\nto fix: ${fix}`;
   }
   const fix = error instanceof UsageError ? `${error.fix}; then ` : '';
   return `lane ${lane.id} came back without ${name}, which stays put away: ${whyNot(error)}\nto fix: ${fix}${CLI} up${namedOption(screen)}   (tries again; the rest of the lane is up)`;
@@ -411,9 +412,8 @@ export async function bringBackBeside(
         } catch (error) {
           settleWake(entry, handle, error);
           if (error instanceof Refusal && needed.includes(screen)) throw error;
-          const gone = error instanceof NoSuchApp;
-          if ((error instanceof Refusal || gone) && asked.includes(name)) return;
-          if (!gone) back.failed.set(name, error);
+          if ((error instanceof Refusal || error instanceof GoneApp) && asked.includes(name)) return;
+          if (!(error instanceof NoSuchApp)) back.failed.set(name, error);
           say(leftAway(lane, screen, error));
           return;
         }

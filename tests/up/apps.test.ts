@@ -71,6 +71,9 @@ test("one hook serves every app by the app's name and its own bundler's port, an
     servers(w),
     before.filter(s => !s.startsWith('kitchen-metro ')),
   );
+  const restarted = await call(w, 'restart', ['kitchen-metro']);
+  assert.equal(restarted.code, 2, restarted.said);
+  assert.match(restarted.said, /has no phone up for it\n.* up --on kitchen /);
   await parkIdle(w, lane);
   await ok(w, 'exec', '--', 'true');
   assert.deepEqual(running(w), ['api', 'courier-metro', 'site']);

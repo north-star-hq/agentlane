@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { messageOf } from '../driver/errors.ts';
 import { loadProjectConfig, type ProjectConfig } from '../project/config.ts';
 import { identityOf, type ProcessTable } from '../processes.ts';
 import { listed } from '../registry/format.ts';
@@ -60,7 +61,7 @@ export async function stopIdleBundlers(deps: Deps, registry: Registry, ref: Lane
       const stopped = await stopClaimedService({ deps, registry, ref, lane, dir, env: {} }, recorded);
       said.notes.push(`${stopped}, which only ${listed(users)} ${users.length === 1 ? 'loads' : 'load'} from`);
     } catch (error) {
-      said.problems.push(error instanceof Error ? error.message : String(error));
+      said.problems.push(messageOf(error));
     }
   }
   return said;
@@ -88,7 +89,6 @@ export async function stopLeftBundlers(
   try {
     return await inTurn(turn, serversTurnFile(registry.dir, id), () => stopIdleBundlers(deps, registry, { id, token }), giveUp);
   } catch (error) {
-    if (error !== busy) throw error;
-    return { lane: id, notes: [], problems: [] };
+    return { lane: id, notes: [], problems: error === busy ? [] : [messageOf(error)] };
   }
 }

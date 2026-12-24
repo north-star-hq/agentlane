@@ -86,24 +86,32 @@ export function goneFix(error: NoSuchApp, { name }: Pick<LaneScreen, 'name'>): s
   return `run ${CLI} release --on ${name}, which gives ${name} back and keeps the lane; then ${error.fix}`;
 }
 
-/** The config for a phone or browser the lane has; refused, with what to do about it, once its app has left the config. */
+/** The app of a phone or browser the lane has is not in the config's `apps` any more; its fix gives that one back first. */
+export class GoneApp extends NoSuchApp {
+  constructor(error: NoSuchApp, screen: Pick<LaneScreen, 'name'>) {
+    super(error.problem, goneFix(error, screen), '; nothing was changed');
+    this.name = 'GoneApp';
+  }
+}
+
+/** The config for a phone or browser the lane has; refused, with what to do about it, once its app has left `apps`. */
 function viewOn(located: ProjectConfig, screen: Known): PlatformConfig {
   try {
     return viewFor(located, screen);
   } catch (error) {
-    if (!(error instanceof NoSuchApp)) throw error;
-    throw new NoSuchApp(error.problem, goneFix(error, screen), '; nothing was changed');
+    if (!(error instanceof NoSuchApp) || located.apps.length === 0) throw error;
+    throw new GoneApp(error, screen);
   }
 }
 
 /** Why `apps` has no app any more for a phone or browser the lane has, and what to do about it; null while it has one. */
-export function goneFrom(config: ProjectConfig, screen: Known): NoSuchApp | null {
-  if (config.apps.length === 0) return null;
+export function goneFrom(config: ProjectConfig, screen: Known): GoneApp | null {
   try {
     viewOn(config, screen);
     return null;
   } catch (error) {
-    if (error instanceof NoSuchApp) return error;
+    if (error instanceof GoneApp) return error;
+    if (error instanceof NoSuchApp) return null;
     throw error;
   }
 }
