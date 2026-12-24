@@ -1143,7 +1143,6 @@ test(
     const first = await up(w.deps(), { ...OPTIONS, platform: 'android' });
     const avd = first.lane.device?.id;
     assert.ok(avd);
-    const output = path.join(w.project, 'build', 'app.apk');
     const dir = laneDir(w.state, first.lane.id);
     assert.equal(readUpRecord(dir)?.appStamp?.device, avd);
 
@@ -1220,8 +1219,8 @@ test(
       w.lines.some(
         l =>
           l.startsWith(
-            `agentlane exec: the command gets no AGENTLANE_APP, because nothing records which build of ${output} up installed on the lane's emulator; `,
-          ) && l.endsWith(' up --platform android installs it again'),
+            "agentlane exec: the command gets no AGENTLANE_APP, because no record names the file up installed the lane's app from, ",
+          ) && l.endsWith(' up --platform android with this version records it'),
       ),
       w.lines.join('\n'),
     );
