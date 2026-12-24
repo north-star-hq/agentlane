@@ -33,7 +33,14 @@ import { readLaneNeeds } from '../registry/registry.ts';
 import { SHARED_READY_RUN_MAX_MS } from '../registry/shared.ts';
 import { describeRestarts } from '../registry/parks.ts';
 import type { ClaimedDevice, LaneInfo, ParkStatus } from '../registry/types.ts';
-import { explainInspection, inspectService, insteadOfLeaving, listenersElsewhere, runsInWorktree } from '../services/services.ts';
+import {
+  explainInspection,
+  freshPort,
+  inspectService,
+  insteadOfLeaving,
+  listenersElsewhere,
+  runsInWorktree,
+} from '../services/services.ts';
 import type { EnvDeps } from './deps.ts';
 import { laneDir, serviceLog } from './lane-files.ts';
 import { toolchainFindings } from './preflight.ts';
@@ -560,10 +567,8 @@ async function serviceChecks(
     const foreign = seen.listeners?.filter(l => !l.ours) ?? [];
     const elsewhere = listenersElsewhere(deps.system, seen.listeners ?? [], lane.worktree);
     const own = foreign.every(l => runsInWorktree(deps.system, l, lane.worktree));
-    const stop = `stop ${foreign.map(l => `pid ${String(l.pid)}`).join(', ')}, then ${up}`;
-    const clear = own
-      ? stop
-      : `${stop}. Only if that process has to stay: ${CLI} release, then ${UP}, which gives a fresh port and makes the lane's data again`;
+    const who = foreign.map(l => `pid ${String(l.pid)}`).join(', ');
+    const clear = own ? `stop ${who}, then ${up}` : `if ${who} may be stopped, stop it, then ${up}; ${freshPort()}`;
     const code =
       elsewhere.length === 0
         ? ''

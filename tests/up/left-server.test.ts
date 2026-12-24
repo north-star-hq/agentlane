@@ -215,7 +215,10 @@ test("release succeeds beside a stranger on a stopped service's port and the age
   await until(() => (system.listeners(WEB) ?? []).length === 0);
   const stranger = await listener(WEB);
   t.after(() => stranger.kill('SIGKILL'));
-  await assert.rejects(up(w.deps(), OPTIONS), failed(/\. Run \S+agentlane release and \S+agentlane up for a fresh port/));
+  await assert.rejects(
+    up(w.deps(), OPTIONS),
+    failed(/\. If it may be stopped, stop it and run \S+agentlane up again; if it has to stay, \S+agentlane release and then/),
+  );
 
   const claimed = await registry(w, ['claim', '--no-device', '--services', 'docs:api']);
   const docs = Number(/AGENTLANE_DOCS_PORT=(\d+)/.exec(claimed.out)?.[1]);

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setupStatus } from '../agents/setup-status.ts';
@@ -71,7 +72,7 @@ import { missingEnvFiles } from '../project/signs.ts';
 import { otherWorktrees } from '../project/worktree.ts';
 import { loadConfig, withProjectBlocks } from '../registry/config.ts';
 import { formatAge, formatTime, shellQuote } from '../registry/format.ts';
-import { resolveOwner, type Owner } from '../registry/owner.ts';
+import { ownerKey, resolveOwner, type Owner } from '../registry/owner.ts';
 import type { LanePark } from '../registry/parks.ts';
 import { describeRestarts } from '../registry/parks.ts';
 import { databasePath, stateDir } from '../registry/paths.ts';
@@ -91,6 +92,7 @@ import {
   laneDir,
   laneUpFor,
   isEnding,
+  isLastUp,
   lastUpFailed,
   hookLog,
   noteGivenBack,
@@ -126,7 +128,8 @@ import { runSetupHook } from './cut-install.ts';
 import type { EnvDeps } from './deps.ts';
 import { checkedOf } from './checked.ts';
 import type { DoctorReport } from './doctor.ts';
-import { bringUpMark, checkVariables, type LaneSeat } from './exec-up.ts';
+import { bringUpMark, checkVariables, insideBringUp, type LaneSeat } from './exec-up.ts';
+import { attemptId } from './park.ts';
 import { bundlerPort, diagnose, dialArguments, reversePorts } from './doctor.ts';
 import { beginFirstUp, firstUpFailure, isIosStart, isWebStart, proveFirstUp, type FirstUp } from './first-up.ts';
 import {
@@ -1247,6 +1250,8 @@ interface Attempt {
   platform: ProjectPlatform | null;
   /** The folder of the lane's row this up is for; until the claim, of the one the lane had for it as the up began; null with none. */
   dir: string | null;
+  /** Tells this up from any other, also of the same process. */
+  run: string;
   /** Ends the record that this process is bringing a lane up; null before there is one. */
   endStart: (() => void) | null;
   /** Its name, once it goes in a lane that has another phone or browser beside its own; null in any other. */
@@ -1307,6 +1312,7 @@ export async function up(deps: EnvDeps, options: UpOptions): Promise<UpResult> {
     me: identityOf(deps.processes, process.pid),
     platform: options.app === false ? null : (options.platform ?? null),
     dir: null,
+    run: attemptId(),
     endStart: null,
     beside: null,
     parked: null,
@@ -1355,25 +1361,63 @@ interface Whole extends LaneServices {
   config: ProjectConfig;
 }
 
-/** Has one `up` of the lane at a time work on what is the lane's: its setup, shared services, resources and services. */
-function lanesTurn(deps: EnvDeps, me: ProcessIdentity | undefined, dir: string, lane: Lane, run: Run) {
-  const { processes, system, clock } = deps;
+type Turn = <T>(work: () => Promise<T>) => Promise<T>;
+
+/** Has one `up` at a time do what `doing` says, under `file`: a call that waits says so with `waits`, once, and at last gives up. */
+function upTurn(
+  { processes, system, clock }: EnvDeps,
+  me: ProcessIdentity | undefined,
+  run: Run,
+  { file, folder, who, doing, waits }: { file: string; folder: string; who: string; doing: string; waits: string },
+): Turn {
   let told = false;
-  return <T>(work: () => Promise<T>): Promise<T> =>
-    inTurn({ processes, system, clock, me }, path.join(dir, 'servers.lock'), work, (pid, waited) => {
-      const who = `another up of this lane (pid ${String(pid ?? 'unknown')})`;
+  return work =>
+    inTurn({ processes, system, clock, me }, file, work, (pid, waited) => {
+      const other = `${who} (pid ${String(pid ?? 'unknown')})`;
       if (waited >= LANE_WAIT_MS) {
         throw new Refusal(
           'lane-busy',
-          `${who} has been starting lane ${lane.id}'s servers and data for ${formatAge(waited)}`,
-          [{ who, folder: lane.worktree, since: formatTime(clock.now() - waited) }],
+          `${other} has been ${doing} for ${formatAge(waited)}`,
+          [{ who: other, folder, since: formatTime(clock.now() - waited) }],
           [`${upAgain()}   (once it has ended)`, `kill ${String(pid ?? '<pid>')}   (only if that process is hung)`],
         );
       }
       if (told) return;
       told = true;
-      run.say(`waiting for ${who}, which is starting its servers and data; they are started once`);
+      run.say(`waiting for ${other}, which is ${waits}`);
     });
+}
+
+/**
+ * One `up` at a time works on what is the lane's: its setup, shared services, resources and services. One that such a
+ * step of the lane's own `up` runs goes ahead, since that `up` waits for it.
+ */
+function lanesTurn(deps: EnvDeps, me: ProcessIdentity | undefined, seat: LaneSeat, lane: Lane, run: Run): Turn {
+  if (insideBringUp(deps, seat)) return work => work();
+  return upTurn(deps, me, run, {
+    file: path.join(laneDir(seat.state, lane.id), 'servers.lock'),
+    folder: lane.worktree,
+    who: 'another up of this lane',
+    doing: `starting lane ${lane.id}'s servers and data`,
+    waits: 'starting its servers and data; they are started once',
+  });
+}
+
+/**
+ * One `up` at a time gets the phone or browser called `name`, or gives back the one it got: so none gives back a phone
+ * that a later `up` for the same name has been given meanwhile.
+ */
+function claimTurn(deps: EnvDeps, me: ProcessIdentity | undefined, seat: LaneSeat, name: string | null, run: Run): Turn {
+  const which = createHash('sha256')
+    .update([ownerKey(seat.owner), seat.worktree, name ?? ''].join('\0'))
+    .digest('hex');
+  return upTurn(deps, me, run, {
+    file: path.join(seat.state, 'claiming', `${which.slice(0, 32)}.lock`),
+    folder: seat.worktree,
+    who: `another up of ${name ?? 'this lane'}`,
+    doing: 'claiming it',
+    waits: 'claiming it',
+  });
 }
 
 async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): Promise<UpResult> {
@@ -1514,6 +1558,42 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     }
     const before = waking ? null : (aim?.screen?.row ?? held?.lane ?? null);
     const made: { lane: LaneRef | null } = { lane: null };
+    /** Records that this up starts for what it was given, before any other `up` is given the same, and returns the record before. */
+    const noteStarting = ({ lane, row, created }: Placed): UpRecord | null => {
+      const dir = laneDir(state, lane.id);
+      const now = deps.clock.now();
+      const stays = (stamp: AppStamp) => keepsStamp(stamp, before, woken.length > 0, row, options.stampOfWake);
+      const previous = readUpRecord(dir);
+      if (row.id === lane.id) {
+        const madeLane = created || previous?.unwritten?.madeLane === true;
+        changeUpRecord(dir, record => ({
+          ...ownRecord(record, { lane: lane.id, config, mobile, now, stays }),
+          ...(first ? { unwritten: { madeLane } } : {}),
+          ...upStarting(record, config.platform, me, attempt.run),
+        }));
+      } else if (upFor) {
+        const rowDir = laneDir(state, row.id);
+        const record = readOnRecord(rowDir);
+        const { name, app: appName } = upFor;
+        writeOnRecord(rowDir, {
+          version: 1,
+          lane: lane.id,
+          name,
+          appName,
+          config: config.file,
+          platform: upFor.platform,
+          bundleId: mobile?.app.bundleId ?? null,
+          launch: mobile?.app.launch ?? null,
+          ...keptFacts(record, stays),
+          ...upStarting(record, upFor.platform, me, attempt.run),
+          updatedAt: now,
+        });
+        changeUpRecord(dir, known => withBeside(known, upFor, { lane: lane.id, config: config.file, now }));
+      }
+      attempt.dir = laneDir(state, row.id);
+      return previous;
+    };
+    const claiming = claimTurn(deps, me, seat, aim?.name ?? null, run);
     const placed = await run
       .step(
         'claim',
@@ -1524,8 +1604,13 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
           });
           try {
             const wanted = { owner, worktree: folder.worktree, projectRoot: folder.projectRoot, waitMs: options.waitMs };
-            return await place(registry, { ...wanted, services: needed(recordNow()), aim }, held, ref => {
-              made.lane = ref;
+            return await claiming(async () => {
+              const lane = held && registry.rowOf(held.lane);
+              const there = lane && { lane, screens: registry.screens(lane.id) };
+              const got = await place(registry, { ...wanted, services: needed(recordNow()), aim }, there, ref => {
+                made.lane = ref;
+              });
+              return { ...got, previous: noteStarting(got) };
             });
           } finally {
             stop?.();
@@ -1552,50 +1637,23 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       for (const line of [...stopped.notes, ...stopped.problems]) tell(`lane ${stopped.lane}: ${line}`);
     }
 
-    const { lane, row } = placed;
+    const { lane, row, previous } = placed;
     const own = row.id === lane.id;
     const target = mobile ? deviceTarget(deps, mobile, row) : null;
     const dir = laneDir(state, lane.id);
     const rowDir = laneDir(state, row.id);
-    const previous = readUpRecord(dir);
-    const leftover = previous?.unwritten?.madeLane === true;
-    const now = deps.clock.now();
-    const stays = (stamp: AppStamp) => keepsStamp(stamp, before, woken.length > 0, row, options.stampOfWake);
-    if (own) {
-      changeUpRecord(dir, record => ({
-        ...ownRecord(record, { lane: lane.id, config, mobile, now, stays }),
-        ...(first ? { unwritten: { madeLane: placed.created || leftover } } : {}),
-        ...upStarting(record, config.platform, me),
-      }));
-    } else if (upFor) {
-      const record = readOnRecord(rowDir);
-      const { name, app: appName } = upFor;
-      writeOnRecord(rowDir, {
-        version: 1,
-        lane: lane.id,
-        name,
-        appName,
-        config: config.file,
-        platform: upFor.platform,
-        bundleId: mobile?.app.bundleId ?? null,
-        launch: mobile?.app.launch ?? null,
-        ...keptFacts(record, stays),
-        ...upStarting(record, upFor.platform, me),
-        updatedAt: now,
-      });
-      changeUpRecord(dir, known => withBeside(known, upFor, { lane: lane.id, config: config.file, now }));
-    }
-    attempt.dir = rowDir;
     pruneEndedLaneFiles(state, registry.keptLaneIds(deps.clock.now() - LANE_FILES_KEEP_MS), deps.clock.now(), deps.env);
     const ref: LaneRef = { id: lane.id, token: lane.token };
     const seen = (from: Lane) => rowOnLane(from, row, config, { name: upFor?.name ?? null, state, base: runEnv });
     const ctx: Ctx = { command: 'up', prefix: run.prefix, deps, registry, ref, config, ...seen(lane) };
-    const mine = placed.created || (leftover && lastUpFailed(previous, config.platform ?? WEB_PLATFORM, deps.system));
+    const leftover =
+      previous?.unwritten?.madeLane === true && lastUpFailed(previous, config.platform ?? WEB_PLATFORM, deps.system);
+    const mine = placed.created || leftover;
     if (first) firstLane = { ctx, own: mine };
     const firstApp = first && isIosStart(first) ? { first } : {};
     const device: DeviceCtx | null = mobile && target ? { ...ctx, config: mobile, target, ...firstApp } : null;
     const beforeResources: Ctx = { ...ctx, env: seen({ ...lane, resources: [] }).env };
-    const turn = lanesTurn(deps, me, dir, lane, run);
+    const turn = lanesTurn(deps, me, seat, lane, run);
     const whole = (): Whole => {
       const known = registry.rowOf(ref) ?? registry.touch(ref, 'up');
       const wide = own && upFor ? ctx.config : laneConfig(project(), readUpRecord(dir));
@@ -1664,7 +1722,12 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
         );
       } catch (error) {
         if (bootingWithSetup) await bootingWithSetup;
-        if (error instanceof Unmet) undoClaim(ctx, placed, owner);
+        if (error instanceof Unmet) {
+          await claiming(() => {
+            undoClaim(ctx, placed, owner, attempt.run);
+            return Promise.resolve();
+          });
+        }
         throw error;
       }
       const boots = bootingWithSetup ?? (target ? startBoot(target) : null);
@@ -1838,23 +1901,27 @@ function withBeside(known: UpRecord | null, up: UpFor, at: { lane: string; confi
 
 /**
  * After a refusal before any build, gives back what this run got: the lane it made, unless another call has added to it
- * since, or its phone or browser alone.
+ * since, or its phone or browser alone. One that a later `up` has been given stays. Runs in this name's turn.
  */
-function undoClaim(ctx: Ctx, { created, added }: Placed, owner: Owner): void {
+function undoClaim(ctx: Ctx, { created, added }: Placed, owner: Owner, run: string): void {
   const { registry, ref, row, config } = ctx;
+  if (!created && !added) return;
+  if (config.platform !== null && !isLastUp(ctx.dir, config.platform, run)) {
+    say(ctx, `lane ${ref.id} keeps it, since another up has been given it meanwhile`);
+    return;
+  }
   const got = registry.screens(ref.id).find(s => s.row.id === row.id && s.platform === config.platform) ?? null;
   if (created && releaseUnshared(registry, ref, owner, got)) {
     say(ctx, `released lane ${ref.id}, which this run made, so the refusal leaves nothing behind`);
     return;
   }
-  const mine = created || added ? got : null;
-  if (!mine || !registry.releaseScreen(ref, mine, owner, null)) return;
+  if (!got || !registry.releaseScreen(ref, got, owner, null)) return;
   const dir = laneDir(registry.dir, ref.id);
-  if (mine.own) noteGivenBack(dir, mine.platform, ctx.deps.clock.now());
+  if (got.own) noteGivenBack(dir, got.platform, ctx.deps.clock.now());
   else {
     changeRowRecord(dir, record =>
-      'beside' in record ? { ...record, beside: (record.beside ?? []).filter(up => up.name !== mine.name) } : record,
+      'beside' in record ? { ...record, beside: (record.beside ?? []).filter(up => up.name !== got.name) } : record,
     );
   }
-  say(ctx, `gave ${mine.name} back, which this run added, so the refusal leaves the rest of the lane as it was`);
+  say(ctx, `gave ${got.name} back, which this run added, so the refusal leaves the rest of the lane as it was`);
 }

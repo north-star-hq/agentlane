@@ -8,10 +8,11 @@ import { findScreen, type LaneScreen } from '../../src/registry/screens.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import { laneDir, readOnRecord, readUpRecord, writeUpRecord } from '../../src/up/lane-files.ts';
 import type { Lane } from '../../src/registry/types.ts';
+import { Unmet } from '../../src/up/preflight.ts';
 import { up } from '../../src/up/up.ts';
 import { settleWake, takeLane } from '../../src/up/wake.ts';
 import type { FakeDevices } from '../support/fakes.ts';
-import { BUNDLE, CONFIG, failures, OPTIONS, parkIdle, registry, world, type World } from '../support/up-world.ts';
+import { BUNDLE, CONFIG, failures, OPTIONS, parkIdle, registry, until, world, type World } from '../support/up-world.ts';
 
 const SITE_SERVER = `import { createServer } from 'node:http';
 createServer((req, res) => res.end('page ' + req.url)).listen(Number(process.env.AGENTLANE_SITE_PORT), '127.0.0.1');
@@ -227,6 +228,32 @@ test('two ups at once in one lane bring up a phone each, and start the servers a
     ['android', 'ios'],
   );
 });
+
+for (const joins of [true, false]) {
+  test(`an up that is refused leaves the ${joins ? 'phone it added' : 'lane it made'} to a second up for the same phone that has it by then`, async t => {
+    const w = world(t);
+    const gate = path.join(w.root, 'gate');
+    fs.mkdirSync(gate);
+    const firstWaitsAndFails = `mkdir '${gate}/first' 2>/dev/null || exit 0; while [ ! -e '${gate}/open' ]; do sleep 0.05; done; exit 1`;
+    const licence = { name: 'licence', run: firstWaitsAndFails, fix: 'accept it', before: 'build', platforms: ['android'] };
+    phones(w, { ...PHONES, preconditions: [licence] });
+    if (joins) await up(w.deps(), OPTIONS);
+    const options = { ...OPTIONS, platform: 'android' } as const;
+    const first = up(w.deps(), options);
+    first.catch(() => undefined);
+    await until(() => fs.existsSync(path.join(gate, 'first')), 20_000);
+    const second = up(w.deps(), options);
+    second.catch(() => undefined);
+    await until(() => w.lines.filter(l => /claim: (added|claimed|reusing) .*agentlane-emu/.test(l)).length === 2, 20_000);
+    fs.writeFileSync(path.join(gate, 'open'), '');
+    await assert.rejects(first, Unmet);
+    const kept = await second;
+    assert.equal(kept.doctor.ok, true, `${failures(kept)}\n${w.lines.join('\n')}`);
+    const android = screen(w, kept.lane.id, 'android');
+    assert.deepEqual([android.state, android.row.device?.id], ['running', kept.lane.device?.id]);
+    assert.deepEqual(laneIds(w), [kept.lane.id]);
+  });
+}
 
 /** What a wake by 0.8.0 of a lane it brought up for both leaves: the lane parked, with an iPhone in Android's place. */
 async function wakeAsBefore(w: World, lane: Lane): Promise<void> {

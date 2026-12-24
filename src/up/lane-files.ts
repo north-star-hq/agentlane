@@ -81,6 +81,8 @@ export interface UpRecord {
 export interface Unready {
   platform: ProjectPlatform;
   by?: ProcessIdentity;
+  /** Which `up` that was: one that started later for the same phone or browser has another. */
+  run?: string;
 }
 
 /**
@@ -105,10 +107,16 @@ export function upStarting(
   previous: Pick<UpRecord, 'unready'> | null,
   platform: ProjectPlatform | null,
   by: ProcessIdentity | undefined,
+  run: string,
 ): Pick<UpRecord, 'unready'> {
   const others = (previous?.unready ?? []).filter(u => u.platform !== platform);
-  const unready = platform === null ? others : [...others, by ? { platform, by } : { platform }];
+  const unready = platform === null ? others : [...others, { platform, ...(by ? { by } : {}), run }];
   return unready.length > 0 ? { unready } : {};
+}
+
+/** Whether the `up` called `run` is still the last that started for `platform` on the row of this folder. */
+export function isLastUp(dir: string, platform: ProjectPlatform, run: string): boolean {
+  return readRowRecord(dir)?.unready?.find(u => u.platform === platform)?.run === run;
 }
 
 /**

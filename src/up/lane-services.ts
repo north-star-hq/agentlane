@@ -9,6 +9,7 @@ import type { LaneInfo, LaneRef, ServiceProcess } from '../registry/types.ts';
 import {
   describeListeners,
   describeStop,
+  freshPort,
   insteadOfLeaving,
   listenersAfterExit,
   listenersOn,
@@ -168,7 +169,7 @@ export async function startClaimedService(c: LaneServices, service: ServiceConfi
     const own = foreign.every(l => runsInWorktree(deps.system, l, c.lane.worktree));
     throw new PortTaken(
       service.name,
-      `can't start: ${String(port)} is held by a process the toolkit did not start: ${describeListeners(foreign)}. ${own ? 'Stop it, or run' : 'Run'} ${CLI} release and ${CLI} up for a fresh port. If an earlier start of ${service.name} left it there, ${insteadOfLeaving(service.name, foreign)}`,
+      `can't start: ${String(port)} is held by a process the toolkit did not start: ${describeListeners(foreign)}. ${own ? `Stop it, and run ${CLI} up again` : `If it may be stopped, stop it and run ${CLI} up again; ${freshPort()}`}. If an earlier start of ${service.name} left it there, ${insteadOfLeaving(service.name, foreign)}`,
     );
   }
   const proc = startService(deps.system, service, c.env, log);
