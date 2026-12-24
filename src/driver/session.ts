@@ -7,7 +7,7 @@ import { messageOf } from './errors.ts';
 import { buildFailure, renderFailure, type RunFailure } from './failure.ts';
 import { parseFlow, writeFlow, type FlowStep, type RecordedRun } from './flow.ts';
 import { jpegSize, type Crop, type ImageTools } from './images.ts';
-import { look, sparsenessOf, type LookOptions, type Sparseness } from './look.ts';
+import { elementShowing, look, sparsenessOf, type LookOptions, type Sparseness } from './look.ts';
 import { imageOf, textOf } from './maestro-child.ts';
 import { refineSparseness } from './pixels.ts';
 import { absenceSelectors, finalAbsenceSteps, flowYaml, prepareFlow, splittable, type PreparedFlow } from './plan.ts';
@@ -31,6 +31,8 @@ export interface OpResult {
 export interface LookArgs extends LookOptions {
   /** Maestro's own `inspect_screen` text instead of the snapshot. */
   raw?: boolean;
+  /** One read of a wait for an id or text, which gives the screen once that is there, or when this read is the wait's last. */
+  waitFor?: { text: string; last: boolean };
 }
 
 export interface ScreenshotArgs {
@@ -187,13 +189,14 @@ export class DriverSession {
     return new Set(this.volatile.keys());
   }
 
-  private async inspect(): Promise<{ read: ScreenRead; respawned: boolean; text: string }> {
+  /** Reads the screen. While a call waits for what another phone sets off, numbers that change are not taken to tick. */
+  private async inspect({ waiting = false } = {}): Promise<{ read: ScreenRead; respawned: boolean; text: string }> {
     const { result, respawned } = await this.supervisor.call('inspect_screen', {}, { retry: true });
     const text = textOf(result);
     const read: ScreenRead = result.isError
       ? { readable: false, source: 'inspect_screen', reason: text.trim() || 'Maestro returned an error with no text.' }
       : parseInspectScreen(text);
-    if (!this.actedSinceRead && this.lastRead?.readable && read.readable) {
+    if (!waiting && !this.actedSinceRead && this.lastRead?.readable && read.readable) {
       const now = Date.now();
       let learned = false;
       for (const anchor of volatileBetween(this.lastRead, read, { digitsOnly: true })) {
@@ -242,8 +245,11 @@ export class DriverSession {
   }
 
   async look(args: LookArgs): Promise<OpResult> {
-    const { read, respawned, text } = await this.inspect();
-    if (args.raw === true) return { ok: true, text };
+    const { waitFor } = args;
+    const { read, respawned, text } = await this.inspect({ waiting: waitFor !== undefined });
+    const found = waitFor && { found: elementShowing(read, waitFor.text, args.within) };
+    if (found?.found === null && waitFor?.last === false) return { ok: true, text: '', data: found };
+    if (args.raw === true) return { ok: true, text, ...(found ? { data: found } : {}) };
     let result = look(read, args);
     let image: ImageData | undefined;
     let shotRespawned = false;
@@ -261,7 +267,13 @@ export class DriverSession {
       ok: true,
       text: [...notes, result.text].join('\n'),
       ...(image ? { image } : {}),
-      data: { shown: result.shown, onScreen: result.onScreen, interactive: result.interactive, sparse: result.attachScreenshot },
+      data: {
+        shown: result.shown,
+        onScreen: result.onScreen,
+        interactive: result.interactive,
+        sparse: result.attachScreenshot,
+        ...found,
+      },
     };
   }
 

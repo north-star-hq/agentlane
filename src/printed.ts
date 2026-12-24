@@ -101,6 +101,7 @@ function mayReadElsewhere(cwd: string, env: NodeJS.ProcessEnv): boolean {
 
 const FOLDER_OPTION = '--worktree';
 const ON_OPTION = '--on';
+const PLATFORM_OPTION = '--platform';
 
 /** The call's own options, without those of a command it runs. */
 function options([, ...rest]: readonly string[]): readonly string[] {
@@ -205,11 +206,22 @@ export function sameCallOn(command: string, args: readonly string[], names: read
   return calls.length === 1 ? `${calls.join('')}${rest}` : `say which one${rest}:\n${calls.map(call => `  ${call}`).join('\n')}`;
 }
 
-const calls = new AsyncLocalStorage<{ on: string | null }>();
+interface OneCall {
+  on: string | null;
+  /** The options that say which phone or browser this `up` is for, one of several its command brings up. */
+  up?: readonly string[];
+}
+
+const calls = new AsyncLocalStorage<OneCall>();
 
 /** Runs one call, whose `aimOn` holds for what that call prints and not for another's that runs beside it. */
 export function oneCall<T>(work: () => T): T {
   return calls.run({ on: null }, work);
+}
+
+/** The same for the `up` of one phone or browser among several, whose `upAgain` names that one alone, by `options`. */
+export function oneUp<T>(options: readonly string[], work: () => T): T {
+  return calls.run({ on: null, up: options }, work);
 }
 
 /**
@@ -284,6 +296,11 @@ function upOptions(args: readonly string[]): string[] {
 /** The `up` that does what this call's `up` does, `exec`'s own included. */
 export function upAgain(): string {
   const [command, ...args] = started?.args ?? [];
+  const one = calls.getStore()?.up;
+  if (one) {
+    const rest = [FOLDER_OPTION, PLATFORM_OPTION, ON_OPTION].reduce<string[]>(withoutOption, command === 'up' ? args : []);
+    return [CLI, 'up', ...[...one, ...rest].map(shellQuote)].join(' ');
+  }
   const given =
     command === 'up' ? withoutOption(args, FOLDER_OPTION) : command === 'exec' ? upOptions(options(['', ...args])) : [];
   return [CLI, 'up', ...given.map(shellQuote)].join(' ');

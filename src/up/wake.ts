@@ -10,6 +10,7 @@ import { describeRestarts } from '../registry/parks.ts';
 import { tcpProbe } from '../registry/ports.ts';
 import { NotClaimed, Refusal } from '../registry/refusal.ts';
 import { Registry } from '../registry/registry.ts';
+import { notedTie } from '../registry/screens.ts';
 import type { Lane, LaneRef } from '../registry/types.ts';
 import { wakeFolder } from './lane-files.ts';
 import { attemptId, deadHolder } from './park.ts';
@@ -115,6 +116,7 @@ export function settleWake(entry: LaneEntry, handle: WakeHandle, failure: unknow
 
 let waking: Promise<unknown> = Promise.resolve();
 
+/** Wakes one lane at a time in this process; the phones and browsers of a lane come back side by side. */
 function oneAtATime<T>(work: () => Promise<T>): Promise<T> {
   const next = waking.then(work, work);
   waking = next.catch(() => undefined);
@@ -149,7 +151,8 @@ export async function enterLane(
     log(`${handle.what} was parked${since}; bringing back ${describeRestarts(handle.park.restarts)}`);
     let failure: unknown = null;
     try {
-      await oneAtATime(() => wake(lane, handle.park, say));
+      const bringBack = () => wake(lane, handle.park, say);
+      await (notedTie(entry.stateDir, lane.id) ? bringBack() : oneAtATime(bringBack));
     } catch (error) {
       failure = error;
     }
