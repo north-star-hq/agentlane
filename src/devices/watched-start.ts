@@ -44,7 +44,8 @@ export interface WatchedStarts {
   read(id: string): WatchedStart | null;
   write(id: string, start: Omit<WatchedStart, 'shared'>): WatchedStart;
   /**
-   * Takes the start away from every other claim that waits for it; false when another took it first, or heard it answer.
+   * Takes the start away from every other claim that waits for it; false when another took it first, or heard it answer
+   * since `start` was read.
    * Its file stays, under this process's name, so that the next claim finds it when this one dies before `ended`.
    */
   take(id: string, start: WatchedStart): boolean;
@@ -115,7 +116,7 @@ export function watchedStarts(dir: string): WatchedStarts {
       if (!start.shared) return true;
       const file = held(id);
       const now = startIn(file);
-      if (now?.answered !== false || now.pid !== start.pid || now.start !== start.start) return false;
+      if (now?.answered !== start.answered || now.pid !== start.pid || now.start !== start.start) return false;
       try {
         fs.renameSync(file, takenBy(id));
         return true;

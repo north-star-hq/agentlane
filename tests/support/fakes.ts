@@ -207,6 +207,7 @@ export class FakeDevices implements DeviceBackend {
   build: string | null = null;
   readonly slims = true;
   measure?: NonNullable<DeviceBackend['measure']>;
+  startsWithout?: NonNullable<DeviceBackend['startsWithout']>;
   /** The emulators last booted with the memory they choose themselves. */
   readonly stock = new Set<string>();
   /** Thrown by each copy of a template, once the new device exists. */
