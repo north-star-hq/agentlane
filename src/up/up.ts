@@ -744,9 +744,8 @@ function intentLaunchArgs(launchArgs: readonly string[]): string {
 async function openingOn<T>(dir: string, platform: ProjectPlatform, service: string | null, open: () => Promise<T>): Promise<T> {
   const note = (openedOn: UpRecord['openedOn']) => {
     changeRowRecord(dir, record => {
-      const others = { ...record.openedOn };
-      delete others[platform];
-      return { ...record, openedOn: { ...others, ...openedOn } };
+      const others = Object.entries(record.openedOn ?? {}).filter(([other]) => other !== platform);
+      return { ...record, openedOn: { ...Object.fromEntries(others), ...openedOn } };
     });
   };
   if (readRowRecord(dir)?.openedOn?.[platform] === service) return open();
