@@ -81,13 +81,13 @@ export interface KnownType {
 /**
  * The phone an `up` is for, with the device type it goes by in its config: the one `--device-type` names, else the one its
  * name has already, else what the project's config asks for. The lane's own phone has a type of its own only once one was
- * named for it, as `recorded` tells; until then it goes by the config each time, as a lane with one phone does. A type that
- * was named or that a name has is never swapped for another model.
+ * named for it, as `recorded` tells, or while it has the `company` of another; until then it goes by the config each time, as
+ * a lane with one phone does. A type that was named or that a name has is never swapped for another model.
  */
 export function withType(
   aim: Aim,
   backend: DeviceBackend | undefined,
-  { asked, recorded = {} }: { asked: string | undefined; recorded?: KnownType },
+  { asked, company = false, recorded = {} }: { asked: string | undefined; company?: boolean; recorded?: KnownType },
 ): Typed {
   const mobile = asMobile(aim.config);
   if (!mobile) {
@@ -105,7 +105,7 @@ export function withType(
   const own = aim.screen?.own === true;
   const type = spec?.deviceType ?? (own ? recorded.type : undefined);
   let device: DeviceConfig | null = null;
-  if (phone && !own) device = keptType(backend, aim.name, phone);
+  if (phone && (!own || company)) device = keptType(backend, aim.name, phone);
   else if (type !== undefined) device = { ...mobile.app.device, type, strict: true };
   if (device === null) return { aim, asked: null };
   return { aim: { ...aim, config: { ...mobile, app: { ...mobile.app, device } } }, asked: spec };

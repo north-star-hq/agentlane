@@ -37,7 +37,7 @@ import {
   requireEmulatorBooted,
   restoreReverse,
 } from '../devices/android.ts';
-import type { DeviceSpec } from '../devices/backend.ts';
+import type { DeviceSpec, Platform } from '../devices/backend.ts';
 import { pinBundler } from '../devices/bundler.ts';
 import { requireInstalled } from '../devices/common.ts';
 import { dialDefaults, writeDialDefaults } from '../devices/dial.ts';
@@ -89,7 +89,7 @@ import { keepTouching, laneHasEnded, recordCall } from '../registry/touch.ts';
 import type { ClaimedDevice, Lane, LaneRef } from '../registry/types.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { explainInspection, inspectService } from '../services/services.ts';
-import { aimUp, appOn, goesOnOwnRow, seenFrom, type Aim } from './aim.ts';
+import { aimUp, goesOnOwnRow, seenFrom, type Aim } from './aim.ts';
 import {
   changeRowRecord,
   changeUpRecord,
@@ -107,6 +107,7 @@ import {
   readOnRecord,
   readRowRecord,
   readUpRecord,
+  startsSignedOut,
   stillRuns,
   sameStamp,
   upEnded,
@@ -114,9 +115,10 @@ import {
   upStarting,
   withoutPhone,
   writeOnRecord,
-  type Apart,
   type AppStamp,
+  type BuildTime,
   type FileStamp,
+  type OnRecord,
   type UpFor,
   type UpRecord,
 } from './lane-files.ts';
@@ -131,7 +133,7 @@ import {
   type LaneServices,
 } from './lane-services.ts';
 import { rememberAnswers } from './answers.ts';
-import { apartFrom, clearAppData, hasOwnData, samePhones, type UpPhone } from './apart.ts';
+import { clearAppData, hasCompany, isSecond, phonesOf, samePhones, type UpPhone } from './apart.ts';
 import { runSetupHook } from './cut-install.ts';
 import type { EnvDeps } from './deps.ts';
 import { checkedOf } from './checked.ts';
@@ -158,7 +160,7 @@ import { phoneOf, refuseOtherType, typeOf, withType } from './phone-type.ts';
 import { clearDeviceState, type Teardown } from './release.ts';
 import { createResources, tearDownEndedResources } from './resources.ts';
 import { startSharedForLane, type SharedStarted } from './shared.ts';
-import { builtFrom, buildOf } from './shared-build.ts';
+import { buildOf } from './shared-build.ts';
 import {
   bootSimulator,
   describeServices,
@@ -320,8 +322,18 @@ interface DeviceCtx extends Ctx {
   config: MobileConfig;
   /** Set for a first up, whose config takes the app's bundle id from its build. */
   first?: FirstUp<WorkedOutIos>;
+}
+
+/** A phone that `up` brings up, among the lane's others. */
+interface PhoneCtx extends DeviceCtx {
+  /** The name `--on` takes. */
+  name: string;
   /** The lane's other phones for the same app and platform, as they are now. */
   same: () => UpPhone[];
+  /** Whether the lane had, or had had, another phone of this platform as it was given this one. */
+  company: boolean;
+  /** Whether this phone was put away and comes back now. */
+  returning: boolean;
 }
 
 function say({ deps, command, prefix }: Pick<Ctx, 'deps' | 'command' | 'prefix'>, line: string): void {
@@ -415,7 +427,7 @@ async function requireAppOnDevice(target: Target, bundleId: string): Promise<voi
  */
 function recordApp(
   ctx: DeviceCtx,
-  installed: { file: string; stamp: FileStamp; from?: string | null } | { notFound: string } | null,
+  installed: { file: string; stamp: FileStamp; built?: BuildTime | null } | { notFound: string } | null,
 ): void {
   const device = ctx.row.device?.id;
   const { bundleId } = ctx.config.app;
@@ -423,13 +435,13 @@ function recordApp(
     const next = { ...record, updatedAt: ctx.deps.clock.now() };
     delete next.app;
     delete next.appStamp;
-    delete next.appFrom;
+    delete next.built;
     delete next.appNotFound;
     if (installed && 'notFound' in installed) next.appNotFound = { file: installed.notFound, bundleId };
     else if (installed && device !== undefined) {
       next.app = installed.file;
       next.appStamp = { ...installed.stamp, device, bundleId };
-      if (typeof installed.from === 'string') next.appFrom = installed.from;
+      if (installed.built) next.built = installed.built;
     }
     return next;
   });
@@ -445,10 +457,10 @@ function settleBundleId(ctx: DeviceCtx, first: FirstUp<WorkedOutIos>, file: stri
   changeRowRecord(ctx.dir, record => ({ ...record, bundleId, updatedAt: ctx.deps.clock.now() }));
 }
 
-async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> {
+async function buildApp(ctx: PhoneCtx, mode: CacheMode): Promise<BuildSummary> {
   const { config, target } = ctx;
   const { output } = config.app;
-  const install = async (file: string, from: string | null = null): Promise<void> => {
+  const install = async (file: string, built: BuildTime | null = null): Promise<void> => {
     if (target.platform === 'ios') {
       const restarted = await restartForServices(target.sim, target.udid, planFor(ctx, readUses(file)), () => {
         requireHeld(ctx);
@@ -464,7 +476,7 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
     requireHeld(ctx);
     await installer(target)(file);
     if (stamp === null) recordApp(ctx, null);
-    else if (await appOnDevice(target, bundleId)) recordApp(ctx, { file, stamp, from });
+    else if (await appOnDevice(target, bundleId)) recordApp(ctx, { file, stamp, built });
     else recordApp(ctx, { notFound: file });
   };
   if (!config.hooks.build) {
@@ -477,23 +489,25 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
   const laneEnv = expo ? { ...ctx.env, ...expoVariables(config, await ctx.deps.toolchain.xcodeVersion()) } : ctx.env;
   const env = config.app.platform === 'android' ? await androidBuildEnvironment(laneEnv, ctx.deps.toolchain) : laneEnv;
   const cacheConfig = config.buildCache;
-  const sharing = output !== null && cacheConfig?.cacheableVariants.includes(config.app.variant) !== true;
+  const sharing = output !== null && !cacheConfig;
   const lent: { by: string | null } = { by: null };
   const build = async (): Promise<string> => {
     requireHeld(ctx);
-    const from = sharing ? await builtFrom(config, ctx.lane.worktree, ctx.deps.env) : null;
-    const made = from === null || mode !== 'use' ? null : buildOf(ctx.same(), from);
+    const others = sharing && mode === 'use' ? ctx.same() : [];
+    const made = await buildOf(others, { config, worktree: ctx.lane.worktree, env: ctx.deps.env });
     if (made) {
-      await install(made.file, from);
+      await install(made.file, made.built);
       lent.by = made.name;
       return made.file;
     }
+    const began = ctx.deps.clock.now();
     if (output === null && !expo) recordApp(ctx, null);
     if (expo) say(ctx, expoBuildNote(builds));
     await hook({ ...ctx, env }, 'build');
+    const ended = ctx.deps.clock.now();
     const app = expo ? builtApp(builds) : output === null ? null : path.resolve(config.dir, output);
     if (app === null) return installedApp(ctx, config.app.bundleId);
-    await install(app, from);
+    await install(app, sharing ? { began, ended } : null);
     return app;
   };
   if (!cacheConfig) {
@@ -546,10 +560,7 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
           }
         : {}),
     });
-  if (!expo) {
-    const result = await run();
-    return lent.by === null ? result : { source: 'lane', name: lent.by };
-  }
+  if (!expo) return run();
   const runExpo = async (): Promise<CachedBuildResult> => {
     const result = await run().catch(async (error: unknown) => {
       if (buildFailed(builds)) await leaveExpoBuilds(builds, ctx.deps.log);
@@ -746,7 +757,6 @@ async function onLaneDevice<T>(deps: EnvDeps, row: Lane, config: MobileConfig, w
       ...rowOnLane(lane, row, config, { name: beside?.name ?? config.platform, state, base: deps.env }),
       config,
       target: deviceTarget(deps, config, row),
-      same: () => [],
     });
   } finally {
     registry.close();
@@ -835,7 +845,7 @@ interface Booted {
 type Booting = Promise<Booted | { ok: false; error: unknown }>;
 
 async function deviceSteps(
-  ctx: DeviceCtx,
+  ctx: PhoneCtx,
   run: Run,
   options: UpOptions,
   booting: Booting,
@@ -852,9 +862,11 @@ async function deviceSteps(
     `boot: ${row.device?.name ?? udid} ${booted.detail}${approval?.changed ? `, ${ctx.config.app.scheme ?? ''}:// approved before boot` : ''} (${seconds(booted.ms)}${setup ? ', alongside setup' : ''})`,
   );
 
-  const apart = readRowRecord(dir)?.apart ?? null;
-  const fresh = apart !== null && (await ownAppData(ctx, run, apart));
-  const signs = ctx.config.hooks.signin !== undefined && apart?.signedOut !== true;
+  const record = readRowRecord(dir);
+  const second = startsSignedOut(record, target.platform);
+  const signs = ctx.config.hooks.signin !== undefined && (!second || record?.hookSignsIn === true);
+  const returning = ctx.returning || record?.app !== undefined;
+  const fresh = await ownAppData(ctx, run, second);
   const build = await run.step('build', () => buildTurn(ctx, run)(() => buildApp(ctx, options.cacheMode)), describeBuild);
   const { config } = ctx;
   if (target.platform === 'ios' && build.source !== 'installed') {
@@ -971,50 +983,70 @@ async function deviceSteps(
     if (signs) await keepDeviceNetwork(ctx, wanted, 'the driver started');
     else await relaunchIfDropped('the driver started');
   }
-  const signedOut = apart?.signedOut === true ? describeSignedOut(ctx, { fresh, waking: options.waking === true }) : null;
-  return { build, signedOut };
+  return { build, signedOut: describeSignIn(ctx, { fresh, second, signs, returning, waking: options.waking === true }) };
 }
 
-/** What the caller hears of a phone the signin hook did not run on, and how to have it run; null when that is as it was. */
-function describeSignedOut(ctx: DeviceCtx, { fresh, waking }: { fresh: boolean; waking: boolean }): string | null {
-  const name = ctx.env[ON_ENV] ?? '';
-  const hook = ctx.config.hooks.signin !== undefined;
-  if (!fresh && (waking || !hook)) return null;
-  const how = `${upForRow(ctx.registry.dir, ctx.row, 'phone')} --signin`;
-  const state = waking
-    ? `${name} came back without the data its app had, any sign-in included, since another lane has used its device or it got another one`
-    : !fresh
+/** What the caller hears of a phone that lost its data, or that the signin hook left out; null when it is as it was. */
+function describeSignIn(
+  { name, config, registry, row }: PhoneCtx,
+  {
+    fresh,
+    second,
+    signs,
+    returning,
+    waking,
+  }: { fresh: Fresh; second: boolean; signs: boolean; returning: boolean; waking: boolean },
+): string | null {
+  const hook = config.hooks.signin !== undefined;
+  const lost = fresh === 'cleared' && returning;
+  const gone = `${name} came back without the data its app had, any sign-in included, since another lane has used its device or it got another one`;
+  if (signs || !second) return lost ? `${gone}${signs ? '; the signin hook has signed it in again' : ''}` : null;
+  if (fresh === 'kept' && (waking || !hook)) return null;
+  const how = `${upForRow(registry.dir, row, 'phone')} --signin`;
+  const state = lost
+    ? gone
+    : fresh === 'kept'
       ? `${name} kept the data its app had, and the signin hook did not run there`
       : hook
         ? `${name} is signed out, since the signin hook runs by itself only for an app's first phone on each platform, so that no two get its user`
         : `${name} starts with no data in its app, as a phone nobody has used`;
   if (!hook) return state;
-  return `${state}\n${fresh ? 'sign in there through the app, or ' : 'to '}run the hook for it, which sees ${ON_ENV}=${name}: ${how}`;
+  return `${state}\n${fresh === 'kept' ? 'to ' : 'sign in there through the app, or '}run the hook for it, which sees ${ON_ENV}=${name}: ${how}`;
 }
 
+/** What became of the data the app had on a phone: `kept`, or `cleared` as someone else's, or as that of an `other app` before. */
+type Fresh = 'kept' | 'cleared' | 'other app';
+
 /**
- * Has the app on a phone that stands apart from the lane's others start with no data but its own, and says whether that
- * took any away: what is on a pool device may be another lane's, or that of the lane's other phone, signed in as somebody.
+ * Has the app on a phone start with no data but its own. What is on a pool device may be another lane's, or that of another
+ * of the lane's people, signed in as somebody. A lane's only phone, as long as it has had no other, takes its device as it
+ * is. While the data is cleared the phone can't be given back, and it is left alone once the lane has lost it all the same.
  */
-async function ownAppData(ctx: DeviceCtx, run: Run, apart: Apart): Promise<boolean> {
-  const { config, dir, registry, row, target } = ctx;
-  const device = deviceOf(row).id;
-  const mine = hasOwnData(apart, device, registry);
+async function ownAppData(ctx: PhoneCtx, run: Run, second: boolean): Promise<Fresh> {
+  const { config, dir, registry, row, target, name, ref } = ctx;
   const { bundleId } = config.app;
-  if (!mine) {
+  const data = registry.dataOn(row.id);
+  if (data.of === 'every' || (data.of === 'these' && data.apps.includes(bundleId))) return 'kept';
+  const clears = second || ctx.company;
+  if (clears) {
+    const held = () => {
+      requireHeld(ctx);
+    };
+    const clearing = { scratch: dir, keepApp: !config.hooks.build, keychain: data.of === "another's", held };
     await run.step(
       'app data',
-      async () => {
-        requireHeld(ctx);
-        recordApp(ctx, null);
-        return clearAppData(target, bundleId, { scratch: dir, keepApp: !config.hooks.build });
-      },
+      () =>
+        registry.inTurn(ref.id, name, () => {
+          held();
+          recordApp(ctx, null);
+          return clearAppData(target, bundleId, clearing);
+        }),
       found => `${bundleId} starts with none on ${deviceOf(row).name}${found ? ', which had some from an earlier use' : ''}`,
     );
   }
-  const data = { device, hands: registry.handsOf(device) };
-  changeRowRecord(dir, record => ({ ...record, apart: { ...apart, data }, updatedAt: ctx.deps.clock.now() }));
-  return !mine;
+  registry.takeData(row, clears ? bundleId : null);
+  if (!clears) return 'kept';
+  return data.of === 'these' ? 'other app' : 'cleared';
 }
 
 function missingEnvNotes({ config, lane }: Ctx): string[] {
@@ -1129,8 +1161,6 @@ async function leaveEndedLane(ctx: Ctx): Promise<Refusal | null> {
 
 interface BrowserWish {
   driverChanged: boolean;
-  /** The project's whole config, whichever app the browser opens. */
-  project: ProjectConfig;
   name: string;
   /** Whether `up` was asked to run the signin hook on it. */
   asked: boolean;
@@ -1139,28 +1169,12 @@ interface BrowserWish {
 
 const TRACE_NOTE = "; the driver's actions are traced from here, and the trace is kept when a command under exec fails";
 
-/**
- * Whether the browser at work was added beside another on the same website, which is for a second user then. It is noted
- * in the browser's record, since it stays so once the other is given back.
- */
-function isForAnotherUser({ registry, ref, row, dir }: Ctx, project: ProjectConfig): boolean {
-  if (row.id === ref.id) return false;
-  const record = readRowRecord(dir);
-  if (record && 'name' in record && record.startsSignedOut) return true;
-  const browsers = registry.screens(ref.id).filter(s => s.platform === WEB_PLATFORM);
-  const at = browsers.findIndex(s => s.row.id === row.id);
-  const [mine] = browsers.slice(at);
-  const second = mine !== undefined && browsers.slice(0, at).some(s => appOn(project, s) === appOn(project, mine));
-  if (second) changeRowRecord(dir, known => ('name' in known ? { ...known, startsSignedOut: true } : known));
-  return second;
-}
-
 /** Opens the web app in the browser at work and signs it in; returns what an agent has to hear of one left signed out. */
 async function browserSteps(
   ctx: Ctx,
   run: Run,
   tools: BrowserTools,
-  { driverChanged, project, name, asked, justAdded }: BrowserWish,
+  { driverChanged, name, asked, justAdded }: BrowserWish,
 ): Promise<string | null> {
   const { row, deps } = ctx;
   if (!hasBrowser(row)) throw new Error(`lane ${row.id} holds no browser`);
@@ -1183,7 +1197,7 @@ async function browserSteps(
     async () => {
       ctx.registry.touch(ctx.ref, 'up: browser');
       const { browser, left } = await readyBrowser(browserCtx, deps.clock, driverChanged);
-      const forAnother = isForAnotherUser(ctx, project);
+      const forAnother = startsSignedOut(readRowRecord(ctx.dir), WEB_PLATFORM);
       const plan = await planSignIn(browser, { hook: hasHook, asked, forAnother });
       const done = await openWebApp(browserCtx, browser, plan.how);
       if (forAnother) startSignedOut(browser);
@@ -1295,6 +1309,8 @@ interface Wanted {
   placed: () => void;
   /** The device type `--device-type` names; null without one. */
   type: DeviceSpec | null;
+  /** Whether the lane has, or has had, another phone of the platform. */
+  company: boolean;
 }
 
 /**
@@ -1304,7 +1320,7 @@ interface Wanted {
  */
 async function place(
   registry: Registry,
-  { owner, worktree, projectRoot, waitMs, services, aim, type, placed }: Wanted,
+  { owner, worktree, projectRoot, waitMs, services, aim, type, company, placed }: Wanted,
   held: Held | null,
   made: (lane: LaneRef | null) => void,
 ): Promise<Placed> {
@@ -1312,10 +1328,11 @@ async function place(
   const web = aim?.config.platform === WEB_PLATFORM ? aim.config.web : null;
   const there = held?.screens.find(s => s.name === aim?.name);
   if (aim && type) refuseOtherType(aim.name, phoneOf(there), type);
-  const others = mobile !== null && held?.screens.some(s => s !== there && s.platform === mobile.platform) === true;
   const device = mobile && {
     platform: mobile.platform,
-    prefer: others ? phoneOf(there)?.name : undefined,
+    prefer: company ? phoneOf(there)?.name : undefined,
+    clears: company,
+    settlesData: true,
     deviceType: mobile.app.device.type,
     runtime: mobile.app.device.runtime,
     strict: mobile.app.device.strict,
@@ -1652,6 +1669,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     const beside = aim.screen && !aim.screen.own ? readOnRecord(laneDir(state, aim.screen.row.id)) : null;
     const typed = withType(aim, kind === WEB_PLATFORM ? undefined : deps.devices[kind], {
       asked: options.deviceType,
+      company: hasCompany(recorded, held?.screens ?? [], kind, aim.name),
       recorded: { type: known ? recorded?.deviceType : undefined, phone: beside?.phone },
     });
     aim = typed.aim;
@@ -1767,22 +1785,37 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     const before = waking ? null : (aim?.screen?.row ?? held?.lane ?? null);
     const made: { lane: LaneRef | null } = { lane: null };
     /** Records that this up starts for what it was given, before any other `up` is given the same, and returns the record before. */
-    const noteStarting = ({ lane, row, created }: Placed): UpRecord | null => {
+    const noteStarting = ({ lane, row, created, added }: Placed): UpRecord | null => {
       const dir = laneDir(state, lane.id);
       const now = deps.clock.now();
       const stays = (stamp: AppStamp) => keepsStamp(stamp, before, woken.length > 0, row, options.stampOfWake);
       const previous = readUpRecord(dir);
-      const screens = registry.screens(lane.id);
-      const apartNow = (known: Pick<UpRecord, 'apart'> | null): Pick<UpRecord, 'apart'> => {
-        if (!mobile) return {};
-        const apart = apartFrom(samePhones(located, screens, state, { row, config }), known, options.signin === true);
-        return apart ? { apart } : {};
+      const { platform: kind, appName } = config;
+      /** Who a phone or browser is for is `settled` with its first `up`, and stays so when the one before it is given back. */
+      const signsIn = (
+        record: UpRecord | OnRecord | null,
+        settled: boolean,
+      ): Pick<UpRecord, 'startsSignedOut' | 'hookSignsIn'> => {
+        const starts = new Set(record?.startsSignedOut);
+        let byHook = record?.hookSignsIn === true;
+        if (kind !== null && !settled) {
+          if (mobile) byHook = false;
+          if (isSecond(located, registry.screens(lane.id), state, { row: row.id, platform: kind, appName })) starts.add(kind);
+          else starts.delete(kind);
+        }
+        if (mobile && options.signin === true && starts.has(mobile.platform)) byHook = true;
+        return { ...(starts.size > 0 ? { startsSignedOut: [...starts] } : {}), ...(byHook ? { hookSignsIn: true } : {}) };
       };
+      if (mobile && added) {
+        const [first, ...others] = phonesOf(held?.screens ?? [], mobile.platform);
+        const alone = first && others.length === 0 && !hasCompany(previous, [], mobile.platform, first.name) ? first.row : null;
+        if (alone && registry.screens(lane.id).some(s => s.row.id === alone.id)) registry.takeData(alone, null);
+      }
       if (row.id === lane.id) {
         const madeLane = created || previous?.unwritten?.madeLane === true;
         changeUpRecord(dir, record => ({
           ...ownRecord(record, { lane: lane.id, config, mobile, now, stays, deviceType: type?.deviceType }),
-          ...apartNow(record && mobile && ownPlatforms(record).includes(mobile.platform) ? record : null),
+          ...signsIn(record, kind !== null && ownPlatforms(record).includes(kind)),
           ...(first ? { unwritten: { madeLane } } : {}),
           ...upStarting(record, config.platform, me, attempt.run),
         }));
@@ -1801,9 +1834,8 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
             bundleId: mobile?.app.bundleId ?? null,
             launch: mobile?.app.launch ?? null,
             ...(row.device ? { phone: typeOf(row.device) } : {}),
-            ...(record?.startsSignedOut ? { startsSignedOut: true } : {}),
+            ...signsIn(record, record !== null),
             ...keptFacts(record, stays),
-            ...apartNow(record),
             ...upStarting(record, upFor.platform, me, attempt.run),
             updatedAt: now,
           });
@@ -1828,10 +1860,16 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
             return await claiming(async () => {
               const lane = held && registry.rowOf(held.lane);
               const there = lane && { lane, screens: registry.screens(lane.id) };
-              const got = await place(registry, { ...wanted, services: needed(recordNow()), aim, type }, there, ref => {
+              const known = recordNow();
+              const mine = rowDirNow();
+              const company =
+                aim !== null &&
+                (hasCompany(known, there?.screens ?? [], aim.config.platform, aim.name) ||
+                  (mine !== null && startsSignedOut(readRowRecord(mine), aim.config.platform)));
+              const got = await place(registry, { ...wanted, services: needed(known), aim, type, company }, there, ref => {
                 made.lane = ref;
               });
-              return { ...got, previous: noteStarting(got) };
+              return { ...got, company, previous: noteStarting(got) };
             });
           } finally {
             stop?.();
@@ -1873,8 +1911,14 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     const mine = placed.created || leftover;
     if (first) firstLane = { ctx, own: mine };
     const firstApp = first && isIosStart(first) ? { first } : {};
-    const same = () => samePhones(located, registry.screens(lane.id), state, { row, config });
-    const device: DeviceCtx | null = mobile && target ? { ...ctx, config: mobile, target, same, ...firstApp } : null;
+    const phone = (platform: Platform, name: string): Pick<PhoneCtx, 'name' | 'same' | 'company' | 'returning'> => ({
+      name,
+      same: () => samePhones(located, registry.screens(lane.id), state, { row: row.id, platform, appName: config.appName }),
+      company: placed.company,
+      returning: waking || (aim?.screen?.park ?? null) !== null,
+    });
+    const device: PhoneCtx | null =
+      mobile && target && upFor ? { ...ctx, config: mobile, target, ...phone(mobile.platform, upFor.name), ...firstApp } : null;
     const beforeResources: Ctx = { ...ctx, env: seen({ ...lane, resources: [] }).env };
     const turn = lanesTurn(deps, me, seat, lane, run);
     const whole = (): Whole => {
@@ -2000,7 +2044,6 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       if (config.platform === WEB_PLATFORM) {
         signedOut = await browserSteps(ctx, run, browsers, {
           driverChanged: placed.replacedDriver !== null,
-          project: project(),
           name: upFor?.name ?? WEB_PLATFORM,
           asked: options.signin === true,
           justAdded: placed.added !== null,
@@ -2078,7 +2121,7 @@ function hasOwn(record: UpRecord | null, park: LanePark): boolean {
   return park.restarts.device !== null || ownPlatforms(record).length > 0;
 }
 
-type Facts = Pick<UpRecord, 'pinned' | 'reversed' | 'installed' | 'app' | 'appStamp' | 'appFrom' | 'appNotFound'>;
+type Facts = Pick<UpRecord, 'pinned' | 'reversed' | 'installed' | 'app' | 'appStamp' | 'built' | 'appNotFound'>;
 
 /** What an earlier `up` noted of the app on the phone at work, which this one goes on from: `stays` says whether a stamp still holds. */
 function keptFacts(record: Facts | null, stays: (stamp: AppStamp) => boolean): Facts {
@@ -2088,7 +2131,7 @@ function keptFacts(record: Facts | null, stays: (stamp: AppStamp) => boolean): F
     ...(record?.app === undefined ? {} : { app: record.app }),
     ...(record?.appNotFound === undefined ? {} : { appNotFound: record.appNotFound }),
     ...(record?.appStamp !== undefined && stays(record.appStamp) ? { appStamp: record.appStamp } : {}),
-    ...(record?.appFrom === undefined ? {} : { appFrom: record.appFrom }),
+    ...(record?.built === undefined ? {} : { built: record.built }),
   };
 }
 
@@ -2126,7 +2169,6 @@ function ownRecord(
     launch: mobile?.app.launch ?? previous?.launch ?? null,
     ...keptFacts(previous, at.stays),
     ...(deviceType === undefined ? {} : { deviceType }),
-    ...(mobile === null && previous?.apart !== undefined ? { apart: previous.apart } : {}),
     ...(mobile === null && previous?.installed !== undefined ? { installed: previous.installed } : {}),
     updatedAt: now,
   };

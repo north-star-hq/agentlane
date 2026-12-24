@@ -458,7 +458,7 @@ test('a second call for a name waits until the first has its phone ready, and ge
     const add = (self: ProcessIdentity, prepare?: () => Promise<string[]>) =>
       w.registry({ self }).addScreen(refOf(lane), {
         name: 'android',
-        device: { platform: 'android', ...(prepare ? { prepare } : {}) },
+        device: { platform: 'android', clears: true, ...(prepare ? { prepare } : {}) },
       });
     const startTimes = w.procs.startTimes.bind(w.procs);
     for (const fails of [true, false]) {

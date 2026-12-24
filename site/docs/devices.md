@@ -81,10 +81,10 @@ npx agentlane look --on small
 npx agentlane release --on small                                                             # gives it back
 ```
 
-- **Its type.** `--device-type` gives exactly that type or none: a full pool replaces a free device of another type, as with `strict`, and never hands you another model. Without it, the second phone is what the project's config asks for. A name keeps its phone's type, so `up --on small` brings a small one back, also after the lane was parked or when that simulator is gone. Asking for another type under the same name is refused. `release --on small` frees the name.
+- **Its type.** `--device-type` gives exactly that type or none: a full pool replaces a free device of another type, as with `strict`, and never hands you another model. Without it, the second phone is what the project's config asks for. A name keeps its phone's type, so `up --on small` brings a small one back, also after the lane was parked or when that simulator is gone. While the lane has two, the first phone keeps its type too. Asking for another type under the same name is refused. `release --on small` frees the name.
 - **Signed out.** A second phone for the same app and platform starts signed out, and the end of `up` says so. Most `signin` hooks know one test user, who would then be on both phones. Sign in by hand, or run `up --on small --signin`: the hook gets the phone's name as [`AGENTLANE_ON`](environment.md#only-in-some-commands), so it can pick another user, and from then on it runs for that phone on every `up`. `device reset-app --on small` leaves a phone that starts signed out signed out.
-- **Its data.** Before it installs the app there, `up` removes what an earlier use left on that phone: the app with its data and, on a simulator, the defaults written for it with `simctl spawn` and the whole keychain. A sign-in made there by hand stays until you give the phone back, also when the lane was parked. If another lane used that device meanwhile, or the phone comes back on another one, its data is gone, and the call that brings it back says so. Cookies in Safari or Chrome are not removed, so a sign-in page the app opens in the browser may still know somebody.
-- **One build.** Both phones get the same build. Without a [build cache](build-cache.md), `up` installs what the lane's other phone runs when nothing git tracks or would track has changed since, and the build hook doesn't run again. Files git ignores, such as `.env`, aren't looked at: `--no-cache` builds anyway.
+- **Its data.** With two phones in the lane, neither starts with what somebody else left on its device. Before `up` installs the app there, it removes the app with its data and, on a simulator, the defaults written for it with `simctl spawn` and the whole keychain. A sign-in made by hand stays until you give the phone back, also when the lane was parked. If another lane used that device meanwhile, or the phone comes back on another one, its data is gone. The call that brings it back says so, for the first phone too. Cookies in Safari or Chrome are not removed, so a sign-in page the app opens in the browser may still know somebody.
+- **One build.** Both phones get the same build. Without a [build cache](build-cache.md), `up` installs what the lane's other phone runs when nothing git tracks or would track has changed since, and the build hook doesn't run again. Files git ignores, such as `.env`, aren't looked at: `--no-cache` builds anyway. With a build cache, a variant that `cacheableVariants` leaves out is built for each phone.
 
 A platform's name stands for the only phone of that platform, whatever that one is called. With two, it stands for the one called that, such as `ios`. When neither is, commands refuse it and list the names.
 
@@ -306,17 +306,17 @@ On a simulator it:
 
 1. Stops the app, and waits until it is gone.
 2. Copies the build installed on the simulator, removes the app and installs that copy again, so its data, preferences and saved state go, and `doctor` still finds the build `up` installed.
-3. Resets the simulator's keychain. That deletes every app's keychain items on the simulator, not only yours.
+3. Resets the simulator's keychain. That deletes every app's keychain items on the simulator, not only yours. On [a second phone](#two-phones-of-one-platform) that starts signed out, it also deletes the defaults written for the app with `simctl spawn`, which outlast it.
 4. Restarts SpringBoard while the app is stopped, so SpringBoard gives the app a new scene, and waits until SpringBoard can launch apps again.
 5. Sets the location again, and launches the app as `up` does, with the bundler pin and dials `up` keeps in the app's preferences.
-6. Runs the project's `signin` hook, as `up` does after its launch, when the project has one.
+6. Runs the project's `signin` hook where `up` does, when the project has one.
 
 On an emulator it:
 
 1. Stops the app.
 2. Clears its data with `pm clear`, so its files, preferences and caches go. That also takes back its runtime permissions, including any that `device permission grant` gave it. `up` grants none, so `reset-app` grants none back, and a test that needs one grants it again afterwards.
 3. Launches the app as `up` does: the dev client through its link, a `bundler-pin` app over the `adb reverse` rule `up` put in place, or the `launch` hook, each with the dials as intent extras.
-4. Runs the project's `signin` hook, as `up` does after its launch, when the project has one.
+4. Runs the project's `signin` hook where `up` does, when the project has one.
 
 It prints what it did, that it installed the lane's build when the app was missing, and how long it took. Afterwards the app is as `up` leaves it, and `doctor` reads as it did before, or as it did after `up` when `reset-app` installed the missing app. On a simulator, a `reset-app` stopped after it removes the app and before it installs it again, as by Ctrl-C, leaves the app removed. The next `reset-app` installs the build `up` installed while that build is unchanged, and refuses otherwise. With a build hook, the next `up` installs the app again too. With no build hook, put back the copy of the build `reset-app` keeps in a `reset-app-` folder inside the lane's log folder, which `AGENTLANE_LOGS` names: `agentlane exec -- sh -c 'xcrun simctl install "$AGENTLANE_DEVICE" "$AGENTLANE_LOGS"/reset-app-*/*.app'`, then `agentlane up` launches it. A `reset-app` stopped while it installs a missing app leaves the app missing or installed, and running `reset-app` again finishes the job.
 

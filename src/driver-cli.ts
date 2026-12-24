@@ -78,7 +78,7 @@ import { formatTime, shellQuote } from './registry/format.ts';
 import { NotClaimed, Refusal, UsageError } from './registry/refusal.ts';
 import { touchLane } from './registry/touch.ts';
 import type { Lane } from './registry/types.ts';
-import { laneDir, readRowRecord, upPlatforms, type OnRecord, type UpRecord } from './up/lane-files.ts';
+import { laneDir, readRowRecord, startsSignedOut, upPlatforms, type OnRecord, type UpRecord } from './up/lane-files.ts';
 import { upAppFile, upInstallsFix } from './up/up-app.ts';
 import { SWEEP_INTERVAL_MS } from './up/sweep.ts';
 import type { LaneWaker } from './up/wake.ts';
@@ -1231,7 +1231,7 @@ async function laneApp(deps: DriverCliDeps, resolved: CallerLane, platform: Plat
     ...(config.hooks.signin && signIn
       ? {
           signIn: async () => {
-            if (record.apart?.signedOut) {
+            if (startsSignedOut(record, platform) && record.hookSignsIn !== true) {
               const again = `${upIt()} --signin`;
               return `left it signed out, as up does on a second phone for the same app: ${again}   (runs the signin hook here)`;
             }
