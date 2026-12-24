@@ -50,7 +50,7 @@ A second one for the same app starts signed out, because it is there for someone
 
 From then on say which one you mean: `--on <name>` on `look`, `run`, `screenshot`, `exec` and the rest, or `on` in the tools. A call that fits several and names none does nothing and lists the names. Answers start with the name, so read whose screen it is before you act on it.
 
-- `look --on all` reads every screen at once, and `look --on buyer --wait-for "Accepted"` answers when the other side's action arrives. That is the proof that it arrived live; a reload would hide that it didn't.
+- `look --on all` reads every screen at once, and `look --on seller --wait-for "Order received"` answers when the other side's action arrives. That is the proof that it arrived live; a reload would hide that it didn't.
 - `run <flow> --on ios,android` and `exec --on ios,android -- <command>` do the same on each at the same time. The data is shared, so give each its own test user (`--env ios:EMAIL=...`), and run tests that reset the data one after the other.
 - When an answer says a phone lost its data or came back at the start, sign in there again before you go on. Your steps from before are gone from that phone.
 - A lane can come back from parking without a phone, when the Mac has no room for it. `status` shows it as `not up`. Run the `up` the answer prints to get it back, or `release --on` it to go on without.
