@@ -433,7 +433,7 @@ test('two iPhones coming up at once lose none of the settings that every simulat
     shared = [...read, udid];
     await writeHardwareKeyboard(udid, connected);
   };
-  const ups = [{ ...OPTIONS, platform: 'ios' } as const, { ...OPTIONS, platform: 'ios', on: 'tablet' } as const];
+  const ups = ['ios', 'tablet'].map(on => ({ ...OPTIONS, platform: 'ios', on }) as const);
   const [ios, tablet] = await Promise.all(ups.map(options => up(w.deps(), options)));
   assert.ok(ios && tablet);
   assert.deepEqual([failures(ios), failures(tablet)], ['', '']);
