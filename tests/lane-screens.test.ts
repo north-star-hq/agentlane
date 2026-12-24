@@ -11,7 +11,7 @@ import { ownerKey, type Owner } from '../src/registry/owner.ts';
 import { databasePath } from '../src/registry/paths.ts';
 import { Refusal, UsageError } from '../src/registry/refusal.ts';
 import type { LaneScreen } from '../src/registry/screens.ts';
-import { recordCall } from '../src/registry/touch.ts';
+import { laneLastCall, recordCall } from '../src/registry/touch.ts';
 import type { Lane, LaneRef } from '../src/registry/types.ts';
 import { runRegistryCommand, type CliDeps } from '../src/registry-cli.ts';
 import { realServiceSystem } from '../src/services/system.ts';
@@ -154,6 +154,25 @@ async function several(w: World, owner: Owner = claude(w, 'session-1')): Promise
           .map(r => String(r.name)),
       ),
   };
+}
+
+/**
+ * How long each row of the lane has gone unused, whether it is held, and its owner's pid, as the sweep of agentlane 0.8.0
+ * or earlier reads them: it judges each row by itself, and parks or ends one that looks unused or without its owner.
+ */
+function judgedAlone(s: Several): { idle: number; held: boolean; owner: number }[] {
+  const rows = readRegistry(s.w.dir, db =>
+    db
+      .prepare(
+        `SELECT id, token, last_used_at, owner_pid, EXISTS (SELECT 1 FROM holds h WHERE h.claim_id = c.id
+           AND h.owner_key = c.owner_key AND h.until > ?) AS held FROM claims c`,
+      )
+      .all(s.w.clock.now()),
+  );
+  return rows.map(r => {
+    const row = { id: String(r.id), token: String(r.token), lastUsedAt: Number(r.last_used_at) };
+    return { idle: s.w.clock.now() - laneLastCall(s.w.dir, row), held: r.held === 1, owner: Number(r.owner_pid) };
+  });
 }
 
 const ALL_RUNNING = ['ios running', 'android running', 'seller running', 'small running'];
@@ -317,8 +336,14 @@ test('a lane whose calls all go to one of its phones keeps them all, and once no
       assert.deepEqual((await s.sweep()).outcomes, []);
     }
     assert.deepEqual(s.screens(), ALL_RUNNING, 'a phone was put away while its lane was in use');
+    const inUse = { idle: 0, held: false, owner: s.owner.process?.pid ?? 0 };
+    assert.deepEqual(judgedAlone(s), Array(4).fill(inUse), 'an older version would put a phone of a lane in use away');
+    await w.clock.advance(5 * MINUTE_MS);
+    w.registry().touch(refOf(s.small.row), 'tap');
+    assert.deepEqual(judgedAlone(s), Array(4).fill(inUse));
 
     w.registry().keep(refOf(s.lane), 'demo', 60 * MINUTE_MS);
+    assert.deepEqual(judgedAlone(s), Array(4).fill({ ...inUse, held: true }));
     await w.clock.advance(PARK_MS + MINUTE_MS);
     await s.sweep();
     assert.deepEqual(s.screens(), ALL_RUNNING, 'a held lane gave back a phone');
@@ -500,6 +525,8 @@ test('a session that comes back through an older version first still has every p
     assert.deepEqual((await s.sweep()).found, []);
     assert.equal(w.registry().takeBack(back, s.folder)?.id, s.lane.id);
     assert.deepEqual(s.screens(), ALL_RUNNING);
+    const owned = { idle: 0, held: false, owner: back.process?.pid ?? 0 };
+    assert.deepEqual(judgedAlone(s), Array(4).fill(owned), 'an older version would end a phone of a lane its session took back');
     await w.clock.advance(PARK_MS - OWNER_CHECK_MS);
     asAnOlderVersion(w, db => db.prepare('UPDATE claims SET last_used_at = ? WHERE id = ?').run(w.clock.now(), s.lane.id));
     await w.clock.advance(OWNER_CHECK_MS);

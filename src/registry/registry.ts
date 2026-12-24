@@ -3584,7 +3584,7 @@ export class Registry {
         const gone = readCheck(db, laneId, text(lane, 'owner_key'))?.gone;
         if (!gone || gone.reaper) return null;
       } else {
-        if ([lane, ...besideRows(db, laneId)].some(r => int(r, 'last_used_at') > idleSince)) return null;
+        if (int(lane, 'last_used_at') > idleSince) return null;
         if (readHold(db, laneId, text(lane, 'owner_key'), this.clock.now())) return null;
       }
       const park = readPark(db, ref.id);
