@@ -79,6 +79,8 @@ export interface Checked {
   installed?: InstalledBuild | undefined;
   /** Whether it was put away, to come back when it is next used by name. */
   away?: boolean;
+  /** Whether a call tried in vain to bring it back since. */
+  left?: boolean;
   /** The process of the `up` that still brings it up, while the rest of the lane is checked without it. */
   startedBy?: number;
   /** Whether it was only claimed: no `up` ran for it, so no app is due on it. */
@@ -490,7 +492,9 @@ async function checksOf(deps: EnvDeps, checked: Checked): Promise<Found> {
     return { before: [{ name: 'app', ok: false, detail: config.problem, fix: config.fix }], after: NOTHING_AFTER };
   }
   if (checked.away) {
-    const detail = `${name} was put away to free its room, and comes back when it is next used by name`;
+    const detail = checked.left
+      ? `the lane came back without ${name}, which is not up until its up has brought it back`
+      : `${name} was put away to free its room, and comes back when it is next used by name`;
     return { before: [{ name: 'device', ok: true, warning: true, detail, fix: up }], after: NOTHING_AFTER };
   }
   const mobile = asMobile(config);

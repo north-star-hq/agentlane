@@ -133,13 +133,13 @@ test('of the phones of a parked lane brought back by one up, one that fails leav
   const ios = w.deps().devices.ios as FakeDevices;
   for (const { id } of ios.all()) ios.delete(id);
   ios.failCreate = true;
-  const none = await call(w, 'up', ['--platform', 'ios,android']);
-  assert.equal(none.code, 1, none.err);
+  const one = await call(w, 'up', ['--platform', 'ios,android']);
+  assert.equal(one.code, 1, one.err);
   assert.match(
-    none.err,
-    /\n\nios:\n[^]*create failed[^]*\n\nandroid:\n[^]*give ios back with [^]*\n\nagentlane up: ios and android are NOT ready$/,
+    one.err,
+    /\n\nios:\n[^]*create failed[^]*\n\nandroid:\n[^]*\n\nagentlane up: android is ready, and ios is NOT ready\n/,
   );
-  assert.deepEqual(names(w, lane), ['ios put away', 'android put away'], 'the lane lost a phone it could not have back');
+  assert.deepEqual(names(w, lane), ['ios lost', 'android running']);
 });
 
 test('when the setup hook fails for both phones, no answer tells to give the other one back', async t => {
@@ -203,7 +203,7 @@ test('up --platform ios,android on a lane with one of them, parked or awake, add
   }
 });
 
-test('the phones of a parked lane come back side by side, and with room for one its own comes back', async t => {
+test('the phones of a parked lane come back side by side, and with room for one the phone a call names comes back, or else its own', async t => {
   const w = world(t);
   w.write(PHONES);
   const ran = await call(w, 'up', ['--platform', 'ios,android']);
@@ -228,6 +228,17 @@ test('the phones of a parked lane come back side by side, and with room for one 
   const partly = await call(w, 'exec', ['--', 'true']);
   assert.equal(partly.code, 0, partly.err);
   assert.deepEqual(names(w, lane), ['ios running', 'android put away']);
+
+  for (const [on, code] of [
+    ['android', 0],
+    ['android,ios', 1],
+  ] as const) {
+    await parkIdle(w, lane);
+    const named = await call(w, 'exec', ['--on', on, '--', 'sh', '-c', 'echo "$AGENTLANE_ON" > on.log']);
+    assert.equal(named.code, code, named.err);
+    assert.equal(w.read('on.log').trim(), 'android');
+    assert.deepEqual(names(w, lane), ['ios lost', 'android running'], `exec --on ${on}`);
+  }
 });
 
 test("a look waits for a text on the page of the lane's browser, and ends once the browser is given back", async t => {

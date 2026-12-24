@@ -28,7 +28,7 @@ import type { ProcessTable } from '../processes.ts';
 import { resolveOwner, type Owner } from '../registry/owner.ts';
 import { UsageError } from '../registry/refusal.ts';
 import { LaneToucher } from '../registry/touch.ts';
-import { dataAfter } from '../up/app-data.ts';
+import { dataAfter, onceEach } from '../up/app-data.ts';
 import type { LaneWaker } from '../up/wake.ts';
 
 export interface ToolDefinition {
@@ -378,11 +378,12 @@ export function createToolHandler(context: ToolContext): (name: string, args: Re
       words: { what: name, again: names => again(name, names) },
       counts: true,
     });
+    const heard = new Set<string>();
     const waking: Waking = {
       processes,
       wake: context.wake,
       log: line => process.stderr.write(`${TOOL}: ${line}\n`),
-      say,
+      say: onceEach(heard, say),
     };
     const work = workOf(name, args, called);
     const wait = name === 'look' ? waitIn(args) : null;
@@ -394,7 +395,7 @@ export function createToolHandler(context: ToolContext): (name: string, args: Re
       return result;
     } finally {
       done();
-      const data = dataAfter(called, processes);
+      const data = dataAfter(called, processes, heard);
       for (const note of [...data.lines, ...(await notesAfter(called, began, context))]) after(note);
       if (passed) data.told();
     }

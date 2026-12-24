@@ -30,7 +30,7 @@ import {
   stopClaimedService,
 } from './lane-services.ts';
 import type { EnvDeps } from './deps.ts';
-import { checkVariables } from './exec-up.ts';
+import { checkVariables, insideBringUp } from './exec-up.ts';
 import { startSharedForLane } from './shared.ts';
 import { upForRow } from './up-command.ts';
 import { enterLane } from './wake.ts';
@@ -91,8 +91,9 @@ export async function restart(deps: EnvDeps, names: readonly string[], worktree?
     const unwritten = unwrittenConfig(readUpRecord(laneDir(state, found.id)), deps.system);
     if (unwritten) throw new NotClaimed(`${unwritten.found}, and restart has no service to go by`, unwritten.fix);
     recordCall(state, { id: found.id, token: found.token }, deps.clock.now());
+    const inside = insideBringUp(deps, { state, owner, worktree: folder.worktree });
     const lane = await enterLane(
-      { stateDir: state, processes: deps.processes, clock: deps.clock },
+      { stateDir: state, processes: deps.processes, clock: deps.clock, inside },
       found,
       registry.parkOf(found.id),
       upWaker(deps),

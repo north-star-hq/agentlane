@@ -26,7 +26,7 @@ const CASES: Case[] = [
   [[IOS, AWAY], 'device', [], 'ios or android?'],
   [[LOST, ANDROID], 'device', [], 'ios or android?'],
   [[LOST, ANDROID], 'device', ['android'], 'android'],
-  [[LOST, ANDROID], 'device', ['ios'], 'ios is not up'],
+  [[LOST, ANDROID], 'device', ['ios'], 'ios'],
   [[IOS, WEB, SELLER], 'device', [], 'ios'],
   [[IOS, WEB, SELLER], 'either', [], 'ios or web or seller?'],
   [[IOS, WEB, SELLER], 'browser', [], 'web or seller?'],
@@ -60,8 +60,6 @@ function meant(has: object[], asked: Asked): string {
       return `no ${choice.name}`;
     case 'unfit':
       return `not ${choice.screen.name}`;
-    case 'lost':
-      return `${choice.screen.name} is not up`;
     case 'none':
       return 'nothing fits';
   }

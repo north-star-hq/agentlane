@@ -33,8 +33,8 @@ export interface UpFor {
 
 /**
  * How the last `up` for a phone or browser of a lane went, as far as its lane has to know: `ready` once it ended so, `under
- * way` while it runs, `failed` when it ended otherwise. One beside the lane's own can be `put away`, and starts what it
- * alone needs as it comes back. `gone` is one the lane doesn't have now.
+ * way` while it runs, `failed` when it ended otherwise. One of a lane that has more than its own row can be `put away`, and
+ * starts what it alone needs as it comes back. `gone` is one the lane doesn't have now.
  */
 export type UpStanding = 'ready' | 'under way' | 'failed' | 'put away' | 'gone';
 
@@ -66,6 +66,8 @@ export interface DataNote {
    * of its own before, whose data is `lost`, or is `new`.
    */
   cleared?: 'lost' | 'new';
+  /** Set as `up` gets a phone with data that isn't its own, until it has taken that off. */
+  owed?: boolean;
   /** What a wake told its caller of the data, until a call on the phone goes through. */
   say?: string;
   /** The device whose data a call has told of. */
@@ -451,7 +453,7 @@ export function laneUps(
     const config = known ? configOf(known, platform) : record?.config;
     if (config === undefined) return [];
     const appName = app ?? (known && 'appName' in known ? known.appName : null);
-    const away = !own && state === 'put away';
+    const away = state === 'put away' && (!own || screens.some(screen => !screen.own));
     const opened = known?.openedOn?.[platform];
     const at = away ? 'put away' : state === 'lost' ? 'failed' : standing(known, platform);
     return [{ name, platform, app: appName, config, standing: at, ...(opened === undefined ? {} : { opened }) }];

@@ -197,7 +197,7 @@ test('a look from the CLI and from MCP on a parked device lane gets its simulato
     assert.equal(laneOf(w).device?.id, udid);
   }));
 
-test('on a parked lane with two phones an unnamed call brings back nothing, and a named one the lane and that phone alone', () =>
+test('on a parked lane with two phones an unnamed call brings back nothing, and a named one has the lane brought back for that phone', () =>
   withLane(
     async w => {
       await parked(w, false);
@@ -211,11 +211,13 @@ test('on a parked lane with two phones an unnamed call brings back nothing, and 
         stdin: new PassThrough(),
         output: new PassThrough(),
         processes: systemProcesses,
-        wake: async (row, park, say) => {
-          woken.push(row.id === w.lane.id ? 'the lane' : 'android');
-          if (row.id === w.lane.id) return upWaker(wakeDeps(w))(row, park, say);
-          const lane = { id: w.lane.id, token: w.lane.token };
-          await w.registry().addScreen(lane, { name: 'android', device: { platform: 'android' } });
+        wake: async (row, park, say, call, awake) => {
+          woken.push(`${row.id === w.lane.id ? 'the lane' : row.id} for ${String(call?.names)}`);
+          if (call?.names?.includes('android')) {
+            const lane = { id: w.lane.id, token: w.lane.token };
+            await w.registry().addScreen(lane, { name: 'android', device: { platform: 'android' } });
+          }
+          await upWaker(wakeDeps(w))(row, park, say, call, awake);
         },
       };
       const look = async (...args: string[]) => {
@@ -242,13 +244,13 @@ test('on a parked lane with two phones an unnamed call brings back nothing, and 
 
       const first = await look('--on', 'ios');
       assert.match(first.said, /^ios:\n"Settings"$/m, first.said);
-      assert.deepEqual(woken, ['the lane']);
+      assert.deepEqual(woken, ['the lane for ios']);
 
       await parked(w);
       woken.length = 0;
       const second = await look('--on', 'android');
       assert.match(second.said, /^android:\n\[app\] "Expo Example"$/m, second.said);
-      assert.deepEqual(woken, ['the lane', 'android']);
+      assert.deepEqual(woken, ['the lane for android']);
     },
     { beside: { own: 'settings', other: 'example-home' } },
   ));

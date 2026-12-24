@@ -46,7 +46,7 @@ import { readIosBundle } from '../devices/variant.ts';
 import { ensureSchemeApproval, launchApp, launchDevClient } from '../devices/launch.ts';
 import type { FeatureUse, SlimPlan } from '../devices/slim.ts';
 import type { SimTools } from '../devices/tools.ts';
-import { needsNames } from '../driver/choose.ts';
+import { isPhone, needsNames } from '../driver/choose.ts';
 import {
   BRINGING_UP_ENV,
   laneEnvironment,
@@ -79,6 +79,7 @@ import {
   isOthersBundler,
   loadLaneConfig,
   loadProjectConfig,
+  viewOrNull,
   withoutApp,
 } from '../project/config.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
@@ -97,7 +98,9 @@ import { keepTouching, laneHasEnded, recordCall } from '../registry/touch.ts';
 import type { ClaimedDevice, Lane, LaneRef } from '../registry/types.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { explainInspection, inspectService } from '../services/services.ts';
-import { aimUp, goesOnOwnRow, openedElsewhere, seenFrom, type Aim } from './aim.ts';
+import { aimUp, goesOnOwnRow, openedElsewhere, seenFrom, withoutItsPhone, type Aim } from './aim.ts';
+import { comeBack } from './coming-back.ts';
+import { laneAt } from './standing.ts';
 import {
   changeRowRecord,
   changeUpRecord,
@@ -192,29 +195,11 @@ import {
   restartForServices,
   slimPlan,
 } from './simulator.ts';
-import { canPutAway, onlyPhone, phoneNotes } from './phone-use.ts';
+import { canPutAway, leaveWord, onlyPhone, phoneNotes } from './phone-use.ts';
 import { endWatch } from './returned.ts';
-import {
-  buildUnderWay,
-  inTurn,
-  noteBuilding,
-  sideBySide,
-  simulatorSettingsTurn,
-  untilFree,
-  type OnWait,
-  type SetupTurn,
-} from './turns.ts';
+import { buildUnderWay, inTurn, noteBuilding, simulatorSettingsTurn, untilFree, type OnWait, type SetupTurn } from './turns.ts';
 import { LANE_WAIT_MS, settleWake, takeLane, untilSettled, type LaneEntry, type WakeHandle } from './wake.ts';
-import {
-  bringBackBeside,
-  bringBackOwn,
-  bringBackRest,
-  changedSince,
-  failWith,
-  notAsItWas,
-  startedAnew,
-  stillRan,
-} from './waker.ts';
+import { bringBackOthers, bringBackRest, changedSince, notAsItWas, startedAnew, stillRan, type Rest } from './waker.ts';
 import { upForRow, upNamed } from './up-command.ts';
 
 /** How long `up` queues for a pool device when not told otherwise. */
@@ -1059,7 +1044,7 @@ async function deviceSteps(
   const second = startsSignedOut(record, target.platform);
   const signs = ctx.config.hooks.signin !== undefined && (!second || record?.hookSignsIn === true);
   const returning = ctx.returning || record?.app !== undefined;
-  await ownAppData(ctx, run, { second, returning });
+  const emptied = await ownAppData(ctx, run, { second, returning });
   await clearOtherApps(ctx, run);
   const build = await run.step(
     'build',
@@ -1180,7 +1165,7 @@ async function deviceSteps(
     if (signs) await keepDeviceNetwork(ctx, wanted, 'the driver started');
     else await relaunchIfDropped('the driver started');
   }
-  return { build, signedOut: describeSignIn(ctx, { second, signs, waking: options.waking === true }) };
+  return { build, signedOut: describeSignIn(ctx, { second, signs, waking: options.waking === true, emptied }) };
 }
 
 /** Clears off the phone what other apps were launched with there before, while nobody can give the phone back. */
@@ -1204,27 +1189,32 @@ interface PhoneBack {
   /** Whether the signin hook ran on it. */
   signs: boolean;
   waking: boolean;
+  /** Whether this `up` took data off it that wasn't its own, so that nobody is signed in there. */
+  emptied: boolean;
 }
 
 /** What the caller hears of a phone that lost its data, or that the signin hook left out; null when it is as it was. */
-function describeSignIn({ name, config, dir, registry, row }: PhoneCtx, { second, signs, waking }: PhoneBack): string | null {
+function describeSignIn(
+  { name, config, dir, registry, row }: PhoneCtx,
+  { second, signs, waking, emptied }: PhoneBack,
+): string | null {
   const hook = config.hooks.signin !== undefined;
   const { cleared, say: untold } = readRowRecord(dir)?.appData ?? {};
-  if (cleared === undefined && untold !== undefined) return untold;
-  const lost = cleared === 'lost';
+  if (waking && !emptied && untold !== undefined) return untold;
+  const lost = cleared === 'lost' || untold !== undefined;
   const gone = dataGone(name);
   if (signs || !second) return lost ? `${gone}${signs ? '; the signin hook has signed it in again' : ''}` : null;
-  if (cleared === undefined && (waking || !hook)) return null;
+  if (!lost && cleared === undefined && (waking || !hook)) return null;
   const how = `${upForRow(registry.dir, row, 'phone')} --signin`;
-  const state = lost
-    ? gone
-    : cleared === undefined
-      ? `${name} kept the data its app had, and the signin hook did not run there`
-      : hook
-        ? `${name} is signed out, since the signin hook runs by itself only for an app's first phone on each platform, so that no two get its user`
-        : `${name} starts with no data in its app, as a phone nobody has used`;
+  const empty = hook
+    ? `${name} ${emptied ? 'is' : 'started'} signed out, since the signin hook runs by itself only for an app's first phone on each platform, so that no two get its user`
+    : `${name} ${emptied ? 'starts' : 'started'} with no data in its app, as a phone nobody has used`;
+  const kept = `${name} kept the data its app had, and the signin hook did not run there`;
+  const state = lost ? gone : cleared === undefined ? kept : empty;
   if (!hook) return state;
-  return `${state}\n${cleared === undefined ? 'to ' : 'sign in there through the app, or '}run the hook for it, which sees ${ON_ENV}=${name}: ${how}`;
+  const unless = lost || cleared !== undefined ? 'unless somebody has signed in there since, ' : 'to ';
+  const signIn = emptied ? 'sign in there through the app, or ' : unless;
+  return `${state}\n${signIn}run the hook for it, which sees ${ON_ENV}=${name}: ${how}`;
 }
 
 /**
@@ -1232,17 +1222,18 @@ function describeSignIn({ name, config, dir, registry, row }: PhoneCtx, { second
  * of the lane's people, signed in as somebody. A lane's only phone, as long as it has had no other, takes its device as it
  * is. While the data is cleared the phone can't be given back, and it is left alone once the lane has lost it all the same.
  * That it was cleared stays noted until an `up` ends ready; `returning` says whether the phone had an app of its own before.
+ * Returns whether it cleared any.
  */
 async function ownAppData(
   ctx: PhoneCtx,
   run: Run,
   { second, returning }: { second: boolean; returning: boolean },
-): Promise<void> {
+): Promise<boolean> {
   const { config, dir, registry, row, target, name, ref } = ctx;
   const { bundleId } = config.app;
   const data = registry.dataOn(row.id);
-  if (data.of === 'every' || (data.of === 'these' && data.apps.includes(bundleId))) return;
-  const clears = second || ctx.company;
+  if (data.of === 'every' || (data.of === 'these' && data.apps.includes(bundleId))) return false;
+  const clears = second || ctx.company || readRowRecord(dir)?.appData?.owed === true;
   if (clears) {
     const held = () => {
       requireHeld(ctx);
@@ -1264,6 +1255,7 @@ async function ownAppData(
     );
   }
   registry.takeData(row, clears ? bundleId : null);
+  return clears;
 }
 
 function missingEnvNotes({ config, lane }: Ctx): string[] {
@@ -1670,17 +1662,14 @@ interface Attempt {
   aimed: { seat: LaneSeat; name: string } | null;
   /** Whether this up is on record as the one at work on its phone or browser. */
   noted: boolean;
-  /**
-   * The lane this up found parked, and the names of what it brought back or tried to; null for one that was awake. `phone` is
-   * how it parked where its own phone comes back beside this up for its browser, before those that stand beside the two.
-   */
-  parked: { lane: Lane; except: readonly string[]; phone: LanePark | null } | null;
+  /** The lane this up found parked, and what of it comes back once this has its place; null for one that was awake. */
+  parked: { lane: Lane; park: LanePark; name: string; rest: Rest } | null;
   /** This up has its phone or browser. */
   placed: () => void;
   /** The lane's other phones and browsers coming back, once this has its own; null for a lane that was awake. */
-  others: Promise<void> | null;
-  /** Of those, the lane's own phone; null where it comes back before or after this up. */
-  phone: Promise<void> | null;
+  others: Promise<unknown> | null;
+  /** Of those, what the lane's own row gets; null where that comes back before or after this up. */
+  own: Promise<unknown> | null;
 }
 
 /** Records that this process is bringing a lane up, so that no template is made beside it, until the call it returns. */
@@ -1787,19 +1776,18 @@ async function bringUp(deps: EnvDeps, options: UpOptions): Promise<UpResult> {
       const say = (line: string) => {
         deps.log(`${TOOL} up: ${line}`);
       };
-      const { lane, except, phone } = parked;
-      const own = (placed: () => void) => {
-        attempt.phone = phone && bringBackRest(deps, lane, phone, say, WEB_PLATFORM, placed);
-        return attempt.phone ?? Promise.resolve();
+      const { lane, park, name, rest } = parked;
+      const { promise, resolve } = Promise.withResolvers<undefined>();
+      const ownIsBack = () => {
+        resolve(undefined);
       };
-      const beside = async () => {
-        await bringBackBeside(deps, lane, say, { except });
-      };
-      attempt.others = sideBySide([own, beside]).then(failWith);
+      attempt.others = bringBackOthers(deps, lane, park, say, { name, rest, ownIsBack });
       attempt.others.catch(() => undefined);
+      attempt.own = rest.own && Promise.race([promise, attempt.others]);
+      attempt.own?.catch(() => undefined);
     },
     others: null,
-    phone: null,
+    own: null,
   };
   let result: UpResult;
   try {
@@ -1819,6 +1807,9 @@ async function bringUp(deps: EnvDeps, options: UpOptions): Promise<UpResult> {
     if (attempt.platform !== WEB_PLATFORM && (options.waking || result.doctor.ok)) {
       const { signedOut } = result;
       changeDataNote(attempt.dir, () => (options.waking && signedOut !== undefined ? { say: signedOut } : null));
+      if (!options.waking && signedOut !== undefined) {
+        leaveWord(stateDir(deps.env), path.basename(attempt.dir), attempt.run, [signedOut]);
+      }
     }
   }
   await attempt.others;
@@ -1906,6 +1897,71 @@ function lanesTurn(deps: EnvDeps, me: ProcessIdentity | undefined, seat: LaneSea
     doing: `starting lane ${lane.id}'s servers and data`,
     waits: 'starting its servers and data; they are started once',
   });
+}
+
+/**
+ * Starts the servers that the phone or browser called `name`, on row `row`, needs and that don't run, as its `up` would, for
+ * one that comes back without an `up`: a lane that comes back without it leaves down those that only it needs. Of one whose
+ * app has left the config, it starts those that belong to no app and the one its app was opened on. Returns the names of
+ * those the lane has no port for yet, which only an `up` claims.
+ */
+export async function startServersFor(deps: EnvDeps, row: Lane, name: string): Promise<string[]> {
+  const state = stateDir(deps.env);
+  const beside = readTie(state, row.id);
+  const lane = beside ? readLane(state, { id: beside.lane }) : row;
+  if (!lane) throw new Error(`lane ${beside?.lane ?? row.id} has ended`);
+  const seat = { state, owner: lane.owner, worktree: lane.worktree };
+  const dir = laneDir(state, lane.id);
+  const { processes, ports, devices, clock } = deps;
+  const me = identityOf(processes, process.pid);
+  const run = new Run(deps);
+  const registry = Registry.open({ dir: state, processes, ports, devices, clock });
+  const lacking = () => {
+    const known = registry.rowOf(lane) ?? registry.touch(lane, 'bring back');
+    const screens = registry.screens(lane.id);
+    const ups = laneUps(state, readUpRecord(dir), screens, deps.system);
+    const mine = ups.find(up => up.name === name);
+    if (!mine || !fs.existsSync(mine.config)) return null;
+    const project = loadProjectConfig(mine.config);
+    const has = laneHas(known, registry.needsOf(lane.id), registry.parkOf(lane.id), name);
+    const its = laneServices(project, [mine], has);
+    const opened = project.allServices.filter(service => service.name === mine.opened && !its.includes(service));
+    const services = [...its, ...opened].filter(service => {
+      const recorded = recordedProcess(known, service.name);
+      return recorded === null || !stillRuns(deps.system, recorded);
+    });
+    const { shared } = laneNeeds(project, ups, has);
+    const sharedToo = shared.some(service => !has.shared.includes(service.name));
+    const isUnclaimed = (service: ServiceConfig) => claimedPort(known, service.name) === undefined;
+    return { known, screens, ups, mine, project, shared, sharedToo, services, unclaimed: services.filter(isUnclaimed) };
+  };
+  try {
+    const found = lacking();
+    if (!found || (found.services.length === 0 && !found.sharedToo)) return [];
+    if (found.unclaimed.length > 0) return found.unclaimed.map(service => service.name);
+    const inTurnOfLane = lanesTurn(deps, me, seat, lane, run);
+    await inTurnOfLane(async () => {
+      const now = lacking() ?? found;
+      const { known, ups, screens, mine, project } = now;
+      const config = beside ? project : (viewOrNull(project, mine) ?? withoutApp(project));
+      const whole = (service: ServiceConfig | null): Whole => {
+        const seen = forServer({ lane: known, config, ups, screens }, service);
+        const env = serverEnvironment({ ...deps.env, ...bringUpMark(seat, me) }, { ...seen, screens }, dir);
+        return { deps, registry, ref: lane, dir, ...seen, env };
+      };
+      if (now.sharedToo) await sharedStep(whole(null), run, now.shared, checkVariables(seat, me));
+      for (const service of now.services) {
+        await run.step(
+          `service ${service.name}`,
+          () => ensureService(whole(service), service),
+          detail => detail,
+        );
+      }
+    });
+    return [];
+  } finally {
+    registry.close();
+  }
 }
 
 /** One `up` at a time builds and installs the app of one platform in a lane: two builds would write the same files. */
@@ -2098,6 +2154,8 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
   const working = phoneNotes(state, upFor ? `up for ${upFor.name}` : 'up');
   /** Why the lane, or the phone or browser asked for, could not be brought back, which leaves it parked for the next call. */
   let leftParked: unknown = null;
+  /** Whether another call brings the lane's own phone back, or puts it away, which an `up` for a browser then goes without. */
+  let isPhoneOut = false;
   let firstLane: { ctx: Ctx; own: boolean } | null = null;
   let atWork: Ctx | null = null;
   let built: () => void = () => undefined;
@@ -2130,25 +2188,30 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
         working.use(phone.row.id);
         if (!mobile) await untilSettled(entry, { id: phone.row.id, token: phone.row.token, phone: true });
       }
-      const handle = registry.parkOf(lane.id) ? await takeLane(entry, lane) : null;
+      const handle = registry.parkOf(lane.id) ? await takeLane(entry, lane, tell) : null;
       if (handle) {
         woken.push(handle);
-        const except = aim ? [aim.name] : [];
-        const beside = held.screens.some(s => !s.own);
-        const phoneFirst = beside && aim?.config.platform === WEB_PLATFORM && goesOnOwnRow(aim, held.screens);
-        if (aim) attempt.parked = { lane, except, phone: phoneFirst ? handle.park : null };
-        if (aim && !goesOnOwnRow(aim, held.screens)) {
-          const came: string[] = [];
-          const usual = mobile && held.screens.find(s => s.platform !== WEB_PLATFORM);
-          if (hasOwn(recordNow(), handle.park)) {
-            run.say(`${handle.what} was parked, so it comes back first, with ${describeRestarts(handle.park.restarts)}`);
-            came.push(...(await bringBackOwn(given, lane, handle.park, tell, { asked: [aim.name] })).came);
-          }
-          if (usual?.park && !usual.own && usual.name !== aim.name) {
-            run.say(`${handle.what} was parked, so ${usual.name} comes back first`);
-            except.push(usual.name);
-            came.push(...(await bringBackBeside(given, lane, tell, { only: usual.name })).came);
-          }
+        const { park, what } = handle;
+        const { screens } = held;
+        const isBeside = aim !== null && !goesOnOwnRow(aim, screens);
+        const own = hasOwn(recordNow(), park) ? ('whole' as const) : null;
+        if (aim && !isBeside) {
+          const isFirst = screens.some(s => !s.own) && aim.config.platform === WEB_PLATFORM;
+          attempt.parked = { lane, park, name: aim.name, rest: { but: [aim.name], own: isFirst ? 'other' : null } };
+        } else if (aim?.screen) {
+          if (own)
+            run.say(`${what} was parked, so what it had comes back beside ${aim.name}: ${describeRestarts(park.restarts)}`);
+          attempt.parked = { lane, park, name: aim.name, rest: { but: [aim.name], own } };
+        } else if (aim) {
+          const { name } = aim;
+          const usual = mobile && screens.find(isPhone);
+          const first = usual && !usual.own ? usual.name : null;
+          if (own) run.say(`${what} was parked, so it comes back first, with ${describeRestarts(park.restarts)}`);
+          if (first !== null) run.say(`${what} was parked, so ${first} comes back first`);
+          const others = screens.map(s => s.name);
+          const rest = { but: others.filter(other => other !== first), own };
+          const came = await bringBackOthers(given, lane, park, tell, { name, rest });
+          attempt.parked = { lane, park, name, rest: { but: [name, ...(first === null ? [] : [first])], own: null } };
           if (came.length > 0) {
             settleWake(entry, handle, null);
             woken.pop();
@@ -2160,6 +2223,12 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       held = now && heldNow(registry, now);
       const there = held?.screens.find(s => s.name === aim?.name) ?? null;
       if (aim) aim = { ...aim, screen: there };
+      if (held && !mobile) {
+        const { screens } = held;
+        const plan = comeBack(laneAt(entry, { parked: false, screens }), { names: aim ? [aim.name] : [] });
+        isPhoneOut = screens.some((screen, at) => screen.own && isPhone(screen) && screen.row.device && !plan[at]?.gets);
+        if (isPhoneOut) working.done();
+      }
       const alone = there && (!there.own || there.park?.phone) ? there.park : null;
       const back = there && alone ? await takeLane(entry, parkRef(there.row, alone), tell) : null;
       if (back) woken.push(back);
@@ -2212,7 +2281,8 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
         const [first, ...others] = (held?.screens ?? []).filter(s => s.platform === mobile.platform);
         const own = first && options.pairedBeside?.includes(first.name) !== false;
         const alone = own && others.length === 0 && !hasCompany(previous, [], mobile.platform, first.name) ? first.row : null;
-        if (alone && registry.screens(lane.id).some(s => s.row.id === alone.id)) registry.takeData(alone, null);
+        const isOwed = alone && readRowRecord(laneDir(state, alone.id))?.appData?.owed === true;
+        if (alone && !isOwed && registry.screens(lane.id).some(s => s.row.id === alone.id)) registry.takeData(alone, null);
       }
       if (row.id === lane.id) {
         const madeLane = created || previous?.unwritten?.madeLane === true;
@@ -2310,7 +2380,11 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
                 try {
                   const previous = await noting(placed.lane)(() => Promise.resolve(noteStarting(placed)));
                   const got = before?.device?.id !== placed.row.device?.id;
-                  return { ...placed, company: company || (paired && got), previous };
+                  const clears = company || (paired && got);
+                  if (mobile && clears && registry.dataOn(placed.row.id).of === "another's") {
+                    changeDataNote(laneDir(state, placed.row.id), note => ({ ...note, owed: true }));
+                  }
+                  return { ...placed, company: clears, previous };
                 } catch (error) {
                   if (!(error instanceof UsageError)) throw error;
                   attempt.dir = null;
@@ -2372,7 +2446,8 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     const rowDir = laneDir(state, row.id);
     pruneEndedLaneFiles(state, registry.keptLaneIds(deps.clock.now() - LANE_FILES_KEEP_MS), deps.clock.now(), deps.env);
     const ref: LaneRef = { id: lane.id, token: lane.token };
-    const seen = (from: Lane) => rowOnLane(from, row, config, { name: upFor?.name ?? null, state, base: runEnv });
+    const seen = (from: Lane) =>
+      rowOnLane(isPhoneOut ? withoutItsPhone(from) : from, row, config, { name: upFor?.name ?? null, state, base: runEnv });
     const again = (plain?: string) => upForRow(state, row, config.platform === WEB_PLATFORM ? 'browser' : 'phone', plain);
     aimOn(null, again);
     const ctx: Ctx = { command: 'up', prefix: run.prefix, deps, registry, ref, config, ...seen(lane), again: () => again() };
@@ -2583,8 +2658,9 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       );
     }
     const [asleep] = woken;
-    if (asleep && !asleep.ref.phone && own && aim && asleep.ref.id === lane.id) {
-      await (attempt.phone ?? bringBackRest(given, lane, asleep.park, tell, aim.config.platform));
+    if (asleep && !asleep.ref.phone && aim && asleep.ref.id === lane.id) {
+      if (attempt.own) await attempt.own;
+      else if (own) await bringBackRest(given, lane, asleep.park, tell, aim.config.platform);
     }
     const shown = seen(fresh).lane;
     return {

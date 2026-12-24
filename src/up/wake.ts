@@ -6,15 +6,17 @@ import { aimOn, oneCall } from '../printed.ts';
 import type { ProcessIdentity, ProcessTable } from '../processes.ts';
 import { formatAge, formatTime } from '../registry/format.ts';
 import type { LanePark, ParkRef } from '../registry/parks.ts';
-import { describeRestarts, parkRef } from '../registry/parks.ts';
+import { describeRestarts, notBrought, parkRef } from '../registry/parks.ts';
 import { tcpProbe } from '../registry/ports.ts';
 import { NotClaimed, Refusal } from '../registry/refusal.ts';
 import { Registry } from '../registry/registry.ts';
 import { describeRow, notedTie } from '../registry/screens.ts';
 import type { Lane } from '../registry/types.ts';
+import { needsNames } from '../driver/choose.ts';
 import { GoneApp } from './aim.ts';
+import type { CallFor } from './coming-back.ts';
 import { attemptId, deadHolder } from './park.ts';
-import { leaveWord, wordOf } from './phone-use.ts';
+import { dropLeaving, leaveWord, wordOf } from './phone-use.ts';
 import { upForParked, upForRow, upNamed } from './up-command.ts';
 
 /** How long a call waits on another call parking or waking its lane. */
@@ -38,17 +40,35 @@ export interface WakeHandle {
   what: string;
   attempt: string;
   park: LanePark;
-  /** What the caller was told of a phone that was put away by itself, which each call that waited for it hears too. */
+  /** What the caller was told of it, which each call that waited for it hears too. */
   said: string[];
 }
 
+/** A call as a wake serves it. */
+export interface WakeCall extends CallFor {
+  /** Gets why one the call names, by its name, didn't come back with a lane that others came back to. */
+  failed?: Map<string, unknown>;
+  /**
+   * Those it names beside another for the same app, each for a person of their own: one that has to take a device with
+   * somebody else's data starts with none.
+   */
+  paired?: readonly string[];
+}
+
 /**
- * Brings a parked lane back: its device, its services, its app and its browser, as `park` says it had them. It says what
- * the config no longer lets it bring back, and wakes the lane with the rest. `asked` names the phones and browsers the call
- * is for: no other is waited for, and none of the others keeps the lane from waking. With the park of a phone that was put
- * away by itself, it brings that phone back alone, and says what it lost.
+ * Brings back what has this park: a lane with its devices, services, apps and browser, one phone or browser beside its own,
+ * or a phone that was put away by itself. `comeBack` says what `call` waits for, and what becomes of it without. `say` gets
+ * what was lost and what didn't come. `awake` is called once other calls can go on in the lane, though more of it still comes
+ * back. With a park of null the row is up, and what its last `up` failed at is done again for the phone or browser the call
+ * names.
  */
-export type LaneWaker = (lane: Lane, park: LanePark, say: (line: string) => void, asked?: readonly string[]) => Promise<void>;
+export type LaneWaker = (
+  row: Lane,
+  park: LanePark | null,
+  say: (line: string) => void,
+  call?: WakeCall,
+  awake?: () => void,
+) => Promise<void>;
 
 /** Whether another process brings back what has this park, and may wait for this call as it does. */
 function waitsForThis(entry: LaneEntry, park: LanePark | null): boolean {
@@ -93,7 +113,7 @@ function stillBusy(what: string, worktree: string, park: LanePark, waitedMs: num
  * For a call on a lane its owner holds, once the call is recorded: waits out a park or wake of the lane another call
  * runs, then takes the lane for waking if it is parked, so no other call wakes it meanwhile. Null when it is awake.
  * `ref` names the lane, or a phone or browser beside its own, which is put away and brought back by itself, or the phone
- * of either alone. `say` then gets what the call that brought such a phone back was told of it, when this one waited.
+ * of either alone. `say` then gets what the call that brought it back was told of it, when this one waited.
  * For a call from `inside` an `up` of the lane, what is on its way back counts as awake.
  */
 export async function takeLane(
@@ -111,12 +131,12 @@ export async function takeLane(
       const attempt = attemptId();
       const start = seen && registry.beginWake(ref, attempt, deadHolder(seen, entry.processes));
       if (!start || start.kind === 'awake') {
-        if (broughtBack) for (const line of saidOf(entry.stateDir, ref, broughtBack)) say(line);
+        if (broughtBack) for (const line of saidOf(entry.stateDir, ref.id, broughtBack)) say(line);
         return null;
       }
       const { park } = start;
       if (start.kind === 'taken') return { ref, what: inWords(registry, ref, park), attempt, park, said: [] };
-      if (park.phone && park.state === 'waking') broughtBack = park;
+      if (park.state === 'waking') broughtBack = park;
       await wait(park, start.worktree);
     }
   } finally {
@@ -150,9 +170,10 @@ function patience(entry: LaneEntry, registry: Registry, ref: ParkRef): (park: La
   };
 }
 
-/** What a call hears of a phone that another one, which it waited for, brought back. */
-function saidOf(stateDir: string, { id }: ParkRef, park: LanePark): string[] {
+/** What a call hears of what another one, which it waited for, brought back. */
+function saidOf(stateDir: string, id: string, park: LanePark): string[] {
   const said = park.attempt === null ? null : wordOf(stateDir, id, park.attempt);
+  if (!park.phone) return said ?? [];
   return (
     said ?? [
       `another call brought ${phoneCalled(stateDir, id, park)} back, and what it said of it can't be read, so the phone may not be as it was put away: look at the screen before you go on`,
@@ -176,13 +197,22 @@ export function phoneCalled(stateDir: string, id: string, { restarts }: LanePark
   return notedTie(stateDir, id)?.name ?? restarts.device?.platform ?? 'android';
 }
 
-/** Ends a wake: the lane is awake when `failure` is null, and parked again with the failure otherwise. */
-export function settleWake(entry: LaneEntry, handle: WakeHandle, failure: unknown): void {
-  if (failure === null && handle.ref.phone) leaveWord(entry.stateDir, handle.ref.id, handle.attempt, handle.said);
+/**
+ * Ends a wake: the lane is awake when `failure` is null, and parked again with the failure otherwise. What was said of it is
+ * kept for the calls that waited, but in a lane whose calls need no names only for a phone that was put away by itself.
+ */
+export function settleWake(entry: LaneEntry, { ref, attempt, said }: WakeHandle, failure: unknown): void {
   const registry = openRegistry(entry);
   try {
-    if (failure === null) registry.finishWake(handle.ref, handle.attempt);
-    else registry.giveUp(handle.ref, handle.attempt, [`the last call could not bring it back: ${messageOf(failure)}`]);
+    if (failure !== null) {
+      registry.giveUp(ref, attempt, [notBrought(messageOf(failure))]);
+      return;
+    }
+    const laneId = notedTie(entry.stateDir, ref.id)?.lane ?? ref.id;
+    if (ref.phone === true || (said.length > 0 && needsNames(registry.screens(laneId))))
+      leaveWord(entry.stateDir, ref.id, attempt, said);
+    if (ref.phone) dropLeaving(entry.stateDir, ref.id);
+    registry.finishWake(ref, attempt);
   } finally {
     registry.close();
   }
@@ -201,8 +231,7 @@ function oneAtATime<T>(work: () => Promise<T>): Promise<T> {
  * Makes sure a lane is awake before a call on it runs, the call having been recorded before `park` was read: waits out
  * a park or wake another call runs, and wakes the lane with `wake` if it is parked. Returns the lane as it is then. As
  * `takeLane`, it takes the row of a phone or browser beside the lane's own too, with that row's park. `say` gets what the
- * caller has to be told of a lane that came back without something, and `log` the progress. `asked` names the phones
- * and browsers the call is for, where it is for some.
+ * caller has to be told of a lane that came back without something, and `log` the progress. `call` says who the call is for.
  */
 export async function enterLane(
   entry: LaneEntry,
@@ -211,7 +240,7 @@ export async function enterLane(
   wake: LaneWaker | undefined,
   log: (line: string) => void = () => undefined,
   say: (line: string) => void = log,
-  asked?: readonly string[],
+  call?: WakeCall,
 ): Promise<Lane> {
   if (!park || waitsForThis(entry, park)) return lane;
   const alone = park.phone && phoneCalled(entry.stateDir, lane.id, park);
@@ -239,24 +268,36 @@ export async function enterLane(
         : `${handle.what} was parked${since}; bringing back ${describeRestarts(handle.park.restarts)}`,
     );
     let failure: unknown = null;
+    const settled = { awake: false };
+    const awake = () => {
+      if (!settled.awake) settleWake(entry, handle, null);
+      settled.awake = true;
+    };
+    const beside = notedTie(entry.stateDir, lane.id);
     try {
       const bringBack = () =>
         oneCall(() => {
           aimOn(null, plain => upForRow(entry.stateDir, lane, 'phone', plain));
-          return wake(lane, handle.park, tell, asked);
+          return wake(lane, handle.park, tell, call, awake);
         });
-      await (park.phone || notedTie(entry.stateDir, lane.id) ? bringBack() : oneAtATime(bringBack));
+      await (park.phone || beside ? bringBack() : oneAtATime(bringBack));
     } catch (error) {
       failure = error;
     }
-    settleWake(entry, handle, failure);
+    if (failure === null) awake();
+    else if (!settled.awake) settleWake(entry, handle, failure);
     if (failure instanceof GoneApp) {
       throw new DriverError(`could not bring ${handle.what} back: ${failure.problem}`, failure.fix);
     }
     if (failure !== null) {
+      const again = park.phone
+        ? 'it stays put away, and the next call on it tries again'
+        : 'the lane stays parked, and its next call tries again';
       throw new DriverError(
         `could not bring ${handle.what} back: ${messageOf(failure)}`,
-        `fix that and call again: ${park.phone ? 'it stays put away, and the next call on it' : `${notedTie(entry.stateDir, lane.id)?.name ?? 'the lane'} stays parked, and its next call`} tries again (${up()} shows each step)`,
+        beside && !park.phone
+          ? `fix that, then run ${up()}   (it brings ${beside.name} up again; the rest of the lane is up)`
+          : `fix that and call again: ${again} (${up()} shows each step)`,
       );
     }
   }

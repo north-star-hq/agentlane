@@ -78,12 +78,14 @@ import { browserVariablesFor, phoneVariables, withoutOuter } from './exec-tools.
 import { insideBringUp, throughDoor, type Door, type LaneSeat } from './exec-up.ts';
 import { takePhone } from './exec-phone.ts';
 import { noPhoneVariables } from './no-phone.ts';
-import { dataOnPhones, type DataSaid } from './app-data.ts';
+import { dataOnPhones, onceEach, type DataSaid } from './app-data.ts';
 import { idlePhoneLines } from './phone-use.ts';
 import { insideRun, RUN_ENV, RunCheck, webUrlVariable } from './run-check.ts';
+import { goneApp } from './standing.ts';
 import { untrustedReason, upAppFile } from './up-app.ts';
 import { upForRow } from './up-command.ts';
-import { enterLane } from './wake.ts';
+import { enterFor } from './enter.ts';
+import type { WakeCall } from './wake.ts';
 import { upWaker } from './waker.ts';
 
 type RowRecord = ReturnType<typeof readRowRecord>;
@@ -132,13 +134,14 @@ function configOfScreen(state: string, config: ProjectConfig, screen: LaneScreen
 
 /**
  * Says of each phone and browser the command gets, one it named or the only one of its kind, that its app has left the
- * config it was brought up with: the command then goes without what that says of it.
+ * config it was brought up with: the command then goes without what that says of it. Of a project without `apps`, whose
+ * commands took no name in agentlane 0.8.0, it says so of one that the command named.
  */
 function sayGone(
   state: string,
   config: ProjectConfig | null,
   { screens, openPhones, openBrowsers }: CommandLane,
-  named: LaneScreen | null,
+  { screen: named, told }: Aim,
   log: (line: string) => void,
 ): void {
   if (config === null) return;
@@ -147,7 +150,7 @@ function sayGone(
     if (upConfigOf(state, screen) === null) continue;
     const { name } = screen;
     const its = configOfScreen(state, config, screen);
-    const gone = its && goneFrom(its, screen);
+    const gone = its && (goneFrom(its, screen) ?? (told ? goneApp(state, screen) : null));
     if (!gone) continue;
     log(`${TOOL} exec: ${name} is up, but ${gone.problem}, so the command goes without its app's own values`);
     log(`to fix: ${gone.fix}`);
@@ -524,6 +527,10 @@ interface Entered {
   unwritten: ReturnType<typeof unwrittenConfig>;
   argv: readonly string[];
   call: ExecCall;
+  /** The same call as what comes back for it goes by it. */
+  wakeCall: WakeCall;
+  /** What it was told of what came back. */
+  heard: Set<string>;
   devices: number | undefined;
   platform: ProjectPlatform | undefined;
 }
@@ -579,7 +586,6 @@ async function execute(
     const result = await throughDoor(deps, seat, held?.lane ?? null, asks);
     if (result.kind === 'exit') return result.code;
     if (result.changed) held = takeHeldLane(deps, seat);
-    if (result.inside && held?.park?.state === 'waking') held = { ...held, park: null };
   }
   if (!held) {
     const wanted = PROJECT_PLATFORMS.find(p => on.includes(p));
@@ -593,25 +599,29 @@ async function execute(
   if (unwritten?.madeLane && !inside) throw new NotClaimed(`${unwritten.found}, and the command did not run`, unwritten.fix);
   let { screens } = held;
   let aims = aimsOf(aimedAt(held), named, deps.env, call);
-  const entry = { stateDir: state, processes: deps.processes, clock: deps.clock };
+  const entry = { stateDir: state, processes: deps.processes, clock: deps.clock, inside };
   const tell = (line: string) => {
     deps.log(`${TOOL} exec: ${line}`);
   };
-  const asked = aims.screens.length > 0 ? aims.screens.map(s => s.name) : undefined;
-  const lane = await enterLane(entry, held.lane, held.park, upWaker(deps), tell, tell, asked);
+  const names = aims.screens.length > 0 ? aims.screens.map(s => s.name) : null;
+  const wakeCall: WakeCall = { names, takes: true, inside, failed: new Map() };
+  const heard = new Set<string>();
+  const entering = { entry, wake: upWaker(deps), log: tell, say: onceEach(heard, tell) };
+  const lane = await enterFor(entering, held, wakeCall);
   if (held.park) {
     screens = readScreens(state, lane.id);
     aims = aimsOf(aimedAt({ lane, screens }), named, deps.env, call);
   }
   if (!inside && insideRun(deps, lane) === null) for (const line of idlePhoneLines(entry, lane.id, screens)) tell(line);
   const record = readUpRecord(laneDir(state, lane.id));
-  const entered = { caller, state, lane, record, screens, inside, unwritten, argv, call, devices, platform };
+  const about = { inside, unwritten, argv, call, wakeCall, heard, devices, platform };
+  const entered = { caller, state, lane, record, screens, ...about };
   const found = held.screens;
   /** Tells the caller of the app data on the phones the command is for, all of the lane's for null. */
   const tellOfData = (own: EnvDeps, screen: LaneScreen | null): DataSaid | null => {
     if (inside || insideRun(deps, lane) !== null) return null;
     const called = screen ? found.filter(s => s.row.id === screen.row.id && s.platform === screen.platform) : found;
-    const data = dataOnPhones(entry, lane, { screens: found, called });
+    const data = dataOnPhones(entry, lane, { screens: found, called, heard });
     for (const line of data.lines) own.log(`${TOOL} exec: ${line}`);
     return data;
   };
@@ -633,7 +643,12 @@ async function execute(
   if (first === null) {
     aimOn(null, plain => upForRow(state, lane, 'phone', plain));
     if (inside) return (await execFor(deps, entered, { screen: null, told: false }, null)).code;
-    const { done, ...from } = await takePhone(deps, state, lane, screens, null, { what: commandWords(argv), log: tell });
+    const { done, ...from } = await takePhone(deps, state, entered, null, {
+      what: commandWords(argv),
+      log: tell,
+      call: wakeCall,
+      heard,
+    });
     atEnd.push(done);
     const data = tellOfData(deps, null);
     const { code } = await execFor(deps, { ...entered, ...from }, { screen: null, told: false }, null);
@@ -685,29 +700,22 @@ function commandWords([command = '']: readonly string[]): string {
   return `exec -- ${path.basename(command)}`;
 }
 
-/**
- * The phone or browser a command named, with its lane as it is then: brought back when it was put away or didn't come back
- * in full, and waited for while another call still brings it up.
- */
+/** The phone or browser a command named, with its lane, once `takePhone` has it ready; for a hook, as it is. */
 async function awake(
   deps: EnvDeps,
-  { state, lane, screens, inside, argv }: Entered,
+  entered: Entered,
   screen: LaneScreen,
   atEnd: (() => Promise<void>)[],
 ): Promise<Pick<Entered, 'lane' | 'screens'> & { screen: LaneScreen }> {
+  const { state, lane, screens, inside, argv, wakeCall: call, heard } = entered;
   if (inside) return { lane: screen.own ? screen.row : lane, screens, screen };
   const log = (line: string) => {
     deps.log(`${TOOL} exec: ${line}`);
   };
-  const { done, ...taken } = await takePhone(deps, state, lane, screens, screen, { what: commandWords(argv), log });
+  const { done, ...taken } = await takePhone(deps, state, entered, screen, { what: commandWords(argv), log, call, heard });
   atEnd.push(done);
-  const { row, park, own } = screenOnRow(readScreens(state, lane.id), screen) ?? screen;
-  if (!own && park !== null) {
-    await enterLane({ stateDir: state, processes: deps.processes, clock: deps.clock }, row, park, upWaker(deps), log);
-  }
-  const after = readScreens(state, lane.id);
-  const now = screenOnRow(after, screen);
-  if (now?.state === 'running') return { lane: now.own ? now.row : taken.lane, screens: after, screen: now };
+  const now = screenOnRow(taken.screens, screen);
+  if (now?.state === 'running') return { lane: now.own ? now.row : taken.lane, screens: taken.screens, screen: now };
   throw new NotClaimed(`lane ${lane.id} no longer has ${screen.name}`, addCommand(state, lane, screen.name));
 }
 
@@ -729,7 +737,7 @@ async function execFor(deps: EnvDeps, entered: Entered, aim: Aim, together: Toge
     ? withoutConfig(inside ? unwritten.found : `${unwritten.found}. To fix: ${unwritten.fix}`, deps.log)
     : lenientConfig(seen.config ?? findProjectConfig(deps.cwd), seen, deps.log);
   const outerRun = insideRun(deps, lane);
-  if (!inside && outerRun === null) sayGone(state, config, seen, aim.screen, deps.log);
+  if (!inside && outerRun === null) sayGone(state, config, seen, aim, deps.log);
   const checked = {
     lane: phone ? lane : { ...lane, device: kept[0]?.row.device ?? null },
     config: config && names && !aim.screen ? { ...config, services: laneServices(config, laneUpFor(record)) } : config,
@@ -925,7 +933,7 @@ function lostMeanwhile(state: string, lane: Lane, screen: LaneScreen, lockWaitMs
   const { name, row } = screen;
   const now = readScreens(state, lane.id, lockWaitMs).find(s => s.row.id === row.id && s.name === name);
   const still = now?.state === 'running' && sameScreen(now, screen);
-  if (still && now.row.device?.serial === row.device?.serial) return null;
+  if (still && (!isPhone(screen) || now.row.device?.serial === row.device?.serial)) return null;
   return new NotClaimed(
     `lane ${lane.id} gave ${name} back while exec prepared the command for it, so that command did not run`,
     addCommand(state, lane, name),
