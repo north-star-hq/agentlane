@@ -276,6 +276,8 @@ interface Emulators {
   /** Boots as a claim's own process does, and gives back what the caller heard once it had booted and while it waited. */
   boot(name: string, port: number, options?: BootOptions): Promise<{ told: string[]; slow: string[] }>;
   shutdown(name: string): void;
+  /** Leaves the AVD with the state an emulator saved that was started with these arguments. */
+  saved(name: string, args: string): void;
   memoryMb(name: string): number | null;
   startsWithout(): string | null;
   /** What adb was called with, oldest first. */
@@ -479,6 +481,11 @@ function emulators(
     shutdown(name) {
       backend().shutdown(name);
     },
+    saved(name, args) {
+      const dir = path.join(sdk.avdHome, `${name}.avd`);
+      write(path.join(sdk.avdHome, `${name}.ini`), `path=${dir}\n`);
+      write(path.join(dir, 'snapshots', 'default_boot', 'snapshot.pb'), `\x08\x01${args.split(' ').join('\x1a')}\x1a`);
+    },
   };
 }
 
@@ -486,10 +493,11 @@ function avdNames(count: number): string[] {
   return Array.from({ length: count }, () => `agentlane-emu-${randomBytes(3).toString('hex')}`);
 }
 
+const PACKETS = '-append vmw_vsock_virtio_transport_common.virtio_transport_max_vsock_pkt_buf_size=16384';
 const plain = (name: string, port: number) => `-avd ${name} -port ${String(port)} ${HEADLESS}`;
-const drawn = (name: string, port: number) => `${plain(name, port)} -gpu host`;
-const small = (name: string, port: number) => `${plain(name, port)} -qemu -m 1536`;
-const light = (name: string, port: number) => `${drawn(name, port)} -qemu -m 1536`;
+const drawn = (name: string, port: number) => `${plain(name, port)} -gpu host -qemu ${PACKETS}`;
+const small = (name: string, port: number) => `${plain(name, port)} -qemu -m 1536 ${PACKETS}`;
+const light = (name: string, port: number) => `${plain(name, port)} -gpu host -qemu -m 1536 ${PACKETS}`;
 const LANE_ENDED = /^DeviceBackendError: the lane ended while emulator/;
 
 test("an emulator draws on the Mac's GPU and has less memory, and on Linux starts as it always has", async t => {
@@ -498,6 +506,21 @@ test("an emulator draws on the Mac's GPU and has less memory, and on Linux start
   assert.deepEqual(await e.boot(mac, 5584), { told: [], slow: [] });
   assert.deepEqual(await e.boot(linux, 5582, { host: 'linux' }), { told: [], slow: [] });
   assert.deepEqual(e.starts(), [light(mac, 5584), plain(linux, 5582)]);
+});
+
+test('an emulator whose saved state has large adb packets starts from cold, and from its saved state once that has small ones', async t => {
+  const e = emulators(t, { boots: 0 }, { boots: 0 }, { stops: true });
+  const [mac = '', linux = ''] = avdNames(2);
+  e.saved(mac, `${plain(mac, 5584)} -gpu host -qemu -m 1536`);
+  await e.boot(mac, 5584);
+  const cold = `${plain(mac, 5584)} -no-snapshot-load -gpu host -qemu -m 1536 ${PACKETS}`;
+  assert.deepEqual(e.starts(), [cold]);
+  e.shutdown(mac);
+  e.saved(mac, cold);
+  await e.boot(mac, 5584);
+  e.saved(linux, plain(linux, 5582));
+  await e.boot(linux, 5582, { host: 'linux' });
+  assert.deepEqual(e.starts().slice(1), [light(mac, 5584), plain(linux, 5582)]);
 });
 
 test("an emulator that exits when it starts on the Mac's GPU starts again without it and says so, and later ones skip the GPU until the emulator is updated", async t => {
@@ -647,7 +670,7 @@ test("when the start without the GPU doesn't boot either, the claim ends within 
   const [first = '', second = ''] = avdNames(2);
   await assert.rejects(
     e.boot(first, 5584),
-    /did not finish booting .*\nBefore that, with -gpu host -qemu -m 1536: emulator .* did not answer/,
+    /did not finish booting .*\nBefore that, with -gpu host -qemu -m 1536 -append \S+=16384: emulator .* did not answer/,
   );
   assert.ok(e.passed() < 320, `the claim took ${String(e.passed())} s`);
   await assert.rejects(e.boot(second, 5582, { heldFor: 20 }), LANE_ENDED);
