@@ -74,6 +74,7 @@ To have a buyer and a seller signed in at once, give the lane a second browser a
 npx agentlane up                               # opens the first browser, called web
 npx agentlane up --platform web --on seller    # opens a second one on the same website
 npx agentlane look --on seller
+npx agentlane exec --on seller -- playwright-cli click e5
 npx agentlane release --on seller              # gives it back, and the first one stays as it is
 ```
 

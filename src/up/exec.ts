@@ -61,7 +61,7 @@ import {
 import { laneForCommand, type CommandLane } from './exec-lane.ts';
 import { aimsOf, execCall, type ExecCall } from './exec-aim.ts';
 import { byLine, forEachName, namedDeps, type Ended, type Output, type Together } from './exec-several.ts';
-import { browserVariablesFor, phoneVariables } from './exec-tools.ts';
+import { browserVariablesFor, noSerial, phoneVariables } from './exec-tools.ts';
 import { insideBringUp, throughDoor, type Door, type LaneSeat } from './exec-up.ts';
 import { insideRun, RUN_ENV, RunCheck, webUrlVariable } from './run-check.ts';
 import { untrustedReason, upAppFile } from './up-app.ts';
@@ -300,16 +300,20 @@ async function restoreLocationAfterCommand(
 }
 /**
  * The command's ANDROID_SERIAL when it gets an emulator: that one's, as its hooks get, unless the command is an exec run
- * inside a live loan of the lane's and the caller's names one of the loan's emulators, as a shard's does. In a lane whose
- * calls need names, a command that gets no emulator gets none from its caller either, whose exec may have been for one.
+ * inside a live loan of the lane's and the caller's names one of the loan's emulators, as a shard's does. A command that
+ * gets no emulator in a lane with an Android phone gets a serial that no phone has and that says to name the phone: with
+ * none, Gradle's device tasks run on every emulator there is. In a lane without, it gets none from its caller either,
+ * whose exec may have been for one.
  */
 function withAndroidSerial(
   env: NodeJS.ProcessEnv,
   caller: NodeJS.ProcessEnv,
-  { lane, names }: Pick<CommandLane, 'lane' | 'names'>,
+  { lane, names, screens }: Pick<CommandLane, 'lane' | 'names' | 'screens'>,
   outer: Inherited | null,
 ): NodeJS.ProcessEnv {
   if (lane.device?.platform !== 'android') {
+    const android = names ? screens.filter(s => s.platform === 'android') : [];
+    if (android.length > 0) return { ...env, ANDROID_SERIAL: noSerial(android) };
     return names ? without(env, ['ANDROID_SERIAL']) : env;
   }
   const asked = caller.ANDROID_SERIAL;

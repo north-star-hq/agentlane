@@ -55,8 +55,10 @@ A lane can hold [several phones and browsers](lanes.md#several-phones-and-browse
 | ----------- | --------------------- |
 | `--on <name>` of a phone | `AGENTLANE_ON`, and `AGENTLANE_PLATFORM`, `AGENTLANE_DEVICE` and, for an emulator, `ANDROID_SERIAL` and `AGENTLANE_EMULATOR_PORT` of that phone. |
 | `--on <name>` of a browser | `AGENTLANE_ON`, `AGENTLANE_PLATFORM` as `web`, and the variables [below](#on-a-browser-lane) for that browser. |
-| no name, several phones | None of those of a phone, also when the caller had them set. |
+| no name, several phones | None of those of a phone, also when the caller had them set, but for `ANDROID_SERIAL`. |
 | no name, several browsers | Of the first browser `AGENTLANE_STORAGE_STATE`, `PLAYWRIGHT_TEST_BASE_URL` and `PLAYWRIGHT_BROWSERS_PATH`, which the project's own Playwright tests use, and none of the others. |
+
+In a lane with an Android phone, a command that isn't for one, such as one under `--on ios`, gets an `ANDROID_SERIAL` that no phone has. `adb` and Gradle's device tasks fail on it, and its text says to name the phone with `--on`. With the variable unset, Gradle's connected tests would run on every emulator on the machine.
 
 A lane's only phone needs no name beside several browsers, and its only browser needs none beside several phones. [A command for one phone or browser](up.md#a-command-for-one-phone-or-browser) shows how to use the names.
 

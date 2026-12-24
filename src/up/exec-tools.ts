@@ -43,6 +43,20 @@ function namesOf(some: readonly LaneScreen[]): string[] {
   return [...new Set(some.map(s => s.name))];
 }
 
+// Gradle's device tasks split ANDROID_SERIAL at each comma, and end with "Connected device with serial '<it>' not found!":
+// ConnectedDeviceProvider in https://dl.google.com/dl/android/maven2/com/android/tools/build/gradle/9.5.3/gradle-9.5.3-sources.jar
+const NO_SERIAL = 'none - name the Android phone with';
+
+/** The ANDROID_SERIAL of a command that got none of the lane's `android` phones: no phone's, and it says how to name one. */
+export function noSerial(android: readonly LaneScreen[]): string {
+  const named = namesOf(android).map(name => `--on ${name}`);
+  return `${NO_SERIAL} ${TOOL} exec ${named.join(' or ')}`;
+}
+
+/** Shell that takes the ANDROID_SERIAL of `noSerial` as none. */
+const WITHOUT_NO_SERIAL = `case "\${ANDROID_SERIAL:-}" in "${NO_SERIAL}"*) unset ANDROID_SERIAL ;; esac
+`;
+
 /** Shell that refuses with `problem`, and says to run the command again for each of `names`. */
 function refuses(problem: string, names: readonly string[]): string {
   return `start=${shellQuote(`${commandAnywhere()} exec`)}
@@ -93,7 +107,7 @@ function openMaestro(
   const names = namesOf(phones);
   return `#!/bin/sh
 # ${TOOL}: the patched Maestro, for a command that named none of the phones of lane ${lane}.
-${READ_MAESTRO_ARGUMENTS}case "$named" in
+${WITHOUT_NO_SERIAL}${READ_MAESTRO_ARGUMENTS}case "$named" in
 ${cases.join('')}  '') case "$sub" in ''|check-syntax) exec ${shellQuote(maestro)} "$@" ;; esac ;;
 esac
 if [ -n "$named" ]; then
@@ -109,7 +123,7 @@ function openAdb(lane: string, adb: string | null, phones: readonly LaneScreen[]
   const names = namesOf(phones.filter(s => s.platform === 'android'));
   return `#!/bin/sh
 # ${TOOL}: adb, for a command that named none of the phones of lane ${lane}.
-named="\${ANDROID_SERIAL:-}"
+${WITHOUT_NO_SERIAL}named="\${ANDROID_SERIAL:-}"
 sub=''
 value=''
 for arg in "$@"; do

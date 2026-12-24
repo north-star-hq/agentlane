@@ -38,6 +38,9 @@ const PHONES = {
   },
 };
 
+/** What Gradle's device tasks get for a serial, and answer that they didn't find. */
+const NO_SERIAL = 'none - name the Android phone with agentlane exec --on android';
+
 /** A project's own test script, which names no phone: what it sees, and a Maestro and an adb call. */
 const E2E = `echo "on=\${AGENTLANE_ON-none} platform=\${AGENTLANE_PLATFORM-none} device=\${AGENTLANE_DEVICE-none} serial=\${ANDROID_SERIAL-none} lane=$AGENTLANE_LANE api=$AGENTLANE_API_PORT db=$DATABASE_URL"
 maestro test flow.yaml 2>&1
@@ -120,7 +123,7 @@ test('a script that names no phone reaches the one exec named, and none when exe
   ]) {
     const ran = await exec(...args, ...script);
     assert.equal(ran.code, 0, ran.said);
-    assert.equal(log()[0], `on=ios platform=ios device=${udid} serial=none ${own}`);
+    assert.equal(log()[0], `on=ios platform=ios device=${udid} serial=${NO_SERIAL} ${own}`);
     assert.deepEqual(reached(), [`maestro ${udid} test token=${tokens[0] ?? ''}`]);
     assert.match(
       w.read('e2e.log'),
@@ -140,7 +143,7 @@ test('a script that names no phone reaches the one exec named, and none when exe
   const open = await exec(...script);
   assert.equal(open.code, 0, open.said);
   assert.deepEqual(log(), [
-    `on=none platform=none device=none serial=none ${own}`,
+    `on=none platform=none device=none serial=${NO_SERIAL} ${own}`,
     `agentlane: maestro needs a name here: lane ${lane.id} has ios and android; nothing was read or changed`,
     'to fix: say which one:',
     "  node_modules/.bin/agentlane exec --on ios -- sh -c 'sh ./e2e.sh > e2e.log'",
@@ -189,7 +192,7 @@ test('a script that names no phone reaches the one exec named, and none when exe
   const nested = await exec('--on', 'android', '--', 'sh', '-c', calls.join(' && '));
   assert.equal(nested.code, 0, nested.said);
   assert.equal(log()[0], `on=android platform=android device=${serial} serial=${serial} ${own}`);
-  assert.equal(w.read('other.log').split('\n')[0], `on=ios platform=ios device=${udid} serial=none ${own}`);
+  assert.equal(w.read('other.log').split('\n')[0], `on=ios platform=ios device=${udid} serial=${NO_SERIAL} ${own}`);
   assert.deepEqual(
     reached().map(line => line.split(' ').slice(0, 2)),
     [
