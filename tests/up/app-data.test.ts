@@ -1,0 +1,198 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { databasePath } from '../../src/registry/paths.ts';
+import type { FakeDevices } from '../support/fakes.ts';
+import {
+  call,
+  elsewhere,
+  lane,
+  ok,
+  phones,
+  PROJECT,
+  ran,
+  settings,
+  signedIn,
+  signInByHand,
+  SMALL,
+  UNCACHED,
+} from '../support/two-iphones.ts';
+import { parkIdle, registry, world, type World } from '../support/up-world.ts';
+
+const idOf = async (w: World, name: string) => (await phones(w))[name]?.row.device?.id ?? '';
+
+function onRegistry(w: World, work: (db: DatabaseSync) => void): void {
+  const db = new DatabaseSync(databasePath(w.state), { timeout: 5000 });
+  try {
+    work(db);
+  } finally {
+    db.close();
+  }
+}
+
+/** Leaves in the registry what agentlane 0.8.0 makes there, which knows of no second phone. */
+function asBefore(w: World): void {
+  onRegistry(w, db => {
+    const added = ['lane_screens', 'put_away', 'device_hands'];
+    const triggers = db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'").all();
+    for (const { name } of triggers) if (added.some(t => String(name).startsWith(t))) db.exec(`DROP TRIGGER ${String(name)}`);
+    for (const table of added) db.exec(`DROP TABLE ${table}`);
+  });
+}
+
+const LOST = /came back without the data its app had, any sign-in included/;
+
+test('what up took off a phone is told by the first answer that goes through, whatever failed before it, and never said to be kept', async t => {
+  const w = world(t);
+  const build = `[ ! -e "no-$AGENTLANE_ON" ] || exit 1; ${PROJECT.hooks.build}`;
+  w.write({ ...UNCACHED, hooks: { ...PROJECT.hooks, build } });
+  const broken = (name: string) => path.join(w.project, `no-${name}`);
+  await ok(w, 'up');
+  fs.writeFileSync(path.join(w.project, 'app.json'), '{"name":"changed"}\n');
+  fs.writeFileSync(broken('seller'), '');
+  assert.equal((await call(w, ['up', '--platform', 'ios', '--on', 'seller'])).code, 1);
+  fs.rmSync(broken('seller'));
+  assert.match(await ok(w, 'up', '--on', 'seller'), /seller is signed out, .*\n.*up --on seller --signin/);
+
+  const [buyers, sellers] = [await idOf(w, 'ios'), await idOf(w, 'seller')];
+  signInByHand(w, buyers, 'buyer');
+  signInByHand(w, sellers, 'seller');
+  await parkIdle(w, await lane(w));
+  assert.equal((await elsewhere(w)).udid, buyers, "the test needs the first phone's simulator taken");
+  fs.writeFileSync(broken('ios'), '');
+  const onSeller = await ok(w, 'exec', '--on', 'seller', '--', 'true');
+  assert.match(onSeller, /came back without ios: the build hook exited 1/);
+  assert.doesNotMatch(onSeller, LOST, "a call for the seller's phone used up what the buyer's has to hear");
+  const lost = new RegExp(`ios ${LOST.source}`);
+  assert.match((await call(w, ['exec', '--', 'false'])).said, lost);
+  assert.match(await ok(w, 'exec', '--', 'true'), lost, 'a call that failed used up the message');
+  assert.doesNotMatch(await ok(w, 'exec', '--', 'true'), LOST);
+  const failed = await call(w, ['up', '--platform', 'ios', '--on', 'ios', '--no-cache']);
+  assert.equal(failed.code, 1);
+  assert.match(failed.said, lost);
+  fs.rmSync(broken('ios'));
+  assert.match(await ok(w, 'up', '--platform', 'ios', '--on', 'ios'), lost);
+  assert.doesNotMatch(await ok(w, 'up', '--platform', 'ios', '--on', 'ios'), LOST);
+  assert.deepEqual([await idOf(w, 'seller'), signedIn(w, sellers)[0]], [sellers, 'seller']);
+});
+
+test('a phone claimed by hand that wakes on a simulator somebody else is signed in on says so, and the next up signs that person out', async t => {
+  const w = world(t);
+  w.write(PROJECT);
+  assert.equal((await registry(w, 'claim')).code, 0);
+  const mine = await idOf(w, 'ios');
+  await ok(w, 'up', '--platform', 'ios', '--on', 'seller');
+  const { udid: strangers, end } = await elsewhere(w);
+  signInByHand(w, strangers, 'stranger');
+  await end();
+  await parkIdle(w, await lane(w));
+  (w.deps().devices.ios as FakeDevices).delete(mine);
+
+  const woken = await ok(w, 'exec', '--', 'true');
+  assert.equal(await idOf(w, 'ios'), strangers, "the test needs the phone on the stranger's simulator");
+  assert.match(
+    woken,
+    /ios came back without what was on it, .*Somebody else may be signed in .*up --platform ios starts its app/,
+  );
+  assert.doesNotMatch(await ok(w, 'exec', '--', 'true'), /signed in/, 'it was said twice');
+  await parkIdle(w, await lane(w));
+  assert.doesNotMatch(await ok(w, 'exec', '--', 'true'), /came back without/, 'the same simulator counts as another one');
+  await ok(w, 'up', '--platform', 'ios', '--on', 'ios');
+  assert.deepEqual(signedIn(w, strangers), [undefined]);
+});
+
+test('two phones brought up in one call both start with no data, and one the lane had before keeps its own', async t => {
+  const w = world(t);
+  w.write(PROJECT);
+  await ok(w, 'up', '--platform', 'ios', '--on', 'seller,buyer');
+  const sellers = await idOf(w, 'seller');
+  for (const name of ['seller', 'buyer']) signInByHand(w, await idOf(w, name), name);
+  assert.equal((await registry(w, 'release')).code, 0);
+
+  const signins = ran(w, 'signin').length;
+  await ok(w, 'up', '--platform', 'ios', '--on', 'buyer,seller');
+  assert.equal(await idOf(w, 'buyer'), sellers, "the test needs the buyer on the seller's simulator");
+  for (const name of ['buyer', 'seller']) assert.deepEqual(signedIn(w, await idOf(w, name)), [undefined], name);
+  assert.deepEqual(ran(w, 'signin').slice(signins), [`signin buyer ${sellers}`]);
+
+  signInByHand(w, sellers, 'buyer');
+  assert.equal((await registry(w, 'release', ['--on', 'seller'])).code, 0);
+  await ok(w, 'up', '--platform', 'ios', '--on', 'buyer,seller');
+  assert.deepEqual([signedIn(w, sellers)[0], signedIn(w, await idOf(w, 'seller'))[0]], ['buyer', undefined]);
+});
+
+test('a phone signed in under agentlane 0.8.0 keeps its sign-in once the lane gets a second one', async t => {
+  const w = world(t);
+  w.write(PROJECT);
+  await ok(w, 'up');
+  const buyers = await idOf(w, 'ios');
+  signInByHand(w, buyers, 'buyer');
+  asBefore(w);
+  await ok(w, 'up', '--platform', 'ios', '--on', 'seller');
+  assert.doesNotMatch(await ok(w, 'up', '--platform', 'ios', '--on', 'ios'), LOST);
+  await parkIdle(w, await lane(w));
+  assert.doesNotMatch(await ok(w, 'exec', '--', 'true'), LOST);
+  assert.deepEqual([await idOf(w, 'ios'), signedIn(w, buyers)[0]], [buyers, 'buyer']);
+});
+
+test("a phone that agentlane 0.8.0 woke on the other one's simulator says that somebody else may be signed in, once", async t => {
+  const w = world(t);
+  w.write(PROJECT);
+  await ok(w, 'up');
+  await ok(w, 'up', '--platform', 'ios', '--on', 'seller');
+  const [buyers, sellers] = [await idOf(w, 'ios'), await idOf(w, 'seller')];
+  const id = await lane(w);
+  onRegistry(w, db => {
+    db.prepare('UPDATE devices SET claim_id = NULL').run();
+    db.prepare('UPDATE devices SET claim_id = ? WHERE device_id = ?').run(id, sellers);
+  });
+  assert.equal(await idOf(w, 'ios'), sellers);
+  const said =
+    /ios is on a device that another phone or lane has used .*somebody else may be signed in there: .*up --platform ios/;
+  assert.match(await ok(w, 'exec', '--on', 'ios', '--', 'true'), said);
+  assert.doesNotMatch(await ok(w, 'exec', '--on', 'ios', '--', 'true'), /signed in/);
+  assert.notEqual(buyers, sellers);
+});
+
+for (const first of ['claim', 'up']) {
+  test(`in a full pool the first phone, from ${first}, comes back in its type and takes a spare simulator's place, not the seller's`, async t => {
+    const w = world(t);
+    w.write(PROJECT);
+    if (first === 'up') await ok(w, 'up');
+    else assert.equal((await registry(w, 'claim')).code, 0);
+    await ok(w, 'up', '--platform', 'ios', '--on', 'seller');
+    await ok(w, 'up', '--platform', 'ios', '--on', 'small', '--device-type', SMALL);
+    assert.equal((await registry(w, 'release', ['--on', 'small'])).code, 0);
+    settings(w, { poolSize: 3 });
+    const sellers = await idOf(w, 'seller');
+    signInByHand(w, sellers, 'seller');
+    await parkIdle(w, await lane(w));
+    await elsewhere(w);
+    await ok(w, 'exec', '--', 'true');
+    assert.equal((await phones(w)).ios?.row.device?.deviceTypeName, 'iPhone 17');
+    assert.deepEqual([await idOf(w, 'seller'), signedIn(w, sellers)[0]], [sellers, 'seller']);
+  });
+}
+
+test('a phone given back leaves its data to nobody, and one simulator serves a name that comes and goes', async t => {
+  const w = world(t);
+  w.write(PROJECT);
+  const all = () => (w.deps().devices.ios as FakeDevices).all().length;
+  for (const name of ['small', 'small', 'small']) {
+    await ok(w, 'up', '--platform', 'ios', '--on', name);
+    assert.deepEqual(signedIn(w, await idOf(w, name)), [undefined]);
+    signInByHand(w, await idOf(w, name), 'small');
+    assert.equal(all(), 1, 'each round made a simulator');
+    assert.equal((await registry(w, 'release', ['--on', name])).code, 0);
+  }
+  await ok(w, 'up');
+  await ok(w, 'up', '--platform', 'ios', '--on', 'other');
+  const buyers = await idOf(w, 'ios');
+  signInByHand(w, buyers, 'buyer');
+  for (const name of ['ios', 'other']) assert.equal((await registry(w, 'release', ['--on', name])).code, 0);
+  await ok(w, 'up');
+  assert.equal(await idOf(w, 'ios'), buyers, 'the test needs the same simulator');
+  assert.deepEqual(signedIn(w, buyers), [undefined]);
+});

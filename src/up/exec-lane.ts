@@ -36,7 +36,8 @@ export interface CommandLane {
   openBrowsers: readonly LaneScreen[];
   /**
    * The folder with the command's `maestro`, `adb` and browser driver, in a lane that has or had more than its own phone
-   * and browser. Each choice of a phone and a browser has one, so that no command changes what another one's reaches.
+   * and browser. Each choice of a phone and a browser has one, which commands that named only one of the two, or neither,
+   * share when the lane has no other.
    */
   bin: string | null;
   /** Every phone and browser of the lane. */

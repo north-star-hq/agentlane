@@ -53,7 +53,7 @@ import {
 import type { OwnerGone } from './owner-checks.ts';
 import { dropCheck, noteChecked, noteGone, readCheck, RETURN_WINDOW_MS, startReap, stopReap } from './owner-checks.ts';
 import type { DataOn } from './hands.ts';
-import { dataHolder, dataOn, leaveData, takeData } from './hands.ts';
+import { dataHolder, dataOn, hadLast, leaveData, noteHolder, takeData } from './hands.ts';
 import type { LaneHold } from './holds.ts';
 import { dropHold, readHold, writeHold } from './holds.ts';
 import type { LanePark, ParkRef, ParkRestarts, ParkWrite } from './parks.ts';
@@ -357,6 +357,8 @@ interface Progress {
   /** The claim found work for the sweep: a lane's owner gone, or a phone an older agentlane left as it ended its lane. */
   found: boolean;
   replacedDriver: BrowserDriverName | null;
+  /** The pool device this claim has made. */
+  made: string | null;
 }
 
 /** The templates whose making a claim or borrow ended, to have the place each holds once its device is gone. */
@@ -446,8 +448,11 @@ export interface Kept {
   park: LanePark | null;
 }
 
-/** How a phone takes a free pool device: `freely`, as the `last` that is to be had, or `never`, as one that isn't for it. */
-type Taking = 'freely' | 'last' | 'never';
+/**
+ * How a phone takes a free pool device: `freely`, as the `last` that is to be had, or `never`, as one that isn't for it. One
+ * that is `awaited` isn't either, and makes way for a new device only when no other can.
+ */
+type Taking = 'freely' | 'last' | 'never' | 'awaited';
 
 export type WakeStart =
   { kind: 'awake' } | { kind: 'busy'; park: LanePark; worktree: string } | { kind: 'taken'; park: LanePark };
@@ -1212,7 +1217,7 @@ export class Registry {
     const started = this.clock.now();
     const deadline = started + request.waitMs;
     const { taken, end } = this.beginClaim(me);
-    const progress: Progress = { taken, notes: [], found: false, replacedDriver: null };
+    const progress: Progress = { taken, notes: [], found: false, replacedDriver: null, made: null };
     const settling: Settlement[] = this.unstash(me);
     const stopped = new Set<string>();
     let relisted = false;
@@ -1268,6 +1273,7 @@ export class Registry {
           if (result.retire) taken.names.add(result.retire.reservation);
           this.step('claim:reserve-committed');
           this.create(result, settling, progress.notes);
+          progress.made = result.name;
           continue;
         }
         if (result.kind === 'done') {
@@ -1279,8 +1285,8 @@ export class Registry {
             const boots = request.boot === true || held.platform === 'android';
             const work = held.platform === request.device.platform ? request.device : {};
             await this.ready(held, work, boots, result.lane, result.created, caller, me, keeper, progress);
-            if (result.given && request.device.settlesData !== true && this.dataOn(result.lane.id).of === "another's") {
-              this.takeData(result.lane, null);
+            if (result.given && request.device.settlesData !== true) {
+              this.settleData(result.lane, request.device, progress.made === device?.name);
             }
           }
           const { notes, found, replacedDriver } = progress;
@@ -1302,6 +1308,19 @@ export class Registry {
       end();
       this.abandon(me, keeper, settling);
       throw error;
+    }
+  }
+
+  /** Counts the data on a device the claim got for `lane` as that phone's own, unless it may be another person's. */
+  private settleData(lane: Lane, { platform, company = false }: DeviceRequest, made: boolean): void {
+    if (this.dataOn(lane.id).of !== "another's") return;
+    const id = tieOf(this.store.db, lane.id)?.lane ?? lane.id;
+    const others = company || this.screens(id).some(s => s.platform === platform && s.row.id !== lane.id);
+    if (made || !others) this.takeData(lane, null);
+    else {
+      this.store.write(() => {
+        noteHolder(this.store.db, lane.id);
+      });
     }
   }
 
@@ -2605,7 +2624,7 @@ export class Registry {
       const match =
         freely.find(r => matches(r) && text(r, 'name') === prefer) ??
         freely.find(matches) ??
-        (room === 0 ? free.find(r => matches(r) && taking(r) === 'last') : undefined);
+        (room === 0 && !(strict && freely.length > 0) ? free.find(r => matches(r) && taking(r) === 'last') : undefined);
       if (match) {
         const givenUp = makeWay(room);
         if (givenUp) return givenUp;
@@ -2615,7 +2634,7 @@ export class Registry {
       const score = (r: Row) =>
         (text(r, 'device_type') === spec.deviceType ? 2 : 0) + (text(r, 'runtime') === spec.runtime ? 1 : 0);
       const nearest = (rows: readonly Row[]) => [...rows].sort((a, b) => score(b) - score(a))[0];
-      const spare = nearest(freely) ?? nearest(free);
+      const spare = nearest(freely) ?? nearest(free.filter(r => taking(r) === 'never')) ?? nearest(free);
       if (spare && room === 0 && !strict && freely.includes(spare)) {
         const givenUp = makeWay(room);
         if (givenUp) return givenUp;
@@ -2664,7 +2683,7 @@ export class Registry {
     const away = screensOf(db, laneId).filter(s => s.state === 'put away' && s.row.id !== rowId);
     const awaited = new Set(away.map(phoneName));
     return device => {
-      if (awaited.has(text(device, 'name'))) return clears ? 'last' : 'never';
+      if (awaited.has(text(device, 'name'))) return clears ? 'last' : 'awaited';
       const holder = clears ? null : dataHolder(db, text(device, 'device_id'));
       if (holder === null || holder.row === rowId) return 'freely';
       const lane = (tieOf(db, holder.row) ?? notedTie(this.dir, holder.row))?.lane ?? holder.row;
@@ -3873,6 +3892,11 @@ export class Registry {
     return dataOn(this.store.db, id, device);
   }
 
+  /** Whether row `id` is the last the pool gave `device` to, and no run borrowed it since. */
+  hadLast(id: string, device: string): boolean {
+    return hadLast(this.store.db, id, device);
+  }
+
   /** Records that the data of `app` on the device of row `ref`, or of every app for null, is the row's own from now on. */
   takeData(ref: LaneRef, app: string | null): void {
     this.store.write(() => {
@@ -4695,6 +4719,18 @@ export function readTie(dir: string, id: string, lockWaitMs = DEFAULT_LOCK_WAIT_
     return tied ?? notedTie(dir, id);
   } finally {
     store?.close();
+  }
+}
+
+/** Whose app data is on the device of each of the rows `ids`, read as `readLane` reads; none where nothing tells yet. */
+export function readDataOn(dir: string, ids: readonly string[], lockWaitMs = DEFAULT_LOCK_WAIT_MS): Map<string, DataOn> {
+  const store = Store.openToRead(dir, lockWaitMs);
+  if (!store) return new Map();
+  try {
+    if (store.lacking().some(missing => missing.startsWith('device_hands'))) return new Map();
+    return new Map(ids.map(id => [id, dataOn(store.db, id)]));
+  } finally {
+    store.close();
   }
 }
 

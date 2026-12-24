@@ -31,6 +31,18 @@ export function leaveData(db: DatabaseSync, row: string): void {
   db.prepare("UPDATE device_hands SET apps = '[]' WHERE claim_id = ?").run(row);
 }
 
+/** Whether `row` is the last the pool gave `device` to, and no run borrowed it since, whosever data is on it. */
+export function hadLast(db: DatabaseSync, row: string, device: string): boolean {
+  return dataHolder(db, device)?.row === row;
+}
+
+/** Records that the device `row` holds went to that row last, where nothing tells who had it before. */
+export function noteHolder(db: DatabaseSync, row: string): void {
+  db.prepare(
+    "INSERT OR IGNORE INTO device_hands (device_id, claim_id, apps) SELECT device_id, claim_id, '[]' FROM devices WHERE claim_id = ?",
+  ).run(row);
+}
+
 /** Records that the data of `app` on the device `row` holds, or of every app for null, is the row's own from now on. */
 export function takeData(db: DatabaseSync, row: string, app: string | null): void {
   const now = dataOn(db, row);

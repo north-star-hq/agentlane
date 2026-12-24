@@ -141,7 +141,8 @@ import {
   type LaneServices,
 } from './lane-services.ts';
 import { rememberAnswers } from './answers.ts';
-import { clearAppData, hasCompany, isSecond, samePhones, type UpPhone } from './apart.ts';
+import { changeDataNote, dataGone } from './app-data.ts';
+import { clearAppData, gaveBack, hasCompany, isSecond, samePhones, type UpPhone } from './apart.ts';
 import { runSetupHook } from './cut-install.ts';
 import type { EnvDeps } from './deps.ts';
 import { checkedOf } from './checked.ts';
@@ -219,6 +220,11 @@ export interface UpOptions {
   waits?: (() => void) | undefined;
   /** Set for one of several `up`s of one call: which of them runs the setup hook. Each says its name on every line. */
   among?: SetupTurn | undefined;
+  /**
+   * Set where another `up` of the same call is for the same app on the same platform, and so for another person: the names
+   * of what the lane had before the call, whose data stays.
+   */
+  pairedBeside?: readonly string[] | undefined;
 }
 
 export interface StepTime {
@@ -957,7 +963,7 @@ async function deviceSteps(
   booting: Booting,
   { approval, setup, built, servers }: Around,
 ): Promise<{ build: BuildSummary; signedOut: string | null }> {
-  const { deps, target, registry, row, dir, first } = ctx;
+  const { deps, target, registry, dir, first, row } = ctx;
   const udid = target.platform === 'ios' ? target.udid : target.serial;
   const booted = await booting;
   if (!booted.ok) throw booted.error;
@@ -970,7 +976,7 @@ async function deviceSteps(
   const second = startsSignedOut(record, target.platform);
   const signs = ctx.config.hooks.signin !== undefined && (!second || record?.hookSignsIn === true);
   const returning = ctx.returning || record?.app !== undefined;
-  const fresh = await ownAppData(ctx, run, second);
+  await ownAppData(ctx, run, { second, returning });
   const build = await run.step(
     'build',
     () => buildTurn(ctx, run)(() => buildApp(ctx, options.cacheMode)).finally(built),
@@ -1090,55 +1096,53 @@ async function deviceSteps(
     if (signs) await keepDeviceNetwork(ctx, wanted, 'the driver started');
     else await relaunchIfDropped('the driver started');
   }
-  return { build, signedOut: describeSignIn(ctx, { fresh, second, signs, returning, waking: options.waking === true }) };
+  return { build, signedOut: describeSignIn(ctx, { second, signs, waking: options.waking === true }) };
 }
 
 interface PhoneBack {
-  fresh: Fresh;
   /** Whether it is for another user than the signin hook's. */
   second: boolean;
   /** Whether the signin hook ran on it. */
   signs: boolean;
-  /** Whether it had an app of its own before this `up`. */
-  returning: boolean;
   waking: boolean;
 }
 
 /** What the caller hears of a phone that lost its data, or that the signin hook left out; null when it is as it was. */
-function describeSignIn(
-  { name, config, registry, row }: PhoneCtx,
-  { fresh, second, signs, returning, waking }: PhoneBack,
-): string | null {
+function describeSignIn({ name, config, dir, registry, row }: PhoneCtx, { second, signs, waking }: PhoneBack): string | null {
   const hook = config.hooks.signin !== undefined;
-  const lost = fresh === 'cleared' && returning;
-  const gone = `${name} came back without the data its app had, any sign-in included, since another lane has used its device or it got another one`;
+  const { cleared, say: untold } = readRowRecord(dir)?.appData ?? {};
+  if (cleared === undefined && untold !== undefined) return untold;
+  const lost = cleared === 'lost';
+  const gone = dataGone(name);
   if (signs || !second) return lost ? `${gone}${signs ? '; the signin hook has signed it in again' : ''}` : null;
-  if (fresh === 'kept' && (waking || !hook)) return null;
+  if (cleared === undefined && (waking || !hook)) return null;
   const how = `${upForRow(registry.dir, row, 'phone')} --signin`;
   const state = lost
     ? gone
-    : fresh === 'kept'
+    : cleared === undefined
       ? `${name} kept the data its app had, and the signin hook did not run there`
       : hook
         ? `${name} is signed out, since the signin hook runs by itself only for an app's first phone on each platform, so that no two get its user`
         : `${name} starts with no data in its app, as a phone nobody has used`;
   if (!hook) return state;
-  return `${state}\n${fresh === 'kept' ? 'to ' : 'sign in there through the app, or '}run the hook for it, which sees ${ON_ENV}=${name}: ${how}`;
+  return `${state}\n${cleared === undefined ? 'to ' : 'sign in there through the app, or '}run the hook for it, which sees ${ON_ENV}=${name}: ${how}`;
 }
-
-/** What became of the data the app had on a phone: `kept`, or `cleared` as someone else's, or as that of an `other app` before. */
-type Fresh = 'kept' | 'cleared' | 'other app';
 
 /**
  * Has the app on a phone start with no data but its own. What is on a pool device may be another lane's, or that of another
  * of the lane's people, signed in as somebody. A lane's only phone, as long as it has had no other, takes its device as it
  * is. While the data is cleared the phone can't be given back, and it is left alone once the lane has lost it all the same.
+ * That it was cleared stays noted until an `up` ends ready; `returning` says whether the phone had an app of its own before.
  */
-async function ownAppData(ctx: PhoneCtx, run: Run, second: boolean): Promise<Fresh> {
+async function ownAppData(
+  ctx: PhoneCtx,
+  run: Run,
+  { second, returning }: { second: boolean; returning: boolean },
+): Promise<void> {
   const { config, dir, registry, row, target, name, ref } = ctx;
   const { bundleId } = config.app;
   const data = registry.dataOn(row.id);
-  if (data.of === 'every' || (data.of === 'these' && data.apps.includes(bundleId))) return 'kept';
+  if (data.of === 'every' || (data.of === 'these' && data.apps.includes(bundleId))) return;
   const clears = second || ctx.company;
   if (clears) {
     const held = () => {
@@ -1151,14 +1155,16 @@ async function ownAppData(ctx: PhoneCtx, run: Run, second: boolean): Promise<Fre
         registry.inTurn(ref.id, name, () => {
           held();
           recordApp(ctx, null);
+          changeDataNote(dir, note => {
+            const lost = data.of === 'these' ? false : returning;
+            return { cleared: lost || note?.cleared === 'lost' || note?.say !== undefined ? 'lost' : 'new' };
+          });
           return clearAppData(target, bundleId, clearing);
         }),
       found => `${bundleId} starts with none on ${deviceOf(row).name}${found ? ', which had some from an earlier use' : ''}`,
     );
   }
   registry.takeData(row, clears ? bundleId : null);
-  if (!clears) return 'kept';
-  return data.of === 'these' ? 'other app' : 'cleared';
 }
 
 function missingEnvNotes({ config, lane }: Ctx): string[] {
@@ -1435,8 +1441,8 @@ interface Wanted {
   type: DeviceSpec | null;
   /** Whether it is one of several in one call, which work in the lane this one may make. */
   among: boolean;
-  /** Whether the lane has, or has had, another phone of the platform. */
-  company: boolean;
+  /** Whether the phone takes off its device what isn't its own, as where the lane has, or has had, another of the platform. */
+  clears: boolean;
 }
 
 /**
@@ -1446,7 +1452,7 @@ interface Wanted {
  */
 async function place(
   registry: Registry,
-  { owner, worktree, projectRoot, waitMs, services, aim, type, among, company, placed }: Wanted,
+  { owner, worktree, projectRoot, waitMs, services, aim, type, among, clears, placed }: Wanted,
   held: Held | null,
   made: (lane: LaneRef | null) => void,
 ): Promise<Placed> {
@@ -1456,8 +1462,8 @@ async function place(
   if (aim && type) refuseOtherType(aim.name, phoneOf(there), type);
   const device = mobile && {
     platform: mobile.platform,
-    prefer: company ? phoneOf(there)?.name : undefined,
-    clears: company,
+    prefer: clears ? phoneOf(there)?.name : undefined,
+    clears,
     settlesData: true,
     deviceType: mobile.app.device.type,
     runtime: mobile.app.device.runtime,
@@ -1677,6 +1683,7 @@ async function bringUp(deps: EnvDeps, options: UpOptions): Promise<UpResult> {
   } catch (error) {
     noteFailed(deps, attempt);
     noteOthers(error, attempt);
+    if (options.waking !== true) sayGone(deps, attempt);
     throw error;
   } finally {
     attempt.endStart?.();
@@ -1685,6 +1692,10 @@ async function bringUp(deps: EnvDeps, options: UpOptions): Promise<UpResult> {
   }
   if (attempt.dir !== null && attempt.platform !== null) {
     upEnded(attempt.dir, attempt.platform, attempt.me, result.doctor.ok, deps.clock.now());
+    if (attempt.platform !== WEB_PLATFORM && (options.waking || result.doctor.ok)) {
+      const { signedOut } = result;
+      changeDataNote(attempt.dir, () => (options.waking && signedOut !== undefined ? { say: signedOut } : null));
+    }
   }
   await attempt.others;
   deps.passBy?.();
@@ -1702,6 +1713,12 @@ function noteFailed(deps: EnvDeps, { platform, dir, me }: Attempt): void {
   } catch {
     return;
   }
+}
+
+/** Says of a phone whose `up` failed that its app's data is gone. */
+function sayGone(deps: EnvDeps, { platform, dir, aimed }: Attempt): void {
+  if (platform === null || platform === WEB_PLATFORM || dir === null || !aimed) return;
+  if (readRowRecord(dir)?.appData?.cleared === 'lost') deps.log(`${TOOL} up: ${dataGone(aimed.name)}`);
 }
 
 /** What the lane as a whole runs, as the registry has it now: its servers and its data, for all its phones and browsers. */
@@ -1866,7 +1883,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     const beside = aim.screen && !aim.screen.own ? readOnRecord(laneDir(state, aim.screen.row.id)) : null;
     const typed = withType(aim, kind === WEB_PLATFORM ? undefined : deps.devices[kind], {
       asked: options.deviceType,
-      company: hasCompany(recorded, held?.screens ?? [], kind, aim.name),
+      company: hasCompany(null, held?.screens ?? [], kind, aim.name),
       recorded: { type: known ? recorded?.deviceType : undefined, phone: beside?.phone },
     });
     aim = typed.aim;
@@ -2020,7 +2037,8 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       };
       if (mobile && added) {
         const [first, ...others] = (held?.screens ?? []).filter(s => s.platform === mobile.platform);
-        const alone = first && others.length === 0 && !hasCompany(previous, [], mobile.platform, first.name) ? first.row : null;
+        const own = first && options.pairedBeside?.includes(first.name) !== false;
+        const alone = own && others.length === 0 && !hasCompany(previous, [], mobile.platform, first.name) ? first.row : null;
         if (alone && registry.screens(lane.id).some(s => s.row.id === alone.id)) registry.takeData(alone, null);
       }
       if (row.id === lane.id) {
@@ -2092,13 +2110,16 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
                 const company =
                   aim !== null &&
                   (hasCompany(known, there?.screens ?? [], aim.config.platform, aim.name) ||
+                    gaveBack(known, there?.screens ?? [], aim.name) ||
                     (mine !== null && startsSignedOut(readRowRecord(mine), aim.config.platform)));
                 const among = options.among !== undefined;
-                const wants = { ...wanted, services: needed(known), aim, type, among, company };
+                const paired = options.pairedBeside !== undefined;
+                const wants = { ...wanted, services: needed(known), aim, type, among, clears: company || paired };
                 const placed = await place(registry, wants, there, ref => {
                   made.lane = ref;
                 });
-                return { ...placed, company, previous: noteStarting(placed) };
+                const got = before?.device?.id !== placed.row.device?.id;
+                return { ...placed, company: company || (paired && got), previous: noteStarting(placed) };
               });
               if (got) return got;
               goBy(aim?.name ?? '');
@@ -2398,7 +2419,7 @@ function hasOwn(record: UpRecord | null, park: LanePark): boolean {
   return park.restarts.device !== null || ownPlatforms(record).length > 0;
 }
 
-type Facts = Pick<UpRecord, 'pinned' | 'reversed' | 'installed' | 'app' | 'appStamp' | 'built' | 'appNotFound'>;
+type Facts = Pick<UpRecord, 'pinned' | 'reversed' | 'installed' | 'app' | 'appStamp' | 'built' | 'appNotFound' | 'appData'>;
 
 /** What an earlier `up` noted of the app on the phone at work, which this one goes on from: `stays` says whether a stamp still holds. */
 function keptFacts(record: Facts | null, stays: (stamp: AppStamp) => boolean): Facts {
@@ -2409,6 +2430,7 @@ function keptFacts(record: Facts | null, stays: (stamp: AppStamp) => boolean): F
     ...(record?.appNotFound === undefined ? {} : { appNotFound: record.appNotFound }),
     ...(record?.appStamp !== undefined && stays(record.appStamp) ? { appStamp: record.appStamp } : {}),
     ...(record?.built === undefined ? {} : { built: record.built }),
+    ...(record?.appData === undefined ? {} : { appData: record.appData }),
   };
 }
 

@@ -28,6 +28,7 @@ import type { ProcessTable } from '../processes.ts';
 import { resolveOwner, type Owner } from '../registry/owner.ts';
 import { UsageError } from '../registry/refusal.ts';
 import { LaneToucher } from '../registry/touch.ts';
+import { dataAfter } from '../up/app-data.ts';
 import type { LaneWaker } from '../up/wake.ts';
 
 export interface ToolDefinition {
@@ -386,11 +387,16 @@ export function createToolHandler(context: ToolContext): (name: string, args: Re
     const work = workOf(name, args, called);
     const wait = name === 'look' ? waitIn(args) : null;
     const { called: now, done } = atWork(called, wait ? `look waiting for ${JSON.stringify(wait.text)}` : name);
+    let passed = false;
     try {
-      return await answerFor(name, now, waking, work);
+      const result = await answerFor(name, now, waking, work);
+      passed = result.isError !== true;
+      return result;
     } finally {
       done();
-      for (const note of await notesAfter(called, context)) after(note);
+      const data = dataAfter(called, processes);
+      for (const note of [...data.lines, ...(await notesAfter(called, context))]) after(note);
+      if (passed) data.told();
     }
   };
   const answerFor = async (

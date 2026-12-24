@@ -122,6 +122,11 @@ export interface SetupTurn {
   over: () => void;
 }
 
+/** The same error once more, for another `up` to note on it what that one failed on. */
+function anew<E extends Error>(error: E): E {
+  return Object.create(Object.getPrototypeOf(error) as object, Object.getOwnPropertyDescriptors(error)) as E;
+}
+
 /** Has the first of `count` `up`s that gets that far, in their order, run the setup hook once for all. */
 export function setupTurns(count: number): SetupTurn[] {
   type End = { ran: false } | { ran: true; failure: Error | undefined };
@@ -133,7 +138,7 @@ export function setupTurns(count: number): SetupTurn[] {
     return {
       mine: async () => {
         const end = await prior;
-        if (end.ran && end.failure) throw end.failure;
+        if (end.ran && end.failure) throw anew(end.failure);
         return !end.ran;
       },
       ran: failure => {

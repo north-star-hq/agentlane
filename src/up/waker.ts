@@ -11,6 +11,7 @@ import { describeWait, readLane, readScreens, readTie, Registry } from '../regis
 import type { LaneScreen } from '../registry/screens.ts';
 import type { ClaimedDevice, Lane } from '../registry/types.ts';
 import { namedOption } from './aim.ts';
+import { changeDataNote } from './app-data.ts';
 import { hasCompany } from './apart.ts';
 import { goneFix } from './checked.ts';
 import type { EnvDeps } from './deps.ts';
@@ -32,7 +33,7 @@ import { slimDevice } from './simulator.ts';
 import { sideBySide } from './turns.ts';
 import { reconnectPhone, up, UP_WAIT_MS, type UpOptions, type UpResult } from './up.ts';
 import { untilStarted, watchReturned } from './returned.ts';
-import { upNamed } from './up-command.ts';
+import { upForRow, upNamed } from './up-command.ts';
 import { laneOf, phoneCalled, settleWake, takeLane, type LaneEntry, type LaneWaker } from './wake.ts';
 
 type Say = (line: string) => void;
@@ -53,15 +54,23 @@ function openRegistry(deps: EnvDeps): Registry {
 
 /**
  * Gives a waking lane the device it had when it parked, booted if it was. In a lane that has another phone of the platform
- * it says so when what was on it is gone.
+ * it says so when what was on it is gone, and what is there instead stays another's until an `up` clears it; `app` says
+ * whether the config has one that `up` can bring up there.
  */
-async function claimDevice(deps: EnvDeps, lane: Lane, device: LanePark['restarts']['device'], say: Say): Promise<void> {
+async function claimDevice(
+  deps: EnvDeps,
+  lane: Lane,
+  device: LanePark['restarts']['device'],
+  say: Say,
+  { app = true }: { app?: boolean } = {},
+): Promise<void> {
   if (!device) return;
   const registry = openRegistry(deps);
   try {
     const { platform } = device;
-    const company = hasCompany(readUpRecord(laneDir(registry.dir, lane.id)), registry.screens(lane.id), platform, platform);
-    const kept = registry.dataOn(lane.id, device.id).of !== "another's";
+    const dir = laneDir(registry.dir, lane.id);
+    const company = hasCompany(readUpRecord(dir), registry.screens(lane.id), platform, platform);
+    const kept = registry.hadLast(lane.id, device.id);
     const { lane: back, notes } = await registry.claim({
       owner: lane.owner,
       worktree: lane.worktree,
@@ -73,6 +82,7 @@ async function claimDevice(deps: EnvDeps, lane: Lane, device: LanePark['restarts
         runtime: device.runtime,
         prefer: device.name,
         strict: company,
+        company,
         ...(device.platform === 'ios' && deps.sim ? slimDevice(deps.sim, { state: registry.dir, boots: device.booted }) : {}),
         ...(device.platform === 'android'
           ? slimEmulator(deps.devices.android, serial => adbTools(deps, serial), { state: registry.dir })
@@ -83,10 +93,17 @@ async function claimDevice(deps: EnvDeps, lane: Lane, device: LanePark['restarts
       action: 'wake',
     });
     for (const note of notes) deps.log(`${TOOL}: ${note}`);
-    if (company && !(kept && back.device?.id === device.id))
-      say(
-        `${platform} came back without what was on it, any sign-in included, since another lane has used its device or it got another one; install its app again and sign in there`,
-      );
+    if (!company) return;
+    if (!(kept && back.device?.id === device.id)) {
+      const lost = `${platform} came back without what was on it, any sign-in included, since another lane has used its device or it got another one`;
+      const next =
+        registry.dataOn(lane.id).of !== "another's"
+          ? '; install its app again and sign in there'
+          : `. Somebody else may be signed in on the one it has now: ${app ? `${upForRow(registry.dir, back, 'phone')} starts its app with no data, and then sign in there` : 'look at who that is before you go on'}`;
+      changeDataNote(dir, () => ({ say: lost + next, ...(back.device ? { told: back.device.id } : {}) }));
+    }
+    const untold = readUpRecord(dir)?.appData?.say;
+    if (untold !== undefined) say(untold);
   } finally {
     registry.close();
   }
@@ -210,7 +227,9 @@ export async function bringBackOwn(
     const folder = wakeFolder(state, lane);
     await up({ ...deps, cwd: folder }, { ...ofWake(folder, true), app: false, stampOfWake });
   }
-  if (device && (gone.has(device.platform) || !platforms.includes(device.platform))) await claimDevice(deps, lane, device, say);
+  if (device && (gone.has(device.platform) || !platforms.includes(device.platform))) {
+    await claimDevice(deps, lane, device, say, { app: !gone.has(device.platform) });
+  }
   for (const [platform, error] of gone) say(withoutApp(lane, platform, error));
   return back;
 }

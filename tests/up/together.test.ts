@@ -142,6 +142,18 @@ test('of the phones of a parked lane brought back by one up, one that fails leav
   assert.deepEqual(names(w, lane), ['ios put away', 'android put away'], 'the lane lost a phone it could not have back');
 });
 
+test('when the setup hook fails for both phones, no answer tells to give the other one back', async t => {
+  const w = world(t);
+  w.write({ ...PHONES, hooks: { ...PHONES.hooks, setup: 'exit 1' } });
+  const ran = await call(w, 'up', ['--platform', 'ios,android']);
+  assert.equal(ran.code, 1, ran.err);
+  const [, ios = '', android = ''] = /\n\nios:\n([^]*)\n\nandroid:\n([^]*)$/.exec(ran.err) ?? [];
+  assert.match(ios, /the setup hook exited 1/);
+  assert.doesNotMatch(ios, /release --on android/);
+  assert.match(android, /the setup hook exited 1[^]*give android back with \S+ release --on android/);
+  assert.doesNotMatch(android, /release --on ios/);
+});
+
 test('up --platform ios,android refused for both leaves no lane behind, and each says what it was refused for', async t => {
   const w = world(t);
   const refusing = { ...PHONES, preconditions: [{ name: 'packages', run: 'test -d nope', fix: 'run npm ci', before: 'build' }] };
