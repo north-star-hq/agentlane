@@ -156,6 +156,7 @@ test("a borrow lends free simulators of the lane's exact type and runtime first,
     ]);
     const { registry } = runOn(w);
     const created = deviceCalls(w, 'create').length;
+    const hands = registry.handsOf(matchOne);
 
     const one = registry.borrow(refOf(a), 1);
     assert.equal(one.devices.length, 1);
@@ -172,6 +173,11 @@ test("a borrow lends free simulators of the lane's exact type and runtime first,
     );
     const ids = [...one.devices, ...more.devices].map(d => d.id);
     assert.ok(ids.includes(matchOne) && ids.includes(matchTwo));
+    assert.equal(
+      registry.handsOf(matchOne),
+      hands + 1,
+      'a phone back on this simulator would take what this run left for its own',
+    );
     assert.equal(deviceCalls(w, 'create').length, created + 1);
     for (const d of [...one.devices, ...more.devices]) {
       assert.deepEqual({ deviceTypeName: d.deviceTypeName, runtimeName: d.runtimeName }, specOf(a));
