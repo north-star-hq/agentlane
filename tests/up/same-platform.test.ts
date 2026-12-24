@@ -4,74 +4,25 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { systemProcesses } from '../../src/processes.ts';
 import { tcpProbe } from '../../src/registry/ports.ts';
-import { readRegistryStatus, readScreens } from '../../src/registry/registry.ts';
-import type { LaneScreen } from '../../src/registry/screens.ts';
-import { runUpCommand } from '../../src/up-cli.ts';
+import { readRegistryStatus } from '../../src/registry/registry.ts';
 import { up } from '../../src/up/up.ts';
 import { untilGate, type FakeDevices } from '../support/fakes.ts';
-import { BUNDLE, CONFIG, OPTIONS, parkIdle, registry, until, world, type World } from '../support/up-world.ts';
-
-const SMALL = 'iPhone SE (3rd generation)';
-
-const says = (step: string) => `echo "${step} $AGENTLANE_ON $AGENTLANE_DEVICE" >> hooks.log`;
-
-const PROJECT = {
-  ...CONFIG,
-  app: { ...CONFIG.app, android: { output: 'build/app.apk' } },
-  hooks: {
-    setup: 'mkdir -p node_modules',
-    build: `${says('build')}; if [ "$AGENTLANE_PLATFORM" = android ]; then mkdir -p build && printf ${BUNDLE} > build/app.apk; else mkdir -p build/Fake.app && printf ${BUNDLE} > build/Fake.app/bundle-id; fi`,
-    signin: says('signin'),
-  },
-};
-const UNCACHED = { ...PROJECT, buildCache: undefined };
-
-async function call(w: World, args: string[], over: Parameters<World['deps']>[0] = {}): Promise<{ code: number; said: string }> {
-  const out: string[] = [];
-  const deps = { ...w.deps(over), log: (line: string) => out.push(`${line}\n`) };
-  const [command = '', ...rest] = args;
-  const code = await runUpCommand(command, rest, deps, text => out.push(text));
-  return { code, said: out.join('') };
-}
-
-async function ok(w: World, ...args: string[]): Promise<string> {
-  const { code, said } = await call(w, args);
-  assert.equal(code, 0, said);
-  return said;
-}
-
-async function lane(w: World): Promise<string> {
-  const { said } = await registry(w, 'status', ['--json']);
-  return (JSON.parse(said) as { lanes: { id: string }[] }).lanes[0]?.id ?? '';
-}
-
-async function phones(w: World): Promise<Record<string, LaneScreen>> {
-  return Object.fromEntries(readScreens(w.state, await lane(w)).map(s => [s.name, s]));
-}
-
-const hooks = (w: World) => (fs.existsSync(path.join(w.project, 'hooks.log')) ? w.read('hooks.log').trim().split('\n') : []);
-const ran = (w: World, step: string) => hooks(w).filter(l => l.startsWith(`${step} `));
-
-function settings(w: World, change: object): void {
-  const file = path.join(w.state, 'config.json');
-  fs.writeFileSync(file, JSON.stringify({ ...(JSON.parse(fs.readFileSync(file, 'utf8')) as object), ...change }));
-}
-
-/** Signs `who` in to the app on a simulator by hand: a session in the app's own data, and a token in the keychain. */
-function signInByHand(w: World, udid: string, who: string): void {
-  const phone = w.sim.get(udid);
-  const app = phone.apps.get(BUNDLE);
-  assert.ok(app, 'the app is not installed');
-  app.defaults.set('session', who);
-  phone.defaultsOutside.set(BUNDLE, new Map([['token', who]]));
-  phone.keychain.add(who);
-}
-
-function signedIn(w: World, udid: string): (string | undefined)[] {
-  const phone = w.sim.get(udid);
-  const outside = phone.defaultsOutside.get(BUNDLE)?.values() ?? [];
-  return [phone.apps.get(BUNDLE)?.defaults.get('session'), ...outside, ...phone.keychain];
-}
+import {
+  call,
+  elsewhere,
+  hooks,
+  lane,
+  ok,
+  phones,
+  PROJECT,
+  ran,
+  settings,
+  signedIn,
+  signInByHand,
+  SMALL,
+  UNCACHED,
+} from '../support/two-iphones.ts';
+import { BUNDLE, CONFIG, OPTIONS, parkIdle, registry, until, world } from '../support/up-world.ts';
 
 test('a small iPhone beside a large one keeps its size, whatever the config asks for and whichever simulator it comes back on', async t => {
   const w = world(t);
@@ -89,6 +40,7 @@ test('a small iPhone beside a large one keeps its size, whatever the config asks
     const both = await call(w, ['up', ...args]);
     assert.equal(both.code, 2, both.said);
     assert.match(both.said, /nothing was changed/);
+    if (args.includes('pixel_8')) assert.match(both.said, /up --on android --device-type pixel_8$/m);
     assert.deepEqual(Object.keys(await phones(w)), ['ios'], args.join(' '));
   }
 
@@ -131,6 +83,14 @@ test('a small iPhone beside a large one keeps its size, whatever the config asks
   assert.deepEqual([await type('ios'), await type('small')], ['iPhone 17 Pro', SMALL]);
   assert.notEqual(back.small?.row.device?.id, small);
   assert.equal(back.ios?.row.device?.id, kept.ios?.row.device?.id);
+
+  assert.equal((await registry(w, 'release', ['--on', 'small'])).code, 0);
+  settings(w, { poolSize: 4 });
+  await parkIdle(w, await lane(w));
+  w.write({ ...PROJECT, app: { ...PROJECT.app, device: { type: 'iPhone Air', strict: true } } });
+  await ok(w, 'exec', '--', 'true');
+  assert.equal(await type('ios'), 'iPhone Air', 'a phone that is alone again does not go by the config');
+  await ok(w, 'up', '--platform', 'ios', '--on', 'small', '--device-type', SMALL);
 
   assert.equal((await registry(w, 'release', ['--on', 'ios'])).code, 0);
   await ok(w, 'up', '--platform', 'ios', '--on', 'large');
@@ -236,19 +196,6 @@ test('of two phones added at once, one is signed in, and each comes back from a 
   assert.deepEqual([await id('ios'), await id('second')], [ios, second], 'the phones swapped their simulators');
   assert.equal(signedIn(w, second)[0], 'seller');
 });
-
-/** Has another session's lane take the free phone the pool gives first, and returns that phone's id and what ends the lane. */
-async function elsewhere(w: World): Promise<{ udid: string; end: () => Promise<void> }> {
-  const mine = await lane(w);
-  const { code, said } = await call(w, ['up'], { owner: process.ppid });
-  assert.equal(code, 0, said);
-  const their = readRegistryStatus({ dir: w.state, processes: systemProcesses }).lanes.find(l => l.id !== mine && l.device);
-  assert.ok(their?.device);
-  const end = async () => {
-    assert.equal((await registry(w, 'release', ['--lane', their.id, '--force'])).code, 0);
-  };
-  return { udid: their.device.id, end };
-}
 
 test("no phone of a lane, the first one included, comes back signed in as another of the lane's people, and one that lost its sign-in says so", async t => {
   const w = world(t);

@@ -6,6 +6,7 @@ import { UsageError } from '../registry/refusal.ts';
 import type { LaneScreen } from '../registry/screens.ts';
 import type { ClaimedDevice } from '../registry/types.ts';
 import type { Aim } from './aim.ts';
+import type { EnvDeps } from './deps.ts';
 
 /** How simctl's own identifiers of device types begin, which resolve beside the names. */
 const SIMCTL_ID = 'com.apple.coresimulator.';
@@ -34,12 +35,16 @@ export function refuseOtherType(name: string, phone: Phone | null, asked: Device
   );
 }
 
+function typeIn(backend: DeviceBackend, known: readonly string[], asked: string): string | undefined {
+  const wanted = asked.trim().toLowerCase();
+  const isId = backend.platform === 'ios' && wanted.startsWith(SIMCTL_ID);
+  return isId ? asked : known.find(name => name.toLowerCase() === wanted);
+}
+
 /** What `--device-type` names on this machine, refused with the names there are when it names none. */
 function specOf(backend: DeviceBackend, asked: string, runtime: string | undefined): DeviceSpec {
-  const wanted = asked.trim().toLowerCase();
   const known = backend.deviceTypes({ runtime });
-  const isId = backend.platform === 'ios' && wanted.startsWith(SIMCTL_ID);
-  const type = isId ? asked : known.find(name => name.toLowerCase() === wanted);
+  const type = typeIn(backend, known, asked);
   if (type === undefined) {
     throw new UsageError(
       `this machine can't make a phone of the type '${asked}'; nothing was changed`,
@@ -81,7 +86,7 @@ export interface KnownType {
 /**
  * The phone an `up` is for, with the device type it goes by in its config: the one `--device-type` names, else the one its
  * name has already, else what the project's config asks for. The lane's own phone has a type of its own only once one was
- * named for it, as `recorded` tells, or while it has the `company` of another; until then it goes by the config each time, as
+ * named for it, as `recorded` tells, or while the lane has another beside it, its `company`; until then it goes by the config each time, as
  * a lane with one phone does. A type that was named or that a name has is never swapped for another model.
  */
 export function withType(
@@ -118,12 +123,18 @@ export function withType(
 export function refuseTypeForSeveral(
   asked: string,
   targets: readonly { platform: ProjectPlatform | undefined; options: readonly string[] }[],
+  backends: EnvDeps['devices'],
 ): void {
   const platforms = [...new Set(targets.map(t => t.platform))].filter(p => p !== undefined);
   const [first] = targets;
   if (platforms.length < 2 || !first) return;
+  const has = ({ platform }: { platform: ProjectPlatform | undefined }) => {
+    const backend = platform === undefined || platform === 'web' ? undefined : backends[platform];
+    return backend !== undefined && typeIn(backend, backend.deviceTypes({}), asked) !== undefined;
+  };
+  const example = targets.find(has) ?? first;
   throw new UsageError(
     `--device-type ${asked} is for phones of one platform, and this up is for ${listed(platforms)}; nothing was changed`,
-    `bring up each by itself, as in ${[CLI, 'up', ...first.options, '--device-type'].join(' ')} ${shellQuote(asked)}`,
+    `bring up each by itself, as in ${[CLI, 'up', ...example.options, '--device-type'].join(' ')} ${shellQuote(asked)}`,
   );
 }

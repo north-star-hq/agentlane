@@ -59,6 +59,19 @@ export interface LeftByApp {
   reversed: number[];
 }
 
+/** What is still to be said of the app data on a row's phone. */
+export interface DataNote {
+  /**
+   * Set as `up` takes data off the phone that isn't its own, until an `up` for it ends ready: whether the phone had an app
+   * of its own before, whose data is `lost`, or is `new`.
+   */
+  cleared?: 'lost' | 'new';
+  /** What a wake told its caller of the data, until a call on the phone goes through. */
+  say?: string;
+  /** The device whose data a call has told of. */
+  told?: string;
+}
+
 export interface UpRecord {
   version: 1;
   lane: string;
@@ -130,6 +143,8 @@ export interface UpRecord {
   startsSignedOut?: ProjectPlatform[];
   /** Set once `--signin` had the hook run on such a phone, which each `up` then does. A browser keeps the sign-in it got. */
   hookSignsIn?: boolean;
+  /** What is still to be said of the app data on this row's phone. */
+  appData?: DataNote;
   /** The platforms whose last `up` has not ended ready. Absent from a record an older version wrote. */
   unready?: Unready[];
   updatedAt: number;
@@ -574,6 +589,7 @@ export function withoutPhone(record: UpRecord): UpRecord {
   delete next.appNotFound;
   delete next.deviceType;
   delete next.hookSignsIn;
+  delete next.appData;
   return next;
 }
 

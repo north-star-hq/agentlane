@@ -24,8 +24,13 @@ export interface DeviceRequest {
   prefer?: string | undefined;
   /** The caller takes off what another phone of its lane left on the device; without it, the phone never gets such a device. */
   clears?: boolean | undefined;
-  /** The caller finds out with `dataOn` whose app data is on the device before anyone uses it; else it counts as the phone's own. */
+  /**
+   * The caller finds out with `dataOn` whose app data is on the device before anyone uses it. Else it counts as the phone's
+   * own, but in a lane that has another phone of the platform only on a device made for this claim.
+   */
   settlesData?: boolean | undefined;
+  /** The lane has had another phone of the platform, which counts as having one. */
+  company?: boolean | undefined;
   /** Readies the device once the lane holds it, before the claim boots it, and says what to tell the caller. */
   prepare?: ((lane: Lane) => Promise<string[]>) | undefined;
   /** What the device `id`, which the claim has booted, counts for in the memory budget; null for its platform's figure. */

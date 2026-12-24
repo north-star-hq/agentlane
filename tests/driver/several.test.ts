@@ -321,6 +321,27 @@ test("a phone that can't be read leaves the others' answers standing, and the ca
     { env: { FAKE_UNREACHABLE_ON: 'emulator-' } },
   ));
 
+test('that a phone lost its sign-in follows each command and tool call on it until one goes through', () =>
+  withPhones(
+    async ({ w, ios, cli, tool }) => {
+      const say = 'ios came back without the data its app had';
+      const dir = laneDir(w.stateDir, ios.id);
+      const record = { version: 1, lane: ios.id, config: path.join(w.worktree, 'agentlane.json'), updatedAt: 0 } as const;
+      const lose = () => {
+        writeUpRecord(dir, { ...record, platform: 'ios', bundleId: null, launch: null, pinned: false, appData: { say } });
+      };
+      const command = async (on: string) => (await cli('look', '--on', on)).err.includes(say);
+      const toolCall = async (on: string) => (await tool('look', { on })).text.includes(say);
+      for (const says of [command, toolCall]) {
+        lose();
+        assert.equal(await says('android'), false, 'the message went to a call on the other phone');
+        const heard = [await says('android,ios'), await says('ios'), await says('ios')];
+        assert.deepEqual(heard, [true, true, false], says.name);
+      }
+    },
+    { env: { FAKE_UNREACHABLE_ON: 'emulator-' } },
+  ));
+
 test("a read of a lane's one phone and one browser puts each answer under its name, and says which could not be read", async () => {
   const w = await driverWorld();
   try {

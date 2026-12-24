@@ -83,9 +83,10 @@ npx agentlane look --on small
 npx agentlane release --on small                                                             # gives it back
 ```
 
-- **Its type.** `--device-type` gives exactly that type or none: a full pool replaces a free device of another type, as with `strict`, and never hands you another model. Without it, the second phone is what the project's config asks for. A name keeps its phone's type, so `up --on small` brings a small one back, also after the lane was parked or when that simulator is gone. While the lane has two, the first phone keeps its type too. Asking for another type under the same name is refused. `release --on small` frees the name.
+- **Its type.** `--device-type` gives exactly that type or none: a full pool replaces a free device of another type, as with `strict`, and never hands you another model. Without it, the second phone is what the project's config asks for. A name keeps its phone's type, so `up --on small` brings a small one back, also after the lane was parked or when that simulator is gone. While the lane has two, the first phone keeps its type too. Once it is alone again, it goes by the config, as in a lane with one phone. Asking for another type under the same name is refused. `release --on small` frees the name.
 - **Signed out.** A second phone for the same app and platform starts signed out, and the end of `up` says so. Most `signin` hooks know one test user, who would then be on both phones. Sign in by hand, or run `up --on small --signin`: the hook gets the phone's name as [`AGENTLANE_ON`](environment.md#only-in-some-commands), so it can pick another user, and from then on it runs for that phone on every `up`. `device reset-app --on small` leaves a phone that starts signed out signed out.
-- **Its data.** With two phones in the lane, neither starts with what somebody else left on its device. Before `up` installs the app there, it removes the app with its data and, on a simulator, the defaults written for it with `simctl spawn` and the whole keychain. A sign-in made by hand stays until you give the phone back, also when the lane was parked. If another lane used that device meanwhile, or the phone comes back on another one, its data is gone. The call that brings it back says so, for the first phone too. Cookies in Safari or Chrome are not removed, so a sign-in page the app opens in the browser may still know somebody.
+- **Its data.** A phone added beside another starts with nothing that somebody else left on its device, and so do both of two that one call brings up, as in `up --platform ios --on buyer,seller`. Before `up` installs the app there, it removes the app with its data and, on a simulator, the defaults written for it with `simctl spawn` and the whole keychain. A sign-in made by hand stays until you give the phone back, also when the lane was parked. If another lane used that device meanwhile, or the phone comes back on another one, its data is gone. That goes for the first phone too. The first call on the phone that goes through says so, also when the one that brought it back failed. Cookies in Safari or Chrome are not removed, so a sign-in page the app opens in the browser may still know somebody.
+- **Who is signed in on the first phone.** A lane's first phone takes its device as the last lane left it, and keeps what is on it when you add a second one later. So look at who is signed in there before you add somebody else beside it. A phone you got with `claim`, and never ran `up` for, comes back on another device as that one is. The call says that somebody else may be signed in there, and `up` for the phone starts its app with no data.
 - **One build.** Both phones get the same build. Without a [build cache](build-cache.md), `up` installs what the lane's other phone runs when nothing git tracks or would track has changed since, and the build hook doesn't run again. Files git ignores, such as `.env`, aren't looked at: `--no-cache` builds anyway. With a build cache, a variant that `cacheableVariants` leaves out is built for each phone.
 
 A platform's name stands for the only phone of that platform, whatever that one is called. With two, it stands for the one called that, such as `ios`. When neither is, commands refuse it and list the names.
@@ -224,7 +225,7 @@ agentlane exec: the command has 2 of the 3 simulators it asked for in AGENTLANE_
 
 An XCUITest script can hand every id to one `xcodebuild` run, a `-destination id=<udid>` for each. With more than one destination, `xcodebuild` prints no `Executed N tests` lines, as seen with Xcode 26.6, so count the run's tests from the result bundle it writes. Pass `-resultBundlePath <path>` to put the bundle where the script can find it; `xcrun xcresulttool get test-results summary --path <path>` then prints the result with the total, passed, failed and skipped counts as JSON, and `xcrun xcresulttool get test-results tests --path <path>` lists every test.
 
-Which tests run on which device is the test tool's choice. A script written for several devices reads the ids, gives each its share of the tests, and waits for all of them. Under `exec` without `--devices`, `AGENTLANE_DEVICES` is unset, so this one runs every test on the lane's own device, `AGENTLANE_DEVICE`. With neither set, as outside `exec`, it fails rather than pass with no tests run:
+Which tests run on which device is the test tool's choice. A script written for several devices reads the ids, gives each its share of the tests, and waits for all of them. Under `exec` without `--devices`, `AGENTLANE_DEVICES` is unset, so this one runs every test on the lane's own device, `AGENTLANE_DEVICE`. With neither set, as outside `exec`, it fails rather than pass with no tests run, and so it does in a lane with several phones when `exec` names none, where `AGENTLANE_DEVICE` [starts with `none`](environment.md#in-a-lane-with-several-phones-or-browsers):
 
 ```sh title="scripts/ui-tests.sh"
 #!/bin/sh
@@ -233,6 +234,10 @@ if [ -z "$devices" ]; then
   echo "no device to test on: run this under agentlane exec" >&2
   exit 1
 fi
+case $devices in none*)
+  echo "no phone was named: run this under agentlane exec --on <name>" >&2
+  exit 1 ;;
+esac
 set -- $(printf %s "$devices" | tr , ' ')
 pids=''
 tree() {

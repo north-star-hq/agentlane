@@ -2,11 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { AdbTools } from '../devices/adb.ts';
 import type { SimTools } from '../devices/tools.ts';
-import type { ProjectConfig, ProjectPlatform } from '../project/config.ts';
+import { asMobile, type ProjectConfig, type ProjectPlatform } from '../project/config.ts';
 import type { LaneScreen } from '../registry/screens.ts';
 import { appOn } from './aim.ts';
 import {
   configOf,
+  laneBeside,
   laneDir,
   laneUpFor,
   ownPlatforms,
@@ -49,6 +50,13 @@ function sameApp(located: ProjectConfig, screens: readonly LaneScreen[], state: 
   });
 }
 
+/** Whether two phones or browsers brought up with these views of one config show the same app. */
+export function showSameApp(a: ProjectConfig, b: ProjectConfig): boolean {
+  if (a.platform !== b.platform) return false;
+  const bundleId = asMobile(a)?.app.bundleId;
+  return a.appName === b.appName || (bundleId !== undefined && bundleId === asMobile(b)?.app.bundleId);
+}
+
 /** A phone of the lane that `up` brought up, by the name `--on` takes, and what it recorded of it. */
 export interface UpPhone {
   name: string;
@@ -89,6 +97,11 @@ export function hasCompany(
   name: string,
 ): boolean {
   return [...screens, ...laneUpFor(record)].some(s => s.platform === platform && s.name !== name);
+}
+
+/** Whether the lane had a phone or browser beside its own called `name`, and has given it back. */
+export function gaveBack(record: UpRecord | null, screens: readonly LaneScreen[], name: string): boolean {
+  return laneBeside(record).some(s => s.name === name) && !screens.some(s => s.name === name);
 }
 
 type On = { platform: 'ios'; sim: SimTools; udid: string } | { platform: 'android'; adb: AdbTools; serial: string };

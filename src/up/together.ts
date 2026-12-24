@@ -10,6 +10,7 @@ import type { LaneScreen } from '../registry/screens.ts';
 import { recordCall } from '../registry/touch.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { aimUp, openedElsewhere } from './aim.ts';
+import { showSameApp } from './apart.ts';
 import type { EnvDeps } from './deps.ts';
 import { refuseTypeForSeveral, withType } from './phone-type.ts';
 import { setupTurns, sideBySide } from './turns.ts';
@@ -129,11 +130,14 @@ export async function upTogether<T>(
   let found: Found = { held: true, failure: null };
   /** The names they go by, as the lane is now. */
   let names: string[] = [];
+  let had: string[] = [];
+  /** For each target, whether another is for the same app: without a config, the first `up` works out one app for all. */
+  let paired = targets.map(({ platform }, at) => targets.some((other, i) => i !== at && other.platform === platform));
   const { deviceType: asked } = options;
   const refuseType = (platformOf: (target: UpTarget) => ProjectPlatform | undefined) => {
     if (asked === undefined) return;
     const named = targets.map(target => ({ platform: platformOf(target), options: optionsOf(target) }));
-    refuseTypeForSeveral(asked, named);
+    refuseTypeForSeveral(asked, named, deps.devices);
   };
   refuseType(({ platform }) => platform);
   if (known) {
@@ -142,6 +146,9 @@ export async function upTogether<T>(
     found = await wakeLane(deps, start, screens => {
       const aims = new Map(targets.map(target => [target, aimUp(located, target, screens, elsewhere)]));
       refuseType(target => aims.get(target)?.config.platform);
+      had = screens.map(({ name }) => name);
+      const configs = [...aims.values()].map(aim => aim.config);
+      paired = configs.map((config, at) => configs.some((other, i) => i !== at && showSameApp(config, other)));
       for (const aim of asked === undefined ? [] : aims.values()) {
         const { platform } = aim.config;
         withType(aim, platform === WEB_PLATFORM ? undefined : deps.devices[platform], { asked });
@@ -156,7 +163,10 @@ export async function upTogether<T>(
     targets.map((target, at) => (next: () => void) => {
       const name = names.indexOf(names[at] ?? '') === at ? names[at] : undefined;
       const begun = known ? { placed: next, waits: next } : {};
-      const run = () => (failure ? Promise.reject(failure) : up(deps, { ...options, ...target, ...begun, among: turns[at] }));
+      const run = () =>
+        failure
+          ? Promise.reject(failure)
+          : up(deps, { ...options, ...target, ...begun, among: turns[at], pairedBeside: paired[at] ? had : undefined });
       return oneUp(optionsOf(target), () => end({ ...target, name }, run));
     }),
   );
