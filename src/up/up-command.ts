@@ -8,7 +8,7 @@ import { PROJECT_PLATFORMS, WEB_PLATFORM } from '../project/schema.ts';
 import { readScreens } from '../registry/registry.ts';
 import { notedTie, type LaneScreen } from '../registry/screens.ts';
 import type { LaneInfo } from '../registry/types.ts';
-import { namingOptions, upOptionsFor, type Known } from './aim.ts';
+import { namingOptions, openedElsewhere, upOptionsFor, type Known } from './aim.ts';
 import { configOf, laneDir, laneUpFor, readRowRecord, readUpRecord, wakeFolder } from './lane-files.ts';
 
 /** The row that holds a phone or browser: a lane's own, or one beside it. */
@@ -52,19 +52,19 @@ function configIn(folder: string): PlatformConfig | null {
  * What follows `up`, run in `folder`, to bring one of `wanted` up again in the lane, and no other: nothing where a plain
  * `up` does. Without a config that can be read, `up` works one out, which can be for an iPhone.
  */
-function optionsFor(folder: string, wanted: readonly Known[], screens: readonly LaneScreen[]): string {
+function optionsFor(stateDir: string, folder: string, wanted: readonly Known[], screens: readonly LaneScreen[]): string {
   const config = configIn(folder);
   const options = wanted.map(one => {
-    if (config) return upOptionsFor(config, one, screens);
+    if (config) return upOptionsFor(config, one, screens, openedElsewhere(stateDir, config));
     return one.name === 'ios' && screens.every(s => s.name === one.name) ? '' : namingOptions(null, one, screens);
   });
   return options.includes('') ? '' : (options[0] ?? '');
 }
 
 /** The same for one a message is about, by its name in a lane whose calls need names. */
-function optionsForOne(folder: string, one: Known | undefined, screens: readonly LaneScreen[]): string {
+function optionsForOne(stateDir: string, folder: string, one: Known | undefined, screens: readonly LaneScreen[]): string {
   if (one === undefined) return '';
-  return needsNames(screens) ? namingOptions(configIn(folder), one, screens) : optionsFor(folder, [one], screens);
+  return needsNames(screens) ? namingOptions(configIn(folder), one, screens) : optionsFor(stateDir, folder, [one], screens);
 }
 
 function sameFolder(a: string, b: string): boolean {
@@ -86,13 +86,13 @@ export function upForRow(stateDir: string, row: ScreenRow, part: RowPart, plain 
   const recorded = record ? configOf(record, one?.platform) : undefined;
   const stays = recorded === undefined || !fs.existsSync(recorded) || (found !== null && sameFolder(path.dirname(found), folder));
   const start = stays ? CLI : commandIn(folder);
-  return `${start} up${optionsForOne(folder, one, screens) || plain}`;
+  return `${start} up${optionsForOne(stateDir, folder, one, screens) || plain}`;
 }
 
 /** The same for a message that is read later, in whatever folder. */
 export function upForRowAnywhere(stateDir: string, row: ScreenRow, part: RowPart): string {
   const folder = wakeFolder(stateDir, row);
-  const options = optionsForOne(folder, heldBy(stateDir, row, part), readScreens(stateDir, laneIdOf(stateDir, row)));
+  const options = optionsForOne(stateDir, folder, heldBy(stateDir, row, part), readScreens(stateDir, laneIdOf(stateDir, row)));
   return `${commandFrom(folder)} up${options}`;
 }
 
@@ -107,7 +107,7 @@ export function upForParked(stateDir: string, row: ScreenRow): () => string {
   const wanted = onRow.length > 0 ? onRow : all;
   return () => {
     const folder = wakeFolder(stateDir, row);
-    return `${commandIn(folder)} up${optionsFor(folder, wanted, readScreens(stateDir, laneId))}`;
+    return `${commandIn(folder)} up${optionsFor(stateDir, folder, wanted, readScreens(stateDir, laneId))}`;
   };
 }
 

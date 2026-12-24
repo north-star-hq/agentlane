@@ -234,11 +234,16 @@ export function world(t: TestContext): World {
 }
 
 /** Runs `status`, `release` or another of the registry's commands as the world's caller, with what it said. */
-export async function registry(w: World, command: string, args: string[] = []): Promise<{ code: number; said: string }> {
+export async function registry(
+  w: World,
+  command: string,
+  args: string[] = [],
+  over: { clock?: Clock } = {},
+): Promise<{ code: number; said: string }> {
   const { env, cwd, processes, ports, devices, system, sim, adb } = w.deps();
   const said: string[] = [];
   const say = (text: string) => said.push(text);
-  const deps = { env, cwd, stdout: say, stderr: say, processes, ports, devices, system, sim, browser: w.browser };
+  const deps = { env, cwd, stdout: say, stderr: say, processes, ports, devices, system, sim, browser: w.browser, ...over };
   const code = await runRegistryCommand(command, args, { ...deps, ...(adb ? { adb } : {}) });
   return { code, said: said.join('') };
 }

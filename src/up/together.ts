@@ -9,7 +9,7 @@ import { Registry } from '../registry/registry.ts';
 import type { LaneScreen } from '../registry/screens.ts';
 import { recordCall } from '../registry/touch.ts';
 import { resolveFolder } from '../registry-cli.ts';
-import { aimUp } from './aim.ts';
+import { aimUp, openedElsewhere } from './aim.ts';
 import type { EnvDeps } from './deps.ts';
 import { refuseTypeForSeveral, withType } from './phone-type.ts';
 import { setupTurns, sideBySide } from './turns.ts';
@@ -138,8 +138,9 @@ export async function upTogether<T>(
   refuseType(({ platform }) => platform);
   if (known) {
     const located = locateConfig(start);
+    const elsewhere = openedElsewhere(stateDir(deps.env), located);
     found = await wakeLane(deps, start, screens => {
-      const aims = new Map(targets.map(target => [target, aimUp(located, target, screens)]));
+      const aims = new Map(targets.map(target => [target, aimUp(located, target, screens, elsewhere)]));
       refuseType(target => aims.get(target)?.config.platform);
       for (const aim of asked === undefined ? [] : aims.values()) {
         const { platform } = aim.config;

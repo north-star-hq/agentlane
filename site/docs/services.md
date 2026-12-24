@@ -59,7 +59,12 @@ A server has to take its port from that variable. One that hard-codes its port c
 }
 ```
 
-The machine's own blocks win where they overlap, and no block may overlap the Android emulator's ports, 5554–5585. When a lane has exactly one service of a built-in type, it also gets that type's variable, such as `AGENTLANE_API_PORT`, whatever the service is called. In a config with [`apps`](config.md#apps), an app's hooks and commands get its own bundler's port in `AGENTLANE_METRO_PORT` and its own website's in `AGENTLANE_WEB_PORT`, also when the lane has several of those. A service that is itself called `metro` or `web` keeps its variable.
+The machine's own blocks win where they overlap, and no block may overlap the Android emulator's ports, 5554–5585. When a lane has exactly one service of a built-in type, it also gets that type's variable, such as `AGENTLANE_API_PORT`, whatever the service is called. In a config with [`apps`](config.md#apps), these variables belong to the app, also when a service is itself called `metro` or `web`:
+
+- A hook, a command or a flow for one app gets the port of its own bundler in `AGENTLANE_METRO_PORT`, and of its own website in `AGENTLANE_WEB_PORT`. An app without one of its own gets the lane's only service of that type, but never a bundler that only other apps use.
+- A command under `exec` that names no phone or browser gets either only when all the lane has agree on it.
+- To reach a service whichever app a script is for, read `AGENTLANE_PORT_<NAME>`, such as `AGENTLANE_PORT_WEB` for the service called `web`. Everything that runs in the lane of a project with `apps` gets one for each service, except flows.
+- A service's `start` reads its own port from `AGENTLANE_<NAME>_PORT`, whatever the service is called.
 
 ## Ready checks
 

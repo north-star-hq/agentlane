@@ -210,6 +210,24 @@ for (const names of [
   });
 }
 
+test('a phone put away comes back on its screen with the way to the servers open also when its app was renamed meanwhile', async t => {
+  const kitchen = { platform: 'android', bundleId: BUNDLE, launch: 'bundler-pin', output: 'build/app.apk' };
+  const { services, hooks } = BOTH;
+  const config = { services, hooks: { setup: hooks.setup, build: hooks.build }, apps: { kitchen } };
+  const { w, adb, exec } = await withPhones(t, ['android'], config);
+  const emulator = adb();
+  const [rules, starts] = [new Map(emulator.reverseRules), emulator.starts.length];
+  assert.ok(rules.size > 1);
+  assert.equal((await registry(w, 'park', ['--on', 'kitchen'])).code, 0);
+  loseLinks(w);
+  w.write({ ...config, apps: { cook: kitchen } });
+  const back = await exec('--on', 'kitchen', '--', 'true');
+  assert.equal(back.code, 0, back.said);
+  assert.match(back.said, /lists no app kitchen/);
+  assert.deepEqual(adb().reverseRules, rules);
+  assert.equal(adb().starts.length, starts, 'the app was started again');
+});
+
 /** Takes the emulator the lane put away, as another agent's lane, and does something on it. */
 async function lendOut(w: World, front: string): Promise<{ id: string; end: () => Promise<void> }> {
   const other = path.join(w.root, 'other');

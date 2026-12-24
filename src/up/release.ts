@@ -1,10 +1,11 @@
 import { browserOfLane, hasBrowser, namedLines, stopLaneBrowser } from '../browser/lane-browser.ts';
 import type { BrowserControl } from '../browser/control.ts';
 import { realBrowserTools } from '../browser/tools.ts';
-import { adbTools } from '../devices/adb.ts';
+import { adbTools, type AdbTools } from '../devices/adb.ts';
 import { clearBundlerPin } from '../devices/bundler.ts';
 import { stopLaneEngine } from '../driver/client.ts';
 import { clearDialDefaults, dialDefaults } from '../devices/dial.ts';
+import type { SimTools } from '../devices/tools.ts';
 import { realEvidenceSystem } from '../evidence/device.ts';
 import { stopRecordings } from '../evidence/evidence.ts';
 import { endingVariables, laneEnvironment, laneVariables, resourceVariables } from '../hooks/env.ts';
@@ -17,6 +18,7 @@ import type { LaneScreen } from '../registry/screens.ts';
 import type { ClaimedBrowser, LaneInfo } from '../registry/types.ts';
 import { describeStop, stopService } from '../services/services.ts';
 import {
+  changeRowRecord,
   configOf,
   configsOf,
   hookLog,
@@ -117,9 +119,85 @@ function dialKeys(config: ProjectConfig, lane: LaneInfo): string[] {
   return dialDefaults(dialArguments({ ...config, services: config.allServices }, { ...lane, ports })).map(d => d.key);
 }
 
+/** The dials `up` kept in the defaults of the app `record` is about: those it noted, or for an older version's the config's. */
+function dialsOf(record: UpRecord | OnRecord, lane: LaneInfo): string[] {
+  if (record.dials) return record.dials;
+  if ('unwritten' in record) return [];
+  const { platform } = lane.device ?? {};
+  const config = loadLaneConfig(configOf(record, platform), platform, 'appName' in record ? record.appName : null);
+  return dialKeys(config, lane);
+}
+
+/** Clears the bundler pin of `bundleId` on a booted simulator, and what was written in its defaults under `dials`. */
+async function clearDefaults(
+  sim: SimTools,
+  udid: string,
+  { bundleId, dials }: { bundleId: string; dials: () => readonly string[] },
+  notes: string[],
+): Promise<void> {
+  const pin = await clearBundlerPin(sim, udid, bundleId);
+  notes.push(pin.changed ? `cleared the bundler pin of ${bundleId}` : `${bundleId} had no bundler pin`);
+  const cleared = await clearDialDefaults(sim, udid, bundleId, dials());
+  if (cleared.length > 0) notes.push(`cleared ${cleared.join(', ')} from the defaults of ${bundleId}`);
+}
+
+async function removeReversed(adb: AdbTools, ports: readonly number[], held: () => boolean, notes: string[]): Promise<void> {
+  const rules = await adb.reverses();
+  if (!held()) return;
+  const removed = ports.filter(port => rules.has(port));
+  for (const port of removed) await adb.removeReverse(port);
+  notes.push(
+    removed.length > 0
+      ? `removed adb reverse for emulator port${removed.length === 1 ? '' : 's'} ${removed.join(', ')}`
+      : 'no adb reverse rule was left to remove',
+  );
+}
+
+/** The phone of a row, for clearing what `up` wrote there: `held` says whether the row still has it. */
+interface ClearedPhone {
+  /** The folder of the row. */
+  dir: string;
+  udid: string;
+  sim: SimTools | null | undefined;
+  adb: AdbTools | null;
+  held: () => boolean;
+}
+
 /**
- * Clears what `up` left on the lane's device for its app, while the lane still holds the device: the bundler pin and
- * the dial defaults on a booted simulator, and the adb reverse rules on an emulator.
+ * Clears what is still on a phone of the apps `up` launched there before the one it has now. Each stays noted until it is
+ * cleared, so that the next `up`, or the one that gives the phone back, does what this one couldn't.
+ */
+export async function clearLeftByApps({ dir, udid, sim, adb, held }: ClearedPhone, into: Teardown): Promise<void> {
+  for (const left of readRowRecord(dir)?.leftByApps ?? []) {
+    const { bundleId, pinned, dials, reversed, device } = left;
+    if (device !== udid) continue;
+    try {
+      if (pinned && sim) {
+        const state = (await sim.device(udid))?.state;
+        if (!held()) return;
+        if (state !== 'Booted') {
+          into.notes.push(`left the bundler pin of ${bundleId}: ${udid} is not booted`);
+          continue;
+        }
+        await clearDefaults(sim, udid, { bundleId, dials: () => dials }, into.notes);
+      }
+      if (reversed.length > 0 && adb) await removeReversed(adb, reversed, held, into.notes);
+      changeRowRecord(dir, record => {
+        const next = { ...record };
+        const others = (record.leftByApps ?? []).filter(l => l.bundleId !== bundleId || l.device !== device);
+        if (others.length > 0) next.leftByApps = others;
+        else delete next.leftByApps;
+        return next;
+      });
+    } catch (error) {
+      (adb ? into.notes : into.problems).push(`could not clear what ${bundleId} was launched with there: ${message(error)}`);
+    }
+  }
+}
+
+/**
+ * Clears what `up` left on the lane's device for its app, and for those it launched there before, while the lane still
+ * holds the device: the bundler pin and the dial defaults on a booted simulator, and the adb reverse rules on an emulator.
  */
 export async function clearDeviceState(
   deps: Pick<TeardownDeps, 'env' | 'sim' | 'adb'>,
@@ -129,56 +207,32 @@ export async function clearDeviceState(
   result: Teardown,
 ): Promise<void> {
   const udid = lane.device?.id;
+  if (!record || udid === undefined) return;
   const held = () => readLane(stateDir, lane)?.device?.id === udid;
-  if (record?.pinned && record.bundleId !== null && udid && deps.sim) {
+  const { sim } = deps;
+  const { bundleId } = record;
+  if (record.pinned && bundleId !== null && sim) {
     try {
-      const device = await deps.sim.device(udid);
+      const device = await sim.device(udid);
       if (!held()) return;
-      if (device?.state === 'Booted') {
-        const cleared = await clearBundlerPin(deps.sim, udid, record.bundleId);
-        result.notes.push(
-          cleared.changed ? `cleared the bundler pin of ${record.bundleId}` : `${record.bundleId} had no bundler pin`,
-        );
-        const config =
-          'unwritten' in record
-            ? null
-            : loadLaneConfig(
-                configOf(record, lane.device?.platform),
-                lane.device?.platform,
-                'appName' in record ? record.appName : null,
-              );
-        const keys = config ? dialKeys(config, lane) : [];
-        const dials = await clearDialDefaults(deps.sim, udid, record.bundleId, keys);
-        if (dials.length > 0) result.notes.push(`cleared ${dials.join(', ')} from the defaults of ${record.bundleId}`);
-      } else {
-        result.notes.push(`left the bundler pin of ${record.bundleId}: ${udid} is not booted`);
-      }
+      if (device?.state === 'Booted')
+        await clearDefaults(sim, udid, { bundleId, dials: () => dialsOf(record, lane) }, result.notes);
+      else result.notes.push(`left the bundler pin of ${bundleId}: ${udid} is not booted`);
     } catch (error) {
-      result.problems.push(`could not clear the bundler pin of ${record.bundleId}: ${message(error)}`);
+      result.problems.push(`could not clear the bundler pin of ${bundleId}: ${message(error)}`);
     }
   }
 
   const serial = lane.device?.platform === 'android' ? lane.device.serial : null;
-  if (record?.reversed && record.reversed.length > 0 && serial) {
-    const removed: number[] = [];
+  const adb = serial ? adbTools(deps, serial) : null;
+  if (record.reversed && record.reversed.length > 0 && serial && adb) {
     try {
-      const adb = adbTools(deps, serial);
-      const rules = await adb.reverses();
-      if (!held()) return;
-      for (const port of record.reversed) {
-        if (!rules.has(port)) continue;
-        await adb.removeReverse(port);
-        removed.push(port);
-      }
-      result.notes.push(
-        removed.length > 0
-          ? `removed adb reverse for emulator port${removed.length === 1 ? '' : 's'} ${removed.join(', ')}`
-          : 'no adb reverse rule was left to remove',
-      );
+      await removeReversed(adb, record.reversed, held, result.notes);
     } catch (error) {
       result.notes.push(`left the adb reverse rules on ${serial}: ${message(error)}`);
     }
   }
+  if (record.leftByApps && held()) await clearLeftByApps({ dir: laneDir(stateDir, lane.id), udid, sim, adb, held }, result);
 }
 
 /**

@@ -99,6 +99,44 @@ test("for an app of apps, a type's variable is the port of the app's own bundler
   ]);
 });
 
+test("an app's own ports are in its variables also beside services called web and metro, which each have another variable", () => {
+  const ready = { kind: 'http', path: '/' };
+  const phone = { platform: 'ios', launch: 'bundler-pin' };
+  const config = parseProjectConfig(
+    {
+      apps: {
+        shop: { service: 'web' },
+        admin: { service: 'admin' },
+        kitchen: { ...phone, bundleId: 'com.example.kitchen', bundler: 'metro' },
+        courier: { ...phone, bundleId: 'com.example.courier', bundler: 'courier-metro' },
+      },
+      services: {
+        web: { type: 'web', start: 's', ready },
+        admin: { type: 'vite', ports: [41400, 41409], start: 's', ready },
+        metro: { type: 'metro', start: 's', ready },
+        'courier-metro': { type: 'metro', start: 's', ready },
+      },
+    },
+    '/repo/wt/agentlane.json',
+  );
+  const ports = [
+    { service: 'web', type: 'web', port: 41300 },
+    { service: 'admin', type: 'vite', port: 41400 },
+    { service: 'metro', type: 'metro', port: 41100 },
+    { service: 'courier-metro', type: 'metro', port: 41101 },
+  ];
+  const seen = ['shop', 'admin', 'kitchen', 'courier'].map(name => {
+    const vars = laneVariables({ ...LANE, ports }, forApp(config, name), null);
+    return [name, vars.AGENTLANE_WEB_PORT, vars.AGENTLANE_METRO_PORT, vars.AGENTLANE_PORT_WEB, vars.AGENTLANE_PORT_COURIER_METRO];
+  });
+  assert.deepEqual(seen, [
+    ['shop', '41300', undefined, '41300', '41101'],
+    ['admin', '41400', undefined, '41300', '41101'],
+    ['kitchen', '41300', '41100', '41300', '41101'],
+    ['courier', '41300', '41101', '41300', '41101'],
+  ]);
+});
+
 test("a hook's environment drops another lane's stale variables, keeps the settings and pins a UTF-8 locale", () => {
   const env = hookEnvironment(
     {
