@@ -78,8 +78,13 @@ export function tryLock(file: string, me: ProcessIdentity, table: ProcessTable):
   return { acquired: false, holder: readHolder(file) };
 }
 
+/** Whether `me` holds the lock. */
+export function holdsLock(file: string, me: ProcessIdentity): boolean {
+  return sameHolder(readHolder(file), me);
+}
+
 export function unlock(file: string, me: ProcessIdentity): void {
-  if (sameHolder(readHolder(file), me)) fs.rmSync(file, { force: true });
+  if (holdsLock(file, me)) fs.rmSync(file, { force: true });
 }
 
 export function lockHolder(file: string): ProcessIdentity | undefined {

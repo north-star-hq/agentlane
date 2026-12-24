@@ -8,11 +8,11 @@ import { callEngine, stopLaneEngine, stopEngine } from '../../src/driver/client.
 import { DEFAULT_IDLE_MS, IdleWatch, readDriverSettings } from '../../src/driver/idle.ts';
 import { maestroRunsDir } from '../../src/driver/maestro-runs.ts';
 import { enginePaths } from '../../src/driver/paths.ts';
-import { systemProcesses } from '../../src/processes.ts';
+import { identityOf, systemProcesses } from '../../src/processes.ts';
 import { NotClaimed, UsageError } from '../../src/registry/refusal.ts';
 import { tcpProbe } from '../../src/registry/ports.ts';
 import { runRegistryCommand } from '../../src/registry-cli.ts';
-import { LANE_FILES_KEEP_MS, pruneEndedLaneFiles } from '../../src/up/lane-files.ts';
+import { laneDir, LANE_FILES_KEEP_MS, noteEnding, pruneEndedLaneFiles } from '../../src/up/lane-files.ts';
 import { alive, driverWorld, sleeper, until, type DriverWorld } from '../support/driver-world.ts';
 import { FakeClock, FakeDevices, tempDir } from '../support/fakes.ts';
 
@@ -91,17 +91,22 @@ test('release stops the engine before the simulator shuts down, and a look loop 
     assert.equal(world.spawns().length, 1, 'no engine or Maestro started again during the release');
   }));
 
-test('while a release runs, a call gets the lane-gone answer and starts no engine', () =>
+test('while a release runs, a call starts no engine and is told whether the lane has ended or only gives its phone back', () =>
   withWorld({}, async world => {
+    const { stateDir, lane } = world;
     const first = await callEngine(world.target(), { op: 'look', args: {} });
     assert.equal(first.ok, true, first.error);
-    assert.equal(await stopLaneEngine(world.stateDir, world.lane.id, { processes: systemProcesses, ending: true }), true);
+    const refused = (says: RegExp) =>
+      assert.rejects(callEngine(world.target(), { op: 'look', args: {} }), (error: unknown) => {
+        assert.ok(error instanceof NotClaimed);
+        assert.match(error.message, says);
+        return true;
+      });
+    assert.equal(await stopLaneEngine(stateDir, lane.id, { processes: systemProcesses, ending: true }), true);
     assert.equal(alive(first.pid), false);
-    await assert.rejects(callEngine(world.target(), { op: 'look', args: {} }), (error: unknown) => {
-      assert.ok(error instanceof NotClaimed);
-      assert.match(error.message, /has ended: it is being released \(by pid \d+\)/);
-      return true;
-    });
+    await refused(/is giving back ios \(by pid \d+\)\nto recover: .* up --platform ios /);
+    noteEnding(laneDir(stateDir, lane.id), identityOf(systemProcesses, process.pid));
+    await refused(/has ended: it is being released \(by pid \d+\)\nto recover: .* claim --boot /);
     assert.equal(world.spawns().length, 1);
   }));
 

@@ -5,11 +5,9 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { runDriverCommand, type DriverCliDeps } from '../../src/driver-cli.ts';
-import type { Ran } from '../../src/driver/exec.ts';
 import { maestroRunsDir } from '../../src/driver/maestro-runs.ts';
 import { enginePaths } from '../../src/driver/paths.ts';
 import { escapeRegex } from '../../src/driver/selector.ts';
-import type { EvidenceSystem } from '../../src/evidence/device.ts';
 import { laneEvidence, keepRunFailure } from '../../src/evidence/evidence.ts';
 import { createToolHandler } from '../../src/mcp/tools.ts';
 import { systemProcesses } from '../../src/processes.ts';
@@ -18,50 +16,11 @@ import { runRegistryCommand } from '../../src/registry-cli.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
 import { maestroShim } from '../../src/up/maestro-env.ts';
 import { up } from '../../src/up/up.ts';
+import { FakeRecorders } from '../support/fake-recorders.ts';
 import { tempDir } from '../support/fakes.ts';
 import { failures, OPTIONS, world, type World } from '../support/up-world.ts';
 
 const FIXTURE = path.join(import.meta.dirname, '..', 'fixtures', 'signin-site');
-
-/** xcrun and adb as device evidence runs them: recorders that write their file on SIGINT, and canned log output. */
-class FakeRecorders implements EvidenceSystem {
-  readonly runs: string[] = [];
-  readonly started: { command: string; args: readonly string[]; pid: number }[] = [];
-  private readonly running = new Map<number, { line: string; file: string }>();
-  private next = 8_000_000;
-
-  run(command: string, args: readonly string[]): Promise<Ran> {
-    this.runs.push([path.basename(command), ...args].join(' '));
-    const ok = (stdout: string): Ran => ({ code: 0, signal: null, stdout, stderr: '', error: undefined });
-    if (args.includes('appinfo'))
-      return Promise.resolve(ok('{\n    CFBundleExecutable = FakeApp;\n    CFBundleIdentifier = "com.example.fake";\n}\n'));
-    if (args.includes('log')) return Promise.resolve(ok('2026-10-13 09:00:00.000 Df FakeApp[1:2] hello from the app\n'));
-    return Promise.resolve(ok(''));
-  }
-
-  start(command: string, args: readonly string[], log: string): number {
-    this.next += 1;
-    this.started.push({ command, args, pid: this.next });
-    fs.writeFileSync(log, 'Recording started\n');
-    this.running.set(this.next, { line: [command, ...args].join(' '), file: args.at(-1) ?? '' });
-    return this.next;
-  }
-
-  commandOf(pid: number): string | undefined {
-    return this.running.get(pid)?.line;
-  }
-
-  startTimes(pids: readonly number[]): ReadonlyMap<number, string> {
-    return new Map(pids.filter(pid => this.running.has(pid)).map(pid => [pid, `started #${String(pid)}`]));
-  }
-
-  signal(pid: number, signal: NodeJS.Signals): void {
-    const recording = this.running.get(pid);
-    if (!recording) return;
-    if (signal === 'SIGINT') fs.writeFileSync(recording.file, 'mp4');
-    this.running.delete(pid);
-  }
-}
 
 function driverDeps(w: World, over: Partial<DriverCliDeps> = {}): DriverCliDeps & { out: string[]; err: string[] } {
   const out: string[] = [];

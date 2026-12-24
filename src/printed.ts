@@ -1,7 +1,9 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BIN, CLI, printAs, TOOL } from './name.ts';
+import { RESERVED_ON_NAMES } from './on-names.ts';
 import { shellQuote } from './registry/format.ts';
 import { splitExecArgs } from './up/exec-args.ts';
 
@@ -98,6 +100,7 @@ function mayReadElsewhere(cwd: string, env: NodeJS.ProcessEnv): boolean {
 }
 
 const FOLDER_OPTION = '--worktree';
+const ON_OPTION = '--on';
 
 /** The call's own options, without those of a command it runs. */
 function options([, ...rest]: readonly string[]): readonly string[] {
@@ -151,6 +154,11 @@ export function commandIn(folder: string): string {
   return own !== null && (own === real || worktreeOf(own) === real) ? commandOf(call) : inFolder(call, real);
 }
 
+/** `CLI` for a command meant for `folder`, read in whatever folder. */
+export function commandFrom(folder: string): string {
+  return inFolder(started ?? UNKNOWN, realPath(folder) ?? folder);
+}
+
 /** `CLI` for a command that is read later, in whatever folder. */
 export function commandAnywhere(): string {
   return fromAnyFolder(started ?? UNKNOWN);
@@ -178,6 +186,76 @@ export function sameCallAgain(command: string, args: readonly string[]): string 
   return `run: ${[cli, command, ...args.map(shellQuote)].join(' ')}`;
 }
 
+/**
+ * The call to make again, as `sameCallAgain` gives it, for each phone or browser in `names`: `--on` takes the place of
+ * the one the call gave, or joins its options.
+ */
+export function sameCallOn(command: string, args: readonly string[], names: readonly string[]): string {
+  const cli = started === null ? CLI : commandOf({ ...started, args: [command] });
+  const hidden = args.some(arg => HOLDS_TEXT.test(arg));
+  const own = withoutOption(args, ON_OPTION);
+  const end = own.indexOf('--');
+  const at = end === -1 ? own.length : end;
+  const calls = names.map(name =>
+    hidden
+      ? `${cli} ${command} ${ON_OPTION} ${name} ...`
+      : [cli, command, ...[...own.slice(0, at), ON_OPTION, name, ...own.slice(at)].map(shellQuote)].join(' '),
+  );
+  const rest = hidden ? ', with the other arguments as you gave them, which may hold a secret and so are not repeated here' : '';
+  return calls.length === 1 ? `${calls.join('')}${rest}` : `say which one${rest}:\n${calls.map(call => `  ${call}`).join('\n')}`;
+}
+
+const calls = new AsyncLocalStorage<{ on: string | null }>();
+
+/** Runs one call, whose `aimOn` holds for what that call prints and not for another's that runs beside it. */
+export function oneCall<T>(work: () => T): T {
+  return calls.run({ on: null }, work);
+}
+
+/**
+ * Aims what this call prints from here on at the phone or browser called `name`, in a lane whose calls need a name: its
+ * answer, and the commands it says to run next. Null for a lane whose calls need none.
+ */
+export function aimOn(name: string | null): void {
+  const call = calls.getStore();
+  if (call) call.on = name;
+}
+
+/** The name this call's answer starts with; null in a lane whose calls need none. */
+export function aimedOn(): string | null {
+  return calls.getStore()?.on ?? null;
+}
+
+/** ` --on <name>`, to follow a command this call prints that its lane would refuse without it; else nothing. */
+export function onIt(): string {
+  const name = aimedOn();
+  return name === null ? '' : ` ${ON_OPTION} ${name}`;
+}
+
+/** The options of the `up` for the phone or browser called `name`; one that has its platform's name goes by that. */
+export function upOptionsFor(name: string): string {
+  return RESERVED_ON_NAMES.includes(name) ? `--platform ${name}` : `${ON_OPTION} ${name}`;
+}
+
+/** The options of the `up` for this call's phone or browser, to follow `up`; nothing where a plain `up` does. */
+export function upIt(): string {
+  const name = aimedOn();
+  return name === null ? '' : ` ${upOptionsFor(name)}`;
+}
+
+/** What a call answers, starting with the name of the phone or browser it came from where the lane's calls need one. */
+export function fromIt(text: string): string {
+  const name = aimedOn();
+  if (name === null) return text;
+  return text.trimEnd().includes('\n') ? `${name}:\n${text}` : `${name}: ${text}`;
+}
+
+/** The same for an answer in JSON, whose first key is then `on`. */
+export function jsonFromIt(answer: object): object {
+  const name = aimedOn();
+  return name === null ? answer : { on: name, ...answer };
+}
+
 /** Aims the commands printed from here on at the lane in `worktree`, which may be another folder than the call's. */
 export function aimAt(worktree: string): void {
   if (started === null) return;
@@ -190,12 +268,10 @@ export function lookAgain(): void {
   if (started !== null) printAs(commandOf(started));
 }
 
-/** Options without the folder, which a printed command names by itself. */
-function withoutFolder(args: readonly string[]): string[] {
+/** A call's arguments without an option of its own and that option's value. */
+function withoutOption(args: readonly string[], option: string): string[] {
   const own = options(['', ...args]).length;
-  return args.filter(
-    (arg, at) => at >= own || !(arg === FOLDER_OPTION || arg.startsWith(`${FOLDER_OPTION}=`) || args[at - 1] === FOLDER_OPTION),
-  );
+  return args.filter((arg, at) => at >= own || !(arg === option || arg.startsWith(`${option}=`) || args[at - 1] === option));
 }
 
 /** The options of an `exec` that the `up` it runs has too. */
@@ -208,6 +284,7 @@ function upOptions(args: readonly string[]): string[] {
 /** The `up` that does what this call's `up` does, `exec`'s own included. */
 export function upAgain(): string {
   const [command, ...args] = started?.args ?? [];
-  const given = command === 'up' ? withoutFolder(args) : command === 'exec' ? upOptions(options(['', ...args])) : [];
+  const given =
+    command === 'up' ? withoutOption(args, FOLDER_OPTION) : command === 'exec' ? upOptions(options(['', ...args])) : [];
   return [CLI, 'up', ...given.map(shellQuote)].join(' ');
 }
