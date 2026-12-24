@@ -12,6 +12,7 @@ One lane now holds several phones and browsers: an iPhone beside an Android phon
 - **In a lane with several phones or browsers, say which one a command is for.** `--on <name>` says it, or `on` in the tools. A call that fits several and names none touches nothing and prints the command for each. In a lane with one phone and one browser nothing changes.
 - **`up --platform android` in a lane with an iPhone adds an Android phone.** It used to tell you to release the lane, which dropped its database.
 - **On a Mac, Android emulators run with 1.5 GB of memory and without up to ten preinstalled Google apps.** `up` turns on what your app declares it needs, and `up` and `doctor` list what is off. An app that opens `tel:` or `sms:` links without declaring them needs `calls` or `messages` in `simulator.keep`, and `"keep": "all"` gives the emulator everything back. Apps open about 15% slower. The first start of each emulator after the update is a cold one.
+- **A phone or app whose last `up` failed is brought up again before a command or a look reaches it,** in a lane with several phones or browsers. A lane with one phone or browser works as before.
 - **The memory budget counts an emulator at 4.5 GB, or 6.5 GB with everything on.** It counted 3.4 GB, less than one used. The default budget fits four.
 
 ### Added
@@ -27,13 +28,15 @@ One lane now holds several phones and browsers: an iPhone beside an Android phon
 ### Changed
 
 - **`doctor` checks every phone and browser of the lane,** and a problem on any of them makes the lane not ready. `--on` checks one.
-- **A parked lane comes back with all its phones and browsers, side by side.** One that finds no room stays put away, and the call says how to try again.
+- **A parked lane comes back with all its phones and browsers, side by side.** The ones a call names get room first, so `exec --on android` brings Android back when the Mac has room for one phone. One that finds no room is left out, and the answer has the `up` that brings it.
+- **An answer says when a phone comes back without its app's data,** such as a sign-in made by hand, because another lane has used its device meanwhile. A second phone of a platform starts with nothing that somebody else left on its device.
 - **Advice for a lane without a phone names the `up` that adds one.** It used to say to release the lane, which dropped its data.
 
 ### Fixed
 
 - **A lane that was parked after `up` for both platforms wakes again.** In 0.8.0 only a release helped. Such lanes come back after the update.
 - **A parked lane whose app has left the config comes back with everything else,** and says which app is gone and what to run.
+- **On a Mac, an Android emulator no longer drops its adb connection** while Maestro reads the screen or a large file is copied. Android now sends smaller packets, because the large ones could find no memory on a phone that had just started.
 - **`exec --platform ios` never runs on an Android phone.**
 - **`doctor` names `up --platform web` when a phone lane's browser is closed.** The plain `up` it named didn't open it.
 
