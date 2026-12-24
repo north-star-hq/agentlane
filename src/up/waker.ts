@@ -243,7 +243,8 @@ async function bringBackPhone(deps: EnvDeps, row: Lane, park: LanePark, say: Say
   let why = changedSince(after, back.device);
   if (why === null) {
     if (record?.reversed && record.reversed.length > 0) await reconnectPhone(deps, back, record);
-    if (await showsAgain(deps, back, park.restarts)) return;
+    const neverLeft = device === null;
+    if (neverLeft || (await showsAgain(deps, back, park.restarts))) return;
     why = `${device?.name ?? 'the emulator'} did not start from what it had saved`;
   }
   if (record) await bringBackNamed(deps, { id: row.id, worktree: row.worktree }, name);
@@ -332,9 +333,9 @@ function failWith(ends: readonly PromiseSettledResult<unknown>[]): void {
 }
 
 /**
- * Wakes a lane with everything it had, but a phone that was put away by itself, or, given the row of a phone or browser
- * beside its own, that one alone, or a row's phone that was put away by itself. What stands
- * beside its own comes back alongside, once its own phone has its place: with room for one phone, the lane's own gets it.
+ * Wakes a lane with everything it had, but a phone that was put away by itself. Given the row of a phone or browser beside
+ * its own, or a phone that was put away by itself, it wakes that one alone. What stands beside a lane's own comes back
+ * alongside, once its own phone has its place: with room for one phone, the lane's own gets it.
  */
 export function upWaker(deps: EnvDeps): LaneWaker {
   return async (lane, park, say) => {

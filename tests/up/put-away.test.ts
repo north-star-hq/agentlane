@@ -8,7 +8,7 @@ import { findScreen, type LaneScreen } from '../../src/registry/screens.ts';
 import { runRegistryCommand } from '../../src/registry-cli.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import { up } from '../../src/up/up.ts';
-import type { FakeAdb } from '../devices/fake-adb.ts';
+import { FakeAdb } from '../devices/fake-adb.ts';
 import type { FakeDevices } from '../support/fakes.ts';
 import { BUNDLE, CONFIG, failures, OPTIONS, parkIdle, registry, until, world, type World } from '../support/up-world.ts';
 
@@ -40,9 +40,27 @@ async function call(w: World, command: string, args: string[]): Promise<{ code: 
   return { code, said: out.join('') };
 }
 
+/** Has each emulator keep what is on it when it starts again on another port, as a real one does. */
+function keepWhatIsOn(w: World): void {
+  const { deps } = w;
+  const avds = deps().devices.android as FakeDevices;
+  const byName = new Map<string, FakeAdb>();
+  w.deps = over => ({
+    ...deps(over),
+    adb: serial => {
+      const name = avds.all().find(d => d.booted && `emulator-${String(d.port)}` === serial)?.id ?? serial;
+      const adb = byName.get(name) ?? new FakeAdb(serial);
+      byName.set(name, adb);
+      w.emulators.set(serial, adb);
+      return adb;
+    },
+  });
+}
+
 /** A lane with these phones, the first of them its own, each with the app in front. */
 async function withPhones(t: TestContext, names: readonly PhoneName[]): Promise<Phones> {
   const w = world(t);
+  keepWhatIsOn(w);
   w.write(BOTH);
   let lane = '';
   for (const platform of names) {
@@ -277,4 +295,13 @@ test('park refuses an iPhone, with the command that frees its memory instead', a
   assert.equal(refused.code, 2);
   assert.match(refused.said, /only an Android phone can be put away.*\nto fix: .*release --on ios/);
   assert.equal(screen('ios').state, 'running');
+});
+
+test('a command under exec that names no phone never gets the one that is left when the one it had is put away', async t => {
+  const { w, exec } = await withPhones(t, ['android', 'ios']);
+  assert.equal((await registry(w, 'park', ['--on', 'android'])).code, 0);
+  dropLinks(w);
+  const ran = await exec('--', 'sh', '-c', 'echo "$AGENTLANE_PLATFORM" > on.log');
+  const log = path.join(w.project, 'on.log');
+  assert.notEqual(fs.existsSync(log) ? w.read('on.log').trim() : 'nothing', 'ios', ran.said);
 });

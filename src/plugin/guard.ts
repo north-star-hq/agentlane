@@ -205,6 +205,11 @@ class Judge {
       .filter((c): c is LaneStatus => this.mine(c, cwd));
   }
 
+  /** The ids of the caller's own phones the command aims at, here. */
+  aimedOwnPhones({ aim, cwd }: AimedCommand): string[] {
+    return this.devicesAimedAt(aim).flatMap(h => (h.device.lentTo === null && this.mine(h.lane, cwd) ? [h.device.id] : []));
+  }
+
   holder({ lane, device, browser }: Holder): string {
     const lentTo = device?.lentTo ?? null;
     if (device && device.leftBy !== null) {
@@ -334,6 +339,12 @@ export function aimedOwnLanes(script: string, env: NodeJS.ProcessEnv, ctx: Guard
   const found = new Map<string, LaneStatus>();
   for (const aimed of aimsOf(script, env, ctx.cwd)) for (const lane of judge.aimedOwn(aimed)) found.set(lane.id, lane);
   return [...found.values()];
+}
+
+/** The ids of the caller's own phones it aims at, for the same. */
+export function aimedOwnPhones(script: string, env: NodeJS.ProcessEnv, ctx: GuardContext): Set<string> {
+  const judge = new Judge(ctx);
+  return new Set(aimsOf(script, env, ctx.cwd).flatMap(aimed => judge.aimedOwnPhones(aimed)));
 }
 
 export function guard(script: string, env: NodeJS.ProcessEnv, ctx: GuardContext): Verdict {

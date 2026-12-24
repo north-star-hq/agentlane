@@ -165,7 +165,7 @@ import {
   restartForServices,
   slimPlan,
 } from './simulator.ts';
-import { usePhone } from './phone-use.ts';
+import { canPutAway, markUsed } from './phone-use.ts';
 import { inTurn, type SetupTurn } from './turns.ts';
 import { LANE_WAIT_MS, settleWake, takeLane, type LaneEntry, type WakeHandle } from './wake.ts';
 import { bringBackBeside, bringBackOwn, bringBackRest, changedSince, notAsItWas } from './waker.ts';
@@ -1944,7 +1944,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
         }),
       report => (report.ok ? 'ready' : `${String(report.checks.filter(c => !c.ok).length)} check(s) failed`),
     );
-    if (brought) usePhone(state, row.id, 'up')();
+    if (brought && canPutAway(brought)) markUsed(state, row.id);
     const [asleep] = woken;
     if (asleep && own && aim && asleep.ref.id === lane.id) {
       await bringBackRest(given, lane, asleep.park, tell, aim.config.platform);

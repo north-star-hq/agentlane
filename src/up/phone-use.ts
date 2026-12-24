@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isPhone } from '../driver/choose.ts';
-import { laneEvidence } from '../evidence/evidence.ts';
 import { deviceRecordingMarked } from '../evidence/files.ts';
+import { evidenceDir } from '../hooks/env.ts';
 import { CLI } from '../name.ts';
 import { startMs, type ProcessTable } from '../processes.ts';
 import { formatAge } from '../registry/format.ts';
@@ -31,6 +31,24 @@ function filesOf(stateDir: string, rowId: string): { using: string; last: string
   return { using, last: path.join(using, 'last'), told: path.join(using, 'told') };
 }
 
+function quietly(work: () => void): void {
+  try {
+    work();
+  } catch {
+    return;
+  }
+}
+
+/** Notes that the phone of row `rowId` had a call just now. */
+export function markUsed(stateDir: string, rowId: string): void {
+  const { using, last, told } = filesOf(stateDir, rowId);
+  quietly(() => {
+    fs.mkdirSync(using, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(last, String(Date.now()), { mode: 0o600 });
+    fs.rmSync(told, { force: true });
+  });
+}
+
 let notes = 0;
 
 /**
@@ -39,31 +57,16 @@ let notes = 0;
  * neither misses the other.
  */
 export function usePhone(stateDir: string, rowId: string, what: string): () => void {
-  const { using, last, told } = filesOf(stateDir, rowId);
-  const file = path.join(using, `${String(process.pid)}-${String((notes += 1))}.json`);
-  const quietly = (work: () => void) => {
-    try {
-      work();
-    } catch {
-      return;
-    }
-  };
-  const isUsed = () => {
-    quietly(() => {
-      fs.writeFileSync(last, String(Date.now()), { mode: 0o600 });
-      fs.rmSync(told, { force: true });
-    });
-  };
+  const file = path.join(filesOf(stateDir, rowId).using, `${String(process.pid)}-${String((notes += 1))}.json`);
+  markUsed(stateDir, rowId);
   quietly(() => {
-    fs.mkdirSync(using, { recursive: true, mode: 0o700 });
     fs.writeFileSync(file, JSON.stringify({ pid: process.pid, what, since: Date.now() } satisfies PhoneUse), { mode: 0o600 });
   });
-  isUsed();
   let ended = false;
   return () => {
     if (ended) return;
     ended = true;
-    isUsed();
+    markUsed(stateDir, rowId);
     quietly(() => {
       fs.rmSync(file, { force: true });
     });
@@ -151,7 +154,7 @@ export function idlePhoneLines(
   const has = readScreens(stateDir, laneId);
   return idle.flatMap(({ screen: { name, row }, last }) => {
     const still = has.some(s => s.row.id === row.id && s.name === name && s.state === 'running' && s.park === null);
-    if (!still || deviceRecordingMarked(laneEvidence(stateDir, row.id))) return [];
+    if (!still || deviceRecordingMarked(evidenceDir(laneDir(stateDir, row.id)))) return [];
     if (phoneUses(stateDir, row.id, processes).length > 0 || !tellsFirst(stateDir, row.id)) return [];
     return [
       `${name} has had no call for ${formatAge(now - last)}. If nothing on it has to go on in the background, ${CLI} park --on ${name} frees its memory, and the next call with --on ${name} brings it back on the same screen`,

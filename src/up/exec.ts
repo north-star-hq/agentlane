@@ -19,7 +19,7 @@ import type { ProcessInfo, Standing } from '../processes.ts';
 import { describeOwner, resolveOwner, sessionChain } from '../registry/owner.ts';
 import { stateDir } from '../registry/paths.ts';
 import { NotClaimed, Refusal, UsageError } from '../registry/refusal.ts';
-import { readLane, Registry } from '../registry/registry.ts';
+import { readLane, readScreens, Registry } from '../registry/registry.ts';
 import { keepTouching, laneHasEnded, recordCall, TOUCH_WAIT_MS, touchLane } from '../registry/touch.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import type { LanePark } from '../registry/parks.ts';
@@ -43,7 +43,8 @@ import {
 import { driverVariables } from './maestro-env.ts';
 import { laneForCommand, type CommandLane } from './exec-lane.ts';
 import { insideBringUp, throughDoor, type Door, type LaneSeat } from './exec-up.ts';
-import { takePhone } from './exec-phone.ts';
+import { phoneOfCommand, takePhone } from './exec-phone.ts';
+import { idlePhoneLines } from './phone-use.ts';
 import { insideRun, RUN_ENV, RunCheck, webUrlVariable } from './run-check.ts';
 import { untrustedReason, upAppFile } from './up-app.ts';
 import { enterLane } from './wake.ts';
@@ -424,10 +425,11 @@ async function runInLane(deps: EnvDeps, argv: readonly string[], options: ExecOp
   let whole = await enterLane(entry, held.lane, held.park, upWaker(deps), log);
   if (!inside) {
     const what = `exec -- ${path.basename(command)}`;
-    const taken = await takePhone(deps, state, whole, { asked: door?.platform, what, log });
+    const screens = readScreens(state, whole.id);
+    const taken = await takePhone(deps, state, whole, phoneOfCommand(screens, door?.platform), { what, log });
     atEnd.push(taken.done);
     whole = taken.lane;
-    if (insideRun(deps, whole) === null) for (const line of taken.idle()) log(line);
+    if (insideRun(deps, whole) === null) for (const line of idlePhoneLines(entry, whole.id, screens)) log(line);
   }
   const dir = laneDir(state, whole.id);
   const record = readUpRecord(dir);
