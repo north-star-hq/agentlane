@@ -240,7 +240,10 @@ test('with two websites a plain up opens the first and doctor agrees, while --pl
   const lines: string[] = [];
   const deps = { ...w.deps(), log: (line: string) => lines.push(line) };
   assert.equal(await runUpCommand('up', ['--platform', 'web'], deps, () => undefined), 2);
-  assert.match(lines.join('\n'), /shop and admin, so nothing was started\nto fix: run \S+ up --on shop, or \S+ up --on admin$/);
+  assert.match(
+    lines.join('\n'),
+    /shop and admin; nothing was changed\nto fix: run \S+ up --platform web --app shop, or \S+ up --platform web --app admin$/,
+  );
   assert.deepEqual(readRegistryStatus({ dir: w.state, processes: systemProcesses }).lanes, []);
 
   const shop = await up(w.deps(), OPTIONS);

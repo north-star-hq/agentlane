@@ -42,6 +42,21 @@ export type UpStanding = 'ready' | 'under way' | 'failed' | 'put away' | 'gone';
 export interface LaneUp extends UpFor {
   config: string;
   standing: UpStanding;
+  /** As `UpRecord.openedOn` has it for this one; absent where nothing says. */
+  opened?: string | null;
+}
+
+/** What `up` wrote for one app on a phone that another app has since, which stays noted until it is cleared there. */
+export interface LeftByApp {
+  bundleId: string;
+  /** The phone's id. */
+  device: string;
+  /** Whether it was launched with a bundler pin in its defaults. */
+  pinned: boolean;
+  /** The names in its defaults that its dials were written under. */
+  dials: string[];
+  /** The emulator ports reverse-forwarded for it. */
+  reversed: number[];
 }
 
 export interface UpRecord {
@@ -82,8 +97,17 @@ export interface UpRecord {
   bundleId: string | null;
   launch: LaunchMode | null;
   pinned: boolean;
+  /** The names in the app's defaults that `up` wrote its dials under. Absent from a record an older version wrote. */
+  dials?: string[];
   /** The emulator ports `up` reverse-forwarded to the Mac, which release removes. */
   reversed?: number[];
+  /** What is still on the phone of other apps `up` launched there before. */
+  leftByApps?: LeftByApp[];
+  /**
+   * The service that the app or website now open on this row's phone or browser was opened on: an app's bundler, null for an
+   * app with none, and a website's server. Null also before the first is opened. Absent for one an older version opened.
+   */
+  openedOn?: Partial<Record<ProjectPlatform, string | null>>;
   /** The iOS build `up` installed last, so doctor can tell when another build replaced it. */
   installed?: InstalledBuild;
   /**
@@ -413,8 +437,9 @@ export function laneUps(
     if (config === undefined) return [];
     const appName = app ?? (known && 'appName' in known ? known.appName : null);
     const away = !own && state === 'put away';
+    const opened = known?.openedOn?.[platform];
     const at = away ? 'put away' : state === 'lost' ? 'failed' : standing(known, platform);
-    return [{ name, platform, app: appName, config, standing: at }];
+    return [{ name, platform, app: appName, config, standing: at, ...(opened === undefined ? {} : { opened }) }];
   });
   const gone = laneUpFor(record).filter(up => !held.some(h => h.name === up.name));
   return [...held, ...gone.map(up => ({ ...up, standing: 'gone' as const }))];
@@ -539,7 +564,9 @@ function withoutLostClaim(record: UpRecord): UpRecord {
 /** The record without what `up` noted of the app on the lane's own phone, which the lane has no more. */
 export function withoutPhone(record: UpRecord): UpRecord {
   const next: UpRecord = { ...record, bundleId: null, launch: null, pinned: false };
+  delete next.dials;
   delete next.reversed;
+  delete next.leftByApps;
   delete next.installed;
   delete next.app;
   delete next.appStamp;

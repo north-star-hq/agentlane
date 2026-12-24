@@ -4142,6 +4142,18 @@ export class Registry {
     });
   }
 
+  /** Has the next call on a parked lane start `services` no more. */
+  leaveParked(ref: LaneRef, services: readonly string[]): void {
+    if (services.length === 0) return;
+    this.store.write(() => {
+      const park = this.parkAt(ref);
+      if (park?.state !== 'parked') return;
+      const { restarts } = park;
+      const kept = restarts.services.filter(service => !services.includes(service));
+      this.setPark(ref, { ...park, restarts: { ...restarts, services: kept } });
+    });
+  }
+
   /**
    * Takes a parked lane for waking as attempt `attempt` of this process: `taken` with the park it ends, `busy` while
    * another park or wake runs, `awake` when there is nothing to wake. `dead` is the holder of an earlier park or wake

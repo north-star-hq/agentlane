@@ -42,6 +42,7 @@ import {
   runsInWorktree,
 } from '../services/services.ts';
 import type { EnvDeps } from './deps.ts';
+import type { SpareBundler } from './idle-bundlers.ts';
 import { laneDir, serviceLog } from './lane-files.ts';
 import type { LaneNeeds } from './lane-services.ts';
 import { toolchainFindings } from './preflight.ts';
@@ -104,6 +105,8 @@ export interface DoctorInput {
   checked: readonly Checked[];
   /** The services the lane should run. */
   services: readonly ServiceConfig[];
+  /** The bundlers it runs beside those, which no app of the lane loads from by its config. */
+  spare?: readonly SpareBundler[] | undefined;
   /** The data the lane should have, and what it shares with others; absent, those are the config's. */
   needs?: Pick<LaneNeeds, 'shared' | 'resources'> & {
     /** The names of the resources and shared services that only phones and browsers left out of `checked` need. */
@@ -569,9 +572,30 @@ function givenBackCheck(lane: LaneInfo, givenBack: NonNullable<DoctorInput['give
   };
 }
 
-/** The phone whose app loads from `service`, whose own `up` starts it. */
+/** The phone or browser whose app loads from `service`, whose own `up` starts it. */
 function loadingFrom(checked: readonly Checked[], { name }: ServiceConfig): Checked | undefined {
-  return checked.find(({ config }) => !('problem' in config) && config.app?.bundler === name);
+  return checked.find(({ config }) => 'apps' in config && (config.app?.bundler === name || config.web?.service === name));
+}
+
+/** Why the lane still runs a bundler that its phones and browsers need no more by their configs, and what stops it. */
+function spareCheck({ service, keptBy }: SpareBundler, checked: readonly Checked[], up: string): DoctorCheck {
+  const check = { name: `service ${service}`, ok: true, warning: true };
+  if (keptBy === null) {
+    const detail = 'still runs, and no phone or browser of the lane was opened on it';
+    return { ...check, detail, fix: `${up}   (it stops ${service})` };
+  }
+  const { name, opened } = keptBy;
+  const one = checked.find(c => c.name === name);
+  const gone = one !== undefined && 'problem' in one.config;
+  const why = opened ? `${name} was opened on it` : `nothing says whether ${name} was opened on it`;
+  return {
+    ...check,
+    detail: `still runs, since ${why}, though ${gone ? 'its app has left the config' : 'by the config it loads from elsewhere now'}`,
+    fix:
+      one && 'problem' in one.config
+        ? one.config.fix
+        : `${one?.up ?? up}   (opens ${name} by the config as it is now, and stops ${service})`,
+  };
 }
 
 export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<DoctorReport> {
@@ -608,7 +632,7 @@ export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<Docto
       usual && 'apps' in usual.config && isOthersBundler(usual.config, service.name) ? loadingFrom(checked, service) : null;
     services.push(...(await serviceChecks(deps, [service], lane, user?.up ?? up)));
   }
-  checks.push(...services);
+  checks.push(...services, ...(input.spare ?? []).map(spare => spareCheck(spare, checked, up)));
   for (const { lacks = [], name, up: again } of checked) {
     const lacking = await serviceChecks(deps, lacks, lane, again);
     services.push(...lacking);

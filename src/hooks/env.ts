@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { ENV_PREFIX, envName } from '../name.ts';
-import { isOthersBundler, type ProjectConfig } from '../project/config.ts';
+import { isOthersBundler, type ProjectApp, type ProjectConfig } from '../project/config.ts';
 import { BUILT_IN_SERVICE_TYPES, WEB_PLATFORM } from '../project/schema.ts';
 import { USER_TEMP_ENV } from '../driver/paths.ts';
 import { OWNER_PID_ENV, ownerPin } from '../registry/owner.ts';
@@ -72,16 +72,52 @@ export function portVariable(service: string): string {
   return envName(`${service.toUpperCase().replaceAll('-', '_')}_PORT`);
 }
 
+/** The variable that has the port of the service of that name in a project with `apps`, whichever app a command is for. */
+export function servicePortVariable(service: string): string {
+  return envName(`PORT_${service.toUpperCase().replaceAll('-', '_')}`);
+}
+
+/** The types whose variable is an app's own, also where a service is itself called that: its bundler's and its website's. */
+const OWN_SERVICE = {
+  metro: ({ baseApp }: ProjectApp) => baseApp?.bundler,
+  web: ({ web }: ProjectApp) => web?.service,
+};
+
+function hasOwnService(type: string): type is keyof typeof OWN_SERVICE {
+  return type in OWN_SERVICE;
+}
+
+/** The variables that name one app of `apps`, or its own services. */
+export const ONE_APPS: readonly string[] = [APP_NAME_ENV, ...Object.keys(OWN_SERVICE).map(portVariable)];
+
+/** The app of `apps` that this view of the config is for. */
+function appOf(config: ProjectConfig | null): ProjectApp | undefined {
+  return config?.apps.find(app => app.name === config.appName);
+}
+
 /**
  * The port that the variable of a service type names, such as AGENTLANE_METRO_PORT: that of the lane's only service of the
  * type. For an app of `apps` it is that of the app's own bundler or website, and never of a bundler that only others use.
  */
 function portOfType(type: string, lane: LaneInfo, config: ProjectConfig | null): number | undefined {
-  const all = lane.ports.filter(p => p.type === type);
-  const app = config !== null && config.appName !== null ? config : null;
-  const own = all.filter(p => p.service === (app?.app ? app.app.bundler : app?.web?.service));
-  const [only, ...others] = own.length > 0 ? own : all.filter(p => !(app && isOthersBundler(app, p.service)));
+  const app = appOf(config);
+  const own = app && hasOwnService(type) ? OWN_SERVICE[type](app) : null;
+  if (typeof own === 'string') return lane.ports.find(p => p.service === own)?.port;
+  const [only, ...others] = lane.ports.filter(p => p.type === type && !(app && config && isOthersBundler(config, p.service)));
   return others.length === 0 ? only?.port : undefined;
+}
+
+function portVariables(lane: LaneInfo, config: ProjectConfig | null): Record<string, string> {
+  const ofApp = appOf(config) !== undefined;
+  const byName = lane.ports.filter(({ service }) => !(ofApp && hasOwnService(service)));
+  const vars = Object.fromEntries(byName.map(({ service, port }) => [portVariable(service), String(port)]));
+  for (const type of BUILT_IN_SERVICE_TYPES) {
+    const port = portVariable(type) in vars ? undefined : portOfType(type, lane, config);
+    if (port !== undefined) vars[portVariable(type)] = String(port);
+  }
+  if (!config || config.apps.length === 0) return vars;
+  const services = lane.ports.filter(p => config.allServices.some(({ name }) => name === p.service));
+  return { ...vars, ...Object.fromEntries(services.map(p => [servicePortVariable(p.service), String(p.port)])) };
 }
 
 /** The web app's URL on this lane's port for its service, or null when the config has no web app or the lane no port. */
@@ -108,11 +144,7 @@ export function laneVariables(
   else if (lane.device) vars[PLATFORM_ENV] = lane.device.platform;
   if (lane.device) vars[DEVICE_ENV] = lane.device.serial ?? lane.device.id;
   if (config !== null && config.appName !== null) vars[APP_NAME_ENV] = config.appName;
-  for (const p of lane.ports) vars[portVariable(p.service)] = String(p.port);
-  for (const type of BUILT_IN_SERVICE_TYPES) {
-    const port = portVariable(type) in vars ? undefined : portOfType(type, lane, config);
-    if (port !== undefined) vars[portVariable(type)] = String(port);
-  }
+  Object.assign(vars, portVariables(lane, config));
   const url = webUrl(config, lane);
   if (url !== null) vars[WEB_URL_ENV] = url;
   if (config?.app) vars[VARIANT_ENV] = config.app.variant;
@@ -122,6 +154,17 @@ export function laneVariables(
   }
   for (const resource of lane.resources) Object.assign(vars, resource.exports);
   return vars;
+}
+
+/**
+ * What a command that is for no one app of `apps` gets of `ONE_APPS`: what all the phones and browsers it is given have the
+ * same value for, each by its view of the config it goes by. One whose app that config has no more has none.
+ */
+export function sharedByApps(lane: LaneInfo, views: readonly (ProjectConfig | null)[]): Record<string, string> {
+  const known = (view: ProjectConfig | null) => view !== null && (view.apps.length === 0 || view.appName !== null);
+  const [first = {}, ...others] = views.map(view => (known(view) ? laneVariables(lane, view, null) : {}));
+  const shared = Object.entries(first).filter(([name, value]) => others.every(vars => vars[name] === value));
+  return Object.fromEntries(shared.filter(([name]) => ONE_APPS.includes(name)));
 }
 
 /** On a lane that holds an emulator, ANDROID_SERIAL naming it, so `adb` with no `-s` and Gradle's device tasks stay on it. */

@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
+import type { Clock } from '../../src/clock.ts';
 import { runDriverCommand } from '../../src/driver-cli.ts';
-import { systemProcesses } from '../../src/processes.ts';
+import { identityOf, systemProcesses } from '../../src/processes.ts';
+import { parseProjectConfig } from '../../src/project/config.ts';
+import type { UsageError } from '../../src/registry/refusal.ts';
+import type { LaneScreen } from '../../src/registry/screens.ts';
+import { aimUp } from '../../src/up/aim.ts';
+import { serversTurnFile } from '../../src/up/idle-bundlers.ts';
 import { call, laneIds, lines, LOGIN, phones, screenStates, servers, SITE } from '../support/two-phones.ts';
-import { API, CONFIG, METRO, parkIdle, registry, world, type World } from '../support/up-world.ts';
+import { alive, API, CONFIG, METRO, parkIdle, registry, until, world, type World } from '../support/up-world.ts';
 
 const { api, metro } = CONFIG.services;
 
@@ -53,6 +61,8 @@ test("one hook serves every app by the app's name and its own bundler's port, an
   await ok(w, 'up', '--on', 'courier');
   const [lane = ''] = laneIds(w);
   await ok(w, 'exec', '--on', 'shop', '--', 'sh', '-c', 'env > ports.log');
+  await ok(w, 'exec', '--', 'sh', '-c', 'echo "${AGENTLANE_APP_NAME:-none} ${AGENTLANE_METRO_PORT:-none}" > unnamed.log');
+  assert.deepEqual(lines(w, 'unnamed.log'), ['none none'], 'a command for no one app got the values of one');
   const port = (name: string) => new RegExp(`^AGENTLANE_${name}_METRO_PORT=(\\d+)$`, 'm').exec(w.read('ports.log'))?.[1] ?? '';
   assert.notEqual(port('KITCHEN'), port('COURIER'));
   assert.deepEqual(lines(w, 'hooks.log'), [
@@ -75,8 +85,9 @@ test("one hook serves every app by the app's name and its own bundler's port, an
   assert.equal(restarted.code, 2, restarted.said);
   assert.match(restarted.said, /has no phone up for it\n.* up --on kitchen /);
   await parkIdle(w, lane);
-  await ok(w, 'exec', '--', 'true');
-  assert.deepEqual(running(w), ['api', 'courier-metro', 'site']);
+  assert.equal((await registry(w, 'release', ['--on', 'courier'])).code, 0);
+  assert.match(await ok(w, 'exec', '--', 'true'), /bringing back services api, site\n/);
+  assert.deepEqual(running(w), ['api', 'site']);
   assert.doesNotMatch(await ok(w, 'doctor'), /kitchen-metro/);
 });
 
@@ -121,20 +132,200 @@ test('once the app of a phone that is up has left the config, exec, up and reset
   assert.doesNotMatch(await ok(w, 'exec', '--', 'true'), /lists no app/);
 });
 
-test('an app that takes over the phone of another leaves neither the bundler pin nor the server address of the first there', async t => {
+/** A project whose one app is `bundleId`, launched with the api's address under `dial` in its defaults. */
+const oneApp = (bundleId: string, dial = 'apiBaseUrl') => ({
+  ...CONFIG,
+  app: { ...CONFIG.app, bundleId, launch: 'bundler-pin' },
+  services: { ...CONFIG.services, api: { ...api, dial: { argument: `-${dial}` } } },
+  hooks: {
+    setup: 'mkdir -p node_modules && test ! -e no-setup',
+    build: `mkdir -p build/Fake.app && printf ${bundleId} > build/Fake.app/bundle-id`,
+  },
+  buildCache: undefined,
+});
+
+const FIRST = 'com.example.first';
+const defaultsOf = (w: World, bundleId: string) => {
+  const phone = [...w.sim.devices.values()].find(d => d.apps.has(bundleId));
+  return Object.fromEntries(phone?.apps.get(bundleId)?.defaults ?? []);
+};
+
+test("an app that takes over another's phone clears what the first was launched with, also after an up that failed, and nothing else", async t => {
   const w = world(t);
-  const config = (bundleId: string) => {
-    const build = `mkdir -p build/Fake.app && printf ${bundleId} > build/Fake.app/bundle-id`;
-    const app = { ...CONFIG.app, bundleId, launch: 'bundler-pin' };
-    return { ...CONFIG, app, hooks: { ...CONFIG.hooks, build }, buildCache: undefined };
-  };
-  w.write(config('com.example.first'));
+  w.write(oneApp(FIRST));
   await ok(w, 'up');
-  const phone = [...w.sim.devices.values()].find(d => d.apps.has('com.example.first'));
-  const held = (bundleId: string) => Object.fromEntries(phone?.apps.get(bundleId)?.defaults ?? []);
   const pinned = { RCT_jsLocation: `localhost:${String(METRO)}`, apiBaseUrl: `http://localhost:${String(API)}` };
-  assert.deepEqual(held('com.example.first'), pinned);
-  w.write(config('com.example.second'));
+  assert.deepEqual(defaultsOf(w, FIRST), pinned);
+  for (const phone of w.sim.devices.values()) phone.apps.get(FIRST)?.defaults.set('theme', 'dark');
+  w.write(oneApp('com.example.second', 'theme'));
+  fs.writeFileSync(path.join(w.project, 'no-setup'), '');
+  assert.equal((await call(w, 'up')).code, 1);
+  fs.rmSync(path.join(w.project, 'no-setup'));
   await ok(w, 'up');
-  assert.deepEqual([held('com.example.first'), held('com.example.second')], [{}, pinned]);
+  assert.deepEqual(defaultsOf(w, FIRST), { theme: 'dark' });
+  assert.deepEqual(defaultsOf(w, 'com.example.second'), {
+    RCT_jsLocation: pinned.RCT_jsLocation,
+    theme: pinned.apiBaseUrl,
+  });
+});
+
+test('a phone given back while another app takes it over is left alone from then on', async t => {
+  const w = world(t);
+  w.write(oneApp(FIRST));
+  await ok(w, 'up');
+  w.write(oneApp('com.example.second'));
+  const read = w.sim.readAppDefault.bind(w.sim);
+  let since = -1;
+  w.sim.readAppDefault = async (udid, bundleId, key) => {
+    const value = await read(udid, bundleId, key);
+    if (since === -1 && bundleId === FIRST) {
+      since = 0;
+      assert.equal((await registry(w, 'release', ['--on', 'ios'])).code, 0);
+      since = w.sim.calls.length;
+    }
+    return value;
+  };
+  const up = await call(w, 'up');
+  assert.equal(up.code, 2, up.said);
+  assert.match(up.said, /since it was given back, so nothing more is done on it/);
+  assert.deepEqual(w.sim.calls.slice(since), []);
+});
+
+test('a bundler runs as long as a phone was opened on it, whatever the config says since, and doctor says so', async t => {
+  const w = world(t);
+  const { kitchen, courier, ...sites } = DELIVERY.apps;
+  phones(w, { ...DELIVERY, apps: { ...sites, kitchen: { ...kitchen, bundler: 'courier-metro' }, courier } });
+  await ok(w, 'up', '--on', 'kitchen,courier');
+  w.write(DELIVERY);
+  assert.equal((await registry(w, 'release', ['--on', 'courier'])).code, 0);
+  assert.ok(running(w).includes('courier-metro'), 'the bundler that kitchen loads from was stopped');
+  const { said } = await call(w, 'doctor');
+  assert.match(
+    said,
+    /^warn {2}service courier-metro: still runs, since kitchen was opened on it, .*\n +fix: \S+ up --on kitchen /m,
+  );
+  const moved = await ok(w, 'up', '--on', 'kitchen');
+  assert.match(moved, /stopped courier-metro .*, which only courier loads from/);
+
+  w.write({ ...DELIVERY, apps: { ...sites, cook: { ...kitchen, bundleId: 'com.example.cook' }, courier } });
+  await ok(w, 'up', '--on', 'shop');
+  assert.ok(running(w).includes('kitchen-metro'), 'the bundler of a renamed app was stopped under its phone');
+  assert.equal((await registry(w, 'release', ['--on', 'kitchen'])).code, 0);
+  assert.deepEqual(running(w), ['api', 'site']);
+});
+
+test('a bundler that a release had to leave running is said to be, and any up of the lane stops it, one that fails too', async t => {
+  const w = world(t);
+  phones(w, { ...DELIVERY, hooks: { ...DELIVERY.hooks, setup: 'mkdir -p node_modules && test ! -e no-setup' } });
+  await ok(w, 'up', '--on', 'shop,kitchen');
+  const [id = ''] = laneIds(w);
+  const turn = serversTurnFile(w.state, id);
+  fs.writeFileSync(turn, JSON.stringify(identityOf(systemProcesses, process.ppid)));
+  let now = Date.now();
+  const clock: Clock = {
+    now: () => now,
+    sleep: ms => {
+      now += ms;
+      return Promise.resolve();
+    },
+  };
+  const given = await registry(w, 'release', ['--on', 'kitchen'], { clock });
+  assert.equal(given.code, 0, given.said);
+  assert.match(given.said, /kitchen-metro, which only kitchen loads from, still runs, since another call \(pid \d+\)/);
+  assert.match(await ok(w, 'doctor'), /^warn {2}service kitchen-metro: still runs, and no phone or browser/m);
+  fs.rmSync(turn);
+  fs.writeFileSync(path.join(w.project, 'no-setup'), '');
+  assert.equal((await call(w, 'up', ['--on', 'shop'])).code, 1);
+  assert.deepEqual(running(w), ['api', 'site']);
+});
+
+test("a phone goes by its own folder's config: up by its name from another folder says where to run it, and opens no other app on it", async t => {
+  const w = world(t);
+  const up = (service: object) => ({ ...service, cwd: '..' });
+  const of = (name: 'kitchen' | 'courier') => ({
+    services: { api: up(api), [`${name}-metro`]: up(DELIVERY.services[`${name}-metro`]) },
+    hooks: { build: `mkdir -p build/${name}/App.app && printf com.example.${name} > build/${name}/App.app/bundle-id` },
+  });
+  const configs = {
+    kitchens: { apps: { kitchen: phoneApp('kitchen') }, ...of('kitchen') },
+    couriers: { app: phoneApp('courier'), ...of('courier') },
+  };
+  fs.rmSync(path.join(w.project, 'agentlane.json'));
+  for (const [folder, config] of Object.entries(configs)) {
+    fs.mkdirSync(path.join(w.project, folder));
+    fs.writeFileSync(path.join(w.project, folder, 'agentlane.json'), JSON.stringify(config));
+  }
+  const at = (folder: string) => ({ cwd: path.join(w.project, folder) });
+  const first = await call(w, 'up', ['--on', 'kitchen'], at('kitchens'));
+  assert.equal(first.code, 0, first.said);
+  const named = await call(w, 'up', ['--on', 'kitchen'], at('couriers'));
+  assert.equal(named.code, 2, named.said);
+  assert.match(named.said, /\nto fix: run cd \S+\/kitchens && \S.* up --on kitchen\n/);
+  assert.doesNotMatch(named.said, /release/);
+  const plain = await call(w, 'up', [], at('couriers'));
+  assert.equal(plain.code, 0, plain.said);
+  const apps = [...w.sim.devices.values()].map(d => [...d.apps.keys()].join()).sort();
+  assert.deepEqual(apps, ['com.example.courier', 'com.example.kitchen']);
+});
+
+test('doctor names the up of the website that a dead server is for, and exec without a lane the one up for all it is for', async t => {
+  const w = world(t);
+  const { kitchen, courier } = DELIVERY.apps;
+  phones(w, { ...DELIVERY, apps: { kitchen, courier, admin: { service: 'courier-metro' } } });
+  const without = await call(w, 'exec', ['--on', 'kitchen,admin', '--', 'true']);
+  assert.match(without.said, / up --on kitchen,admin /);
+  await ok(w, 'up', '--on', 'kitchen,admin');
+  const pid = w.processes().find(p => p.service === 'courier-metro')?.pid ?? 0;
+  process.kill(-pid, 'SIGKILL');
+  await until(() => !alive(pid));
+  const { said } = await call(w, 'doctor');
+  assert.match(said, /^ {2}service courier-metro: \S+ up --on admin /m);
+});
+
+test('the commands a refusal prints for a platform that several apps fit each open that app there, whatever the lane has', () => {
+  const both = (name: string) => ({ ...phoneApp(name), android: {} });
+  const { 'kitchen-metro': one, 'courier-metro': two } = DELIVERY.services;
+  const raw = {
+    apps: { kitchen: both('kitchen'), courier: both('courier') },
+    services: { 'kitchen-metro': one, 'courier-metro': two },
+  };
+  const config = parseProjectConfig(raw, '/repo/agentlane.json');
+  const has = (name: string, platform: 'ios' | 'android', app: string) =>
+    ({ name, platform, app, own: false, row: { id: '1a2b3c4d' }, state: 'running', park: null }) as unknown as LaneScreen;
+  const cases = [
+    { platform: 'ios', lane: [has('kitchen', 'android', 'kitchen')] },
+    {
+      platform: 'android',
+      lane: [has('kitchen', 'ios', 'kitchen'), has('one', 'android', 'courier'), has('two', 'android', 'courier')],
+    },
+  ] as const;
+  for (const { platform, lane } of cases) {
+    let fix = '';
+    try {
+      aimUp(config, { platform }, lane);
+    } catch (error) {
+      fix = (error as UsageError).fix;
+    }
+    const opened = [...fix.matchAll(/ up ((?:--\w+ \w+ ?)+)/g)].map(([, options = '']) => {
+      const asked: Record<string, string> = {};
+      for (const [, option = '', value = ''] of options.matchAll(/--(\w+) (\w+)/g)) asked[option] = value;
+      const { config: view } = aimUp(config, asked, lane);
+      return [view.platform, view.appName];
+    });
+    const couriers = platform === 'ios' ? 1 : 2;
+    assert.deepEqual(opened, [[platform, 'kitchen'], ...Array<string[]>(couriers).fill([platform, 'courier'])], fix);
+  }
+});
+
+test('one of two phones of an app that fails to come up is named as the lane has it', async t => {
+  const w = world(t);
+  const { kitchen } = DELIVERY.apps;
+  const build = `test "$AGENTLANE_PLATFORM" = ios && ${DELIVERY.hooks.build}`;
+  phones(w, {
+    ...DELIVERY,
+    apps: { kitchen: { ...kitchen, android: { output: 'build/kitchen.apk' } }, courier: DELIVERY.apps.courier },
+    hooks: { ...DELIVERY.hooks, build },
+  });
+  const { said } = await call(w, 'up', ['--platform', 'ios,android', '--app', 'kitchen']);
+  assert.match(said, /kitchen is ready, and kitchen-android is NOT ready/);
 });

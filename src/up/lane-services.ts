@@ -4,7 +4,7 @@ import { BROWSER_DEBUG_SERVICE, BROWSER_STREAM_SERVICE } from '../browser/kinds.
 import { laneEnvironment } from '../hooks/env.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import type { PlatformConfig, ProjectConfig, ResourceConfig, ServiceConfig, SharedServiceConfig } from '../project/config.ts';
-import { loadProjectConfig, NoSuchApp, servicesFor, viewFor, withoutApp } from '../project/config.ts';
+import { loadProjectConfig, servicesFor, viewOrNull, withoutApp } from '../project/config.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
 import { EMULATOR_SERVICE } from '../registry/config.ts';
 import { listed } from '../registry/format.ts';
@@ -84,16 +84,6 @@ export interface LaneNeeds {
   services: ServiceConfig[];
   shared: SharedServiceConfig[];
   resources: ResourceConfig[];
-}
-
-/** The view of the config for what a lane is up for; null when the config has no such app any more. */
-function viewOrNull(config: ProjectConfig, up: UpFor): PlatformConfig | null {
-  try {
-    return viewFor(config, up);
-  } catch (error) {
-    if (error instanceof NoSuchApp) return null;
-    throw error;
-  }
 }
 
 /** Whether `up` goes by `config`, the one at hand: it was brought up with it, or with one that is gone since. */

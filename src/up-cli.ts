@@ -7,7 +7,7 @@ import { DeviceStateError } from './devices/common.ts';
 import { DeviceCommandError } from './devices/xcrun.ts';
 import { DriverError, messageOf } from './driver/errors.ts';
 import { blindDoctorLine, machineFailure, sandboxLine, type Attempt } from './failure.ts';
-import { APP_ENV, DEVICES_ENV, EVIDENCE_ENV, laneVariables, LOGS_ENV, ON_ENV } from './hooks/env.ts';
+import { APP_ENV, APP_NAME_ENV, DEVICES_ENV, EVIDENCE_ENV, laneVariables, LOGS_ENV, ON_ENV, ONE_APPS } from './hooks/env.ts';
 import { HookFailed } from './hooks/run.ts';
 import { CLI, CONFIG_FILE, envName, TOOL } from './name.ts';
 import { identityOf } from './processes.ts';
@@ -47,6 +47,7 @@ import {
 } from './up/lane-files.ts';
 import { laneConfig, laneHas, laneNeeds, laneServices, NOT_SERVICES, type LaneHas } from './up/lane-services.ts';
 import type { EnvDeps } from './up/deps.ts';
+import { spareOf } from './up/idle-bundlers.ts';
 import { upTogether, type UpTarget } from './up/together.ts';
 import { diagnose, renderDoctor, withChecks, type Checked, type DoctorInput } from './up/doctor.ts';
 import { testChecks } from './up/doctor-tests.ts';
@@ -384,7 +385,7 @@ async function endOf(
       said.push(`${TOOL}: ${messageOf(unknown)}`);
       return EXIT_FAILED;
     });
-    return { name, code, said, result: null };
+    return { name: target.name ?? failedBeside(error)?.name ?? name, code, said, result: null };
   }
 }
 
@@ -404,7 +405,8 @@ function sharedVariables(ends: readonly UpEnd[]): [string, string][] {
 function lanesVariables({ lane, env }: UpResult): Record<string, string> {
   const ports = lane.ports.filter(p => !NOT_SERVICES.includes(p.service));
   const vars = laneVariables({ ...lane, device: null, browser: null, ports }, null, env[LOGS_ENV] ?? null);
-  return Object.fromEntries(Object.entries(vars).filter(([key]) => key !== EVIDENCE_ENV));
+  const ofOneApp = APP_NAME_ENV in env ? ONE_APPS : [];
+  return Object.fromEntries(Object.entries(vars).filter(([key]) => key !== EVIDENCE_ENV && !ofOneApp.includes(key)));
 }
 
 function printEnds(ends: readonly UpEnd[], json: boolean, deps: EnvDeps, stdout: (text: string) => void): number {
@@ -533,7 +535,7 @@ async function runRestart(args: string[], deps: EnvDeps, stdout: (text: string) 
 
 type Looked = Pick<
   DoctorInput,
-  'config' | 'configProblem' | 'configFix' | 'checked' | 'services' | 'needs' | 'lacking' | 'givenBack'
+  'config' | 'configProblem' | 'configFix' | 'checked' | 'services' | 'spare' | 'needs' | 'lacking' | 'givenBack'
 >;
 
 /** The config `doctor` checks where there is no lane, or one `up` never ran for: the project's usual app, or `platform`'s. */
@@ -648,6 +650,7 @@ function lookedAt(
     configProblem: null,
     checked: all.length > 1 ? checkedTogether(view, all, ups, has) : all.map(c => (one ? { ...c, onlyClaimed: false } : c)),
     services: lanes.services,
+    spare: one ? [] : spareOf(state, lane, now.system),
     needs: { ...lanes, others: [] },
     givenBack: givenBackOf(view, record),
   };

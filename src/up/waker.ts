@@ -350,12 +350,16 @@ export function notAsItWas(name: string, why: string): string {
   return `${name} is back as up leaves it, not on the screen it was put away with, since ${why}. What was done on it by hand is lost, such as a sign-in: look at the screen before you go on`;
 }
 
+function backAsItWas(name: string): string {
+  return `${name} is back on the screen it had, running the code it had then.`;
+}
+
 /**
  * What a caller hears of an app that came back on its screen and loads its code from a bundler. React Native ends hot
  * reload for good when the link to the bundler drops, shows nothing of it, and takes it up again only as the app reloads.
  */
 function withOldCode(name: string, up: string): string {
-  return `${name} is back on the screen it had, running the code it had then. Hot reload doesn't reach it any more, so an edit made since, or from now on, doesn't show: ${up} opens the app with the code as it is now, at its start`;
+  return `${backAsItWas(name)} Hot reload doesn't reach it any more, so an edit made since, or from now on, doesn't show: ${up} opens the app with the code as it is now, at its start`;
 }
 
 /** What a caller hears of a phone that only a claim gave the lane, when it came back without what was on it. */
@@ -401,13 +405,16 @@ async function bringBackPhone(deps: EnvDeps, row: Lane, park: LanePark, say: Say
     registry.close();
   }
   let why = changedSince(after, back.device) ?? (await startedAnew(deps, back, park, ran));
-  if (why === null && record && !config) why = `${configOf(record, 'android')} has no app for it any more`;
+  if (why === null && record && !config && record.openedOn?.android === undefined)
+    why = `${configOf(record, 'android')} has no app for it any more`;
   if (why === null) {
     const bundled = record?.reversed && record.reversed.length > 0 ? await reconnectPhone(deps, back, record) : false;
     if (ran) return;
     if (park.restarts.device === null || (await showsAgain(deps, adbTools(deps, back.device?.serial ?? ''), park.restarts))) {
       watchReturned(state, back, markOf(park) ?? '', deps.clock);
-      if (bundled) say(withOldCode(name, upNamed(state, laneOf(state, row), name)));
+      if (record && !config) {
+        say(`${backAsItWas(name)} ${configOf(record, 'android')} has that app no more: ${CLI} doctor says how to go on`);
+      } else if (bundled) say(withOldCode(name, upNamed(state, laneOf(state, row), name)));
       return;
     }
     why = 'its app ended as it came back, or something else is in front of it';
@@ -436,10 +443,11 @@ function whyNot(error: unknown): string {
 }
 
 /** What a call hears of a phone or browser of its lane that didn't come back, which leaves the rest of the lane up. */
-function leftAway(lane: Lane, screen: LaneScreen, error: unknown): string {
-  const { name } = screen;
+function leftAway(state: string, lane: Lane, screen: LaneScreen, error: unknown): string {
+  const { name, platform, row } = screen;
   if (error instanceof NoSuchApp) {
-    const fix = error instanceof GoneApp ? error.fix : goneFix(error, screen);
+    const record = readRowRecord(laneDir(state, row.id));
+    const fix = error instanceof GoneApp || !record ? error.fix : goneFix(error, screen, configOf(record, platform));
     return `lane ${lane.id} came back without ${name}: ${error.problem}\nto fix: ${fix}`;
   }
   const fix = error instanceof UsageError ? `${error.fix}; then ` : '';
@@ -499,7 +507,7 @@ export async function bringBackBeside(
           if (error instanceof Refusal && needed.includes(screen)) throw error;
           if ((error instanceof Refusal || error instanceof GoneApp) && asked.includes(name)) return;
           if (!(error instanceof NoSuchApp)) back.failed.set(name, error);
-          say(leftAway(lane, screen, error));
+          say(leftAway(entry.stateDir, lane, screen, error));
           return;
         }
         back.came.push(name);
