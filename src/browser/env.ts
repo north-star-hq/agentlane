@@ -16,6 +16,34 @@ export const BROWSER_CDP_ENV = envName('BROWSER_CDP');
 /** The variable agent-browser reads the browser it launches from. */
 export const EXECUTABLE_PATH_ENV = 'AGENT_BROWSER_EXECUTABLE_PATH';
 
+const PLAYWRIGHT_VARIABLES = [
+  'PLAYWRIGHT_CLI_SESSION',
+  'PWTEST_DAEMON_SESSION_DIR',
+  'PWTEST_CLI_GLOBAL_CONFIG',
+  'PLAYWRIGHT_MCP_BROWSER',
+  'PLAYWRIGHT_MCP_USER_DATA_DIR',
+  'PLAYWRIGHT_MCP_HEADLESS',
+  'PLAYWRIGHT_MCP_OUTPUT_DIR',
+] as const;
+const AGENT_BROWSER_VARIABLES = [
+  'AGENT_BROWSER_SESSION',
+  'AGENT_BROWSER_SOCKET_DIR',
+  'AGENT_BROWSER_PROFILE',
+  'AGENT_BROWSER_ARGS',
+  'AGENT_BROWSER_SCREENSHOT_DIR',
+] as const;
+
+/** The variables `browserVariables` gives a command beside agentlane's own, which bind it to one browser. */
+export const BROWSER_BINDINGS: readonly string[] = [
+  ...PLAYWRIGHT_VARIABLES,
+  ...AGENT_BROWSER_VARIABLES,
+  EXECUTABLE_PATH_ENV,
+  'AGENT_BROWSER_STREAM_PORT',
+  'AGENT_BROWSER_IDLE_TIMEOUT_MS',
+  'PLAYWRIGHT_BROWSERS_PATH',
+  'PLAYWRIGHT_TEST_BASE_URL',
+];
+
 /** The lane's `bin/` file that names the browsers it was set up with, one executable a line. */
 const BROWSERS_RECORD = '.browsers';
 
@@ -233,7 +261,7 @@ export function browserVariables(setting: BrowserSetting, basePath: string): Rec
       PLAYWRIGHT_MCP_USER_DATA_DIR: paths.profile,
       PLAYWRIGHT_MCP_HEADLESS: setting.headed ? 'false' : 'true',
       PLAYWRIGHT_MCP_OUTPUT_DIR: paths.output,
-    });
+    } satisfies Record<(typeof PLAYWRIGHT_VARIABLES)[number], string>);
     return vars;
   }
   Object.assign(vars, {
@@ -242,7 +270,7 @@ export function browserVariables(setting: BrowserSetting, basePath: string): Rec
     AGENT_BROWSER_PROFILE: paths.profile,
     AGENT_BROWSER_ARGS: `--remote-debugging-port=${String(browser.debugPort)}`,
     AGENT_BROWSER_SCREENSHOT_DIR: paths.output,
-  });
+  } satisfies Record<(typeof AGENT_BROWSER_VARIABLES)[number], string>);
   if (install.headlessShell !== '') vars[EXECUTABLE_PATH_ENV] = install.headlessShell;
   if (browser.streamPort !== null) vars.AGENT_BROWSER_STREAM_PORT = String(browser.streamPort);
   // agent-browser closes an idle browser after an hour, and restarts it, page and session cookies lost, when a command

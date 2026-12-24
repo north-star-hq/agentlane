@@ -46,6 +46,7 @@ import { readIosBundle } from '../devices/variant.ts';
 import { ensureSchemeApproval, launchApp, launchDevClient } from '../devices/launch.ts';
 import type { FeatureUse, SlimPlan } from '../devices/slim.ts';
 import type { SimTools } from '../devices/tools.ts';
+import { isPhone } from '../driver/choose.ts';
 import {
   BRINGING_UP_ENV,
   laneEnvironment,
@@ -137,6 +138,7 @@ import type { EnvDeps } from './deps.ts';
 import { checkedOf } from './checked.ts';
 import type { DoctorReport } from './doctor.ts';
 import { bringUpMark, checkVariables, insideBringUp, type LaneSeat } from './exec-up.ts';
+import { noPhoneVariables } from './no-phone.ts';
 import { attemptId } from './park.ts';
 import { bundlerPort, diagnose, dialArguments, reversePorts } from './doctor.ts';
 import { beginFirstUp, firstUpFailure, isIosStart, isWebStart, proveFirstUp, type FirstUp } from './first-up.ts';
@@ -353,13 +355,23 @@ async function hook(
   try {
     return await runHook(name, command, {
       cwd: ctx.config.dir,
-      env: { ...ctx.env, ...extraEnv },
+      env: { ...ctx.env, ...forNoOther(ctx), ...extraEnv },
       log,
       ...(onStart ? { onStart } : {}),
     });
   } finally {
     stopTouching();
   }
+}
+
+/**
+ * What tells the hook of an iPhone or a browser in a lane with several phones that it is for no other one, read as the hook
+ * starts: another `up` can add a phone meanwhile.
+ */
+function forNoOther({ registry, ref, lane, config }: Ctx): Record<string, string> {
+  const screens = registry.screens(ref.id);
+  if (screens.filter(isPhone).length < 2) return {};
+  return noPhoneVariables(screens, config.platform === WEB_PLATFORM ? { device: null } : lane);
 }
 
 /** Refuses to change a device the lane held as `up` began and has lost since: another lane may be using it by now. */

@@ -124,8 +124,8 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
                                      --on ios,android runs the command once for each, at the same
                                      time: each line starts with a name, and the exit code is 0 only
                                      when every one's is. It adds nothing to the lane. Without a
-                                     name, in a lane with several, ${envName('DEVICE')} and
-                                     ${envName('PLATFORM')} are unset, and 'maestro', 'adb' and the
+                                     name, in a lane with several, ${envName('DEVICE')} holds no
+                                     phone's id but how to name one, and 'maestro', 'adb' and the
                                      browser drivers refuse unless given the id of a phone it holds
                --platform <name>     ios, android or web: with no lane, a lane not up for that
                                      platform yet, or one whose last up for it failed or ended not

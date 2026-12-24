@@ -11,10 +11,14 @@ export interface Ended {
   command: number | null;
 }
 
+type Written = 'stdout' | 'stderr';
+
 /** Where a command's output goes when several run at once, whole lines at a time. */
 export interface Output {
   stdout: (line: string) => void;
   stderr: (line: string) => void;
+  /** For each of the two, aborted once whoever read it has gone. */
+  unread: Readonly<Record<Written, AbortSignal>>;
 }
 
 /** What the command for one of several names needs of the others. */
@@ -24,8 +28,20 @@ export interface Together {
   ready: () => Promise<void>;
 }
 
-/** Lets a write to a pipe nobody reads any more fail without ending `exec`, which still has commands to look after. */
-const readerGone = () => undefined;
+let readers: Readonly<Record<Written, AbortSignal>> | null = null;
+
+/** Tells when nobody reads this process's output any more, which then fails without ending `exec`: it has commands to look after. */
+function watchReaders(): Readonly<Record<Written, AbortSignal>> {
+  const watch = (stream: Written) => {
+    const gone = new AbortController();
+    process[stream].on('error', () => {
+      gone.abort();
+    });
+    return gone.signal;
+  };
+  readers ??= { stdout: watch('stdout'), stderr: watch('stderr') };
+  return readers;
+}
 
 /** The same `deps` for one phone or browser, whose name each line then starts with. */
 export function namedDeps(deps: EnvDeps, on: string): EnvDeps {
@@ -76,8 +92,8 @@ function meetingOf(count: number): () => { come: () => void; all: Promise<void> 
 /**
  * Runs `work` for each name at the same time and gives the code to exit with: that of the first, in the order named, that
  * is not 0. Nothing starts before everything is ready, so a signal that comes earlier ends `exec` with nothing run. Each
- * one's lines start with its name, and at the end one line says how all of them ended. When whoever read the output has
- * gone, the commands run on without it, and end with `exec`'s caller as any command does.
+ * one's lines start with its name, and at the end one line says how all of them ended. Once whoever read the
+ * output has gone, a command ends when it writes more, as one that `exec` runs alone does.
  */
 export async function forEachName(
   deps: EnvDeps,
@@ -86,9 +102,7 @@ export async function forEachName(
   work: (index: number, deps: EnvDeps, together: Together) => Promise<Ended>,
 ): Promise<number> {
   const join = meetingOf(names.length);
-  for (const stream of [process.stdout, process.stderr]) {
-    if (!stream.listeners('error').includes(readerGone)) stream.on('error', readerGone);
-  }
+  const unread = watchReaders();
   const settled = await Promise.allSettled(
     names.map(async (on, index) => {
       const own = namedDeps(deps, on);
@@ -98,6 +112,7 @@ export async function forEachName(
           stdout(`${on}: ${line}\n`);
         },
         stderr: own.log,
+        unread,
       };
       const ready = () => {
         come();
