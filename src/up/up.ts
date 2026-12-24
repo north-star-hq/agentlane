@@ -737,18 +737,27 @@ function intentLaunchArgs(launchArgs: readonly string[]): string {
   return intentExtras(launchArgs).map(shellQuote).join(' ');
 }
 
-/** Notes the service that the app or website now open on a phone or browser was opened on. */
-function noteOpened(dir: string, platform: ProjectPlatform, service: string | null): void {
-  changeRowRecord(dir, record => {
-    if (record.openedOn?.[platform] === service) return record;
-    return { ...record, openedOn: { ...record.openedOn, [platform]: service } };
-  });
+/**
+ * Notes the service that `open` opens the app or website of a phone or browser on. While that is another than before, and
+ * after an `open` that didn't get through, nothing says which one it is.
+ */
+async function openingOn<T>(dir: string, platform: ProjectPlatform, service: string | null, open: () => Promise<T>): Promise<T> {
+  const note = (openedOn: UpRecord['openedOn']) => {
+    changeRowRecord(dir, record => {
+      const others = { ...record.openedOn };
+      delete others[platform];
+      return { ...record, openedOn: { ...others, ...openedOn } };
+    });
+  };
+  if (readRowRecord(dir)?.openedOn?.[platform] === service) return open();
+  note({});
+  const opened = await open();
+  note({ [platform]: service });
+  return opened;
 }
 
-async function launch(ctx: DeviceCtx): Promise<string> {
-  const how = await launchOn(ctx);
-  noteOpened(ctx.dir, ctx.target.platform, ctx.config.app.bundler);
-  return how;
+function launch(ctx: DeviceCtx): Promise<string> {
+  return openingOn(ctx.dir, ctx.target.platform, ctx.config.app.bundler, () => launchOn(ctx));
 }
 
 async function launchOn(ctx: DeviceCtx): Promise<string> {
@@ -1392,8 +1401,8 @@ async function browserSteps(
       const { browser, left } = await readyBrowser(browserCtx, deps.clock, driverChanged);
       const forAnother = startsSignedOut(readRowRecord(ctx.dir), WEB_PLATFORM);
       const plan = await planSignIn(browser, { hook: hasHook, asked, forAnother });
-      const done = await openWebApp(browserCtx, browser, plan.how);
-      noteOpened(ctx.dir, WEB_PLATFORM, ctx.config.web?.service ?? null);
+      const service = ctx.config.web?.service ?? null;
+      const done = await openingOn(ctx.dir, WEB_PLATFORM, service, () => openWebApp(browserCtx, browser, plan.how));
       if (forAnother) startSignedOut(browser);
       const traced = plan.how !== 'hook' && (await startFailureTrace(browser));
       const detail = `${[done.detail, ...(left === null ? [] : [left])].join('; ')}${traced ? TRACE_NOTE : ''}`;
