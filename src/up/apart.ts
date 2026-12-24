@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AdbTools } from '../devices/adb.ts';
-import type { Platform } from '../devices/backend.ts';
 import type { SimTools } from '../devices/tools.ts';
 import type { ProjectConfig, ProjectPlatform } from '../project/config.ts';
 import type { LaneScreen } from '../registry/screens.ts';
@@ -77,10 +76,6 @@ export function hasCompany(
   name: string,
 ): boolean {
   return [...screens, ...laneUpFor(record)].some(s => s.platform === platform && s.name !== name);
-}
-
-export function phonesOf(screens: readonly LaneScreen[], platform: Platform): LaneScreen[] {
-  return screens.filter(s => s.platform === platform);
 }
 
 type On = { platform: 'ios'; sim: SimTools; udid: string } | { platform: 'android'; adb: AdbTools; serial: string };

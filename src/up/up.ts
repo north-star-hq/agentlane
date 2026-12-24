@@ -133,7 +133,7 @@ import {
   type LaneServices,
 } from './lane-services.ts';
 import { rememberAnswers } from './answers.ts';
-import { clearAppData, hasCompany, isSecond, phonesOf, samePhones, type UpPhone } from './apart.ts';
+import { clearAppData, hasCompany, isSecond, samePhones, type UpPhone } from './apart.ts';
 import { runSetupHook } from './cut-install.ts';
 import type { EnvDeps } from './deps.ts';
 import { checkedOf } from './checked.ts';
@@ -986,16 +986,21 @@ async function deviceSteps(
   return { build, signedOut: describeSignIn(ctx, { fresh, second, signs, returning, waking: options.waking === true }) };
 }
 
+interface PhoneBack {
+  fresh: Fresh;
+  /** Whether it is for another user than the signin hook's. */
+  second: boolean;
+  /** Whether the signin hook ran on it. */
+  signs: boolean;
+  /** Whether it had an app of its own before this `up`. */
+  returning: boolean;
+  waking: boolean;
+}
+
 /** What the caller hears of a phone that lost its data, or that the signin hook left out; null when it is as it was. */
 function describeSignIn(
   { name, config, registry, row }: PhoneCtx,
-  {
-    fresh,
-    second,
-    signs,
-    returning,
-    waking,
-  }: { fresh: Fresh; second: boolean; signs: boolean; returning: boolean; waking: boolean },
+  { fresh, second, signs, returning, waking }: PhoneBack,
 ): string | null {
   const hook = config.hooks.signin !== undefined;
   const lost = fresh === 'cleared' && returning;
@@ -1807,7 +1812,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
         return { ...(starts.size > 0 ? { startsSignedOut: [...starts] } : {}), ...(byHook ? { hookSignsIn: true } : {}) };
       };
       if (mobile && added) {
-        const [first, ...others] = phonesOf(held?.screens ?? [], mobile.platform);
+        const [first, ...others] = (held?.screens ?? []).filter(s => s.platform === mobile.platform);
         const alone = first && others.length === 0 && !hasCompany(previous, [], mobile.platform, first.name) ? first.row : null;
         if (alone && registry.screens(lane.id).some(s => s.row.id === alone.id)) registry.takeData(alone, null);
       }
