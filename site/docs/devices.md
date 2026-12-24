@@ -20,7 +20,7 @@ On a Mac, agentlane starts emulators with two settings of its own. They draw on 
 
 An emulator that exits when it starts this way is started again with the memory the emulator chooses, and if it still exits, without the GPU too. One that hangs is started again with neither. All of that is in the same claim, and the claim says what it did. An emulator counts as hung when its Android has never answered `adb` 2 minutes 30 seconds after it started, not counting time the Mac slept. When the claim that started it was cut short, the next claim for the lane does the same. Releasing the lane ends a hung emulator too, which takes about a minute.
 
-Emulators on that Mac then start without the setting that failed until you update the Android emulator. After a hang that is both, since nothing tells which it was. They also do once an emulator's Android has answered `adb` but not booted within the 5 minutes a claim waits, which fails that claim. To try a setting again sooner, delete `no-gpu.json` or `no-small-memory.json` in the `emulators` folder of the registry's folder, which `status` names on its first line.
+Emulators on that Mac then start without the setting that failed until you update the Android emulator. After a hang that is both, since nothing tells which it was. They also do once an emulator's Android has answered `adb` but not booted within the 5 minutes a claim waits. That claim fails, and the next one starts the emulator again without those settings. While emulators start that way, `up`'s `background services` step and `doctor`'s line of that name say so, with the reason. To try a setting again sooner, delete the file they name, `no-gpu.json` or `no-small-memory.json`.
 
 A claim says so when its emulator hasn't booted after 30 seconds.
 
@@ -83,10 +83,10 @@ npx agentlane look --on small
 npx agentlane release --on small                                                             # gives it back
 ```
 
-- **Its type.** `--device-type` gives exactly that type or none: a full pool replaces a free device of another type, as with `strict`, and never hands you another model. Without it, the second phone is what the project's config asks for. A name keeps its phone's type, so `up --on small` brings a small one back, also after the lane was parked or when that simulator is gone. Asking for another type under the same name is refused. `release --on small` frees the name.
+- **Its type.** `--device-type` gives exactly that type or none: a full pool replaces a free device of another type, as with `strict`, and never hands you another model. Without it, the second phone is what the project's config asks for. A name keeps its phone's type, so `up --on small` brings a small one back, also after the lane was parked or when that simulator is gone. While the lane has two, the first phone keeps its type too. Asking for another type under the same name is refused. `release --on small` frees the name.
 - **Signed out.** A second phone for the same app and platform starts signed out, and the end of `up` says so. Most `signin` hooks know one test user, who would then be on both phones. Sign in by hand, or run `up --on small --signin`: the hook gets the phone's name as [`AGENTLANE_ON`](environment.md#only-in-some-commands), so it can pick another user, and from then on it runs for that phone on every `up`. `device reset-app --on small` leaves a phone that starts signed out signed out.
-- **Its data.** Before it installs the app there, `up` removes what an earlier use left on that phone: the app with its data and, on a simulator, the defaults written for it with `simctl spawn` and the whole keychain. A sign-in made there by hand stays until you give the phone back, also when the lane was parked. If another lane used that device meanwhile, or the phone comes back on another one, its data is gone, and the call that brings it back says so. Cookies in Safari or Chrome are not removed, so a sign-in page the app opens in the browser may still know somebody.
-- **One build.** Both phones get the same build. Without a [build cache](build-cache.md), `up` installs what the lane's other phone runs when nothing git tracks or would track has changed since, and the build hook doesn't run again. Files git ignores, such as `.env`, aren't looked at: `--no-cache` builds anyway.
+- **Its data.** With two phones in the lane, neither starts with what somebody else left on its device. Before `up` installs the app there, it removes the app with its data and, on a simulator, the defaults written for it with `simctl spawn` and the whole keychain. A sign-in made by hand stays until you give the phone back, also when the lane was parked. If another lane used that device meanwhile, or the phone comes back on another one, its data is gone. The call that brings it back says so, for the first phone too. Cookies in Safari or Chrome are not removed, so a sign-in page the app opens in the browser may still know somebody.
+- **One build.** Both phones get the same build. Without a [build cache](build-cache.md), `up` installs what the lane's other phone runs when nothing git tracks or would track has changed since, and the build hook doesn't run again. Files git ignores, such as `.env`, aren't looked at: `--no-cache` builds anyway. With a build cache, a variant that `cacheableVariants` leaves out is built for each phone.
 
 A platform's name stands for the only phone of that platform, whatever that one is called. With two, it stands for the one called that, such as `ios`. When neither is, commands refuse it and list the names.
 
@@ -154,7 +154,7 @@ On a Mac, a lane's emulator takes about 2 GB less memory than one with the emula
 | Memory, idle                                       | 5.2 to 5.5 GB                           | 4.0 to 4.1 GB |
 | Memory, after opening five apps                    | 5.7 to 6.3 GB                           | 4.1 to 4.3 GB |
 | Memory, an Expo app driven by Maestro              | 5.8 to 6.4 GB                           | 3.8 to 4.4 GB |
-| Memory, after opening five apps from a cold start  | 5.3 to 5.5 GB                           | 3.4 to 3.6 GB |
+| Memory, after opening five apps from a cold start  | 5.2 to 5.4 GB                           | 3.4 to 3.6 GB |
 
 These are Pixel 8 emulators on Android 16, by the figure Activity Monitor shows, two to four runs each. All but the last row started from their Quick Boot snapshots. Apps took about 15% longer to open on the lighter one, 20 to 130 ms at the median. A minute of 1080p video in Chrome took 5.2 GB on the lighter one and 6.0 GB on the other.
 
@@ -176,7 +176,14 @@ An app can open a `tel:` or `sms:` link without declaring it. If yours does, kee
 
 An app that needs a lot of memory itself, such as a large game, may want `"keep": "all"` too. When Android runs short, it first ends apps nobody is looking at, as a phone does.
 
-The memory budget counts an emulator at 4.5 GB, and at 6.5 GB once it runs with the memory the emulator chooses, for `"keep": "all"` or because it wouldn't start with less. When an emulator goes back to the pool, its apps are turned on again, so a project on an older agentlane finds it as it was.
+The memory budget counts an emulator at 4.5 GB, and at 6.5 GB once it runs with the memory the emulator chooses, for `"keep": "all"` or because it wouldn't start with less.
+
+When this version of agentlane puts an emulator back in the pool, it turns every app on again. agentlane 0.8.0 and older can't. So when projects on one Mac use different versions, a project on an older one can get an emulator with those apps off:
+
+- after an older agentlane put it away, because its lane had been idle or its session had ended, or
+- after the emulator died, as in a crash or when the Mac restarts, and no lane on a newer agentlane has started it since.
+
+That project is then without calls, messages, speech recognition, text to speech, the assistant, Google Photos and on-device text intelligence, and without Settings' search, Digital Wellbeing and Personal Safety. A `tel:` or `sms:` link finds nothing to open it, and the older agentlane doesn't say why. The apps stay off until a lane on a newer version uses that emulator. Updating agentlane in every project on the Mac ends this.
 
 ## Capture hygiene
 
@@ -344,17 +351,17 @@ On a simulator it:
 
 1. Stops the app, and waits until it is gone.
 2. Copies the build installed on the simulator, removes the app and installs that copy again, so its data, preferences and saved state go, and `doctor` still finds the build `up` installed.
-3. Resets the simulator's keychain. That deletes every app's keychain items on the simulator, not only yours.
+3. Resets the simulator's keychain. That deletes every app's keychain items on the simulator, not only yours. On [a second phone](#two-phones-of-one-platform) that starts signed out, it also deletes the defaults written for the app with `simctl spawn`, which outlast it.
 4. Restarts SpringBoard while the app is stopped, so SpringBoard gives the app a new scene, and waits until SpringBoard can launch apps again.
 5. Sets the location again, and launches the app as `up` does, with the bundler pin and dials `up` keeps in the app's preferences.
-6. Runs the project's `signin` hook, as `up` does after its launch, when the project has one.
+6. Runs the project's `signin` hook where `up` does, when the project has one.
 
 On an emulator it:
 
 1. Stops the app.
 2. Clears its data with `pm clear`, so its files, preferences and caches go. That also takes back its runtime permissions, including any that `device permission grant` gave it. `up` grants none, so `reset-app` grants none back, and a test that needs one grants it again afterwards.
 3. Launches the app as `up` does: the dev client through its link, a `bundler-pin` app over the `adb reverse` rule `up` put in place, or the `launch` hook, each with the dials as intent extras.
-4. Runs the project's `signin` hook, as `up` does after its launch, when the project has one.
+4. Runs the project's `signin` hook where `up` does, when the project has one.
 
 It prints what it did, that it installed the lane's build when the app was missing, and how long it took. Afterwards the app is as `up` leaves it, and `doctor` reads as it did before, or as it did after `up` when `reset-app` installed the missing app. On a simulator, a `reset-app` stopped after it removes the app and before it installs it again, as by Ctrl-C, leaves the app removed. The next `reset-app` installs the build `up` installed while that build is unchanged, and refuses otherwise. With a build hook, the next `up` installs the app again too. With no build hook, put back the copy of the build `reset-app` keeps in a `reset-app-` folder inside the lane's log folder, which `AGENTLANE_LOGS` names: `agentlane exec -- sh -c 'xcrun simctl install "$AGENTLANE_DEVICE" "$AGENTLANE_LOGS"/reset-app-*/*.app'`, then `agentlane up` launches it. A `reset-app` stopped while it installs a missing app leaves the app missing or installed, and running `reset-app` again finishes the job.
 

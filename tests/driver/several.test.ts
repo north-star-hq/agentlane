@@ -5,6 +5,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
+import { browserOfLane } from '../../src/browser/lane-browser.ts';
 import { runDriverCommand, type DriverCliDeps } from '../../src/driver-cli.ts';
 import { callEngine } from '../../src/driver/client.ts';
 import type { EngineResponse } from '../../src/driver/engine.ts';
@@ -22,6 +23,7 @@ import { hookLog, laneDir, writeOnRecord, writeUpRecord, type UpRecord } from '.
 import { driverVariables } from '../../src/up/maestro-env.ts';
 import { FakeAdb } from '../devices/fake-adb.ts';
 import { FAKE_BUNDLE_ID_FILE, FakeSim } from '../devices/fake.ts';
+import { FakeBrowser } from '../support/fake-browser.ts';
 import { tempDir } from '../support/fakes.ts';
 import { FakeRecorders } from '../support/fake-recorders.ts';
 import { driverWorld, until, type DriverWorld, type WorldOptions } from '../support/driver-world.ts';
@@ -278,9 +280,9 @@ test("one flow run on two phones gets each phone's own values, and the failure o
       assert.equal(ran.code, 1);
       assert.match(
         ran.out,
-        /^ios:\nPassed 1 step[^]*\n\nandroid:\nRun failed \(selector-miss\)[^]*missing-button[^]*-android-run-failed\n$/,
+        /^agentlane: run failed on android, and went through on ios\n\nios:\nPassed 1 step[^]*\n\nandroid:\nRun failed \(selector-miss\)[^]*missing-button[^]*-android-run-failed\n$/,
       );
-      assert.equal(ran.err, 'agentlane: run failed on android, and went through on ios\n');
+      assert.equal(ran.err, '');
       const common = { AGENTLANE_APP_ID: 'com.example.app', WHO: 'anyone' };
       assert.deepEqual(givenTo(w, { ios, android }), {
         ios: [{ ...common, AGENTLANE_ON: 'ios', AGENTLANE_PLATFORM: 'ios', BUTTON: SETTINGS }],
@@ -303,8 +305,10 @@ test("a phone that can't be read leaves the others' answers standing, and the ca
     async ({ cli, tool }) => {
       const read = await cli('look', '--on', 'android,ios');
       assert.equal(read.code, 1);
-      assert.match(read.out, /^android: Maestro's session failed \(unreachable\)[^]*\n\nios:\n[^]*"General"/);
-      assert.equal(read.err, 'agentlane: look failed on android, and went through on ios\n');
+      assert.match(
+        read.out,
+        /^agentlane: look failed on android, and went through on ios\n\nandroid: Maestro's session failed \(unreachable\)[^]*\n\nios:\n[^]*"General"/,
+      );
       const json = JSON.parse((await cli('look', '--on', 'all', '--json')).out) as { ok: boolean; failed: string[] };
       assert.deepEqual([json.ok, json.failed], [false, ['android']]);
       const told = await tool('look', { on: 'all' });
@@ -316,6 +320,47 @@ test("a phone that can't be read leaves the others' answers standing, and the ca
     },
     { env: { FAKE_UNREACHABLE_ON: 'emulator-' } },
   ));
+
+test("a read of a lane's one phone and one browser puts each answer under its name, and says which could not be read", async () => {
+  const w = await driverWorld();
+  try {
+    const { id, token } = w.lane;
+    const added = await w.registry().addScreen({ id, token }, { name: 'web', browser: { driver: 'playwright' } });
+    const { row } = added.screen;
+    assert.ok(row.browser);
+    const browser = new FakeBrowser(w.root);
+    const env = {
+      ...w.env,
+      AGENTLANE_STATE_DIR: w.stateDir,
+      AGENTLANE_OWNER_PID: String(w.owner.pid),
+      AGENTLANE_MAESTRO: w.toolchain.maestro,
+      JAVA_HOME: w.toolchain.javaHome,
+    };
+    const context = { env, cwd: w.worktree, processes: systemProcesses, browser };
+    const tool = createToolHandler(context);
+    const both = async () => {
+      const said: string[] = [];
+      const say = (text: string) => said.push(text);
+      const io = { stdout: say, stderr: say, stdin: new PassThrough(), output: new PassThrough() };
+      const code = await runDriverCommand('look', ['--interactive', '--on', 'all'], { ...context, ...io });
+      return { code, cli: said.join(''), tool: textOf(await tool('look', { on: 'ios,web' })) };
+    };
+    browser.playwrightCli = true;
+    const closed = await both();
+    browser.playwrightCli = false;
+    assert.equal(closed.code, 1, closed.cli);
+    assert.match(closed.cli, /^agentlane: look failed on web, and went through on ios\n\nios:\n[^]*"General"[^]*\nweb:[ \n]/);
+    assert.match(closed.tool, /^look failed on web, and went through on ios\.\n\nios:\n[^]*\nweb:[ \n]/);
+
+    const { vars } = await browserOfLane(browser, w.stateDir, { ...row, browser: row.browser }, env);
+    browser.start('playwright', { ...env, ...vars }).url = 'data:text/html,<title>Shop</title><h1>Orders</h1>';
+    const open = await both();
+    assert.equal(open.code, 0, open.cli);
+    for (const answer of [open.cli, open.tool]) assert.match(answer, /^ios:\n[^]*"General"[^]*\nweb:\nPage: "Shop"/);
+  } finally {
+    await w.close();
+  }
+});
 
 test('a look waits for what another call brings on that phone, runs out with the screen as it is, and ends when the phone is given back', () =>
   withPhones(async ({ w, android, cli, tool, release }) => {

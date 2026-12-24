@@ -8,6 +8,16 @@ import { Refusal, UsageError } from './refusal.ts';
 
 export const SCHEMA_VERSION = 1;
 
+/**
+ * The row each pool device was given to last, and the apps whose data there is that row's own, as a JSON list, or null for
+ * every app. A device the pool has only made, or lent to a run since, has no entry.
+ */
+const DEVICE_HANDS = `CREATE TABLE IF NOT EXISTS device_hands (
+  device_id TEXT PRIMARY KEY,
+  claim_id TEXT NOT NULL,
+  apps TEXT
+) STRICT;`;
+
 const FORMAT_1_ADDITIONS = `
 CREATE TABLE IF NOT EXISTS resources (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -192,10 +202,7 @@ CREATE TABLE IF NOT EXISTS put_away (
   CHECK ((holder_pid IS NULL) = (state = 'parked') AND (holder_pid IS NULL) = (holder_start IS NULL)
     AND (holder_pid IS NULL) = (attempt IS NULL))
 ) STRICT;
-CREATE TABLE IF NOT EXISTS device_hands (
-  device_id TEXT PRIMARY KEY,
-  hands INTEGER NOT NULL
-) STRICT;
+${DEVICE_HANDS}
 `;
 
 const ROWS_OF = (lane: string) => `(SELECT claim_id FROM lane_screens WHERE lane_id = ${lane})`;
@@ -205,16 +212,13 @@ const HOLD_ROWS = `BEGIN
   INSERT INTO holds (claim_id, owner_key, reason, since, until)
     SELECT id, owner_key, NEW.reason, NEW.since, NEW.until FROM claims WHERE id IN ${ROWS_OF('NEW.claim_id')};
 END`;
-const HANDED_OUT = `BEGIN
-  INSERT INTO device_hands (device_id, hands) VALUES (NEW.device_id, 1) ON CONFLICT (device_id) DO UPDATE SET hands = hands + 1;
-END`;
 
 /**
  * What keeps the rows of a lane's further phones and browsers in step with the lane's own: its last use, its owner, its
- * hold, and an owner found again; what counts how often the pool has handed each device out; and what notes that a phone
- * put away by itself was handed to someone else since, or that its lane has a phone in its place. The registry does it
- * itself, so it holds for a write by agentlane 0.8.0 or earlier too, which knows only the lane's own row and judges every
- * row by itself.
+ * hold, and an owner found again; what has a device's app data count as nobody's own once the pool hands the device to
+ * another row or lends it to a run; and what notes that a phone put away by itself was handed to someone else since, or that
+ * its lane has a phone in its place. The registry does it itself, so it holds for a write by agentlane 0.8.0 or earlier too,
+ * which knows only the lane's own row and judges every row by itself.
  */
 const ADDED_TRIGGERS: Readonly<Record<string, string>> = {
   lane_screens_use: `AFTER UPDATE OF last_used_at ON claims WHEN ${HAS_ROWS('NEW.id')}
@@ -252,9 +256,10 @@ const ADDED_TRIGGERS: Readonly<Record<string, string>> = {
     END`,
   put_away_lent: `AFTER INSERT ON device_leases WHEN NEW.work = 'borrow'
     BEGIN UPDATE put_away SET used = 1 WHERE device = NEW.name; END`,
-  device_hands_claim: `AFTER UPDATE OF claim_id ON devices
-    WHEN NEW.device_id IS NOT NULL AND NEW.claim_id IS NOT NULL AND NEW.claim_id IS NOT OLD.claim_id ${HANDED_OUT}`,
-  device_hands_borrow: `AFTER INSERT ON device_leases WHEN NEW.work = 'borrow' ${HANDED_OUT}`,
+  device_hands_taken: `AFTER UPDATE OF claim_id ON devices WHEN NEW.claim_id IS NOT NULL
+    BEGIN UPDATE device_hands SET claim_id = NEW.claim_id, apps = '[]' WHERE device_id = NEW.device_id AND claim_id != NEW.claim_id; END`,
+  device_hands_lent: `AFTER INSERT ON device_leases WHEN NEW.work = 'borrow'
+    BEGIN DELETE FROM device_hands WHERE device_id = NEW.device_id; END`,
 };
 const ADDED_TABLES = [
   'resources',
@@ -277,6 +282,12 @@ const ADDED_COLUMNS: readonly { table: string; column: string; sql: string }[] =
   { table: 'resources', column: 'repository', sql: 'ALTER TABLE resources ADD COLUMN repository TEXT' },
   { table: 'resources', column: 'needs', sql: "ALTER TABLE resources ADD COLUMN needs TEXT NOT NULL DEFAULT '[]'" },
   { table: 'device_leases', column: 'lane', sql: 'ALTER TABLE device_leases ADD COLUMN lane TEXT' },
+  {
+    table: 'device_hands',
+    column: 'claim_id',
+    sql: `DROP TRIGGER IF EXISTS device_hands_claim; DROP TRIGGER IF EXISTS device_hands_borrow;
+      DROP TABLE device_hands; ${DEVICE_HANDS}`,
+  },
 ];
 
 const SCHEMA = `

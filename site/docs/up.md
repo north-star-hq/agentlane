@@ -183,11 +183,11 @@ npx agentlane up --platform android    # an Android phone beside it
 The Android phone gets the app installed, launched and signed in. It uses the lane's servers and data, so what you add on one phone shows on the other. The iPhone keeps running, no healthy server restarts and no resource's `create` runs again. Your `setup` hook does run, as on every `up`, since a platform may need an install of its own. `--no-setup` skips it.
 
 - **Names.** A phone goes by its platform, `ios` or `android`, and the browser is `web`. In a project with [`apps`](config.md#apps) each goes by its app's name. To give one another name, pass it with the platform: `up --platform ios --on tablet`. `up --on tablet` brings that one up again later. A name the lane doesn't have is refused unless you say what it is, since it may be a typo.
-- **Your hooks.** Each hook runs for one phone, and gets that phone's `AGENTLANE_DEVICE`, `AGENTLANE_PLATFORM` and `ANDROID_SERIAL`, and its name in [`AGENTLANE_ON`](environment.md#only-in-some-commands).
+- **Your hooks.** Each hook runs for one phone, and gets that phone's `AGENTLANE_DEVICE`, `AGENTLANE_PLATFORM` and `ANDROID_SERIAL`, and its name in [`AGENTLANE_ON`](environment.md#only-in-some-commands). An iPhone's hook gets an `ANDROID_SERIAL` that no phone has, so Gradle's device tasks can't reach another lane's emulator from it.
 - **No room.** When there is room for one of two, the first one named gets it. When the pool or the memory budget is full, `up` refuses at once and says what uses the room. It doesn't wait, and the lane and its other phone stay as they were.
 - **A step that fails.** The phone that was joining stays in the lane, and the next `up --platform android` goes on from there. The first phone and the servers aren't touched. `release --on android` gives the new one back.
 - **Two of one platform.** Give the second a name, and a type if you want another size: [two sizes side by side](devices.md#two-phones-of-one-platform).
-- **Two at once.** `up --platform ios,android` brings up both side by side, in a new lane or one that has either. The setup hook runs once, with the variables of the first one named, and the servers and data are started once. If a phone needs an install of its own, have the hook do it for both, or bring them up one after the other. When one phone fails, the other stays up, and `up` says which is ready and how to try the other again. The exports it prints are the ones both share, so `AGENTLANE_DEVICE` isn't among them. Two separate calls may bring up a phone each at the same time too.
+- **Two at once.** `up --platform ios,android` brings up both side by side, in a new lane or one that has either. The setup hook runs once, with the variables of the first one named, and the servers and data are started once. If a phone needs an install of its own, have the hook do it for both, or bring them up one after the other. When one phone fails, the other stays up, also in a lane that was parked, and `up` says which is ready and how to try the other again. When both are refused before a build, a lane that this `up` made goes too. The exports it prints are the ones both share, so `AGENTLANE_DEVICE` isn't among them, also when only one phone is ready. Two separate calls may bring up a phone each at the same time too.
 
 A second browser works the same way, for [two signed-in users](browsers.md#two-signed-in-users) of one website: `up --platform web --on seller`. It starts signed out unless you add `--signin`.
 
@@ -258,7 +258,9 @@ In a lane with [several phones or browsers](lanes.md#several-phones-and-browsers
 npx agentlane exec --on android -- npm run e2e
 ```
 
-The project's scripts need no change. The command gets that phone's [variables](environment.md#in-a-lane-with-several-phones-or-browsers) and its name in `AGENTLANE_ON`, and the `maestro` and `adb` it calls reach that phone alone. It always gets the lane's own id, ports and resource values. An `exec` it runs is for the same phone, unless it names another.
+The project's scripts need no change. The command gets that phone's [variables](environment.md#in-a-lane-with-several-phones-or-browsers) and its name in `AGENTLANE_ON`, and the `maestro` and `adb` it calls reach that phone alone. It always gets the lane's own id, ports and resource values. The `adb` refuses the serial of any other phone, except those that `--devices` borrowed for the command.
+
+An `exec` that the command runs is for the same phone, unless it names another. `--platform` with that phone's own platform means the same phone too. Once the lane has given the phone back, such an `exec` runs nothing and says so.
 
 With several names, the command runs once for each, at the same time. One test script then covers both platforms:
 
@@ -269,16 +271,18 @@ android: 11 passed, 1 failed
 agentlane exec: ios exited 0 and android exited 1
 ```
 
-Each line starts with the name it came from, and the last one, on stderr, says how each command ended. `exec` exits with 0 only when all of them did, and otherwise with the code of the first that didn't, in the order you named them. All start once every phone is ready. One that can't come back, or whose command can't start, is reported and doesn't stop the others. These commands read nothing from stdin and have no terminal. Ctrl-C and SIGTERM to `exec` stop all of them, and when one ends, `exec` stops what it left running. The commands share the lane's data, so tests that reset it can't run side by side.
+Each line starts with the name it came from, and the last one, on stderr, says how each command ended. `exec` exits with 0 only when all of them did, and otherwise with the code of the first that didn't, in the order you named them. All start once every phone is ready. One that can't come back, that was given back meanwhile, or whose command can't start, is reported and doesn't stop the others. These commands read nothing from stdin and have no terminal. Ctrl-C and SIGTERM to `exec` stop all of them, and when one ends, `exec` stops what it left running. In a pipe such as `| head`, each ends when it writes after the reader has gone. The commands share the lane's data, so tests that reset it can't run side by side.
 
 Without a name, a database script or a unit test runs as in any lane. A command that needs a phone doesn't get one by guesswork:
 
-- With several phones, `AGENTLANE_DEVICE` and `AGENTLANE_PLATFORM` are unset. The lane's `maestro` and `adb` run only when they are given the id of a phone the lane holds, as in `maestro --udid` and `adb -s`. Otherwise they refuse, list the names and print the command to run instead. `adb devices` and other calls that need no phone still work.
-- `./gradlew connectedCheck` and Gradle's other device tasks fail too, since on their own they would run on every emulator on the machine. In a lane with an Android phone, a command that isn't for one gets an `ANDROID_SERIAL` that no phone has and that says what to do: `Connected device with serial 'none - name the Android phone with npx agentlane exec --on android' not found!`
+- With several phones, `AGENTLANE_PLATFORM` is unset, and `AGENTLANE_DEVICE` holds a text that no phone has for an id and that says how to name one. So `simctl install "${AGENTLANE_DEVICE:-booted}"` fails, where with the variable unset it would reach whichever simulator is booted, another lane's too. The lane's `maestro` and `adb` run only when they are given the id of a phone the lane holds, as in `maestro --udid` and `adb -s`. Otherwise they refuse, list the names and print the command to run instead. `adb devices` and other calls that need no phone still work.
+- `./gradlew connectedCheck` and Gradle's other device tasks fail too, since on their own they would run on every emulator on the machine. In a lane with several phones, a command that isn't for an Android one gets an `ANDROID_SERIAL` that no phone has and that says what to do: `Connected device with serial 'none - name the Android phone with npx agentlane exec --on android' not found!`
 - With several browsers, `playwright-cli` and `agent-browser` refuse in the same way. The project's own Playwright tests get the saved sign-in of the first browser.
 - A phone that was put away counts too. Naming it brings it back.
 
-`--on` takes only what the lane has, so a typo fails and nothing is added. `exec --platform android` still adds an Android phone to a lane without one. It also finishes an `up` that failed, where `--on` runs the command on the phone as it is. There is no `--on all`, since a command acts on what it is for.
+With a browser's name, the CLI of a driver that isn't that browser's refuses, and says which one to use.
+
+`--on` takes only what the lane has, so a typo fails, adds nothing and leaves a parked lane parked. `exec --platform android` still adds an Android phone to a lane without one. It also finishes an `up` that failed, where `--on` runs the command on the phone as it is. There is no `--on all`, since a command acts on what it is for.
 
 ### Whose code a command ran against
 

@@ -80,7 +80,7 @@ import { formatTime, shellQuote } from './registry/format.ts';
 import { NotClaimed, Refusal, UsageError } from './registry/refusal.ts';
 import { touchLane } from './registry/touch.ts';
 import type { Lane } from './registry/types.ts';
-import { laneDir, readRowRecord, upPlatforms, type OnRecord, type UpRecord } from './up/lane-files.ts';
+import { laneDir, readRowRecord, startsSignedOut, upPlatforms, type OnRecord, type UpRecord } from './up/lane-files.ts';
 import { upAppFile, upInstallsFix } from './up/up-app.ts';
 import { SWEEP_INTERVAL_MS } from './up/sweep.ts';
 import type { LaneWaker } from './up/wake.ts';
@@ -341,17 +341,21 @@ function failedAnswer(error: unknown): Answer {
   };
 }
 
-/** Prints every answer under its name, in the order named, and says which failed. */
+/** Says which of several failed, before every answer under its name, in the order named: a reader may see only the start. */
 function printSeveral(deps: DriverCliDeps, command: string, json: boolean, answers: readonly Answer[]): number {
   const failed = answers.filter(({ code }) => code !== 0);
   const names = (some: readonly Answer[]) => some.map(({ name }) => name);
+  const [first] = failed;
+  const summary = first ? `${TOOL}: ${severalFailed(command, names(failed), names(answers))}\n` : '';
   if (json) {
     const all = answers.map(({ name, code, text, json: answer }) => ({ on: name, ok: code === 0, ...(answer ?? { text }) }));
+    if (first) deps.stderr(summary);
     deps.stdout(`${JSON.stringify({ ok: failed.length === 0, failed: names(failed), answers: all }, null, 2)}\n`);
-  } else deps.stdout(answers.map(({ text }) => (text.endsWith('\n') ? text : `${text}\n`)).join('\n'));
-  const [first] = failed;
+  } else {
+    const texts = answers.map(({ text }) => (text.endsWith('\n') ? text : `${text}\n`));
+    deps.stdout([...(first ? [summary] : []), ...texts].join('\n'));
+  }
   if (!first) return 0;
-  deps.stderr(`${TOOL}: ${severalFailed(command, names(failed), names(answers))}\n`);
   const unknown = failed.find(answer => answer.unknown !== undefined);
   if (unknown) throw unknown.unknown;
   return failed.every(({ code }) => code === first.code) ? first.code : EXIT_FAILED;
@@ -1229,6 +1233,8 @@ interface LaneApp {
   upBuild: () => UpBuild;
   launch: () => Promise<string>;
   signIn?: () => Promise<string>;
+  /** Whether the phone is for another user than the signin hook's, who signs in there by hand. */
+  leavesSignedOut: boolean;
 }
 
 /** The lane's app and up's way of launching it and signing in, once no flow of the lane's driver is running. */
@@ -1243,8 +1249,10 @@ async function laneApp(deps: DriverCliDeps, resolved: CallerLane, platform: Plat
       `run ${deviceCommand()} reset-app from a shell`,
     );
   }
+  const leavesSignedOut = startsSignedOut(record, platform) && record.hookSignsIn !== true;
   return {
     config,
+    leavesSignedOut,
     upBuild: () => {
       const build = upAppFile(record, row, config);
       return 'file' in build ? build : { why: build.why, fix: build.fix ?? upInstallsFix(config, 'it') };
@@ -1253,7 +1261,7 @@ async function laneApp(deps: DriverCliDeps, resolved: CallerLane, platform: Plat
     ...(config.hooks.signin && signIn
       ? {
           signIn: async () => {
-            if (record.apart?.signedOut) {
+            if (leavesSignedOut) {
               const again = `${upIt()} --signin`;
               return `left it signed out, as up does on a second phone for the same app: ${again}   (runs the signin hook here)`;
             }
@@ -1283,6 +1291,7 @@ async function resetLaneApp(deps: DriverCliDeps, resolved: CallerLane, sim: SimT
     hygiene: app.config.hygiene,
     scratch: laneDir(resolved.stateDir, resolved.screen.row.id),
     launch: app.launch,
+    leavesSignedOut: app.leavesSignedOut,
     ...(app.signIn ? { signIn: app.signIn } : {}),
   });
   const location = report.location.unconfirmed

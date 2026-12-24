@@ -2,18 +2,21 @@ import fs from 'node:fs';
 import { findProjectConfig, type ProjectPlatform } from '../project/config.ts';
 import { TOOL } from '../name.ts';
 import { oneUp } from '../printed.ts';
-import { resolveOwner } from '../registry/owner.ts';
+import { WEB_PLATFORM } from '../project/schema.ts';
+import { resolveOwner, type Owner } from '../registry/owner.ts';
 import { databasePath, stateDir } from '../registry/paths.ts';
-import { Registry } from '../registry/registry.ts';
+import { readLane, Registry } from '../registry/registry.ts';
 import type { LaneScreen } from '../registry/screens.ts';
 import { recordCall } from '../registry/touch.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { aimUp } from './aim.ts';
 import type { EnvDeps } from './deps.ts';
+import { laneDir, lastUpFailed, ownPlatforms, readUpRecord } from './lane-files.ts';
+import { refuseTypeForSeveral, withType } from './phone-type.ts';
 import { setupTurns, sideBySide } from './turns.ts';
-import { locateConfig, up, type UpOptions, type UpResult } from './up.ts';
-import { enterLane } from './wake.ts';
-import { upWaker } from './waker.ts';
+import { failedOn, locateConfig, releaseLeft, up, type UpOptions, type UpResult } from './up.ts';
+import { enterLane, type LaneWaker } from './wake.ts';
+import { bringBackBeside, bringBackOwn, bringBackRest, failWith, leftOwn } from './waker.ts';
 
 /** One of the phones and browsers an `up` for several brings up. */
 export interface UpTarget {
@@ -25,34 +28,99 @@ function optionsOf({ platform, on }: UpTarget): string[] {
   return [...(platform === undefined ? [] : ['--platform', platform]), ...(on === undefined ? [] : ['--on', on])];
 }
 
-/** Brings the caller's lane back when it is parked, with all it had, once `check` has passed what it has. */
-async function wakeLane(deps: EnvDeps, start: string, check: (screens: readonly LaneScreen[]) => void): Promise<void> {
-  const state = stateDir(deps.env);
-  if (!fs.existsSync(databasePath(state))) {
-    check([]);
-    return;
-  }
-  const owner = resolveOwner(deps.env, deps.processes, deps.selfPid);
-  const { processes, clock } = deps;
-  const registry = Registry.open({ dir: state, processes, ports: deps.ports, devices: {}, clock });
+/** The caller's lane as an `up` for several finds it. */
+interface Found {
+  /** Whether there was one. */
+  held: boolean;
+  /** Why it could not be brought back, which leaves it parked with all it has; null once it is awake. */
+  failure: Error | null;
+}
+
+/** What `work` does with the registry of the caller's lane, by whose lane in which folder it is; null with no registry yet. */
+async function onRegistry<T>(
+  deps: EnvDeps,
+  start: string,
+  work: (registry: Registry, owner: Owner, worktree: string) => T | Promise<T>,
+): Promise<T | null> {
+  const dir = stateDir(deps.env);
+  if (!fs.existsSync(databasePath(dir))) return null;
+  const { processes, ports, clock } = deps;
+  const registry = Registry.open({ dir, processes, ports, devices: {}, clock });
   try {
-    const lane = registry.takeBack(owner, resolveFolder(start).worktree);
-    check(lane ? registry.screens(lane.id) : []);
-    if (!lane) return;
-    recordCall(state, lane, clock.now());
-    await enterLane({ stateDir: state, processes, clock }, lane, registry.parkOf(lane.id), upWaker(deps), line => {
-      deps.log(`${TOOL} up: ${line}`);
-    });
+    return await work(registry, resolveOwner(deps.env, processes, deps.selfPid), resolveFolder(start).worktree);
   } finally {
     registry.close();
   }
 }
 
 /**
+ * Wakes a lane for the `up`s of `names`. What can't come back leaves the rest to go on, as in a lane that is awake: the
+ * `up` for it says why, and of one that none is for the caller hears here. Only a lane that can't have its own phone back
+ * at all stays parked, since it would lose that phone awake.
+ */
+function wakerFor(deps: EnvDeps, names: readonly string[]): LaneWaker {
+  return async (lane, park, say) => {
+    const state = stateDir(deps.env);
+    let stays = false;
+    const lacksItsPhone = () => park.restarts.device !== null && !readLane(state, lane)?.device;
+    const own = async (placed: () => void) => {
+      try {
+        await bringBackOwn(deps, lane, park, say, () => {
+          if (!lacksItsPhone()) placed();
+        });
+      } catch (error) {
+        const record = readUpRecord(laneDir(state, lane.id));
+        const stuck = record && ownPlatforms(record).find(p => lastUpFailed(record, p, deps.system));
+        if (!stuck || lacksItsPhone()) {
+          stays = true;
+          throw error;
+        }
+        if (!names.includes(stuck)) say(leftOwn(lane, stuck, error));
+        await bringBackRest(deps, lane, park, say, stuck);
+      }
+    };
+    const beside = () => (stays ? Promise.resolve() : bringBackBeside(deps, lane, say));
+    failWith(await sideBySide([own, beside]));
+  };
+}
+
+/** Brings the caller's lane back when it is parked, with all it had, once `check` has passed what it has. */
+async function wakeLane(
+  deps: EnvDeps,
+  start: string,
+  names: readonly string[],
+  check: (screens: readonly LaneScreen[]) => void,
+): Promise<Found> {
+  const found = await onRegistry(deps, start, async (registry, owner, worktree) => {
+    const lane = registry.takeBack(owner, worktree);
+    const screens = lane ? registry.screens(lane.id) : [];
+    check(screens);
+    if (!lane) return { held: false, failure: null };
+    const { processes, clock } = deps;
+    recordCall(registry.dir, lane, clock.now());
+    const entry = { stateDir: registry.dir, processes, clock };
+    try {
+      await enterLane(entry, lane, registry.parkOf(lane.id), wakerFor(deps, names), line => {
+        deps.log(`${TOOL} up: ${line}`);
+      });
+      return { held: true, failure: null };
+    } catch (error) {
+      const failure = asError(error);
+      const own = screens.find(s => s.own);
+      if (own && screens.length > 1) failedOn(failure, own.name);
+      return { held: true, failure };
+    }
+  });
+  if (!found) check([]);
+  return found ?? { held: false, failure: null };
+}
+
+/**
  * Brings up several phones and browsers of one lane side by side, and gives what `end` makes of how each `up` ended, in the
  * order named. They get their places in that order, and the first to get so far runs the setup hook for all. One that
  * fails leaves the others to go on. What the project's config can't bring up is refused before anything starts, and in a
- * project without a config the first `up` ends before the others begin, since it works the config out for them.
+ * project without a config the first `up` ends before the others begin, since it works the config out for them. A lane
+ * they made ends with them when none of them left anything in it.
  */
 export async function upTogether<T>(
   deps: EnvDeps,
@@ -62,21 +130,45 @@ export async function upTogether<T>(
 ): Promise<T[]> {
   const start = options.worktree ?? deps.cwd;
   const known = findProjectConfig(start) !== null;
+  let found: Found = { held: true, failure: null };
+  const { deviceType: asked } = options;
+  const refuseType = (platformOf: (target: UpTarget) => ProjectPlatform | undefined) => {
+    if (asked === undefined) return;
+    const named = targets.map(target => ({ platform: platformOf(target), options: optionsOf(target) }));
+    refuseTypeForSeveral(asked, named);
+  };
+  refuseType(({ platform }) => platform);
   if (known) {
     const located = locateConfig(start);
-    await wakeLane(deps, start, screens => {
-      for (const target of targets) aimUp(located, target, screens);
+    const names = targets.flatMap(({ on, platform }) => on ?? platform ?? []);
+    found = await wakeLane(deps, start, names, screens => {
+      const aims = new Map(targets.map(target => [target, aimUp(located, target, screens)]));
+      refuseType(target => aims.get(target)?.config.platform);
+      for (const aim of asked === undefined ? [] : aims.values()) {
+        const { platform } = aim.config;
+        withType(aim, platform === WEB_PLATFORM ? undefined : deps.devices[platform], { asked });
+      }
     });
   }
+  const { held, failure } = found;
   const turns = setupTurns(targets.length);
   const ends = await sideBySide(
     targets.map((target, at) => (next: () => void) => {
       const begun = known ? { placed: next, waits: next } : {};
-      return oneUp(optionsOf(target), () => end(target, () => up(deps, { ...options, ...target, ...begun, among: turns[at] })));
+      const run = () => (failure ? Promise.reject(failure) : up(deps, { ...options, ...target, ...begun, among: turns[at] }));
+      return oneUp(optionsOf(target), () => end(target, run));
     }),
   );
+  if (!held) {
+    const ended = await onRegistry(deps, start, releaseLeft);
+    if (ended !== null) deps.log(`${TOOL} up: released lane ${ended}, which this run made, so the refusal leaves nothing behind`);
+  }
   return ends.map(ended => {
     if (ended.status === 'rejected') throw ended.reason;
     return ended.value;
   });
+}
+
+function asError(error: unknown): Error {
+  return error instanceof Error ? error : new Error(String(error));
 }

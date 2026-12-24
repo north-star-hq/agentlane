@@ -28,6 +28,8 @@ export interface ResetAppOptions {
   launch: () => Promise<string>;
   /** Signs in to the launched app the lane's way, and says how; a lane without a way skips it. */
   signIn?: () => Promise<string>;
+  /** Whether nobody signs in after it, so that a sign-in in the app's defaults, which outlast the app, has to go too. */
+  leavesSignedOut?: boolean;
   stopWaitMs?: number;
   readyWaitMs?: number;
 }
@@ -147,6 +149,9 @@ async function startInstalledClean(tools: SimTools, options: ResetAppOptions, st
   const relaunch = `${upIt()} launches the app and sets the location again`;
   await step("resetting the simulator's keychain", () => tools.resetKeychain(udid), relaunch);
   if (await tools.appRunning(udid, bundleId)) await stopApp(tools, udid, bundleId, stopWaitMs);
+  if (options.leavesSignedOut) {
+    await step("clearing the app's defaults", () => tools.deleteAppDefaults(udid, bundleId), relaunch);
+  }
   const restart = await step(
     'restarting SpringBoard',
     () => restartSpringBoard(tools, udid, options.readyWaitMs ?? SPRINGBOARD_READY_WAIT_MS),

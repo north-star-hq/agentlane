@@ -45,13 +45,17 @@ export class FakeAdb implements AdbTools {
     return Promise.resolve(this.booted);
   }
   appInstalled(pkg: string): Promise<boolean> {
-    return Promise.resolve(this.installed.has(pkg));
+    return Promise.resolve(!this.failing.has('pm') && this.installed.has(pkg));
+  }
+  hasPackage(pkg: string): Promise<boolean> {
+    const failure = this.failing.get('pm');
+    return failure ? Promise.reject(failure) : Promise.resolve(this.installed.has(pkg));
   }
   appRunning(pkg: string): Promise<boolean> {
     return Promise.resolve(this.running.has(pkg));
   }
   installedApk(pkg: string): Promise<string[]> {
-    return Promise.resolve(this.installed.get(pkg) ?? []);
+    return Promise.resolve(this.failing.has('pm') ? [] : (this.installed.get(pkg) ?? []));
   }
   debuggable(pkg: string): Promise<boolean | undefined> {
     return Promise.resolve(this.installed.has(pkg) ? !this.notDebuggable.has(pkg) : undefined);

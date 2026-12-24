@@ -1,21 +1,23 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { BROWSER_BINDINGS, BROWSER_SESSION_ENV } from '../browser/env.ts';
 import type { LaneBrowser } from '../browser/lane-browser.ts';
 import { BROWSER_DRIVERS, type BrowserDriverName } from '../browser/kinds.ts';
 import { isPhone, screenNames, UNTOUCHED } from '../driver/choose.ts';
 import { RUNNER_TOKEN_ENV } from '../driver/maestro-child.ts';
 import { findAndroidSdk } from '../devices/emulator.ts';
 import { evidenceDir, EXEC_CALL_ENV } from '../hooks/env.ts';
-import { CLI, TOOL } from '../name.ts';
+import { TOOL } from '../name.ts';
 import { commandAnywhere } from '../printed.ts';
 import type { ProjectConfig } from '../project/config.ts';
 import { STORAGE_STATE_ENV } from '../project/schema.ts';
 import { shellQuote } from '../registry/format.ts';
-import { stateDir } from '../registry/paths.ts';
+import { lanesRoot, stateDir } from '../registry/paths.ts';
 import { runnerToken, type LaneScreen } from '../registry/screens.ts';
 import type { EnvDeps } from './deps.ts';
-import type { CommandLane } from './exec-lane.ts';
+import type { CommandLane, CommandPhone } from './exec-lane.ts';
 import { laneDir } from './lane-files.ts';
+import { loansDir } from './loans.ts';
 import {
   driverVariables,
   maestroBuild,
@@ -23,10 +25,12 @@ import {
   maestroSettings,
   maestroVariables,
   NO_ADB,
+  READ_LENT,
   READ_MAESTRO_ARGUMENTS,
   refusingMaestro,
   writeExecutable,
 } from './maestro-env.ts';
+import { namesOf, NO_PHONE_PATTERN } from './no-phone.ts';
 
 const DRIVER_CLI: Readonly<Record<BrowserDriverName, string>> = {
   playwright: 'playwright-cli',
@@ -38,23 +42,28 @@ const FOR_OWN_TESTS = [STORAGE_STATE_ENV, 'PLAYWRIGHT_TEST_BASE_URL', 'PLAYWRIGH
 const ADB_VALUE_OPTIONS = ['-H', '-P', '-L', '-p', '--one-device'];
 const ADB_WITHOUT_PHONE = ['devices', 'version', 'help', 'start-server', 'keygen', 'mdns', 'track-devices', 'host-features'];
 
-/** The names in `some`, each once: two phones share one only where an older agentlane made the second. */
-function namesOf(some: readonly LaneScreen[]): string[] {
-  return [...new Set(some.map(s => s.name))];
-}
+/** Shell that takes a serial or an id that stands for no phone as none. */
+const WITHOUT_NO_PHONE = `case "$named" in ${NO_PHONE_PATTERN}) named='' ;; esac
+`;
 
-// Gradle's device tasks split ANDROID_SERIAL at each comma, and end with "Connected device with serial '<it>' not found!":
-// ConnectedDeviceProvider in https://dl.google.com/dl/android/maven2/com/android/tools/build/gradle/9.5.3/gradle-9.5.3-sources.jar
-const NO_SERIAL = 'none - name the Android phone with';
-
-/** The ANDROID_SERIAL of a command that got none of the lane's `android` phones: no phone's, and it says how to name one. */
-export function noSerial(android: readonly LaneScreen[]): string {
-  const named = namesOf(android).map(name => `--on ${name}`);
-  return `${NO_SERIAL} ${CLI} exec ${named.join(' or ')}`;
-}
-
-/** Shell that takes the ANDROID_SERIAL of `noSerial` as none. */
-const WITHOUT_NO_SERIAL = `case "\${ANDROID_SERIAL:-}" in "${NO_SERIAL}"*) unset ANDROID_SERIAL ;; esac
+/** Reads the arguments of an `adb`: the phone `named`, the option it `picks` one with in place of a name, and the `sub` command. */
+const READ_ADB_ARGUMENTS = `named="\${ANDROID_SERIAL:-}"
+picks=''
+sub=''
+value=''
+for arg in "$@"; do
+  if [ "$value" = serial ]; then named="$arg"; fi
+  if [ -n "$value" ]; then value=''; continue; fi
+  case "$arg" in
+    -s) value=serial ;;
+    -s?*) named="\${arg#-s}" ;;
+    -d|-e|-t*) named=''; picks="$arg"; case "$arg" in -t) value=other ;; esac ;;
+    ${ADB_VALUE_OPTIONS.join('|')}) value=other ;;
+    -*) ;;
+    *) sub="$arg"; break ;;
+  esac
+done
+${WITHOUT_NO_PHONE}case "\${ANDROID_SERIAL:-}" in ${NO_PHONE_PATTERN}) unset ANDROID_SERIAL ;; esac
 `;
 
 /** Shell that refuses with `problem`, and says to run the command again for each of `names`. */
@@ -107,7 +116,7 @@ function openMaestro(
   const names = namesOf(phones);
   return `#!/bin/sh
 # ${TOOL}: the patched Maestro, for a command that named none of the phones of lane ${lane}.
-${WITHOUT_NO_SERIAL}${READ_MAESTRO_ARGUMENTS}case "$named" in
+${READ_MAESTRO_ARGUMENTS}${WITHOUT_NO_PHONE}case "$named" in
 ${cases.join('')}  '') case "$sub" in ''|check-syntax) exec ${shellQuote(maestro)} "$@" ;; esac ;;
 esac
 if [ -n "$named" ]; then
@@ -123,22 +132,7 @@ function openAdb(lane: string, adb: string | null, phones: readonly LaneScreen[]
   const names = namesOf(phones.filter(s => s.platform === 'android'));
   return `#!/bin/sh
 # ${TOOL}: adb, for a command that named none of the phones of lane ${lane}.
-${WITHOUT_NO_SERIAL}named="\${ANDROID_SERIAL:-}"
-sub=''
-value=''
-for arg in "$@"; do
-  if [ "$value" = serial ]; then named="$arg"; fi
-  if [ -n "$value" ]; then value=''; continue; fi
-  case "$arg" in
-    -s) value=serial ;;
-    -s?*) named="\${arg#-s}" ;;
-    -d|-e|-t*) named='' ; case "$arg" in -t) value=other ;; esac ;;
-    ${ADB_VALUE_OPTIONS.join('|')}) value=other ;;
-    -*) ;;
-    *) sub="$arg"; break ;;
-  esac
-done
-case "$sub" in ''|${ADB_WITHOUT_PHONE.join('|')}) ${real} ;; esac
+${READ_ADB_ARGUMENTS}case "$sub" in ''|${ADB_WITHOUT_PHONE.join('|')}) ${real} ;; esac
 ${held === '' ? '' : `case "$named" in ${held}) ${real} ;; esac\n`}if [ -n "$named" ]; then
   ${refuses(
     notHeld(
@@ -159,6 +153,43 @@ function adbForIphone(lane: string, on: string, android: readonly LaneScreen[]):
   return `#!/bin/sh
 case "\${1:-}" in ''|${ADB_WITHOUT_PHONE.join('|')}) exit 1 ;; esac
 ${refuses(shellQuote(`${TOOL}: this command is for ${on} of lane ${lane}, which adb can't reach; ${UNTOUCHED}`), namesOf(android))}`;
+}
+
+/**
+ * The SDK's `adb` for a command that is for one of the lane's several phones: it reaches that one, or one lent to the
+ * command under `exec --devices`, and refuses the serial of any other. `others` are the lane's others that run Android.
+ */
+function aimedAdb(
+  lane: string,
+  adb: string,
+  { on, serial, loans }: { on: string; serial: string; loans: string },
+  others: readonly LaneScreen[],
+): string {
+  const problem = (told: string) =>
+    `"${TOOL}: adb was told to use ${told}, and this command is for ${on} of lane ${lane}, ${serial}; ${UNTOUCHED}"`;
+  return `#!/bin/sh
+# ${TOOL}: adb, for a command that is for ${on} of lane ${lane}.
+device=${shellQuote(serial)}
+loans=${shellQuote(loans)}
+${READ_ADB_ARGUMENTS}case "$sub" in ''|${ADB_WITHOUT_PHONE.join('|')}) exec ${shellQuote(adb)} "$@" ;; esac
+${READ_LENT}if [ -n "$mine" ]; then exec ${shellQuote(adb)} "$@"; fi
+if [ -z "$named$picks" ]; then
+  ANDROID_SERIAL="$device"
+  export ANDROID_SERIAL
+  exec ${shellQuote(adb)} "$@"
+fi
+{
+  if [ -n "$named" ]; then printf '%s\\n' ${problem('$named')}; else printf '%s\\n' ${problem('whatever $picks picks')}; fi
+  echo 'to fix: leave out what picks a phone, since adb is for ${on} here'
+${
+  others.length === 0
+    ? ''
+    : `  echo 'or run the command for another:'\n${namesOf(others)
+        .map(name => `  printf '%s\\n' ${shellQuote(`  ${commandAnywhere()} exec --on ${name} -- <command>`)}\n`)
+        .join('')}`
+}} >&2
+exit 2
+`;
 }
 
 /** The variables of a command that named none of several phones, or whose only phone was put away. */
@@ -214,29 +245,56 @@ export async function phoneVariables(
   seen: CommandLane,
   configProblem: string | null,
 ): Promise<Record<string, string>> {
-  const { lane, phone, openPhones, bin, names, screens } = seen;
+  const { lane, phone, openPhones, bin, names } = seen;
   const dir = laneDir(stateDir(deps.env), lane.id);
   if (bin === null) return driverVariables(deps, config, lane, dir, configProblem);
   const evidence = evidenceDir(dir);
   if (openPhones.length > 0) return openPhoneVariables(deps, config, seen, bin, evidence, configProblem);
   const row = phone?.row ?? lane;
   const on = names ? (phone?.name ?? null) : null;
-  const place = { row, dir: phone?.dir ?? dir, bin, evidence, on };
-  const vars = await maestroVariables(deps, config, lane, place, configProblem);
-  const android = screens.filter(s => isPhone(s) && s.platform === 'android');
-  if (phone?.name && lane.device?.platform === 'ios' && android.length > 0) {
-    writeExecutable(path.join(bin, 'adb'), adbForIphone(lane.id, phone.name, android));
-  }
-  return vars;
+  const place = { row, dir: phone?.dir ?? dir, bin, evidence, on, adb: phone && ownAdb(deps, seen, phone) };
+  return maestroVariables(deps, config, lane, place, configProblem);
+}
+
+/** The `adb` of a command that is for `phone`, in a lane where it could reach another; null where the usual one does. */
+function ownAdb(deps: EnvDeps, { lane, screens }: CommandLane, { name, dir }: CommandPhone): string | null {
+  const phones = screens.filter(isPhone);
+  const others = phones.filter(s => s.platform === 'android' && s.name !== name);
+  const device = lane.device;
+  if (name === null || phones.length < 2 || !device) return null;
+  if (device.platform === 'ios') return others.length > 0 ? adbForIphone(lane.id, name, others) : null;
+  const sdk = findAndroidSdk(deps.env);
+  if (sdk === null || device.serial === null) return null;
+  return aimedAdb(lane.id, sdk.adb, { on: name, serial: device.serial, loans: loansDir(dir) }, others);
+}
+
+/** The caller's environment for a command that isn't for what an `exec` around this one is for: without what that one set. */
+export function withoutOuter(
+  env: NodeJS.ProcessEnv,
+  state: string,
+  { bin, browser, openBrowsers }: CommandLane,
+): NodeJS.ProcessEnv {
+  const own = openBrowsers.length === 0 ? browser?.browser?.session : undefined;
+  const otherBrowser = env[STORAGE_STATE_ENV] !== undefined && (own === undefined || env[BROWSER_SESSION_ENV] !== own);
+  if (bin === null && !otherBrowser) return env;
+  const lanes = `${lanesRoot(state)}${path.sep}`;
+  const dropped = [...(bin === null ? [] : [RUNNER_TOKEN_ENV]), ...(otherBrowser ? BROWSER_BINDINGS : [])];
+  const kept = Object.fromEntries(Object.entries(env).filter(([name]) => !dropped.includes(name)));
+  const { PATH } = env;
+  if (PATH === undefined) return kept;
+  const folders = PATH.split(path.delimiter).filter(folder => !folder.startsWith(lanes));
+  return { ...kept, PATH: folders.join(path.delimiter) };
 }
 
 /**
  * The browser's variables for a command under `exec`, whose drivers' CLIs are then in its own `bin`. Of several browsers
- * it named none of, it gets what the project's own Playwright tests take of the first, and CLIs that refuse.
+ * it named none of, it gets what the project's own Playwright tests take of the first, and CLIs that refuse. The CLI of a
+ * driver that isn't its browser's refuses too, once it named the browser or the lane has another.
  */
 export function browserVariablesFor(
-  { lane, openBrowsers, bin }: CommandLane,
+  { lane, openBrowsers, bin, screens }: CommandLane,
   { vars, setting }: LaneBrowser,
+  named: LaneScreen | null,
 ): Record<string, string> {
   if (bin === null) return vars;
   fs.mkdirSync(bin, { recursive: true, mode: 0o700 });
@@ -248,11 +306,24 @@ export function browserVariablesFor(
     }
     return Object.fromEntries(Object.entries(vars).filter(([name]) => FOR_OWN_TESTS.includes(name)));
   }
+  const browsers = screens.filter(s => !isPhone(s));
+  const mine = browsers.find(s => s.row.browser?.session === setting.browser.session);
+  const refusesOther = browsers.length > 1 || (named !== null && !isPhone(named));
   for (const driver of BROWSER_DRIVERS) {
     const cli = DRIVER_CLI[driver];
     const own = shellQuote(path.join(setting.paths.bin, cli));
     if (driver === setting.browser.driver) writeExecutable(path.join(bin, cli), `#!/bin/sh\nexec ${own} "$@"\n`);
-    else fs.rmSync(path.join(bin, cli), { force: true });
+    else if (refusesOther) {
+      const theirs = browsers.filter(s => s.row.browser?.driver === driver);
+      const problem = `${TOOL}: ${cli} doesn't drive ${mine?.name ?? 'the browser'} of lane ${lane.id}, whose driver is ${setting.browser.driver}; ${UNTOUCHED}`;
+      const use = `to fix: use ${DRIVER_CLI[setting.browser.driver]}`;
+      writeExecutable(
+        path.join(bin, cli),
+        theirs.length > 0
+          ? `#!/bin/sh\n${refuses(shellQuote(problem), namesOf(theirs))}`
+          : `#!/bin/sh\nprintf '%s\\n' ${shellQuote(problem)} ${shellQuote(use)} >&2\nexit 2\n`,
+      );
+    } else fs.rmSync(path.join(bin, cli), { force: true });
   }
   return Object.fromEntries(Object.entries(vars).filter(([name]) => name !== 'PATH'));
 }

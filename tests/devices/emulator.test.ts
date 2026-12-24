@@ -277,6 +277,7 @@ interface Emulators {
   boot(name: string, port: number, options?: BootOptions): Promise<{ told: string[]; slow: string[] }>;
   shutdown(name: string): void;
   memoryMb(name: string): number | null;
+  startsWithout(): string | null;
   /** What adb was called with, oldest first. */
   adbCalls(): string[];
   /** Each start's arguments, oldest first. */
@@ -461,6 +462,7 @@ function emulators(
     },
     passed: () => awake,
     memoryMb: name => backend().measure?.(name)?.memoryMb ?? null,
+    startsWithout: () => backend().startsWithout?.() ?? null,
     adbCalls: () => fs.readFileSync(path.join(home, 'adb'), 'utf8').trim().split('\n'),
     async boot(name, port, { host, heldFor = Infinity, stock = false } = {}) {
       const told: string[] = [];
@@ -537,6 +539,36 @@ test("an emulator that won't start with less memory starts again with its own an
   assert.equal(e.memoryMb(first), STOCK_EMULATOR_MB);
   assert.deepEqual((await e.boot(second, 5582)).told, []);
   assert.deepEqual(e.starts(), [light(first, 5584), drawn(first, 5584), drawn(second, 5582)]);
+  const file = path.join(e.logDir, 'no-small-memory.json');
+  assert.equal(
+    e.startsWithout(),
+    `emulators on this Mac start with their own memory until the Android emulator is updated or ${file} is deleted, because emulator ${first} exited before it booted (exit code 1)`,
+  );
+  fs.rmSync(file);
+  assert.equal(e.startsWithout(), null);
+});
+
+test('an emulator that answers but never boots with less memory fails its claim, and the next claim starts it again with its own', async t => {
+  const e = emulators(t, { answers: 20 }, { answers: 20, boots: 40 });
+  const [name = ''] = avdNames(1);
+  await assert.rejects(
+    e.boot(name, 5584),
+    /did not finish booting .*The next claim starts it again without the GPU and with the emulator's own memory, which is more$/,
+  );
+  const { told } = await e.boot(name, 5584);
+  assert.match(told.join('\n'), /^emulator \S+ had not booted 3\d\d s after it started\. .*started again without it and with/);
+  assert.deepEqual(e.starts(), [light(name, 5584), plain(name, 5584)]);
+  assert.equal(alive(e.pids()[0] ?? 0), false);
+  assert.match(e.startsWithout() ?? '', /did not finish booting as emulator-5584 within 3\d\d s$/, 'the first failure stands');
+});
+
+test('an emulator that booted after its claim gave up on it is kept by the next claim', async t => {
+  const e = emulators(t, { answers: 20, boots: 320 });
+  const [name = ''] = avdNames(1);
+  await assert.rejects(e.boot(name, 5584), /did not finish booting/);
+  e.pass(40);
+  assert.deepEqual((await e.boot(name, 5584)).told, []);
+  assert.deepEqual([e.starts(), alive(e.pids()[0] ?? 0)], [[light(name, 5584)], true]);
 });
 
 test("a running emulator starts again with its own memory when the lane's project asks for that, and counts for it", async t => {
@@ -619,6 +651,7 @@ test("when the start without the GPU doesn't boot either, the claim ends within 
   );
   assert.ok(e.passed() < 320, `the claim took ${String(e.passed())} s`);
   await assert.rejects(e.boot(second, 5582, { heldFor: 20 }), LANE_ENDED);
+  await until(() => e.starts().length === 3);
   assert.equal(e.starts().at(-1), light(second, 5582));
 });
 

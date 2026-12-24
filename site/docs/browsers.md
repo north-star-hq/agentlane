@@ -82,7 +82,7 @@ Both are on the lane's servers and data, so an order the buyer places shows up f
 
 - **The second one starts signed out.** Most `signin` hooks know one test user, so running the hook again would make the seller the buyer. `up` says so and how to go on. Sign in through the app's own page, with the driver commands it prints.
 - **Or let the hook do it.** `up --on seller --signin` runs the `signin` hook for that browser. The hook sees the name in `AGENTLANE_ON`, so it can pick the test user by it.
-- **The sign-in stays until you give the browser back.** When the lane parks, or a driver command closes the browser, the next `up` or call brings it back signed in as it was. Two things don't come back: what a page keeps in `sessionStorage`, and session cookies of a browser that crashed. A sign-in that ran out meanwhile needs a new one.
+- **The sign-in stays until you give the browser back.** When the lane parks, the next call brings it back signed in as it was, and when a driver command closes it, `up --on seller` does. Two things don't come back: what a page keeps in `sessionStorage`, and session cookies of a browser that crashed. A sign-in that ran out meanwhile needs a new one.
 - **Its saved login starts empty.** Playwright tests that start with `AGENTLANE_STORAGE_STATE` start signed out there. To start them as the seller, sign in there and save it with the driver, as in `playwright-cli state-save "$AGENTLANE_STORAGE_STATE"`.
 
 Don't use `playwright-cli tab-new --isolated-context` for this. Its tabs have sign-ins of their own but share one current tab, and every command acts on that tab, so a click meant for the buyer can place the order as the seller. `look` says when it reads such a tab.

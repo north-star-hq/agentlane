@@ -199,6 +199,25 @@ test('a phone whose emulator went to another lane comes back on another one and 
   assert.equal(screen().row.device?.id, second);
 });
 
+test('one of two Android phones comes back without the app data another lane left on its emulator', async t => {
+  const { w, lane, exec } = await withPhones(t, ['android']);
+  const seller = await up(w.deps(), { ...OPTIONS, platform: 'android', on: 'seller' });
+  assert.equal(seller.doctor.ok, true, failures(seller));
+  assert.equal((await registry(w, 'park', ['--on', 'seller'])).code, 0);
+  loseLinks(w);
+  const other = await lendOut(w, "the other lane's sign-in");
+  await other.end();
+  assert.equal(other.id, seller.lane.device?.id, 'the other lane got another emulator, so this shows nothing');
+  const cleared = () =>
+    [...new Set(w.emulators.values())].flatMap(phone => phone.calls).filter(line => line === `pm clear ${BUNDLE}`).length;
+  const before = cleared();
+  const back = await exec('--on', 'seller', '--', 'true');
+  assert.equal(back.code, 0, back.said);
+  assert.match(back.said, /seller is back as up leaves it, .*meanwhile/);
+  assert.equal(cleared(), before + 1, back.said);
+  assert.equal(findScreen(readScreens(w.state, lane), 'seller').kind, 'found');
+});
+
 test('a phone whose emulator starts from what it had saved an earlier time is brought up again, and the call says so', async t => {
   const { w, adb, exec } = await withPhones(t, ['ios', 'android']);
   const emulator = adb();

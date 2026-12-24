@@ -76,7 +76,19 @@ test("a lane's emulator goes without the apps this one doesn't use; one it start
   assert.match((await doctorOf(w)).detail, /on for the app: speech \(RECORD_AUDIO\)/);
 });
 
-test('a project that keeps all gets the emulator as it comes: its own memory, every app on, and its full figure in the budget', async t => {
+test('up and doctor say when emulators on this Mac start without a setting that failed here', async t => {
+  const w = world(t);
+  w.write(PROJECT);
+  const note = 'emulators on this Mac start with their own memory until FILE is deleted, because one exited';
+  avds(w).startsWithout = () => note;
+  const { steps } = await up(w.deps(), ANDROID);
+  const said = steps.find(s => s.step === 'background services')?.detail ?? '';
+  assert.ok(said.endsWith(`; ${note}`), said);
+  const { ok, detail } = await doctorOf(w);
+  assert.deepEqual([ok, detail.endsWith(`; ${note}`)], [true, true], detail);
+});
+
+test('a project that keeps all gets its emulators as they come, also one exec --devices borrows: their own memory, every app on, and the full figure in the budget', async t => {
   const w = world(t);
   w.write({ ...PROJECT, simulator: { keep: 'all' } });
   avds(w).measure = () => ({ memoryMb: STOCK_EMULATOR_MB, process: ownIdentity(systemProcesses) });
@@ -88,6 +100,24 @@ test('a project that keeps all gets the emulator as it comes: its own memory, ev
   assert.deepEqual(
     pool.map(d => d.memoryMb),
     [STOCK_EMULATOR_MB],
+  );
+  assert.equal(await runUpCommand('exec', ['--devices', '2', '--', 'true'], w.deps(), () => undefined), 0, w.lines.join('\n'));
+  assert.equal(avds(w).stock.size, 2);
+  assert.deepEqual(
+    [...w.emulators.values()].map(adb => adb.switchedOff.size),
+    [0, 0],
+  );
+});
+
+test('claim --keep all gives a lane without agentlane.json an emulator with its own memory and every app on', async t => {
+  const w = world(t);
+  fs.rmSync(path.join(w.project, 'agentlane.json'));
+  const claimed = await registry(w, 'claim', ['--platform', 'android', '--services', 'none', '--keep', 'all']);
+  assert.equal(claimed.code, 0, claimed.said);
+  assert.equal(avds(w).stock.size, 1);
+  assert.deepEqual(
+    [...w.emulators.values()].map(adb => adb.switchedOff.size),
+    [0],
   );
 });
 

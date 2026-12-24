@@ -4,6 +4,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { runDriverCommand, type DriverCliDeps } from '../../src/driver-cli.ts';
+import { CLI } from '../../src/name.ts';
 import { systemProcesses } from '../../src/processes.ts';
 import { asMobile, loadLaneConfig } from '../../src/project/config.ts';
 import { readRegistryStatus, readScreens, Registry } from '../../src/registry/registry.ts';
@@ -112,7 +113,8 @@ for (const [first, second] of [
 
     const ids = (name: string) => {
       const { row } = screen(w, lane, name);
-      const serial = row.device?.serial ?? 'none';
+      const without = name === first ? 'none' : `none - name the Android phone with ${CLI} exec --on ${first}`;
+      const serial = row.device?.serial ?? without;
       return `${name} ${name} ${name === 'android' ? serial : (row.device?.id ?? '')} ${serial}`;
     };
     assert.equal(screen(w, lane, first).row.device?.id, before.lane.device?.id, 'the first phone was replaced');

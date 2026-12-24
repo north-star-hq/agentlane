@@ -173,8 +173,8 @@ function schemaOf(dir: string): { version: number; tables: string[] } {
 
 /** The registry's triggers, by a hash of their text: a registry keeps the text a trigger was first made with. */
 const TRIGGERS: Readonly<Record<string, string>> = {
-  device_hands_borrow: 'ba2197cd276b',
-  device_hands_claim: '365409a4e340',
+  device_hands_lent: '9f7eefd240b5',
+  device_hands_taken: '05ebe72f1ff7',
   lane_screens_hold: '9321afa50a00',
   lane_screens_hold_again: '762bfd993519',
   lane_screens_join: 'b9cba8a2c94e',

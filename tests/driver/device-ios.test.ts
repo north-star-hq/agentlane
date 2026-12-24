@@ -265,9 +265,12 @@ test('reset-app leaves a second phone for the same app signed out, and says how 
   const { w } = await upLane(t, { hooks: { ...HOOKS, signin: SIGNIN } });
   const second = await up(w.deps(), { ...OPTIONS, platform: 'ios', on: 'small' });
   assert.match(second.signedOut ?? '', /^small is signed out/);
+  const small = w.sim.get(second.lane.device?.id ?? '');
+  small.defaultsOutside.set(BUNDLE, new Map([['token', 'seller']]));
   const c = cli(w);
   assert.equal(await c.device('reset-app', '--on', 'small'), 0, c.err.join(''));
   assert.deepEqual(c.signIns, []);
+  assert.equal(small.defaultsOutside.has(BUNDLE), false, 'a sign-in in the defaults outlasts the app, which finds it again');
   assert.match(c.out.join(''), /left it signed out, .*up --on small --signin/);
 });
 

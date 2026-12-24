@@ -255,6 +255,7 @@ export async function signInBrowser(ctx: BrowserContext, browser: LaneBrowser): 
   const { storageState, hookLogin, keptLogin } = browser.setting.paths;
   const login = acceptSavedLogin(storageState, ctx.url);
   await browser.control.loadState(login.file);
+  fs.mkdirSync(path.dirname(hookLogin), { recursive: true, mode: 0o700 });
   fs.copyFileSync(storageState, hookLogin);
   fs.chmodSync(hookLogin, 0o600);
   fs.rmSync(keptLogin, { force: true });
@@ -282,9 +283,8 @@ export async function startFailureTrace(browser: LaneBrowser): Promise<boolean> 
 
 /** Removes what the lane's browser kept that holds its login: the profile and the saved logins. Evidence stays. */
 function forgetLogin(paths: BrowserPaths): void {
-  const { profile, storageState, hookLogin, keptLogin, playwrightSessions, output, agentBrowserSockets } = paths;
-  const logins = [storageState, hookLogin, keptLogin, `${keptLogin}.new`];
-  for (const target of [profile, ...logins, playwrightSessions, output, agentBrowserSockets]) {
+  const { profile, storageState, playwrightSessions, output, agentBrowserSockets } = paths;
+  for (const target of [profile, storageState, playwrightSessions, output, agentBrowserSockets]) {
     fs.rmSync(target, { recursive: true, force: true });
   }
 }

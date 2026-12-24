@@ -57,8 +57,8 @@ const TEMPLATE_ADDITIONS = ['device_templates', 'lane_starts'];
 /** What a registry only 0.8.0 or earlier has opened lacks of phones and browsers by name; status reads each lane as having only its own. */
 const SCREEN_ADDITIONS = ['lane_screens', 'put_away'];
 
-/** What a registry only 0.8.0 or earlier has opened lacks of how often each device was handed out, which status doesn't show. */
-const HANDS_ADDITIONS = ['device_hands'];
+/** What a registry only 0.8.0 or earlier has opened lacks of whose app data each device holds, which status doesn't show. */
+const HANDS_ADDITIONS = ['device_hands', 'device_hands.claim_id'];
 
 const READ_WITHOUT = [
   ...SHARED_ADDITIONS,
