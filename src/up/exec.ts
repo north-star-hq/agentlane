@@ -43,6 +43,7 @@ import {
 import { driverVariables } from './maestro-env.ts';
 import { laneForCommand, type CommandLane } from './exec-lane.ts';
 import { insideBringUp, throughDoor, type Door, type LaneSeat } from './exec-up.ts';
+import { takePhone } from './exec-phone.ts';
 import { insideRun, RUN_ENV, RunCheck, webUrlVariable } from './run-check.ts';
 import { untrustedReason, upAppFile } from './up-app.ts';
 import { enterLane } from './wake.ts';
@@ -382,6 +383,15 @@ function takeHeldLane(deps: EnvDeps, seat: LaneSeat): Held | null {
  * 129 as a hung-up command would.
  */
 export async function execInLane(deps: EnvDeps, argv: readonly string[], options: ExecOptions = {}): Promise<number> {
+  const atEnd: (() => void)[] = [];
+  try {
+    return await runInLane(deps, argv, options, atEnd);
+  } finally {
+    for (const end of atEnd) end();
+  }
+}
+
+async function runInLane(deps: EnvDeps, argv: readonly string[], options: ExecOptions, atEnd: (() => void)[]): Promise<number> {
   const [command, ...args] = argv;
   if (command === undefined) throw new UsageError('exec needs a command', `${CLI} exec -- <command> [args...]`);
   const caller = callerOf(deps);
@@ -408,9 +418,17 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   const unwritten = unwrittenConfig(readUpRecord(laneDir(state, held.lane.id)), deps.system);
   if (unwritten?.madeLane && !inside) throw new NotClaimed(`${unwritten.found}, and the command did not run`, unwritten.fix);
   const entry = { stateDir: state, processes: deps.processes, clock: deps.clock };
-  const whole = await enterLane(entry, held.lane, held.park, upWaker(deps), line => {
+  const log = (line: string) => {
     deps.log(`${TOOL} exec: ${line}`);
-  });
+  };
+  let whole = await enterLane(entry, held.lane, held.park, upWaker(deps), log);
+  if (!inside) {
+    const what = `exec -- ${path.basename(command)}`;
+    const taken = await takePhone(deps, state, whole, { asked: door?.platform, what, log });
+    atEnd.push(taken.done);
+    whole = taken.lane;
+    if (insideRun(deps, whole) === null) for (const line of taken.idle()) log(line);
+  }
   const dir = laneDir(state, whole.id);
   const record = readUpRecord(dir);
   const seen = laneForCommand(state, whole, record, door?.platform ?? (inside ? deps.env[ON_ENV] : undefined));

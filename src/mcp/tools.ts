@@ -5,8 +5,10 @@ import { realBrowserTools, type BrowserTools } from '../browser/tools.ts';
 import { callEngine, type EngineTarget } from '../driver/client.ts';
 import {
   aimAtScreen,
+  atWork,
   browserRow,
   enterCallerLane,
+  idleNote,
   onEach,
   resolveCallerLanes,
   severalFailed,
@@ -354,7 +356,13 @@ export function createToolHandler(context: ToolContext): (name: string, args: Re
     if (name === 'look') return waiting(async still => contentOf(await lookAtPhone(target, lookArgs(args), wait, still)));
     return contentOf(await callEngine(target, { op: 'screenshot', args: screenshotArgs(args) }));
   };
-  const answer = async (name: string, args: Record<string, unknown>, say: (line: string) => void): Promise<ToolResult> => {
+  /** `say` takes what goes before the answer, `after` what follows it. */
+  const answer = async (
+    name: string,
+    args: Record<string, unknown>,
+    say: (line: string) => void,
+    after: (line: string) => void,
+  ): Promise<ToolResult> => {
     owner ??= resolveOwner(env, processes);
     const reads = name === 'look' || name === 'screenshot';
     const asked = reads && optional(args, 'browser', isBoolean, 'true or false') === true;
@@ -376,6 +384,22 @@ export function createToolHandler(context: ToolContext): (name: string, args: Re
       say,
     };
     const work = workOf(name, args, called);
+    const wait = name === 'look' ? waitIn(args) : null;
+    const { called: now, done } = atWork(called, wait ? `look waiting for ${JSON.stringify(wait.text)}` : name);
+    try {
+      return await answerFor(name, now, waking, work);
+    } finally {
+      done();
+      const idle = idleNote(called[0], processes);
+      if (idle !== null) after(idle);
+    }
+  };
+  const answerFor = async (
+    name: string,
+    called: readonly [CallerLane, ...CallerLane[]],
+    waking: Waking,
+    work: (one: CallerLane) => Promise<ToolResult>,
+  ): Promise<ToolResult> => {
     if (called.length === 1) {
       aimAtScreen(called[0]);
       return work(await enterCallerLane(called[0], waking));
@@ -388,13 +412,20 @@ export function createToolHandler(context: ToolContext): (name: string, args: Re
   };
   const call = async (name: string, args: Record<string, unknown>): Promise<ToolResult> => {
     const notes: ToolContent[] = [];
+    const later: ToolContent[] = [];
+    const last = (result: ToolResult): ToolResult => ({ ...result, content: [...result.content, ...later] });
     const noted = (result: ToolResult): ToolResult => ({ ...result, content: [...notes, ...result.content] });
     try {
-      const result = await answer(name, args, text => notes.push({ type: 'text', text }));
-      return named(noted(result));
+      const result = await answer(
+        name,
+        args,
+        text => notes.push({ type: 'text', text }),
+        text => later.push({ type: 'text', text }),
+      );
+      return last(named(noted(result)));
     } catch (error) {
       const failed = errorResult(error);
-      return notes.length > 0 ? named(noted(failed)) : failed;
+      return last(notes.length > 0 ? named(noted(failed)) : failed);
     }
   };
   return (name, args) => {

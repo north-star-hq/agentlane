@@ -63,7 +63,7 @@ export function deadHolder(park: LanePark | null, processes: ProcessTable): Proc
   return isProven(judgeProcess(holder, processes.startTimes([holder.pid]))) ? holder : null;
 }
 
-function bootedNow(backend: DeviceBackend | undefined, id: string): boolean | null {
+export function bootedNow(backend: DeviceBackend | undefined, id: string): boolean | null {
   if (!backend) return null;
   try {
     const listed = backend.list().find(d => d.id === id);
@@ -74,7 +74,8 @@ function bootedNow(backend: DeviceBackend | undefined, id: string): boolean | nu
 }
 
 function restartsOf(deps: ParkDeps, registry: Registry, lane: Lane): ParkRestarts {
-  const device = lane.device;
+  const alone = registry.parkAt({ id: lane.id, phone: true }) !== null;
+  const device = alone ? null : lane.device;
   const parked: ParkedDevice | null = device
     ? {
         platform: device.platform,
@@ -92,7 +93,7 @@ function restartsOf(deps: ParkDeps, registry: Registry, lane: Lane): ParkRestart
     services: lane.processes.map(p => p.service),
     shared: registry.needsOf(lane.id),
     browser: lane.browser?.driver ?? null,
-    app: readRowRecord(laneDir(registry.dir, lane.id))?.bundleId ?? null,
+    app: alone ? null : (readRowRecord(laneDir(registry.dir, lane.id))?.bundleId ?? null),
   };
 }
 

@@ -34,6 +34,11 @@ export interface AdbTools {
   permission(action: 'grant' | 'revoke', pkg: string, permission: string): Promise<void>;
   clearPermissionFlags(pkg: string, permission: string): Promise<void>;
   resetPermissions(): Promise<void>;
+  /**
+   * What tells the screen from any other: this start of Android, the activity in front and the process of `pkg`. A restored
+   * snapshot has all three as they were when it was saved.
+   */
+  screen(pkg: string | null): Promise<string>;
   now(): Date;
   sleep(ms: number): Promise<void>;
 }
@@ -70,6 +75,11 @@ export function parseNightMode(text: string): Appearance | undefined {
   const match = /Night mode:\s*(yes|no)/i.exec(text);
   if (!match) return undefined;
   return match[1]?.toLowerCase() === 'yes' ? 'dark' : 'light';
+}
+
+/** The activity in front, as this start of Android knows it; undefined when none is, such as behind a locked screen. */
+export function parseResumedActivity(text: string): string | undefined {
+  return /(?:topResumedActivity|mResumedActivity|ResumedActivity)[=:]\s*(ActivityRecord\{[^}]*\})/.exec(text)?.[1];
 }
 
 export function parsePackagePaths(text: string): string[] {
@@ -198,6 +208,15 @@ export function createAdbTools(serial: string, options: { adb: string; exec?: Ex
     },
     async resetPermissions() {
       await shell(['pm', 'reset-permissions']);
+    },
+    async screen(pkg) {
+      const [boot, activities, app] = await Promise.all([
+        shell(['cat', '/proc/sys/kernel/random/boot_id']),
+        shell(['dumpsys', 'activity', 'activities']),
+        pkg === null ? null : exec(options.adb, ['-s', serial, 'shell', deviceCommand(['pidof', pkg])]),
+      ]);
+      const front = parseResumedActivity(activities) ?? 'nothing in front';
+      return [boot.trim(), front, app?.stdout.trim() ?? ''].join(' ');
     },
     now: () => new Date(),
     sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),

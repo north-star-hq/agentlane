@@ -23,6 +23,8 @@ export class FakeAdb implements AdbTools {
   /** Each app's own files and preferences, which pm clear deletes. */
   readonly data = new Map<string, Map<string, string>>();
   readonly failing = new Map<string, Error>();
+  /** What is in front, which each start of an app changes. */
+  front = 'the launcher';
   stickyNight = false;
 
   constructor(serial: string) {
@@ -82,6 +84,7 @@ export class FakeAdb implements AdbTools {
     const failure = this.failing.get('start');
     if (failure) return Promise.reject(failure);
     this.starts.push([...args]);
+    this.front = `start ${String(this.starts.length)} of ${args.at(-1) ?? ''}`;
     const last = args.at(-1) ?? '';
     const component = args[args.indexOf('-n') + 1];
     const pkg = args.includes('-n') && component ? (component.split('/')[0] ?? '') : last;
@@ -144,6 +147,10 @@ export class FakeAdb implements AdbTools {
     this.call('pm reset-permissions');
     this.granted.clear();
     return Promise.resolve();
+  }
+  screen(): Promise<string> {
+    const failure = this.failing.get('screen');
+    return failure ? Promise.reject(failure) : Promise.resolve(this.front);
   }
   now(): Date {
     return new Date();

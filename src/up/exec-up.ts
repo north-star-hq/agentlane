@@ -144,7 +144,11 @@ function covers(deps: EnvDeps, seat: LaneSeat, lane: Lane | null, platform: Proj
   if (named.kind === 'several') return true;
   if (named.kind === 'found' && !named.screen.own) {
     const beside = readOnRecord(laneDir(seat.state, named.screen.row.id));
-    return named.screen.state === 'running' && beside !== null && !lastUpFailed(beside, platform, deps.system);
+    return (
+      (named.screen.state === 'running' || named.screen.park?.phone !== undefined) &&
+      beside !== null &&
+      !lastUpFailed(beside, platform, deps.system)
+    );
   }
   const record = readUpRecord(laneDir(seat.state, lane.id));
   return record !== null && upPlatforms(record).includes(platform) && !lastUpFailed(record, platform, deps.system);

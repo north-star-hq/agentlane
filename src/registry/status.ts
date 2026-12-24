@@ -55,7 +55,7 @@ const MEMORY_ADDITIONS = ['running_memory'];
 const TEMPLATE_ADDITIONS = ['device_templates', 'lane_starts'];
 
 /** What a registry only 0.8.0 or earlier has opened lacks of phones and browsers by name; status reads each lane as having only its own. */
-const SCREEN_ADDITIONS = ['lane_screens'];
+const SCREEN_ADDITIONS = ['lane_screens', 'put_away'];
 
 const READ_WITHOUT = [...SHARED_ADDITIONS, ...BORROW_ADDITIONS, ...MEMORY_ADDITIONS, ...TEMPLATE_ADDITIONS, ...SCREEN_ADDITIONS];
 
@@ -163,12 +163,14 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
             serial: null,
           }));
     const deviceState = platform !== 'web' && row.device ? stateOf(row.device.platform, row.device.id) : null;
-    const problems = own ? [] : (park?.problems ?? []).map(p => p.replaceAll(`lane ${row.id}`, `lane ${lane}`));
-    return { name, platform, app, own, state, problems, device, deviceState, browser: platform === 'web' ? row.browser : null };
+    const alone = park?.phone ? { state: park.state, since: park.parkedAt ?? park.since, used: park.phone.used } : null;
+    const problems = own && !alone ? [] : (park?.problems ?? []).map(p => p.replaceAll(`lane ${row.id}`, `lane ${lane}`));
+    const browser = platform === 'web' ? row.browser : null;
+    return { name, platform, app, own, state, problems, device, deviceState, browser, ...(alone ? { alone } : {}) };
   };
   const phonesAndBrowsers = (id: string): Pick<LaneStatus, 'phonesAndBrowsers'> => {
     const screens = named ? screensOf(db, id) : [];
-    return screens.some(s => !s.own) ? { phonesAndBrowsers: screens.map(s => screenStatus(id, s)) } : {};
+    return screens.some(s => !s.own || s.park?.phone) ? { phonesAndBrowsers: screens.map(s => screenStatus(id, s)) } : {};
   };
   report.lanes = lanes.map((lane): LaneStatus => {
     const owner = ownerState(judgeProcess(lane.owner.process, table), worktreeState(lane.worktree));

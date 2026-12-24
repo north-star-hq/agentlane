@@ -71,7 +71,7 @@ import type {
 } from '../project/config.ts';
 import { envNotes, type WorkedOut, type WorkedOutIos } from '../project/detect.ts';
 import { expoBuildLack, isExpoBuild } from '../project/expo.ts';
-import { asMobile, findProjectConfig, loadProjectConfig, withoutApp } from '../project/config.ts';
+import { asMobile, findProjectConfig, loadLaneConfig, loadProjectConfig, withoutApp } from '../project/config.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
 import { missingEnvFiles } from '../project/signs.ts';
 import { otherWorktrees } from '../project/worktree.ts';
@@ -79,7 +79,7 @@ import { loadConfig, withProjectBlocks } from '../registry/config.ts';
 import { formatAge, formatTime, listed, shellQuote } from '../registry/format.ts';
 import { ownerKey, resolveOwner, type Owner } from '../registry/owner.ts';
 import type { LanePark } from '../registry/parks.ts';
-import { describeRestarts } from '../registry/parks.ts';
+import { describeRestarts, parkRef } from '../registry/parks.ts';
 import { databasePath, stateDir } from '../registry/paths.ts';
 import { Refusal, UsageError } from '../registry/refusal.ts';
 import { describeWait, readLane, readTie, Registry } from '../registry/registry.ts';
@@ -115,6 +115,7 @@ import {
   writeOnRecord,
   type AppStamp,
   type FileStamp,
+  type OnRecord,
   type UpFor,
   type UpRecord,
 } from './lane-files.ts';
@@ -164,9 +165,10 @@ import {
   restartForServices,
   slimPlan,
 } from './simulator.ts';
+import { usePhone } from './phone-use.ts';
 import { inTurn, type SetupTurn } from './turns.ts';
 import { LANE_WAIT_MS, settleWake, takeLane, type LaneEntry, type WakeHandle } from './wake.ts';
-import { bringBackBeside, bringBackOwn, bringBackRest } from './waker.ts';
+import { bringBackBeside, bringBackOwn, bringBackRest, changedSince, notAsItWas } from './waker.ts';
 
 /** How long `up` queues for a pool device when not told otherwise. */
 export const UP_WAIT_MS = 600_000;
@@ -737,6 +739,18 @@ export function relaunchApp(deps: EnvDeps, row: Lane, config: MobileConfig): Pro
 }
 
 /**
+ * Gives an emulator that is back from its snapshot, which `record` says `up` brought up, its way to the lane's servers
+ * again, so that the app on its screen can go on.
+ */
+export async function reconnectPhone(deps: EnvDeps, row: Lane, record: UpRecord | OnRecord): Promise<void> {
+  const config = asMobile(loadLaneConfig(record.config, 'android', 'appName' in record ? record.appName : null));
+  if (!config) return;
+  await onLaneDevice(deps, row, config, async ctx => {
+    if (ctx.target.platform === 'android') await ensureReverse(ctx.target.adb, deviceNetwork(ctx));
+  });
+}
+
+/**
  * Runs the project's signin hook on the phone of a lane's row as `up` runs it after the launch, putting back on an emulator
  * the reverse rules an adb transport reset dropped meanwhile; null without a hook.
  */
@@ -1222,8 +1236,8 @@ interface Wanted {
 
 /**
  * Gets the lane, which this makes when its owner has none here, and in it the phone or browser `aim` names. On the lane's
- * own row that is one claim. A phone or browser beside it is added first, so that a refusal changes nothing; a lane made
- * for it here goes again with the refusal, and `made` tells of it meanwhile, for a cancel.
+ * own row that is one claim. A phone or browser beside it, or one put away by itself, is added first, so that a refusal
+ * changes nothing; a lane made for it here goes again with the refusal, and `made` tells of it meanwhile, for a cancel.
  */
 async function place(
   registry: Registry,
@@ -1255,7 +1269,7 @@ async function place(
     action: 'up',
   };
   let known: { lane: Lane; created: boolean; notes: string[] } | null = held && { lane: held.lane, created: false, notes: [] };
-  if (aim === null || goesOnOwnRow(aim, held?.screens ?? [])) {
+  if (aim === null || (goesOnOwnRow(aim, held?.screens ?? []) && !aim.screen?.park?.phone)) {
     const outcome = await registry.claim({ ...request, device, browser });
     const { lane } = outcome;
     if (!device || lane.device?.platform === device.platform) return { ...outcome, row: lane, added: null };
@@ -1667,7 +1681,8 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       held = now && { lane: now, screens: registry.screens(now.id) };
       const there = held?.screens.find(s => s.name === aim?.name) ?? null;
       if (aim) aim = { ...aim, screen: there };
-      const back = there && !there.own && registry.parkOf(there.row.id) ? await takeLane(entry, there.row) : null;
+      const alone = there && (!there.own || there.park?.phone) ? there.park : null;
+      const back = there && alone ? await takeLane(entry, parkRef(there.row, alone)) : null;
       if (back) woken.push(back);
     }
     const before = waking ? null : (aim?.screen?.row ?? held?.lane ?? null);
@@ -1739,7 +1754,12 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
         throw error;
       });
     attempt.placed();
+    if (mobile && upFor) registry.refuseLeaving(placed.lane, { name: upFor.name, row: placed.row });
     for (const note of placed.notes) run.say(note);
+    const phoneAway = woken.find(handle => handle.ref.phone)?.ref;
+    const changed = phoneAway && registry.parkAt(phoneAway);
+    const why = changed && changedSince(changed, placed.row.device);
+    if (why) tell(notAsItWas(aim?.name ?? '', why));
     if (placed.created && Object.values(config.setup ?? {}).includes('open')) {
       run.say(
         `a first start can take minutes, so give this command time or run it in the background. If it gets cut off, run ${upAgain()} again`,
@@ -1924,6 +1944,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
         }),
       report => (report.ok ? 'ready' : `${String(report.checks.filter(c => !c.ok).length)} check(s) failed`),
     );
+    if (brought) usePhone(state, row.id, 'up')();
     const [asleep] = woken;
     if (asleep && own && aim && asleep.ref.id === lane.id) {
       await bringBackRest(given, lane, asleep.park, tell, aim.config.platform);

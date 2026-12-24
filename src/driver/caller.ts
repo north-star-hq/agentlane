@@ -11,12 +11,13 @@ import type { LanePark } from '../registry/parks.ts';
 import { databasePath, stateDir } from '../registry/paths.ts';
 import { tcpProbe } from '../registry/ports.ts';
 import { NotClaimed, UsageError } from '../registry/refusal.ts';
-import { Registry } from '../registry/registry.ts';
+import { readScreens, Registry } from '../registry/registry.ts';
 import { sameScreen, type LaneScreen } from '../registry/screens.ts';
 import { keepTouching, recordCall } from '../registry/touch.ts';
 import type { ClaimedBrowser, Lane, LaneStatus } from '../registry/types.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { laneDir, readUpRecord } from '../up/lane-files.ts';
+import { canPutAway, idlePhoneLines, usePhone } from '../up/phone-use.ts';
 import { enterLane, type LaneWaker } from '../up/wake.ts';
 import { addCommand } from './add-command.ts';
 import {
@@ -221,6 +222,34 @@ export function browserRow({ stateDir, lane, screen }: CallerLane): (Lane & { br
   throw new NotClaimed(`lane ${lane.id} came back without ${name}`, addCommand(stateDir, lane, name));
 }
 
+/**
+ * Notes that a call, `what` in words, is at work on the phones it is for, until `done`, so that none is put away under it;
+ * the calls it returns are aimed at those phones as they are once that is noted.
+ */
+export function atWork<T extends readonly CallerLane[]>(called: T, what: string): { called: T; done: () => void } {
+  const phones = called.filter(({ screen }) => canPutAway(screen));
+  const [first] = phones;
+  if (!first) return { called, done: () => undefined };
+  const ends = phones.map(({ stateDir, screen }) => usePhone(stateDir, screen.row.id, what));
+  const done = () => {
+    for (const end of ends) end();
+  };
+  try {
+    const now = readScreens(first.stateDir, first.lane.id);
+    const asNow = (one: CallerLane) => ({ ...one, screen: now.find(s => sameScreen(s, one.screen)) ?? one.screen });
+    return { called: called.map(asNow) as unknown as T, done };
+  } catch (error) {
+    done();
+    throw error;
+  }
+}
+
+/** What the answer of a call on `called` adds of the lane's phones that nobody calls on. */
+export function idleNote({ stateDir, lane, screens }: LaneOfCaller, processes: ProcessTable): string | null {
+  const lines = idlePhoneLines({ stateDir, processes }, lane.id, screens);
+  return lines.length > 0 ? lines.join('\n') : null;
+}
+
 export interface Waking {
   processes: ProcessTable;
   /** Brings back what is parked; without it, a call on something parked is refused. */
@@ -243,9 +272,10 @@ export async function enterCallerLane(called: CallerLane, { processes, wake, log
     if (called.named && isPhone(screen) && row.device && row.device.platform !== screen.platform) {
       throw noLongerHas(called);
     }
-    return { ...called, lane, park: null, screen: { ...screen, row, state: 'running', park: null } };
+    const now = screen.own ? row : lane;
+    return { ...called, lane: now, park: null, screen: { ...screen, row, state: 'running', park: null } };
   };
-  if (called.screen.own) return running(called.screen, lane);
+  if (called.screen.own && !called.screen.park?.phone) return running(called.screen, lane);
   const screen = called.park ? asItIsNow(called, processes) : called.screen;
   return running(screen, await enter(screen.row, screen.park));
 }
@@ -327,7 +357,8 @@ function noLongerHas({ stateDir, lane, screen }: CallerLane): NotClaimed {
 function asItIsNow(called: CallerLane, processes: ProcessTable): LaneScreen {
   const registry = Registry.open({ dir: called.stateDir, processes, ports: tcpProbe, devices: {} });
   try {
-    const now = registry.screens(called.lane.id).find(s => s.row.id === called.screen.row.id);
+    const { row, platform } = called.screen;
+    const now = registry.screens(called.lane.id).find(s => s.row.id === row.id && s.platform === platform);
     if (!now) throw noLongerHas(called);
     return now;
   } finally {

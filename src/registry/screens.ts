@@ -6,7 +6,7 @@ import { CLI, TOOL } from '../name.ts';
 import { ALL_ON_NAME, ON_NAME_PATTERN, RESERVED_ON_NAMES } from '../on-names.ts';
 import type { ProjectPlatform } from '../project/config.ts';
 import type { LanePark } from './parks.ts';
-import { readPark } from './parks.ts';
+import { readPark, readPhonePark } from './parks.ts';
 import { LAST_CALL_FILE, lanesRoot } from './paths.ts';
 import { UsageError } from './refusal.ts';
 import { loadLane } from './rows.ts';
@@ -93,11 +93,13 @@ export function screensOf(db: DatabaseSync, laneId: string): LaneScreen[] {
   const own = loadLane(db, laneId);
   if (!own) return [];
   const park = readPark(db, laneId);
+  const phonePark = readPhonePark(db, laneId);
   const screens: LaneScreen[] = [];
-  const phone = own.device ?? park?.restarts.device;
+  const phone = own.device ?? phonePark?.restarts.device ?? park?.restarts.device;
   if (phone) {
+    const { platform } = phone;
     const state = own.device ? 'running' : 'put away';
-    screens.push({ name: phone.platform, platform: phone.platform, app: null, own: true, row: own, state, park });
+    screens.push({ name: platform, platform, app: null, own: true, row: own, state, park: phonePark ?? park });
   }
   if (own.browser) {
     const state = park?.state === 'parked' && park.restarts.browser !== null ? 'put away' : 'running';
@@ -107,7 +109,7 @@ export function screensOf(db: DatabaseSync, laneId: string): LaneScreen[] {
     const row = loadLane(db, text(found, 'id'));
     if (!row) continue;
     const { name, platform, app } = tieFrom(found);
-    const rowPark = readPark(db, row.id);
+    const rowPark = readPhonePark(db, row.id) ?? readPark(db, row.id);
     const away = platform === 'web' ? rowPark?.state === 'parked' : row.device === null;
     screens.push({ name, platform, app, own: false, row, state: away ? 'put away' : 'running', park: rowPark });
   }
