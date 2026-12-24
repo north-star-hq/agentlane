@@ -181,9 +181,9 @@ export const DRIVER_HELP: UsageGroup<(typeof DRIVER_COMMANDS)[number]> = {
   },
   footer: `  Each of these takes --worktree <dir> to name the folder whose lane to use. In a lane with several phones or
   browsers, --on <name> says which one look, run, screenshot, record, evidence, device and driver are for: ios,
-  android, web, or the name it was added under. A lane with one needs no name. Several names with commas, as
-  in --on ios,android, make the same call on each at the same time, and look and screenshot take --on all: each
-  answer stands under its name, and the call fails if any did.
+  android, web, or the name it was added under. A lane with one needs no name. With several names and commas,
+  --on ios,android makes the same call on each at the same time, and look and screenshot take --on all. Each
+  phone's answer stands under its name, and the call fails if any did.
 `,
 };
 
