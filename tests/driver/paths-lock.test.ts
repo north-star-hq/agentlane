@@ -41,4 +41,10 @@ test('a lock is held by a live holder, broken when its holder is proven gone, an
   assert.equal(tryLock(file, fourth, procs).acquired, false, "a holder ps can't judge keeps it");
   unlock(file, third);
   assert.equal(fs.existsSync(file), false);
+  procs.blind = false;
+  fs.writeFileSync(file, '');
+  assert.equal(tryLock(file, fourth, procs).acquired, false, 'a lock another process is still writing is taken from it');
+  const before = new Date(Date.now() - 60_000);
+  fs.utimesSync(file, before, before);
+  assert.deepEqual(tryLock(file, fourth, procs), { acquired: true }, 'a lock left empty by a crash is never taken over');
 });
