@@ -310,7 +310,7 @@ test('exec keeps the network of the phone it named, and of each it could reach w
   await exec('--on', 'ios', '--', 'true');
   assert.equal(adb.reverseRules.size, 0, 'a command for the iPhone changed the Android phone');
 
-  const duringOne = async (tag: string, during: () => void | Promise<unknown>) => {
+  const duringOne = async (tag: string, during: () => Promise<unknown>) => {
     await exec('--on', 'android', '--', 'true');
     const running = exec('--on', 'android', '--', 'sh', '-c', `touch at-${tag}; ${untilGate(`go-${tag}`)}`);
     await until(() => fs.existsSync(path.join(w.project, `at-${tag}`)), 20_000);
@@ -319,7 +319,7 @@ test('exec keeps the network of the phone it named, and of each it could reach w
     fs.writeFileSync(path.join(w.project, `go-${tag}`), '');
     return running;
   };
-  await duringOne('reset', () => undefined);
+  await duringOne('reset', () => Promise.resolve());
   assert.deepEqual(adb.reverseRules, rules, 'rules lost while the command ran stayed lost');
   const given = await duringOne('released', () => registry(w, 'release', ['--on', 'android']));
   assert.equal(given.code, 0, given.said);
@@ -395,7 +395,7 @@ test('exec --devices borrows for the phone it named, and needs a name in a lane 
   assert.match(reached().join('\n'), new RegExp(`^maestro ${String(borrowed)} test `));
 });
 
-test('exec --on in a folder with no lane is refused and brings none up', LIMIT, async t => {
+test('exec --on brings no lane up, and a command in a lane with one phone sees what it always did', LIMIT, async t => {
   const w = world(t);
   w.write(PHONES);
   const none = await runUpCommand('exec', ['--on', 'ios', '--', 'touch', 'ran'], w.deps(), () => undefined);
@@ -404,6 +404,43 @@ test('exec --on in a folder with no lane is refused and brings none up', LIMIT, 
   assert.equal(fs.existsSync(path.join(w.project, 'ran')), false);
   const status = await registry(w, 'status', ['--json']);
   assert.deepEqual((JSON.parse(status.said) as { lanes: unknown[] }).lanes, [], 'a name brought a lane up');
+
+  const maestro = path.join(w.root, 'maestro');
+  fs.writeFileSync(maestro, '#!/bin/sh\n', { mode: 0o755 });
+  const base = w.deps();
+  const deps = { ...base, env: { ...base.env, AGENTLANE_MAESTRO: maestro } };
+  const { lane } = await up(deps, { ...OPTIONS, platform: 'ios' });
+  w.lines.length = 0;
+  const seen = async (...args: string[]) => {
+    assert.equal(await runUpCommand('exec', [...args, '--', 'sh', '-c', 'env > seen.env'], deps, () => undefined), 0);
+    assert.deepEqual(w.lines, []);
+    const all = Object.fromEntries(
+      w
+        .read('seen.env')
+        .split('\n')
+        .map(line => line.split(/=(.*)/s).slice(0, 2) as [string, string]),
+    );
+    return Object.entries(all).filter(([name]) => /^(AGENTLANE|ANDROID|MAESTRO|PLAYWRIGHT|PW|JAVA|PATH$|DATABASE)/.test(name));
+  };
+  const plain = Object.fromEntries(await seen());
+  const dir = laneDir(w.state, lane.id);
+  assert.equal(plain.PATH, [path.join(dir, 'bin'), '/jdk17/bin', base.env.PATH].join(path.delimiter));
+  assert.equal(plain.MAESTRO_RUNNER_TOKEN, lane.token);
+  const { AGENTLANE_PLATFORM, AGENTLANE_DEVICE, AGENTLANE_EVIDENCE } = plain;
+  assert.deepEqual(
+    [AGENTLANE_PLATFORM, AGENTLANE_DEVICE, AGENTLANE_EVIDENCE],
+    ['ios', lane.device?.id, path.join(dir, 'evidence')],
+  );
+  const names =
+    'API_PORT DEVICE EVIDENCE LANE LANE_TOKEN LOGS METRO_PORT OWNER_PID OWNER_PROCESS PLATFORM RUN STATE_DIR VARIANT WORKTREE';
+  assert.deepEqual(
+    Object.keys(plain)
+      .filter(name => name.startsWith('AGENTLANE_') && name !== 'AGENTLANE_USER_TEMP')
+      .sort(),
+    names.split(' ').map(name => `AGENTLANE_${name}`),
+  );
+  const steady = (all: Record<string, string | undefined>) => ({ ...all, AGENTLANE_RUN: '' });
+  assert.deepEqual(steady(Object.fromEntries(await seen('--on', 'ios'))), steady({ ...plain, AGENTLANE_ON: 'ios' }));
 });
 
 test('of several browsers the driver CLIs need a name, and the project gets the saved sign-in of the first', LIMIT, async t => {

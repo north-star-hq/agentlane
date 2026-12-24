@@ -25,6 +25,9 @@ export interface Together {
   ready: () => Promise<void>;
 }
 
+/** Lets a write to a pipe nobody reads any more fail without ending `exec`, which still has commands to look after. */
+const readerGone = () => undefined;
+
 /** The same `deps` for one phone or browser, whose name each line then starts with. */
 export function namedDeps(deps: EnvDeps, on: string): EnvDeps {
   return {
@@ -74,7 +77,8 @@ function meetingOf(count: number): () => { come: () => void; all: Promise<void> 
 /**
  * Runs `work` for each name at the same time and gives the code to exit with: that of the first, in the order named, that
  * is not 0. Nothing starts before everything is ready, so a signal that comes earlier ends `exec` with nothing run. Each
- * one's lines start with its name, and at the end one line says how all of them ended.
+ * one's lines start with its name, and at the end one line says how all of them ended. When whoever read the output has
+ * gone, the commands run on without it, and end with `exec`'s caller as any command does.
  */
 export async function forEachName(
   deps: EnvDeps,
@@ -83,6 +87,9 @@ export async function forEachName(
   work: (index: number, deps: EnvDeps, together: Together) => Promise<Ended>,
 ): Promise<number> {
   const join = meetingOf(names.length);
+  for (const stream of [process.stdout, process.stderr]) {
+    if (!stream.listeners('error').includes(readerGone)) stream.on('error', readerGone);
+  }
   const settled = await Promise.allSettled(
     names.map(async (on, index) => {
       const own = namedDeps(deps, on);
