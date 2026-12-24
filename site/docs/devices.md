@@ -136,7 +136,7 @@ On a Mac, a lane's emulator takes about 2 GB less memory than one with the emula
 | Memory, an Expo app driven by Maestro              | 5.8 to 6.4 GB                           | 3.8 to 4.4 GB |
 | Memory, after opening five apps from a cold start  | 5.3 to 5.5 GB                           | 3.4 to 3.6 GB |
 
-These are Pixel 8 emulators on Android 16, by the figure Activity Monitor shows, three runs each or more. All but the last row started from their Quick Boot snapshots. Apps opened about as fast on both. A minute of 1080p video in Chrome took 5.2 GB on the lighter one and 6.0 GB on the other.
+These are Pixel 8 emulators on Android 16, by the figure Activity Monitor shows, two to four runs each. All but the last row started from their Quick Boot snapshots. Apps took about 15% longer to open on the lighter one, 20 to 130 ms at the median. A minute of 1080p video in Chrome took 5.2 GB on the lighter one and 6.0 GB on the other.
 
 Google Play services, the keyboard, Chrome, web views, the photo picker, the camera, Maps and Gmail stay on, and so do push, notifications, location and Google sign-in. An app that shows a sign of needing one of the others gets it: `up` reads the permissions and `<queries>` of the installed app, and turns on what they point to before it launches the app. That takes a second or two and no restart. `up`'s `background services` step and `doctor`'s line of that name list what is off, and `doctor` fails when the app needs something that is off.
 
