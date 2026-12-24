@@ -89,8 +89,9 @@ export function readPark(db: DatabaseSync, laneId: string): LanePark | null {
   return row ? parkOf(row) : null;
 }
 
-/** How the phone of the row was put away by itself; null while it wasn't. */
+/** How the phone of the row was put away by itself; null while it wasn't, as in a registry without the table for it. */
 export function readPhonePark(db: DatabaseSync, rowId: string): LanePark | null {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'put_away'").get()) return null;
   const row = db.prepare('SELECT * FROM put_away WHERE claim_id = ?').get(rowId);
   return row ? { ...parkOf(row), phone: { used: int(row, 'used') === 1 } } : null;
 }
@@ -134,12 +135,15 @@ export function dropPark(db: DatabaseSync, laneId: string): void {
   db.prepare('DELETE FROM parks WHERE claim_id = ?').run(laneId);
 }
 
-/** As `writePark`, for the phone of the row alone; `device` is the pool's name of the phone it is about. */
+/**
+ * As `writePark`, for the phone of the row alone; `device` is the pool's name of the phone it is about. One that comes back
+ * on another counts as used by someone else, who had the first.
+ */
 export function writePhonePark(db: DatabaseSync, rowId: string, device: string, park: ParkWrite): void {
   db.prepare(
     `INSERT INTO put_away (claim_id, device, state, since, parked_at, holder_pid, holder_start, attempt, restarts, problems)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT (claim_id) DO UPDATE SET used = used AND device = excluded.device, device = excluded.device,
+     ON CONFLICT (claim_id) DO UPDATE SET used = used OR device != excluded.device, device = excluded.device,
        state = excluded.state, since = excluded.since, parked_at = excluded.parked_at, holder_pid = excluded.holder_pid,
        holder_start = excluded.holder_start, attempt = excluded.attempt, restarts = excluded.restarts,
        problems = excluded.problems`,

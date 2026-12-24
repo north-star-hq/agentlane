@@ -262,9 +262,9 @@ export interface ScreenStatus {
   browser: ClaimedBrowser | null;
   /**
    * Set for a phone that `park --on` put away by itself, or is putting away, or a call is bringing back; `used` says whether
-   * anyone else was given the phone since.
+   * anyone else was given the phone since, and `known` whether its screen was read, to know it by once it is back.
    */
-  alone?: { state: ParkState; since: number; used: boolean };
+  alone?: { state: ParkState; since: number; used: boolean; known: boolean };
 }
 
 export interface LaneStatus extends LaneInfo {

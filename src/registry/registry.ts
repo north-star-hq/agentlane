@@ -917,14 +917,15 @@ export class Registry {
   /**
    * The lane's phone or browser called `request.name`, which it gets when it has none by that name, as a claim gets a
    * lane its first: from the pool or made, with ports of its own, and booted when `boot` says so or it is an emulator.
-   * One that was put away gets a phone again, the one it had when that is free. What the lane's own row can hold goes
-   * there: a browser called `web`, and a phone called by its platform while the lane has no other as its own. Everything
-   * else gets a row beside it. The lane's first phone waits in line, whatever its name; a phone beside another never does:
-   * it is given now, or refused, naming what holds the room. A refusal changes nothing. Refused too are a name the lane
-   * has for another platform or twice, and a `strict` request for another type than the phone of that name. A second call
-   * for the same name waits until the first has its phone ready, and any call waits while another gives that phone back,
-   * puts it away or brings it back, for up to TURN_WAIT_MS each. Calls for different names run side by side, also in one
-   * process. Refused at once while the whole lane is being ended.
+   * One that was put away gets a phone again, the one it had when that is free, and one that was put away by itself never
+   * one of another type. What the lane's own row can hold goes there: a browser called `web`, and a phone called by its
+   * platform while the lane has no other as its own. Everything else gets a row beside it. The lane's first phone waits
+   * in line, whatever its name; a phone beside another never does: it is given now, or refused, naming what holds the
+   * room. A refusal changes nothing. Refused too are a name the lane has for another platform or twice, and a `strict`
+   * request for another type than the phone of that name. A second call for the same name waits until the first has its
+   * phone ready, and any call waits while another gives that phone back, puts it away or brings it back, for up to
+   * TURN_WAIT_MS each. Calls for different names run side by side, also in one process. Refused at once while the whole
+   * lane is being ended.
    */
   async addScreen(ref: LaneRef, request: ScreenRequest): Promise<ScreenOutcome> {
     const platform: ProjectPlatform = request.device ? request.device.platform : 'web';
@@ -961,7 +962,9 @@ export class Registry {
       this.sameKind(name, phone, asked, this.backend(asked.platform).resolveSpec(asked), notes);
     }
     const was = parked?.restarts.device ?? null;
-    const device = asked && was ? { ...asked, deviceType: was.deviceType, runtime: was.runtime, prefer: was.name } : asked;
+    const saved = parked?.phone !== undefined || asked?.strict === true;
+    const device =
+      asked && was ? { ...asked, deviceType: was.deviceType, runtime: was.runtime, prefer: was.name, strict: saved } : asked;
     const dead = had?.park ? this.deadHolderOf(had.park) : null;
     const waking = had && parked ? this.wakeToAdd(parkRef(had.row, parked), parked, dead, name, lane.id) : null;
     try {
@@ -2011,21 +2014,24 @@ export class Registry {
   }
 
   /**
-   * Refuses a claim for a phone that a row beside the lane's own already has under its platform's name, and one for another
-   * platform than the lane's own phone, while that was put away by itself.
+   * Refuses a claim for a phone that a row beside the lane's own already has under its platform's name, and one in a lane
+   * whose own phone was put away by itself: a claim can't tell whether that phone is still as it was left, and what brings it
+   * back does.
    */
   private refuseTakenName(laneId: string, device: DeviceRequest | null): void {
+    if (!device) return;
     const db = this.store.db;
-    if (!device || db.prepare('SELECT 1 FROM devices WHERE claim_id = ?').get(laneId)) return;
-    const own = readPhonePark(db, laneId)?.restarts.device;
-    if (own && own.platform !== device.platform) {
+    const taken = besideRows(db, laneId).find(r => text(r, 'on_name') === device.platform);
+    if (!taken && readPhonePark(db, laneId)) {
+      const platform = this.phoneOf(laneId)?.platform ?? 'android';
+      const back = `${CLI} look --on ${platform}   (brings ${platform} back, and says what was lost if anything was)`;
+      const adds = `${CLI} up --platform ${device.platform}   (adds ${device.platform} beside it), or `;
       throw new UsageError(
-        `lane ${laneId} has ${own.name} as ${own.platform}, which was put away; nothing was changed`,
-        `${CLI} up --platform ${device.platform}   (adds ${device.platform} beside it), or ${CLI} claim --boot --platform ${own.platform}   (brings ${own.platform} back)`,
+        `lane ${laneId} has ${platform}, which was put away and is not back in full, and claim can't bring it back; nothing was changed`,
+        `${device.platform === platform ? '' : adds}${back}`,
       );
     }
-    const taken = besideRows(db, laneId).find(r => text(r, 'on_name') === device.platform);
-    if (!taken) return;
+    if (!taken || db.prepare('SELECT 1 FROM devices WHERE claim_id = ?').get(laneId)) return;
     const phone = this.phoneOf(text(taken, 'id'));
     throw new UsageError(
       `lane ${laneId} already has ${phone ? phone.name : 'a phone'} as ${device.platform}; nothing was changed`,
@@ -2912,7 +2918,15 @@ export class Registry {
     return `${CLI} release${tie ? ` --on ${tie.name}` : ''}   (run by the session holding lane ${lane}, in ${text(row, 'worktree')})`;
   }
 
-  private poolBusy(wait: Wait, request: LaneRequest): Refusal {
+  /** The command that asks for a device again and waits: for a phone that was put away, which no claim brings back, a call on it. */
+  private waitAgain({ place }: ClaimRequest, waits: string): string {
+    const away = place && this.screens(place.lane.id).some(s => s.name === place.name && s.park?.phone);
+    return away
+      ? `${CLI} look --on ${place.name}   (asks for ${place.name} again, and waits in line for it)`
+      : `${CLI} claim --timeout 1800   (${waits})`;
+  }
+
+  private poolBusy(wait: Wait, request: ClaimRequest): Refusal {
     const waited = request.waitMs > 0 ? `waited ${formatAge(request.waitMs)} in the queue` : 'did not wait (--timeout 0)';
     const named =
       wait.holders.length > 0
@@ -2926,10 +2940,13 @@ export class Registry {
       [
         ...(wait.onlyRuns
           ? [
-              `${CLI} claim --timeout 1800   (wait up to 30 minutes: each run gives its borrowed ${NOUN[wait.platform]}s back when it ends)`,
+              this.waitAgain(
+                request,
+                `wait up to 30 minutes: each run gives its borrowed ${NOUN[wait.platform]}s back when it ends`,
+              ),
             ]
           : [
-              `${CLI} claim --timeout 1800   (wait up to 30 minutes for a slot)`,
+              this.waitAgain(request, 'wait up to 30 minutes for a slot'),
               `${CLI} release   (run by a holder's session, in its folder)`,
             ]),
         `set "${cap}": ${String(poolCap(this.config, wait.platform) + 1)} or "memoryBudgetGB": ${String(Math.ceil((this.config.memoryBudgetMb + DEVICE_MEMORY_MB[wait.platform]) / 1000))} in ${configPath(this.dir)}   (allow one more ${NOUN[wait.platform]})`,
@@ -2937,7 +2954,7 @@ export class Registry {
     );
   }
 
-  private poolChanging(request: LaneRequest, since: number, started: number): Refusal {
+  private poolChanging(request: ClaimRequest, since: number, started: number): Refusal {
     const now = this.clock.now();
     const ends = this.store.db
       .prepare('SELECT * FROM history WHERE seq > ? AND device IS NOT NULL ORDER BY seq')
@@ -2956,10 +2973,7 @@ export class Registry {
       'pool-busy',
       `the device pool kept changing while this claim looked at it: during each of its last two listings a device went back to the pool, and that listing may show it in an old state; ${waited}`,
       ends.length > 0 ? ends : [{ who: 'no lane the registry can see', folder: this.dir, since: formatTime(now) }],
-      [
-        `${CLI} claim --timeout 1800   (keep looking for up to 30 minutes)`,
-        `${CLI} status   (the lanes on this Mac and their devices)`,
-      ],
+      [this.waitAgain(request, 'keep looking for up to 30 minutes'), `${CLI} status   (the lanes on this Mac and their devices)`],
     );
   }
 
@@ -3993,7 +4007,8 @@ export class Registry {
    * `idleSince`, no hold keeps it up, and nobody else is parking or waking it; `dead` is the holder of an earlier park
    * or wake that was proven gone before this call. With `owner-gone` instead of a time, the lane is parked while a check
    * has its owner as gone and nothing has begun to end it, however lately it was used. A row's phone alone is put away when
-   * it is `asked` for, while the lane is awake. Null when it is not to be parked now.
+   * it is `asked` for, while the lane is awake. One that was put away by itself, and whose way back a process that ended
+   * partway left open, stays so. Null when it is not to be parked now.
    */
   beginPark(
     ref: ParkRef,
@@ -4025,7 +4040,11 @@ export class Registry {
       const alone = ref.phone ? null : readPhonePark(db, ref.id);
       if (alone && alone.state !== 'parked') {
         if (!this.isHeldBy(alone, stuck)) return null;
-        dropPhonePark(db, ref.id);
+        if (alone.restarts.device === null) dropPhonePark(db, ref.id);
+        else {
+          const problems = ['the process that was bringing it back ended partway'];
+          this.setPark({ ...ref, phone: true }, { ...alone, state: 'parked', holder: null, attempt: null, problems });
+        }
       }
       this.setPark(ref, {
         state: 'parking',

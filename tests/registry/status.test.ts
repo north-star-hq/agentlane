@@ -8,6 +8,7 @@ import { runRegistryCommand } from '../../src/registry-cli.ts';
 import { describeStart } from '../../src/processes.ts';
 import { formatTime } from '../../src/registry/format.ts';
 import { databasePath } from '../../src/registry/paths.ts';
+import { readScreens } from '../../src/registry/registry.ts';
 import { SHARED_IDLE_MS, SHARED_STOP_RETRY_MS } from '../../src/registry/shared.ts';
 import type { LaneRef, PoolDeviceStatus, ProcessState } from '../../src/registry/types.ts';
 import { sharedLog, startSharedForLane, stopUnneededShared } from '../../src/up/shared.ts';
@@ -313,6 +314,27 @@ test('status and lanes --json read a 0.5.x registry as it is: no shared services
     } finally {
       db.close();
     }
+  } finally {
+    w.close();
+  }
+});
+
+test('status and every read of a lane take a list that has named phones and nothing about one put away', async () => {
+  const w = world();
+  try {
+    const { lane } = await w.registry().claim(w.request(w.procs.owner(), w.folder('a')));
+    await w.registry().addScreen({ id: lane.id, token: lane.token }, { name: 'android', device: { platform: 'android' } });
+    const db = new DatabaseSync(databasePath(w.dir));
+    db.exec('DROP TRIGGER put_away_claimed; DROP TRIGGER put_away_lent; DROP TABLE put_away');
+    db.close();
+    assert.match(await run(w, 'status'), /^ +android +running /m);
+    assert.deepEqual(
+      readScreens(w.dir, lane.id).map(s => [s.name, s.state]),
+      [
+        ['ios', 'running'],
+        ['android', 'running'],
+      ],
+    );
   } finally {
     w.close();
   }

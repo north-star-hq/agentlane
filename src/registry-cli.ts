@@ -141,8 +141,9 @@ export const REGISTRY_HELP: UsageGroup<(typeof REGISTRY_COMMANDS)[number]> = {
              phone as its own: a call that names it brings it back, on the same screen. When another
              lane used that emulator meanwhile, the phone comes back as up leaves it, and the answer
              says what was lost. Nothing on the phone goes on while it is away, a background job
-             neither. Refused while a command, a wait, a recording or up uses the phone. An iPhone
-             and a browser can't be saved like this; for those there is release --on.
+             neither. Refused while a command, a wait, a recording or up uses the phone, or when
+             that can't be read. An adb or maestro started without exec isn't seen, and is cut off.
+             An iPhone and a browser can't be saved like this; for those there is release --on.
                --on <name>           the phone to put away; not needed for a lane's only phone
                --worktree <dir>      the folder whose lane to use (default: this git worktree)
                --json                print what it did as JSON
@@ -347,8 +348,12 @@ function screenLine({ name, app, state, device, deviceState, browser, alone }: S
   const kind = `${device.name} (${device.deviceTypeName}, ${device.runtimeName})`;
   if (state === 'running') return `${head}  ${kind} ${device.serial ?? device.id}  ${deviceState ?? ''}`;
   if (alone?.state === 'parked') {
-    const how = alone.used ? 'as up leaves it, since another lane or run used its emulator' : 'on the same screen';
-    return `${head}  ${kind} saved by park ${formatTime(alone.since)} (${formatAge(now - alone.since)} ago); the next use of ${name} brings it back, ${how}`;
+    const how = alone.used
+      ? 'without the screen it had, since another lane or run used its emulator'
+      : alone.known
+        ? 'on the screen it had if its emulator saved that'
+        : 'without the screen it had, which could not be read';
+    return `${head}  ${kind} by park ${formatTime(alone.since)} (${formatAge(now - alone.since)} ago); the next use of ${name} brings it back, ${how}`;
   }
   return `${head}  ${kind} went back to the pool; the next use of ${name} brings a phone back`;
 }

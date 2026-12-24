@@ -55,7 +55,10 @@ const MEMORY_ADDITIONS = ['running_memory'];
 const TEMPLATE_ADDITIONS = ['device_templates', 'lane_starts'];
 
 /** What a registry only 0.8.0 or earlier has opened lacks of phones and browsers by name; status reads each lane as having only its own. */
-const SCREEN_ADDITIONS = ['lane_screens', 'put_away'];
+const SCREEN_ADDITIONS = ['lane_screens'];
+
+/** What a registry lacks that no agentlane with `park --on` has opened; status reads each phone in it as not put away. */
+const PUT_AWAY_ADDITIONS = ['put_away'];
 
 /** What a registry only 0.8.0 or earlier has opened lacks of whose app data each device holds, which status doesn't show. */
 const HANDS_ADDITIONS = ['device_hands', 'device_hands.claim_id'];
@@ -66,6 +69,7 @@ const READ_WITHOUT = [
   ...MEMORY_ADDITIONS,
   ...TEMPLATE_ADDITIONS,
   ...SCREEN_ADDITIONS,
+  ...PUT_AWAY_ADDITIONS,
   ...HANDS_ADDITIONS,
 ];
 
@@ -173,7 +177,12 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
             serial: null,
           }));
     const deviceState = platform !== 'web' && row.device ? stateOf(row.device.platform, row.device.id) : null;
-    const alone = park?.phone ? { state: park.state, since: park.parkedAt ?? park.since, used: park.phone.used } : null;
+    const alone = park?.phone && {
+      state: park.state,
+      since: park.parkedAt ?? park.since,
+      used: park.phone.used,
+      known: park.restarts.screen !== undefined,
+    };
     const problems = own && !alone ? [] : (park?.problems ?? []).map(p => p.replaceAll(`lane ${row.id}`, `lane ${lane}`));
     const browser = platform === 'web' ? row.browser : null;
     return { name, platform, app, own, state, problems, device, deviceState, browser, ...(alone ? { alone } : {}) };
