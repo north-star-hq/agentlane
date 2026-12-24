@@ -87,7 +87,7 @@ export interface CallInWords {
  */
 export function unchosen(
   choice: Exclude<Choice, { kind: 'chosen' | 'none' }>,
-  lane: { id: string; screens: readonly LaneScreen[]; need: ScreenKind },
+  lane: { id: string; screens: readonly LaneScreen[]; need: ScreenKind; takesAll: boolean },
   { what, again }: CallInWords,
   add: (name: string | null) => string,
 ): UsageError {
@@ -98,7 +98,7 @@ export function unchosen(
     case 'unnamed':
       return new UsageError(
         `${what} needs a name here: lane ${lane.id} has ${named(choice.fit)}; ${UNTOUCHED}`,
-        instead(choice.fit),
+        again([...new Set(choice.fit.map(({ name }) => name)), ...(lane.takesAll ? [ALL_ON_NAME] : [])]),
       );
     case 'several':
       return (

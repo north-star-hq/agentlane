@@ -22,6 +22,9 @@ export const WEB_URL_ENV = envName('WEB_URL');
 export const EVIDENCE_ENV = envName('EVIDENCE');
 /** For the hooks `up` runs: the name of the phone or browser it brings up, as `--on` takes it. */
 export const ON_ENV = envName('ON');
+export const PLATFORM_ENV = envName('PLATFORM');
+/** For a flow under `run`: the app id `up` installed on its phone. */
+export const APP_ID_ENV = envName('APP_ID');
 /**
  * For a command under `exec --devices`: the devices it has, the lane's own first, separated by commas, each as
  * AGENTLANE_DEVICE names the lane's own: a simulator's UDID or an emulator's adb serial.
@@ -77,8 +80,8 @@ export function laneVariables(
   const vars: Record<string, string> = { [envName('LANE')]: lane.id };
   if (lane.token !== undefined) vars[LANE_TOKEN_ENV] = lane.token;
   vars[envName('WORKTREE')] = lane.worktree;
-  if (config?.platform === WEB_PLATFORM) vars[envName('PLATFORM')] = WEB_PLATFORM;
-  else if (lane.device) vars[envName('PLATFORM')] = lane.device.platform;
+  if (config?.platform === WEB_PLATFORM) vars[PLATFORM_ENV] = WEB_PLATFORM;
+  else if (lane.device) vars[PLATFORM_ENV] = lane.device.platform;
   if (lane.device) vars[envName('DEVICE')] = lane.device.serial ?? lane.device.id;
   for (const p of lane.ports) vars[portVariable(p.service)] = String(p.port);
   for (const type of BUILT_IN_SERVICE_TYPES) {

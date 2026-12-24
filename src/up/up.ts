@@ -159,7 +159,7 @@ import {
   restartForServices,
   slimPlan,
 } from './simulator.ts';
-import { inTurn } from './turns.ts';
+import { inTurn, type SetupTurn } from './turns.ts';
 import { LANE_WAIT_MS, settleWake, takeLane, type LaneEntry, type WakeHandle } from './wake.ts';
 import { bringBackBeside, bringBackOwn, bringBackRest } from './waker.ts';
 
@@ -184,6 +184,12 @@ export interface UpOptions {
   waking?: boolean | undefined;
   /** The app stamp an earlier `up` of this same wake wrote, which this one keeps while the lane still holds its device. */
   stampOfWake?: AppStamp | undefined;
+  /** Called once this has its phone or browser from the registry, or has ended. */
+  placed?: (() => void) | undefined;
+  /** Called when this has to wait for its phone or browser, in line or for another call. */
+  waits?: (() => void) | undefined;
+  /** Set for one of several `up`s of one call: which of them runs the setup hook. Each says its name on every line. */
+  among?: SetupTurn | undefined;
 }
 
 export interface StepTime {
@@ -1159,6 +1165,8 @@ interface Wanted {
   services: readonly ServiceConfig[];
   /** Null for the project's data alone. */
   aim: Aim | null;
+  /** Called once the phone is this lane's, before it boots. */
+  placed: () => void;
 }
 
 /**
@@ -1168,7 +1176,7 @@ interface Wanted {
  */
 async function place(
   registry: Registry,
-  { owner, worktree, projectRoot, waitMs, services, aim }: Wanted,
+  { owner, worktree, projectRoot, waitMs, services, aim, placed }: Wanted,
   held: Held | null,
   made: (lane: LaneRef | null) => void,
 ): Promise<Placed> {
@@ -1179,6 +1187,10 @@ async function place(
     deviceType: mobile.app.device.type,
     runtime: mobile.app.device.runtime,
     strict: mobile.app.device.strict,
+    prepare: () => {
+      placed();
+      return Promise.resolve([]);
+    },
   };
   const browser = web && { driver: web.browser.driver };
   const request = {
@@ -1276,6 +1288,10 @@ interface Attempt {
   beside: string | null;
   /** The lane this up found parked, and the name of the phone or browser it brought back itself; null for one that was awake. */
   parked: { lane: Lane; except: string } | null;
+  /** This up has its phone or browser. */
+  placed: () => void;
+  /** The lane's other phones and browsers coming back, once this has its own; null for a lane that was awake. */
+  others: Promise<void> | null;
 }
 
 /** Records that this process is bringing a lane up, so that no template is made beside it, until the call it returns. */
@@ -1334,27 +1350,36 @@ export async function up(deps: EnvDeps, options: UpOptions): Promise<UpResult> {
     endStart: null,
     beside: null,
     parked: null,
+    placed: () => {
+      options.placed?.();
+      const { parked } = attempt;
+      if (!parked) return;
+      attempt.parked = null;
+      const say = (line: string) => {
+        deps.log(`${TOOL} up: ${line}`);
+      };
+      attempt.others = bringBackBeside(deps, parked.lane, say, { except: parked.except });
+      attempt.others.catch(() => undefined);
+    },
+    others: null,
   };
   let result: UpResult;
   try {
     result = await attemptUp(deps, options, attempt);
   } catch (error) {
     noteFailed(deps, attempt);
+    await attempt.others?.catch(() => undefined);
     if (attempt.beside !== null && error instanceof Error) besideOthers.set(error, besideOthers.get(error) ?? attempt.beside);
     throw error;
   } finally {
     attempt.endStart?.();
+    options.placed?.();
+    options.among?.over();
   }
   if (attempt.dir !== null && attempt.platform !== null) {
     upEnded(attempt.dir, attempt.platform, attempt.me, result.doctor.ok, deps.clock.now());
   }
-  if (attempt.parked) {
-    const { lane, except } = attempt.parked;
-    const say = (line: string) => {
-      deps.log(`${TOOL} up: ${line}`);
-    };
-    await bringBackBeside(deps, lane, say, { except });
-  }
+  await attempt.others;
   deps.passBy?.();
   return result;
 }
@@ -1480,7 +1505,9 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
   attempt.platform = config.platform;
   attempt.dir = rowDirNow();
   const others = (held?.screens ?? []).filter(s => s.name !== aim?.name);
-  const named = aim !== null && others.length > 0 && (!goesOnOwnRow(aim, held?.screens ?? []) || others.some(s => !s.own));
+  const named =
+    aim !== null &&
+    (options.among !== undefined || (others.length > 0 && (!goesOnOwnRow(aim, held?.screens ?? []) || others.some(s => !s.own))));
   if (aim && named) {
     attempt.beside = aim.name;
     run.prefix = `${aim.name}: `;
@@ -1534,6 +1561,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     ...(deps.passBy ? { sweepSoon: deps.passBy } : {}),
     onWait: wait => {
       run.say(describeWait(wait));
+      options.waits?.();
     },
   });
   const woken: WakeHandle[] = [];
@@ -1621,7 +1649,8 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
             if (made.lane) releaseUnshared(registry, made.lane, owner);
           });
           try {
-            const wanted = { owner, worktree: folder.worktree, projectRoot: folder.projectRoot, waitMs: options.waitMs };
+            const { waitMs } = options;
+            const wanted = { owner, worktree: folder.worktree, projectRoot: folder.projectRoot, waitMs, placed: attempt.placed };
             return await claiming(async () => {
               const lane = held && registry.rowOf(held.lane);
               const there = lane && { lane, screens: registry.screens(lane.id) };
@@ -1640,6 +1669,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
         leftParked = error;
         throw error;
       });
+    attempt.placed();
     for (const note of placed.notes) run.say(note);
     if (placed.created && Object.values(config.setup ?? {}).includes('open')) {
       run.say(
@@ -1716,10 +1746,16 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     };
     const setup = options.setup ? config.hooks.setup : undefined;
     const bootingWithSetup = setup !== undefined && target ? startBoot(target) : null;
+    const runsSetup =
+      setup !== undefined &&
+      (await (options.among?.mine() ?? Promise.resolve(true)).catch(async (error: unknown) => {
+        if (bootingWithSetup) await bootingWithSetup;
+        throw error;
+      }));
     const { boots: booting } = await turn(async () => {
       try {
-        if (setup !== undefined) {
-          await run.step(
+        if (runsSetup) {
+          const setUp = run.step(
             'setup',
             () =>
               runSetupHook('up', deps, config, setup, (command, onStart) =>
@@ -1727,6 +1763,11 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
               ),
             () => 'the setup hook ran',
           );
+          setUp.then(
+            () => options.among?.ran(),
+            (error: unknown) => options.among?.ran(error instanceof Error ? error : new Error(String(error))),
+          );
+          await setUp;
         }
         await run.step(
           'build preconditions',

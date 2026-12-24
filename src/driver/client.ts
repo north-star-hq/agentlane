@@ -55,6 +55,8 @@ export interface EngineTarget {
     | 'callTimeouts'
     | 'runnerStartupMs'
   >;
+  /** How long to wait for an answer, in place of the operation's own limit. */
+  answerWithinMs?: number;
   /** For judging whether a release in progress still runs; the system's process table when absent. */
   processes?: ProcessTable;
 }
@@ -359,7 +361,7 @@ export async function callEngine(
 ): Promise<EngineResponse> {
   const paths = enginePaths(target.stateDir, target.lane.id);
   const full = { ...request, on: phoneOf(target).name, lane: refOf(target.lane) } as EngineRequest;
-  const timeoutMs = laneTimeoutMs(target.lane, full.op);
+  const timeoutMs = target.answerWithinMs ?? laneTimeoutMs(target.lane, full.op);
   await replaceOlder(target);
   for (let round = 0; round < ROUNDS; round++) {
     refuseWhileReleasing(target, paths);

@@ -1,13 +1,26 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { lookAtBrowser, screenshotBrowser, type BrowserScreenTarget } from '../browser/screen.ts';
+import { screenshotBrowser, type BrowserScreenTarget } from '../browser/screen.ts';
 import { realBrowserTools, type BrowserTools } from '../browser/tools.ts';
 import { callEngine, type EngineTarget } from '../driver/client.ts';
-import { browserRow, enterCallerLane, resolveCallerLane } from '../driver/caller.ts';
+import {
+  aimAtScreen,
+  browserRow,
+  enterCallerLane,
+  onEach,
+  resolveCallerLanes,
+  severalFailed,
+  whileWaiting,
+  type CallerLane,
+  type Waking,
+} from '../driver/caller.ts';
 import { messageOf } from '../driver/errors.ts';
 import type { EngineResponse } from '../driver/engine.ts';
+import { flowEnvs, readFlowEnv, type FlowEnv } from '../driver/flow-env.ts';
 import type { LookArgs, RunArgs, ScreenshotArgs } from '../driver/session.ts';
+import { lookAtPage, lookAtPhone, WAIT_SECONDS, waitOf, type Wait } from '../driver/wait.ts';
 import { CLI, TOOL } from '../name.ts';
+import { namesIn } from '../on-names.ts';
 import { aimedOn, fromIt, oneCall } from '../printed.ts';
 import type { ProcessTable } from '../processes.ts';
 import { resolveOwner, type Owner } from '../registry/owner.ts';
@@ -22,10 +35,9 @@ export interface ToolDefinition {
   annotations: Record<string, unknown>;
 }
 
-const ON = {
-  type: 'string',
-  description: 'Which phone or browser, by name: ios, android, web. Needed only when the lane has several.',
-};
+const WHICH = 'Which phone or browser, by name: ios, android, web. Needed only when the lane has several.';
+const ON_READ = { type: 'string', description: `${WHICH} Reads several at once with commas, or all.` };
+const ON_ACT = { type: 'string', description: `${WHICH} Runs on several at once with commas: ios,android.` };
 
 export const TOOLS: ToolDefinition[] = [
   {
@@ -42,7 +54,16 @@ export const TOOLS: ToolDefinition[] = [
         depth: { type: 'integer', minimum: 1, description: 'How many levels of elements to show.' },
         bounds: { type: 'boolean', description: "Add each element's bounds in points, [x1,y1][x2,y2]. Simulator only." },
         browser: { type: 'boolean', description: "Read the lane's browser, when the lane holds a simulator as well." },
-        on: ON,
+        on: ON_READ,
+        waitFor: {
+          type: 'string',
+          description: 'Answer once this id or text is on screen; fails, with the screen, when time runs out.',
+        },
+        timeoutSeconds: {
+          type: 'number',
+          minimum: 0,
+          description: `How long waitFor waits; ${String(WAIT_SECONDS)} by default.`,
+        },
       },
       additionalProperties: false,
     },
@@ -65,8 +86,12 @@ export const TOOLS: ToolDefinition[] = [
         file: { type: 'string', description: "A flow file instead, absolute or relative to the lane's folder." },
         appId: { type: 'string', description: 'The bundle id for YAML without a header.' },
         quick: { type: 'boolean', description: 'Tap without waiting for the screen to settle; for exploring, not for proof.' },
-        env: { type: 'object', additionalProperties: { type: 'string' }, description: 'Flow variables, read as ${NAME}.' },
-        on: ON,
+        env: {
+          type: 'object',
+          additionalProperties: { type: 'string' },
+          description: 'Flow variables, read as ${NAME}. "ios:NAME" sets one for that phone alone.',
+        },
+        on: ON_ACT,
       },
       additionalProperties: false,
     },
@@ -89,7 +114,7 @@ export const TOOLS: ToolDefinition[] = [
           required: ['x', 'y', 'width', 'height'],
           additionalProperties: false,
         },
-        on: ON,
+        on: ON_READ,
       },
       additionalProperties: false,
     },
@@ -151,9 +176,9 @@ function onlyKeys(tool: string, args: Record<string, unknown>): void {
 }
 
 /** The names a call gives; an empty one counts as none, since some agents fill in every field. */
-function namesIn(args: Record<string, unknown>): string[] {
+function namesGiven(args: Record<string, unknown>): string[] {
   const on = optional(args, 'on', isString, "a phone's or browser's name");
-  return on === undefined || on === '' ? [] : [on];
+  return on === undefined || on === '' ? [] : namesIn(on);
 }
 
 /** How the answer to a call that leaves open which phone or browser it is for says to make it again. */
@@ -178,6 +203,20 @@ export function lookArgs(args: Record<string, unknown>): LookArgs {
   return out;
 }
 
+/** What a `look` waits for; an empty text counts as nothing, as an empty name does. */
+function waitIn(args: Record<string, unknown>): Wait | null {
+  const text = optional(args, 'waitFor', isString, 'a string');
+  const seconds = optional(args, 'timeoutSeconds', isNumber, 'a number') ?? WAIT_SECONDS;
+  if (text === undefined || text === '') return null;
+  return waitOf(text, seconds, { option: 'waitFor', limit: `timeoutSeconds ${String(seconds)}` });
+}
+
+function flowEnvIn(args: Record<string, unknown>): FlowEnv {
+  const { env = {} } = args;
+  if (!isRecord(env) || !Object.values(env).every(isString)) bad('env must map variable names to strings');
+  return readFlowEnv(Object.entries(env as Record<string, string>));
+}
+
 export function runArgs(args: Record<string, unknown>, base: string): RunArgs {
   onlyKeys('run', args);
   const out: RunArgs = {};
@@ -191,11 +230,6 @@ export function runArgs(args: Record<string, unknown>, base: string): RunArgs {
   if (appId !== undefined) out.appId = appId;
   const quick = optional(args, 'quick', isBoolean, 'true or false');
   if (quick !== undefined) out.quick = quick;
-  const env = args.env;
-  if (env !== undefined) {
-    if (!isRecord(env) || !Object.values(env).every(isString)) bad('env must map variable names to strings');
-    out.env = env as Record<string, string>;
-  }
   return out;
 }
 
@@ -226,14 +260,15 @@ export function contentOf(response: EngineResponse): ToolResult {
   return response.ok ? { content } : { content, isError: true };
 }
 
-async function browserLook(target: BrowserScreenTarget, args: LookArgs): Promise<ToolResult> {
-  if (args.bounds === true) bad("bounds are a simulator's; the lane's browser is read by role, ref and name");
-  const page = await lookAtBrowser(target, {
-    ...(args.interactiveOnly === undefined ? {} : { interactiveOnly: args.interactiveOnly }),
-    ...(args.within === undefined ? {} : { within: args.within }),
-    ...(args.depth === undefined ? {} : { depth: args.depth }),
-  });
-  return { content: [{ type: 'text', text: page.text }] };
+async function browserLook(
+  target: BrowserScreenTarget,
+  { bounds, ...options }: LookArgs,
+  wait: Wait | null,
+  still: () => void,
+): Promise<ToolResult> {
+  if (bounds === true) bad("bounds are a simulator's; the lane's browser is read by role, ref and name");
+  const { ok, text } = await lookAtPage(target, options, wait, still);
+  return { content: [{ type: 'text', text }], ...(ok ? {} : { isError: true }) };
 }
 
 async function browserScreenshot(target: BrowserScreenTarget, args: ScreenshotArgs): Promise<ToolResult> {
@@ -252,7 +287,7 @@ function errorResult(error: unknown): ToolResult {
   return { content: [{ type: 'text', text: `${aimedOn() ?? TOOL}: ${messageOf(error)}` }], isError: true };
 }
 
-/** The answer starting with the name of the phone or browser it came from, ahead of an image too. */
+/** The answer starting with the name of the phone or browser it came from, ahead of an image too; as it is, for several. */
 function named({ content, ...rest }: ToolResult): ToolResult {
   const name = aimedOn();
   if (name === null) return { ...rest, content };
@@ -261,33 +296,47 @@ function named({ content, ...rest }: ToolResult): ToolResult {
   return { ...rest, content: [{ type: 'text', text: `${name}:` }, ...content] };
 }
 
+/**
+ * The answers of a call on several, each under its name, in the order named. All the text comes first, in one piece, since
+ * an agent may be shown no more than that of a call that failed; the pictures follow, each after its name.
+ */
+function together(tool: string, answers: readonly { name: string; result: ToolResult }[]): ToolResult {
+  const names = answers.map(({ name }) => name);
+  const failed = answers.flatMap(({ name, result }) => (result.isError ? [name] : []));
+  const texts = answers.map(({ result }) => result.content.flatMap(c => (c.type === 'text' ? [c.text] : [])).join('\n'));
+  const pictures = answers.flatMap(({ name, result }): ToolContent[] =>
+    result.content.flatMap(c => (c.type === 'image' ? [{ type: 'text', text: `${name}:` }, c] : [])),
+  );
+  const summary = failed.length > 0 ? [`${severalFailed(tool, failed, names)}.`] : [];
+  const content: ToolContent[] = [{ type: 'text', text: [...summary, ...texts].join('\n\n') }, ...pictures];
+  return failed.length > 0 ? { content, isError: true } : { content };
+}
+
 /** The MCP tools' handler. It resolves the owner once, and the lane on every call, so a new lane is picked up. */
 export function createToolHandler(context: ToolContext): (name: string, args: Record<string, unknown>) => Promise<ToolResult> {
   const { env, cwd, processes } = context;
   let owner: Owner | undefined;
   let toucher: LaneToucher | undefined;
-  const answer = async (name: string, args: Record<string, unknown>, say: (line: string) => void): Promise<ToolResult> => {
-    owner ??= resolveOwner(env, processes);
-    const reads = name === 'look' || name === 'screenshot';
-    const asked = reads && optional(args, 'browser', isBoolean, 'true or false') === true;
-    const called = resolveCallerLane({
-      env,
-      cwd,
-      processes,
-      owner,
-      need: !reads ? 'device' : asked ? 'browser' : 'either',
-      on: namesIn(args),
-      words: { what: name, again: names => again(name, names) },
-      counts: true,
-    });
-    const entered = await enterCallerLane(called, {
-      processes,
-      wake: context.wake,
-      log: line => process.stderr.write(`${TOOL}: ${line}\n`),
-      say,
-    });
-    const { stateDir, lane } = entered;
-    const web = browserRow(entered);
+  /** The tool's work on one phone or browser, once what the call gives is found right. */
+  const workOf = (name: string, args: Record<string, unknown>, called: readonly [CallerLane, ...CallerLane[]]) => {
+    if (name === 'run') {
+      const flow = runArgs(args, called[0].lane.worktree);
+      const envs = flowEnvs(called, flowEnvIn(args), flow.appId);
+      return async ({ stateDir, screen: { row } }: CallerLane): Promise<ToolResult> => {
+        const label = aimedOn();
+        const run = { ...flow, env: envs.get(row.id) ?? {}, ...(label === null ? {} : { label }) };
+        return contentOf(await callEngine({ stateDir, lane: row, env }, { op: 'run', args: run }));
+      };
+    }
+    return (one: CallerLane) => read(name, args, one);
+  };
+  const read = async (name: string, args: Record<string, unknown>, called: CallerLane): Promise<ToolResult> => {
+    const { stateDir, lane } = called;
+    const web = browserRow(called);
+    const target: EngineTarget = { stateDir, lane: called.screen.row, env };
+    const wait = name === 'look' ? waitIn(args) : null;
+    const waiting = (work: (still: () => void) => Promise<ToolResult>) =>
+      wait ? whileWaiting(called, processes, `look waited for ${JSON.stringify(wait.text)}`, work) : work(() => undefined);
     if (web) {
       toucher ??= new LaneToucher({ dir: stateDir, processes }, context.touchRetryMs);
       toucher.touch({ id: lane.id, token: lane.token }, `${name}: browser`);
@@ -299,15 +348,43 @@ export function createToolHandler(context: ToolContext): (name: string, args: Re
         on: aimedOn(),
       };
       return name === 'look'
-        ? await browserLook(browser, lookArgs(args))
+        ? waiting(still => browserLook(browser, lookArgs(args), wait, still))
         : await browserScreenshot(browser, screenshotArgs(args));
     }
-    const target: EngineTarget = { stateDir, lane: entered.screen.row, env };
-    if (name === 'look') return contentOf(await callEngine(target, { op: 'look', args: lookArgs(args) }));
-    if (name === 'screenshot') return contentOf(await callEngine(target, { op: 'screenshot', args: screenshotArgs(args) }));
-    const label = aimedOn();
-    const run = { ...runArgs(args, lane.worktree), ...(label === null ? {} : { label }) };
-    return contentOf(await callEngine(target, { op: 'run', args: run }));
+    if (name === 'look') return waiting(async still => contentOf(await lookAtPhone(target, lookArgs(args), wait, still)));
+    return contentOf(await callEngine(target, { op: 'screenshot', args: screenshotArgs(args) }));
+  };
+  const answer = async (name: string, args: Record<string, unknown>, say: (line: string) => void): Promise<ToolResult> => {
+    owner ??= resolveOwner(env, processes);
+    const reads = name === 'look' || name === 'screenshot';
+    const asked = reads && optional(args, 'browser', isBoolean, 'true or false') === true;
+    const called = resolveCallerLanes({
+      env,
+      cwd,
+      processes,
+      owner,
+      need: !reads ? 'device' : asked ? 'browser' : 'either',
+      on: namesGiven(args),
+      takesAll: reads,
+      words: { what: name, again: names => again(name, names) },
+      counts: true,
+    });
+    const waking: Waking = {
+      processes,
+      wake: context.wake,
+      log: line => process.stderr.write(`${TOOL}: ${line}\n`),
+      say,
+    };
+    const work = workOf(name, args, called);
+    if (called.length === 1) {
+      aimAtScreen(called[0]);
+      return work(await enterCallerLane(called[0], waking));
+    }
+    const results = await onEach(called, waking, async one => named(await work(one)), errorResult);
+    return together(
+      name,
+      results.map((result, at) => ({ name: called[at]?.screen.name ?? '', result })),
+    );
   };
   const call = async (name: string, args: Record<string, unknown>): Promise<ToolResult> => {
     const notes: ToolContent[] = [];

@@ -1,3 +1,4 @@
+import { containsText } from './contains.ts';
 import { elementsOf, type Element } from './elements.ts';
 import { area, formatBounds, INTERACTIVE_ROLES, type ReadableScreen, type Rect, type ScreenRead } from './tree.ts';
 
@@ -68,6 +69,29 @@ function matchesWithin(element: Element, within: string): boolean {
   if (element.node.id === within) return true;
   const target = within.toLowerCase();
   return [element.node.label, element.node.text].some(value => value.toLowerCase() === target);
+}
+
+/** The element `within` names and everything in it; null when nothing on screen has that id or label. */
+function subtree(all: readonly Element[], within: string): Element[] | null {
+  const root = all.find(element => matchesWithin(element, within));
+  if (!root) return null;
+  const inside = new Set<number>([root.index]);
+  for (const element of all) if (element.parent !== undefined && inside.has(element.parent)) inside.add(element.index);
+  return all.filter(element => inside.has(element.index));
+}
+
+/** The first element on screen, in `within` when given, with the id `wanted` or that text in it, in words; null with none. */
+export function elementShowing(read: ScreenRead, wanted: string, within?: string): string | null {
+  if (!read.readable) return null;
+  const all = elementsOf(read);
+  const scope = within === undefined ? all : (subtree(all, within) ?? []);
+  const shows = ({ node, placement }: Element) =>
+    placement === 'on' &&
+    (node.id === wanted ||
+      node.id.slice(node.id.lastIndexOf('/') + 1) === wanted ||
+      [node.label, node.text, node.value, node.hint].some(text => containsText(text, wanted)));
+  const element = scope.find(shows);
+  return element ? describeElement(element) : null;
 }
 
 function isStatusBar(element: Element, read: ReadableScreen): boolean {
@@ -183,15 +207,9 @@ export function look(read: ScreenRead, options: LookOptions = {}, sparseness?: S
 
   let scope = all;
   if (options.within !== undefined) {
-    const within = options.within;
-    const root = all.find(element => matchesWithin(element, within));
-    if (root) {
-      const inside = new Set<number>([root.index]);
-      for (const element of all) if (element.parent !== undefined && inside.has(element.parent)) inside.add(element.index);
-      scope = all.filter(element => inside.has(element.index));
-    } else {
-      notes.push(`Nothing on screen has the id or label ${JSON.stringify(within)}; showing the whole screen.`);
-    }
+    const inside = subtree(all, options.within);
+    if (inside) scope = inside;
+    else notes.push(`Nothing on screen has the id or label ${JSON.stringify(options.within)}; showing the whole screen.`);
   }
 
   const screenArea = area(read.screen);
