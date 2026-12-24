@@ -1,7 +1,7 @@
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { formatAge, formatTime } from '../registry/format.ts';
 import { describeOwner, isProven } from '../registry/owner.ts';
-import type { DeviceState, LaneStatus, PoolDeviceStatus } from '../registry/types.ts';
+import type { ClaimedBrowser, DeviceState, LaneStatus, PoolDeviceStatus } from '../registry/types.ts';
 import type { Aim, AimedCommand, BrowserDriver, DevicePlatform } from './aims.ts';
 import { aimsOf, ALLOW_CONTAINER_ENV } from './aims.ts';
 
@@ -27,6 +27,13 @@ interface LentTo {
   since: number;
 }
 
+/** A browser of a lane, with the name `--on` takes in a lane with more than its own phone and browser. */
+interface HeldBrowser {
+  lane: LaneStatus;
+  browser: ClaimedBrowser;
+  on: string | null;
+}
+
 /** A device a lane holds, its own or a pool device lent to a run on the lane, or one agentlane makes a template on. */
 interface HeldDevice {
   platform: DevicePlatform;
@@ -34,20 +41,25 @@ interface HeldDevice {
   name: string;
   serial: string | null;
   state: DeviceState | 'creating' | null;
+  /** The name `--on` takes, in a lane with more than its own phone and browser; null in any other. */
+  on: string | null;
   /** The run the pool lent it to; null for the lane's own device. */
   lentTo: LentTo | null;
   /** The template it was created to make, for new devices to be copied from; null for a lane's or run's. */
   template: string | null;
+  /** The ended lane that left it behind, until the sweep gives it back; null for any other. */
+  leftBy: string | null;
 }
 
 /**
- * A lane a command aims at, with the device it aims at; null for a browser. A device lent to a run whose lane no live
- * session holds, released or with its owner gone, has no lane: the run holds it until it ends. Neither has one a template
- * is made on, which would pass on to every later device what a command left there.
+ * A lane a command aims at, with the device or browser it aims at. A device lent to a run whose lane no live
+ * session holds, released or with its owner gone, has no lane: the run holds it until it ends. Neither has one an ended
+ * lane left behind, nor one a template is made on, which would pass on to every later device what a command left there.
  */
 interface Holder {
   lane: LaneStatus | null;
   device: HeldDevice | null;
+  browser: HeldBrowser | null;
 }
 
 type DeviceHolder = Holder & { device: HeldDevice };
@@ -59,9 +71,7 @@ function deviceLabel(device: HeldDevice | null): string {
 
 const DRIVER: Record<BrowserDriver, string> = { playwright: 'playwright-cli', 'agent-browser': 'agent-browser' };
 
-function browserLabel(lane: LaneStatus): string {
-  const browser = lane.browser;
-  if (!browser) return 'a browser';
+function browserLabel(browser: ClaimedBrowser): string {
   return `${DRIVER[browser.driver]} session ${browser.session} (debugging port ${String(browser.debugPort)})`;
 }
 
@@ -74,36 +84,55 @@ function matches(device: HeldDevice, platform: DevicePlatform, ref: string): boo
   return device.id.toLowerCase() === ref.toLowerCase() || device.name === ref || device.serial === ref;
 }
 
-function heldDevices(lanes: readonly LaneStatus[], pool: readonly PoolDeviceStatus[]): DeviceHolder[] {
+const NOBODY = { on: null, lentTo: null, template: null, leftBy: null };
+
+/** The devices of `lanes`, whose owners may live, and those of the pool that are in use without being theirs. */
+function heldDevices(lanes: readonly LaneStatus[], ctx: GuardContext): DeviceHolder[] {
+  const held = (lane: LaneStatus | null, device: HeldDevice): DeviceHolder => ({ lane, device, browser: null });
   const own = lanes.flatMap((lane): DeviceHolder[] => {
-    const device = lane.device;
-    if (!device) return [];
-    const { platform, id, name, serial } = device;
-    return [{ lane, device: { platform, id, name, serial, state: lane.deviceState, lentTo: null, template: null } }];
+    const all = lane.phonesAndBrowsers ?? [{ name: null, state: 'running', device: lane.device, deviceState: lane.deviceState }];
+    return all.flatMap(({ name: on, state: use, device, deviceState }) => {
+      if (!device || use !== 'running') return [];
+      const { platform, id, name, serial } = device;
+      return [held(lane, { ...NOBODY, platform, id, name, serial, state: deviceState, on })];
+    });
   });
-  const lent = pool.flatMap((device): DeviceHolder[] => {
-    const { platform, id, name, state, borrow, template } = device;
-    if (template !== null)
-      return [{ lane: null, device: { platform, id: id ?? name, name, serial: null, state, lentTo: null, template } }];
+  const others = ctx.pool.flatMap((device): DeviceHolder[] => {
+    const { platform, id, name, state, borrow, template, laneId, on } = device;
+    if (template !== null) return [held(null, { ...NOBODY, platform, id: id ?? name, name, serial: null, state, template })];
+    if (on !== undefined && laneId !== null && id !== null && !ctx.lanes.some(c => c.id === laneId))
+      return [held(null, { ...NOBODY, platform, id, name, serial: device.serial ?? null, state, on, leftBy: laneId })];
     if (!borrow || borrow.holder === 'gone' || id === null) return [];
     const lane = lanes.find(c => c.id === borrow.lane) ?? null;
     const lentTo = { pid: borrow.pid, lane: borrow.lane, since: borrow.since };
-    return [{ lane, device: { platform, id, name, serial: borrow.serial, state, lentTo, template: null } }];
+    return [held(lane, { ...NOBODY, platform, id, name, serial: borrow.serial, state, lentTo })];
   });
-  return [...own, ...lent];
+  return [...own, ...others];
+}
+
+function heldBrowsers(lanes: readonly LaneStatus[]): HeldBrowser[] {
+  return lanes.flatMap((lane): HeldBrowser[] => {
+    const all = lane.phonesAndBrowsers ?? [{ name: null, browser: lane.browser }];
+    return all.flatMap(({ name: on, browser }) => (browser ? [{ lane, browser, on }] : []));
+  });
+}
+
+/** A lane in words, with the name of the phone or browser meant when it has more than its own. */
+function laneLabel(lane: LaneStatus, on: string | null): string {
+  return on === null ? `lane ${lane.id}` : `${on} of lane ${lane.id}`;
 }
 
 class Judge {
   private readonly ctx: GuardContext;
   private readonly held: DeviceHolder[];
-  private readonly browsers: LaneStatus[];
+  private readonly browsers: HeldBrowser[];
   private readonly worktrees = new Map<string, string | null>();
 
   constructor(ctx: GuardContext) {
     this.ctx = ctx;
     const live = ctx.lanes.filter(c => !isProven(c.ownerState));
-    this.held = heldDevices(live, ctx.pool);
-    this.browsers = live.filter(c => c.browser !== null);
+    this.held = heldDevices(live, ctx);
+    this.browsers = heldBrowsers(live);
   }
 
   private worktree(cwd: string | null): string | null {
@@ -118,12 +147,12 @@ class Judge {
     return folder === null || lane.worktree === folder;
   }
 
-  own(platform: DevicePlatform, cwd: string | null): DeviceHolder | null {
-    return this.held.find(h => h.device.platform === platform && h.device.lentTo === null && this.mine(h.lane, cwd)) ?? null;
+  own(platform: DevicePlatform, cwd: string | null): DeviceHolder[] {
+    return this.held.filter(h => h.device.platform === platform && h.device.lentTo === null && this.mine(h.lane, cwd));
   }
 
-  ownBrowser(cwd: string | null): LaneStatus | null {
-    return this.browsers.find(c => this.mine(c, cwd)) ?? null;
+  ownBrowsers(cwd: string | null): HeldBrowser[] {
+    return this.browsers.filter(b => this.mine(b.lane, cwd));
   }
 
   private devicesAimedAt(aim: Aim): DeviceHolder[] {
@@ -141,14 +170,14 @@ class Judge {
     }
   }
 
-  private browsersAimedAt(aim: Aim): LaneStatus[] {
+  private browsersAimedAt(aim: Aim): HeldBrowser[] {
     switch (aim.kind) {
       case 'browser-session':
-        return this.browsers.filter(c => c.browser?.session === aim.session);
+        return this.browsers.filter(b => b.browser.session === aim.session);
       case 'browser-port':
-        return this.browsers.filter(c => c.browser?.debugPort === aim.port || c.browser?.streamPort === aim.port);
+        return this.browsers.filter(b => b.browser.debugPort === aim.port || b.browser.streamPort === aim.port);
       case 'every-browser':
-        return this.browsers.filter(c => c.browser?.driver === aim.driver);
+        return this.browsers.filter(b => b.browser.driver === aim.driver);
       default:
         return [];
     }
@@ -163,21 +192,24 @@ class Judge {
     return [
       ...devices,
       ...this.browsersAimedAt(aim)
-        .filter(theirs)
-        .map(lane => ({ lane, device: null })),
+        .filter(b => theirs(b.lane))
+        .map(browser => ({ lane: browser.lane, device: null, browser })),
     ];
   }
 
   /** The caller's own lanes the command aims at, here. */
   aimedOwn(aimed: AimedCommand): LaneStatus[] {
     const { aim, cwd } = aimed;
-    return [...this.devicesAimedAt(aim).map(h => h.lane), ...this.browsersAimedAt(aim)].filter((c): c is LaneStatus =>
-      this.mine(c, cwd),
-    );
+    return [...this.devicesAimedAt(aim), ...this.browsersAimedAt(aim)]
+      .map(h => h.lane)
+      .filter((c): c is LaneStatus => this.mine(c, cwd));
   }
 
-  holder({ lane, device }: Holder, aim: Aim): string {
+  holder({ lane, device, browser }: Holder): string {
     const lentTo = device?.lentTo ?? null;
+    if (device && device.leftBy !== null) {
+      return `  left behind by lane ${device.leftBy}, which has ended, as its ${device.on ?? 'phone'}; ${deviceLabel(device)}, which the next sweep gives back to the pool`;
+    }
     if (device && device.template !== null) {
       return `  held by ${TOOL} itself; ${deviceLabel(device)}, on which it makes ${device.template}, the template new ${KIND[device.platform]}s are copied from`;
     }
@@ -190,8 +222,9 @@ class Judge {
     const who = `${describeOwner(lane.owner)}${name ? ` "${name}"` : ''}`;
     const sibling = this.ctx.self !== null && lane.ownerKey === this.ctx.self ? ' (this session, for another folder)' : '';
     const lent = lentTo === null ? '' : `, lent from the pool to a run (pid ${String(lentTo.pid)})`;
-    const label = isBrowserAim(aim) ? `its browser, ${browserLabel(lane)}` : `${deviceLabel(device)}${lent}`;
-    return `  held by ${who}${sibling} in ${lane.worktree}, since ${formatTime(lane.createdAt)}; ${label}, lane ${lane.id}, last used ${formatAge(this.ctx.now - lane.lastUsedAt)} ago (${lane.lastAction})`;
+    const label = browser ? `its browser, ${browserLabel(browser.browser)}` : `${deviceLabel(device)}${lent}`;
+    const which = laneLabel(lane, (browser ?? device)?.on ?? null);
+    return `  held by ${who}${sibling} in ${lane.worktree}, since ${formatTime(lane.createdAt)}; ${label}, ${which}, last used ${formatAge(this.ctx.now - lane.lastUsedAt)} ago (${lane.lastAction})`;
   }
 }
 
@@ -223,6 +256,7 @@ function holderRecovery(holders: readonly Holder[], self: string | null): string
   const lines = holders.flatMap(({ lane, device }) => {
     if (lane && self !== null && lane.ownerKey === self)
       return [`cd ${lane.worktree}   (that lane is this session's, for that folder)`];
+    if (device && device.leftBy !== null) return [`${CLI} reap   (gives ${device.name} back to the pool now)`];
     if (device && device.template !== null)
       return [`wait a minute or two   (${TOOL} deletes ${device.name} once its template is made)`];
     const lentTo = device?.lentTo ?? null;
@@ -236,10 +270,14 @@ function holderRecovery(holders: readonly Holder[], self: string | null): string
 }
 
 function browserRecovery(aimed: AimedCommand, holders: readonly Holder[], judge: Judge, self: string | null): string[] {
-  const own = judge.ownBrowser(aimed.cwd);
+  const [own, ...more] = judge.ownBrowsers(aimed.cwd);
   const lines: string[] = [];
   if (aimed.aim.kind === 'every-browser') lines.push(`${CLI} release   (stops this lane's browser and nothing else)`);
-  if (own?.browser)
+  if (own && more.length > 0)
+    lines.push(
+      `aim at a browser of your own: ${[own, ...more].map(b => `${b.on ?? 'web'} is ${browserLabel(b.browser)}`).join(', ')}`,
+    );
+  else if (own)
     lines.push(
       `drop the session and port flags and run it under ${CLI} exec, which binds the driver to your own browser (${own.browser.session}, "$AGENTLANE_BROWSER_SESSION")`,
     );
@@ -253,10 +291,14 @@ function recovery(aimed: AimedCommand, holders: readonly Holder[], judge: Judge,
   if (isBrowserAim(aimed.aim)) return browserRecovery(aimed, holders, judge, self);
   const platform: DevicePlatform = aimed.aim.kind === 'device' || aimed.aim.kind === 'every' ? aimed.aim.platform : 'ios';
   const effective = aimed.aim.kind === 'unselected' ? 'android' : platform;
-  const own = judge.own(effective, aimed.cwd);
+  const [own, ...more] = judge.own(effective, aimed.cwd);
   const lines: string[] = [];
   const how = effective === 'android' ? 'adb -s <serial>' : 'its UDID instead of "booted" or "all"';
-  if (own)
+  if (own && own.device.on !== null)
+    lines.push(
+      `aim at your own ${KIND[effective]}${more.length > 0 ? 's' : ''}: ${[own, ...more].map(h => `${h.device.on ?? ''} is ${h.device.serial ?? h.device.id}`).join(', ')} (${how})`,
+    );
+  else if (own)
     lines.push(
       `aim at your own ${KIND[effective]}: ${own.device.serial ?? own.device.id} (${how}; "$AGENTLANE_DEVICE" under ${CLI} exec)`,
     );
@@ -303,11 +345,7 @@ export function guard(script: string, env: NodeJS.ProcessEnv, ctx: GuardContext)
   for (const aimed of aims) {
     const holders = judge.others(aimed);
     if (holders.length === 0) continue;
-    const lines = [
-      `${TOOL}: blocked: ${summary(aimed, holders)}.`,
-      ...holders.map(c => judge.holder(c, aimed.aim)),
-      'to recover:',
-    ];
+    const lines = [`${TOOL}: blocked: ${summary(aimed, holders)}.`, ...holders.map(c => judge.holder(c)), 'to recover:'];
     for (const line of recovery(aimed, holders, judge, ctx.self)) lines.push(`  ${line}`);
     return { allow: false, reason: lines.join('\n') };
   }
