@@ -3,7 +3,6 @@ import path from 'node:path';
 import { DriverError } from '../driver/errors.ts';
 import { runCommand, tail, type Ran } from '../driver/exec.ts';
 import { CLI } from '../name.ts';
-import { upOptionsFor } from '../printed.ts';
 import { parseAriaSnapshot, type AriaNode } from './aria.ts';
 import type { BrowserDriverName } from './kinds.ts';
 
@@ -47,26 +46,23 @@ export interface BrowserControl {
 
 const CALL_MS = 60_000;
 
-/** The driver's CLI, and the name of the browser it drives in a lane whose commands need one. */
+/** The driver's CLI, the name of the browser it drives in a lane whose commands need one, and the `up` that opens it again. */
 interface Driven {
   cli: string;
   on: string | null;
+  up: () => string;
 }
 
-/** The commands that run the driver on this browser, and that bring this browser up. */
-function commandsFor({ cli, on }: Driven): { driver: string; up: string } {
-  return {
-    driver: `${CLI} exec${on === null ? '' : ` --on ${on}`} -- ${cli}`,
-    up: `${CLI} up${on === null ? '' : ` ${upOptionsFor(on)}`}`,
-  };
+/** The command that runs the driver on this browser. */
+function driverCommand({ cli, on }: Driven): string {
+  return `${CLI} exec${on === null ? '' : ` --on ${on}`} -- ${cli}`;
 }
 
 function failed(driven: Driven, args: readonly string[], ran: Ran): DriverError {
   const said = tail(`${ran.stdout}\n${ran.stderr}`.trim(), 8);
-  const { driver, up } = commandsFor(driven);
   return new DriverError(
     `${driven.cli} ${args.join(' ')} ${ran.error ?? `exited ${String(ran.code)}`}${said ? `:\n${said}` : ''}`,
-    `${CLI} doctor names what is wrong with the lane's browser or its web app; when it reports ready, close the browser with ${driver} close, and ${up} opens a new one`,
+    `${CLI} doctor names what is wrong with the lane's browser or its web app; when it reports ready, close the browser with ${driverCommand(driven)} close, and ${driven.up()} opens a new one`,
   );
 }
 
@@ -140,8 +136,14 @@ function contextOf(stdout: string): string | undefined {
   return /^- Isolated context: (.*)$/m.exec(stdout)?.[1]?.trim();
 }
 
-export function playwrightControl(run: DriverRun, cwd: string, session: string, on: string | null = null): BrowserControl {
-  const driven = { cli: 'playwright-cli', on };
+export function playwrightControl(
+  run: DriverRun,
+  cwd: string,
+  session: string,
+  up: () => string,
+  on: string | null = null,
+): BrowserControl {
+  const driven = { cli: 'playwright-cli', on, up };
   const call = (args: readonly string[], timeoutMs?: number) => ok(driven, run, args, timeoutMs);
   return {
     driver: 'playwright',
@@ -167,10 +169,9 @@ export function playwrightControl(run: DriverRun, cwd: string, session: string, 
         const [other] = open;
         if (other === undefined || !`${ran.stdout}\n${ran.stderr}`.includes(PROFILE_TAKEN))
           throw failed(driven, ['open', url], ran);
-        const { driver, up } = commandsFor(driven);
         throw new DriverError(
           `the lane's browser can't start, because the playwright-cli session '${other}', which a command opened, runs on its profile`,
-          `${driver} -s=${other} close, then ${up}`,
+          `${driverCommand(driven)} -s=${other} close, then ${up()}`,
         );
       }
       if (contextOf((await call(['goto', url])).stdout) !== undefined) await call(['tab-new', url]);
@@ -240,8 +241,8 @@ function listedSessions(stdout: string): string[] {
   }
 }
 
-export function agentBrowserControl(run: DriverRun, session: string, on: string | null = null): BrowserControl {
-  const driven = { cli: 'agent-browser', on };
+export function agentBrowserControl(run: DriverRun, session: string, up: () => string, on: string | null = null): BrowserControl {
+  const driven = { cli: 'agent-browser', on, up };
   const call = (args: readonly string[], timeoutMs?: number) => ok(driven, run, args, timeoutMs);
   return {
     driver: 'agent-browser',
@@ -303,8 +304,9 @@ export function controlFor(
   env: NodeJS.ProcessEnv,
   cwd: string,
   session: string,
+  up: () => string,
   on: string | null,
 ): BrowserControl {
   const run: DriverRun = (args, timeoutMs) => runCommand(shim, args, { env, cwd, timeoutMs: timeoutMs ?? CALL_MS });
-  return driver === 'playwright' ? playwrightControl(run, cwd, session, on) : agentBrowserControl(run, session, on);
+  return driver === 'playwright' ? playwrightControl(run, cwd, session, up, on) : agentBrowserControl(run, session, up, on);
 }

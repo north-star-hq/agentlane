@@ -448,6 +448,8 @@ test('each of two phones has its own recorded flow, screenshots and evidence, un
       return files.filter(file => file.includes('/hooks/')).map(file => fs.readFileSync(file, 'utf8'));
     };
     assert.deepEqual((await hooksOf('android')).sort(), ['launch of android', 'setup of ios']);
+    fs.writeFileSync(hookLog(laneDir(w.stateDir, android.id), 'setup'), 'setup of android');
+    assert.deepEqual((await hooksOf('android')).sort(), ['launch of android', 'setup of android']);
     assert.deepEqual((await hooksOf('ios')).sort(), ['launch of ios', 'setup of ios', 'signin of ios']);
 
     const recorders = new FakeRecorders();
@@ -494,6 +496,8 @@ test("an older tool server's call names no phone, so the driver refuses it while
       misnamed.error ?? '',
       /^run is for android, .* the driver of ios, .*; nothing was read or changed\nto fix: .*\n.* run --on android /,
     );
+    const wrongRow = await callEngine({ ...w.target(), on: 'android' }, { op: 'run', args: { yaml: tap(SETTINGS) } });
+    assert.match(wrongRow.error ?? '', /^run is for android, .* the driver of ios, /);
     assert.deepEqual(reached(), { ios: [], android: [] });
 
     const { lock } = enginePaths(w.stateDir, w.lane.id);
