@@ -10,7 +10,9 @@ import type { Platform } from '../devices/backend.ts';
 import { findAndroidSdk } from '../devices/emulator.ts';
 import type { ProjectConfig } from '../project/config.ts';
 import { UsageError } from '../registry/refusal.ts';
+import { runnerToken } from '../registry/screens.ts';
 import type { Lane } from '../registry/types.ts';
+import { stateDir } from '../registry/paths.ts';
 import { shellQuote } from '../registry/format.ts';
 import type { EnvDeps } from './deps.ts';
 import { loansDir } from './loans.ts';
@@ -215,7 +217,7 @@ function emulatorTools(env: NodeJS.ProcessEnv, lane: Lane): string | null {
 
 /**
  * What a hook or `exec` needs to run `maestro` on the lane's device: our Maestro build first on PATH, bound to the
- * device, JDK 17, the lane's runner token, and an adb: on a simulator one that fails fast, since Maestro lists adb
+ * device, JDK 17, the device's runner token, and an adb: on a simulator one that fails fast, since Maestro lists adb
  * devices even when it drives iOS, and on an emulator the SDK's, with ANDROID_SERIAL naming the emulator. When the lane
  * can't have its own Maestro (an invalid config, no `driver` block, no running device), the `maestro` first on PATH
  * says why and runs nothing.
@@ -265,7 +267,7 @@ export async function driverVariables(
   return {
     PATH: [bin, path.join(java.home, 'bin'), ...(adb === null ? [] : [adb]), base].join(path.delimiter),
     JAVA_HOME: java.home,
-    [RUNNER_TOKEN_ENV]: lane.token,
+    [RUNNER_TOKEN_ENV]: runnerToken(stateDir(deps.env), lane),
     MAESTRO_CLI_NO_ANALYTICS: '1',
     MAESTRO_DISABLE_UPDATE_CHECK: 'true',
     ...emulatorSerial(lane),

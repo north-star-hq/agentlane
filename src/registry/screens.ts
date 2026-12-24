@@ -183,6 +183,14 @@ export function tagOf(token: string): string {
   return createHash('sha256').update(token).digest('hex').slice(0, 16);
 }
 
+/**
+ * The token that binds the iOS runner on a row's phone to that phone's own Maestro processes: the lane's for the phone in
+ * the lane's own row, which every version uses, and another for each phone beside it, though its row has the lane's.
+ */
+export function runnerToken(stateDir: string, { id, token }: Pick<Lane, 'id' | 'token'>): string {
+  return notedTie(stateDir, id) ? createHash('sha256').update(`${token}\0${id}`).digest('base64url') : token;
+}
+
 function tieFile(stateDir: string, id: string): string {
   return path.join(lanesRoot(stateDir), id, 'of.json');
 }
