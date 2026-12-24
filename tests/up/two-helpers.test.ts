@@ -54,7 +54,7 @@ test('an up refused before its build gives back its own phone alone once another
   const gate = path.join(w.root, 'gate');
   const licence = {
     name: 'licence',
-    run: `touch '${gate}-at'; while [ ! -e '${gate}' ]; do sleep 0.05; done; exit 1`,
+    run: `touch '${gate}-at'; while [ ! -e '${gate}' ] && [ -e '${gate}-at' ]; do sleep 0.05; done; exit 1`,
     fix: 'accept it',
     before: 'build',
     platforms: ['android'],
@@ -140,13 +140,10 @@ const PUSHED = { ...PHONES, services: { ...PHONES.services, push: PUSH } };
 test("while one phone's up builds, and once it has failed, the other phone and the lane's servers are ready", async t => {
   const w = world(t);
   const gate = path.join(w.root, 'gate');
-  const waits = `if [ "$AGENTLANE_PLATFORM" = android ]; then touch '${gate}-at'; while [ ! -e '${gate}' ]; do sleep 0.05; done; exit 1; fi`;
+  const waits = `if [ "$AGENTLANE_PLATFORM" = android ]; then touch '${gate}-at'; while [ ! -e '${gate}' ] && [ -e '${gate}-at' ]; do sleep 0.05; done; exit 1; fi`;
   phones(w, { ...PUSHED, hooks: { ...PHONES.hooks, build: `${waits}; ${PHONES.hooks.build}` } });
   await up(w.deps(), { ...OPTIONS, platform: 'ios' });
   const android = call(w, 'up', ['--platform', 'android']);
-  t.after(() => {
-    fs.writeFileSync(gate, '');
-  });
   await until(() => fs.existsSync(`${gate}-at`), 20_000);
   const again = await call(w, 'up', ['--platform', 'ios', '--no-setup']);
   assert.equal(again.code, 0, again.said);
@@ -252,4 +249,85 @@ test("a server is told of the one phone that needs it, and never of another's or
   const { lane } = await up(w.deps(over), { ...OPTIONS, platform: 'android' });
   const serial = screen(w, lane.id, 'android').row.device?.serial ?? '';
   assert.deepEqual(lines(w, 'told.log'), [`android ${serial} ${serial}`]);
+});
+
+test("the setup hook of a second phone waits for the first one's build, which it can take the ground from, and says so", async t => {
+  const w = world(t);
+  const gate = path.join(w.root, 'gate');
+  const waits = `if [ "$AGENTLANE_PLATFORM" = ios ]; then touch '${gate}-at'; while [ ! -e '${gate}' ] && [ -e '${gate}-at' ]; do sleep 0.05; done; fi`;
+  phones(w, { ...PHONES, hooks: { ...PHONES.hooks, build: `${waits}; ${PHONES.hooks.build}` } });
+  const ios = call(w, 'up', ['--platform', 'ios']);
+  await until(() => fs.existsSync(`${gate}-at`), 20_000);
+  const over = { log: (line: string) => w.lines.push(line) };
+  const android = up({ ...w.deps(), ...over }, { ...OPTIONS, platform: 'android' });
+  android.catch(() => undefined);
+  await until(
+    () => w.lines.some(l => /waiting for another up of this lane \(pid \d+\), which is building; the setup/.test(l)),
+    20_000,
+  );
+  fs.writeFileSync(gate, '');
+  assert.equal((await ios).code, 0);
+  const second = await android;
+  assert.equal(second.doctor.ok, true, failures(second));
+  const steps = lines(w, 'hooks.log').map(l => l.split(' ').slice(0, 2).join(' '));
+  assert.deepEqual(
+    steps.filter(step => !step.startsWith('signin')),
+    ['setup ios', 'build ios', 'setup android', 'build android'],
+  );
+});
+
+test('an up that fails on a parked lane with another phone leaves it parked, and the next call brings back both', async t => {
+  const w = world(t);
+  phones(w);
+  await up(w.deps(), { ...OPTIONS, platform: 'ios' });
+  const { lane } = await up(w.deps(), { ...OPTIONS, platform: 'android' });
+  await parkIdle(w, lane.id);
+  const bar = path.join(w.project, 'no-ios-signin');
+  fs.writeFileSync(bar, '');
+  const ios = await call(w, 'up', ['--platform', 'ios']);
+  assert.equal(ios.code, 1, ios.said);
+  fs.renameSync(bar, path.join(w.project, 'no-longer'));
+  const next = await call(w, 'exec', ['--', 'true']);
+  assert.equal(next.code, 0, next.said);
+  assert.deepEqual(screenStates(w, lane.id), ['ios running', 'android running']);
+  const all = await call(w, 'doctor');
+  assert.equal(all.code, 0, all.said);
+});
+
+test("a phone whose up fails doesn't keep a parked lane's other phone and its servers from coming back", async t => {
+  const w = world(t);
+  phones(w);
+  await up(w.deps(), { ...OPTIONS, platform: 'ios' });
+  const { lane } = await up(w.deps(), { ...OPTIONS, platform: 'android' });
+  await parkIdle(w, lane.id);
+  fs.writeFileSync(path.join(w.project, 'no-ios-signin'), '');
+  const woken = await call(w, 'exec', ['--', 'true']);
+  assert.equal(woken.code, 0, woken.said);
+  assert.match(woken.said, /came back without ios: .*\nto fix: .* up --platform ios /);
+  const android = await call(w, 'doctor', ['--on', 'android']);
+  assert.equal(android.code, 0, android.said);
+});
+
+test('up for the browser of a parked lane waits for no phone when none is free, and says how to get it back', async t => {
+  const w = world(t);
+  phones(w);
+  const settings = path.join(w.state, 'config.json');
+  const known = JSON.parse(fs.readFileSync(settings, 'utf8')) as object;
+  fs.writeFileSync(settings, JSON.stringify({ ...known, poolSize: 1 }));
+  await up(w.deps(), { ...OPTIONS, platform: 'ios' });
+  const { lane } = await up(w.deps(), { ...OPTIONS, platform: 'web' });
+  await parkIdle(w, lane.id);
+  await claimedElsewhere(t, w);
+  let ahead = 0;
+  const clock = {
+    now: () => Date.now() + ahead,
+    sleep: async (ms: number) => {
+      if (ms >= 500) ahead += ms;
+      await new Promise(resolve => setTimeout(resolve, ms >= 500 ? 1 : ms));
+    },
+  };
+  const web = await call(w, 'up', ['--platform', 'web'], { clock });
+  assert.equal(web.code, 0, web.said);
+  assert.match(web.said, /came back without ios: .*\nto fix: .* up --platform ios /);
+  assert.ok(ahead < 60_000, `it waited ${String(ahead / 1000)} s`);
 });

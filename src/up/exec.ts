@@ -414,9 +414,10 @@ async function execute(deps: EnvDeps, argv: readonly string[], options: ExecOpti
   const unwritten = unwrittenConfig(readUpRecord(laneDir(state, held.lane.id)), deps.system);
   if (unwritten?.madeLane && !inside) throw new NotClaimed(`${unwritten.found}, and the command did not run`, unwritten.fix);
   const entry = { stateDir: state, processes: deps.processes, clock: deps.clock };
-  const whole = await enterLane(entry, held.lane, held.park, upWaker(deps), line => {
+  const tell = (line: string) => {
     deps.log(`${TOOL} exec: ${line}`);
-  });
+  };
+  const whole = await enterLane(entry, held.lane, held.park, upWaker(deps), tell, tell, door?.platform);
   const dir = laneDir(state, whole.id);
   const record = readUpRecord(dir);
   const seen = laneForCommand(state, whole, record, door?.platform ?? (inside ? deps.env[ON_ENV] : undefined));

@@ -2,12 +2,13 @@ import fs from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { BROWSER_DEBUG_SERVICE, BROWSER_STREAM_SERVICE } from '../browser/kinds.ts';
 import { laneEnvironment } from '../hooks/env.ts';
-import { CLI, TOOL } from '../name.ts';
+import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import type { PlatformConfig, ProjectConfig, ResourceConfig, ServiceConfig, SharedServiceConfig } from '../project/config.ts';
 import { loadProjectConfig, NoSuchApp, servicesFor, viewFor, withoutApp } from '../project/config.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
 import { EMULATOR_SERVICE } from '../registry/config.ts';
 import type { LanePark } from '../registry/parks.ts';
+import { UsageError } from '../registry/refusal.ts';
 import { readLane, type Registry } from '../registry/registry.ts';
 import type { LaneScreen } from '../registry/screens.ts';
 import type { LaneInfo, LaneRef, ServiceProcess } from '../registry/types.ts';
@@ -234,6 +235,25 @@ export function serverEnvironment(
   dir: string,
 ): NodeJS.ProcessEnv {
   return laneEnvironment({ ...base, ANDROID_SERIAL: undefined }, lane, config, dir);
+}
+
+/**
+ * Refuses to bring up `config`'s phone or browser in a lane where one brought up with another config needs a server by the
+ * name of the one its app loads from: a lane runs one server by each name, so it would open the other's app.
+ */
+export function refuseSameServer(config: PlatformConfig, others: readonly UpFor[]): void {
+  const name = config.platform === WEB_PLATFORM ? config.web?.service : config.app?.bundler;
+  const mine = config.allServices.find(s => s.name === name);
+  if (!mine) return;
+  for (const up of others) {
+    const from = configFor(config, up);
+    const theirs = from && from !== config ? servicesOf(from, up).find(s => s.name === name) : undefined;
+    if (!from || !theirs || (theirs.start === mine.start && theirs.cwd === mine.cwd)) continue;
+    throw new UsageError(
+      `${config.file} and ${from.file}, which the lane's ${up.name} was brought up with, each start a server of their own called ${mine.name}, and a lane runs one by each name; nothing was changed`,
+      `give one of the two services another name in its ${CONFIG_FILE}, or bring this app up in a worktree of its own`,
+    );
+  }
 }
 
 export function claimedPort(lane: LaneInfo, service: string): number | undefined {

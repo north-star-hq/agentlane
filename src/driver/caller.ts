@@ -212,7 +212,8 @@ export interface Waking {
  */
 export async function enterCallerLane(called: CallerLane, { processes, wake, log, say = log }: Waking): Promise<CallerLane> {
   const { stateDir } = called;
-  const enter = (row: Lane, park: LanePark | null) => enterLane({ stateDir, processes }, row, park, wake, log, say);
+  const { name } = called.screen;
+  const enter = (row: Lane, park: LanePark | null) => enterLane({ stateDir, processes }, row, park, wake, log, say, name);
   const lane = await enter(called.lane, called.park);
   const running = (screen: LaneScreen, row: Lane): CallerLane => {
     const back = isPhone(screen) ? (row.device?.platform ?? screen.platform) : screen.platform;

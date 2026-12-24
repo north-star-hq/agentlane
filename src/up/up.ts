@@ -123,6 +123,7 @@ import {
   laneHas,
   laneNeeds,
   laneServices,
+  refuseSameServer,
   serverEnvironment,
   recordedProcess,
   startClaimedService,
@@ -165,7 +166,7 @@ import {
   restartForServices,
   slimPlan,
 } from './simulator.ts';
-import { inTurn } from './turns.ts';
+import { buildUnderWay, inTurn, noteBuilding, untilFree, type OnWait } from './turns.ts';
 import { LANE_WAIT_MS, settleWake, takeLane, type LaneEntry, type WakeHandle } from './wake.ts';
 import { bringBackBeside, bringBackOwn, bringBackRest } from './waker.ts';
 
@@ -849,14 +850,22 @@ function simulatorSettingsTurn({ env, processes, system, clock }: EnvDeps): (wri
   return write => inTurn({ processes, system, clock, me: identityOf(processes, process.pid) }, file, write);
 }
 
+/** What goes on around the steps on a phone: before them, beside them and once its app is built. */
+interface Around {
+  approval: { changed: boolean } | null;
+  /** Whether the phone booted alongside the setup hook. */
+  setup: boolean;
+  /** Tells the lane's other `up`s that this one no longer builds. */
+  built: () => void;
+  servers: () => Promise<void>;
+}
+
 async function deviceSteps(
   ctx: DeviceCtx,
   run: Run,
   options: UpOptions,
   booting: Booting,
-  approval: { changed: boolean } | null,
-  setup: boolean,
-  servers: () => Promise<void>,
+  { approval, setup, built, servers }: Around,
 ): Promise<BuildSummary> {
   const { deps, target, registry, row, dir, first } = ctx;
   const udid = target.platform === 'ios' ? target.udid : target.serial;
@@ -867,7 +876,7 @@ async function deviceSteps(
     `boot: ${row.device?.name ?? udid} ${booted.detail}${approval?.changed ? `, ${ctx.config.app.scheme ?? ''}:// approved before boot` : ''} (${seconds(booted.ms)}${setup ? ', alongside setup' : ''})`,
   );
 
-  const build = await run.step('build', () => buildApp(ctx, options.cacheMode), describeBuild);
+  const build = await run.step('build', () => buildApp(ctx, options.cacheMode).finally(built), describeBuild);
   const { config } = ctx;
   if (target.platform === 'ios' && build.source !== 'installed') {
     const container = await target.sim.appContainer(udid, config.app.bundleId);
@@ -1464,29 +1473,43 @@ interface Whole extends LaneServices {
 
 type Turn = <T>(work: () => Promise<T>) => Promise<T>;
 
-/** Has one `up` at a time do what `doing` says, under `file`: a call that waits says so with `waits`, once, and at last gives up. */
+/** What another process is `doing` in `folder` that this `up` waits for; `waits` says it to who watches this one. */
+interface Awaited {
+  folder: string;
+  who: string;
+  doing: string;
+  waits: string;
+}
+
+/** Says once what an `up` waits for, and at last gives up. */
+function patience({ clock }: EnvDeps, run: Run, { folder, who, doing, waits }: Awaited): OnWait {
+  let told = false;
+  return (pid, waited) => {
+    const other = `${who} (pid ${String(pid ?? 'unknown')})`;
+    if (waited >= LANE_WAIT_MS) {
+      throw new Refusal(
+        'lane-busy',
+        `${other} has been ${doing} for ${formatAge(waited)}`,
+        [{ who: other, folder, since: formatTime(clock.now() - waited) }],
+        [`${upAgain()}   (once it has ended)`, `kill ${String(pid ?? '<pid>')}   (only if that process is hung)`],
+      );
+    }
+    if (told) return;
+    told = true;
+    run.say(`waiting for ${other}, which is ${waits}`);
+  };
+}
+
+/** Has one `up` at a time do what `awaited` says, under `file`: a call that waits says so, once, and at last gives up. */
 function upTurn(
-  { processes, system, clock }: EnvDeps,
+  deps: EnvDeps,
   me: ProcessIdentity | undefined,
   run: Run,
-  { file, folder, who, doing, waits }: { file: string; folder: string; who: string; doing: string; waits: string },
+  { file, ...awaited }: Awaited & { file: string },
 ): Turn {
-  let told = false;
-  return work =>
-    inTurn({ processes, system, clock, me }, file, work, (pid, waited) => {
-      const other = `${who} (pid ${String(pid ?? 'unknown')})`;
-      if (waited >= LANE_WAIT_MS) {
-        throw new Refusal(
-          'lane-busy',
-          `${other} has been ${doing} for ${formatAge(waited)}`,
-          [{ who: other, folder, since: formatTime(clock.now() - waited) }],
-          [`${upAgain()}   (once it has ended)`, `kill ${String(pid ?? '<pid>')}   (only if that process is hung)`],
-        );
-      }
-      if (told) return;
-      told = true;
-      run.say(`waiting for ${other}, which is ${waits}`);
-    });
+  const { processes, system, clock } = deps;
+  const onWait = patience(deps, run, awaited);
+  return work => inTurn({ processes, system, clock, me }, file, work, onWait);
 }
 
 /**
@@ -1502,6 +1525,31 @@ function lanesTurn(deps: EnvDeps, me: ProcessIdentity | undefined, seat: LaneSea
     doing: `starting lane ${lane.id}'s servers and data`,
     waits: 'starting its servers and data; they are started once',
   });
+}
+
+/**
+ * The lane's turn for an `up` that runs the setup hook, which can take away what a build reads, as a fresh install of the
+ * dependencies does: the turn comes once no other `up` of the lane builds. An `up` builds outside its turn, and notes it
+ * within, so no build begins during a setup.
+ */
+function setupTurn(deps: EnvDeps, seat: LaneSeat, lane: Lane, run: Run, turn: Turn): Turn {
+  if (insideBringUp(deps, seat)) return turn;
+  const { system, clock } = deps;
+  const dir = laneDir(seat.state, lane.id);
+  const building = () => buildUnderWay(dir, system);
+  const onWait = patience(deps, run, {
+    folder: lane.worktree,
+    who: 'another up of this lane',
+    doing: `building in lane ${lane.id}`,
+    waits: 'building; the setup hook runs once it is done',
+  });
+  return async work => {
+    for (;;) {
+      await untilFree(clock, building, onWait);
+      const done = await turn(async () => (building() === undefined ? { result: await work() } : null));
+      if (done) return done.result;
+    }
+  };
 }
 
 /**
@@ -1565,7 +1613,14 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
   const others = (held?.screens ?? []).filter(s => s.name !== aim?.name);
   const named = aim !== null && others.length > 0 && (!goesOnOwnRow(aim, held?.screens ?? []) || others.some(s => !s.own));
   if (aim) attempt.aimed = { seat, name: aim.name };
-  if (aim && named) run.prefix = `${aim.name}: `;
+  if (aim && named) {
+    run.prefix = `${aim.name}: `;
+    const ups = laneUps(state, held ? readUpRecord(laneDir(state, held.lane.id)) : null, others, deps.system);
+    refuseSameServer(
+      aim.config,
+      ups.filter(up => up.standing !== 'gone' && up.name !== aim?.name),
+    );
+  }
   const mobile = asMobile(config);
   const backend = mobile ? deps.devices[mobile.platform] : undefined;
   const { me } = attempt;
@@ -1618,10 +1673,11 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     },
   });
   const woken: WakeHandle[] = [];
-  /** Why the lane, or the phone or browser asked for, could not be brought back at all, which leaves it parked. */
+  /** Why the lane, or the phone or browser asked for, could not be brought back, which leaves it parked for the next call. */
   let leftParked: unknown = null;
   let firstLane: { ctx: Ctx; own: boolean } | null = null;
   let atWork: Ctx | null = null;
+  let built: () => void = () => undefined;
   const entry: LaneEntry = { stateDir: state, processes: deps.processes, clock: deps.clock };
   const tell = (line: string) => {
     deps.log(`${TOOL} up: ${line}`);
@@ -1635,16 +1691,21 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       if (handle) {
         woken.push(handle);
         if (aim) attempt.parked = { lane, except: aim.name };
-        if (aim && !goesOnOwnRow(aim, held.screens) && hasOwn(recordNow(), handle.park)) {
-          run.say(`${handle.what} was parked, so ${describeRestarts(handle.park.restarts)} comes back first`);
-          try {
-            await bringBackOwn(given, lane, handle.park, tell);
-          } catch (error) {
-            leftParked = error;
-            throw error;
+        if (aim && !goesOnOwnRow(aim, held.screens)) {
+          const came: string[] = [];
+          const usual = mobile && held.screens.find(s => s.platform !== WEB_PLATFORM);
+          if (hasOwn(recordNow(), handle.park)) {
+            run.say(`${handle.what} was parked, so ${describeRestarts(handle.park.restarts)} comes back first`);
+            came.push(...(await bringBackOwn(given, lane, handle.park, tell, { asked: aim.name })).came);
           }
-          settleWake(entry, handle, null);
-          woken.pop();
+          if (usual?.park && !usual.own && usual.name !== aim.name) {
+            run.say(`${handle.what} was parked, so ${usual.name} comes back first`);
+            came.push(...(await bringBackBeside(given, lane, tell, { only: usual.name })).came);
+          }
+          if (came.length > 0) {
+            settleWake(entry, handle, null);
+            woken.pop();
+          }
           forgetDeviceStates();
         }
       }
@@ -1812,7 +1873,8 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     };
     const setup = options.setup ? config.hooks.setup : undefined;
     const bootingWithSetup = setup !== undefined && target ? startBoot(target) : null;
-    const { boots: booting } = await turn(async () => {
+    const prepares = setup === undefined ? turn : setupTurn(deps, seat, lane, run, turn);
+    const { boots: booting } = await prepares(async () => {
       try {
         if (setup !== undefined) {
           await run.step(
@@ -1867,12 +1929,13 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
         if (boots) await boots;
         throw error;
       }
+      if (device?.config.hooks.build) built = noteBuilding(dir, me, attempt.run);
       return { boots };
     });
 
     let build: BuildSummary | null = null;
     if (device && booting) {
-      build = await deviceSteps(device, run, options, booting, approval, setup !== undefined, servers);
+      build = await deviceSteps(device, run, options, booting, { approval, setup: setup !== undefined, built, servers });
       ctx.config = device.config;
     } else {
       if (first && isWebStart(first)) await turn(() => firstServiceStep(ctx, whole(null), run, first));
@@ -1937,6 +2000,8 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
         : null,
     };
   } catch (failure) {
+    built();
+    if (others.length > 0) leftParked ??= failure;
     const error = lostUnder(atWork) ?? failure;
     if (!first || first.written || firstLane === null) throw error;
     const { ctx, own } = firstLane;
