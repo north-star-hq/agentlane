@@ -550,15 +550,15 @@ function checkedTogether(view: LaneView, all: readonly Checked[], ups: readonly 
 }
 
 /**
- * Whether `doctor` tells of `one` that its last `up` failed. In a lane that has more than its own phone and browser it also
- * does of one it can't look at, as while the lane is parked, whose `up` ended not ready, and of the lane's own phone when a
- * parked lane had no room for it. One beside it that had none is only put away.
+ * Whether `doctor` tells of `one` that its last `up` failed, which it does in a lane that has more than its own phone and
+ * browser: also of one it can't look at, as while the lane is parked, whose `up` ended not ready, and of the lane's own phone
+ * when a parked lane had no room for it. One beside it that had none is only put away.
  */
 function failedLast({ stateDir: state, screens }: LaneView, one: Checked, { system, park }: AsOfNow): boolean {
+  if (screens.every(s => s.own)) return false;
   const known = readRowRecord(laneDir(state, one.row));
   const ended = known && endOfLastUp(known, one.platform, system);
   if (ended === 'failed') return true;
-  if (screens.every(s => s.own)) return false;
   const away = one.away === true;
   return (ended === 'not ready' && (away || park !== null)) || (ended === 'refused' && !away && park !== null);
 }

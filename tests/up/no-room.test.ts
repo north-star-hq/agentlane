@@ -134,21 +134,24 @@ test("a phone that was only claimed holds up no call for another, still counts a
   assert.equal(alone.code, 0, alone.said);
 });
 
-test('after a build that failed in a parked lane with one phone and a website, unit tests run and doctor says it is not ready', async t => {
+test('after a build that failed in a lane with one phone and a website, doctor judges what is there, and once it was parked unit tests still run', async t => {
   const w = world(t);
   phones(w);
   for (const platform of ['ios', 'web']) assert.equal((await call(w, 'up', ['--platform', platform])).code, 0);
   const [lane = ''] = laneIds(w);
-  await parkIdle(w, lane);
   fs.writeFileSync(path.join(w.project, 'no-ios-build'), '');
   fs.appendFileSync(path.join(w.project, 'app.json'), '\n');
+  assert.equal((await call(w, 'up', ['--platform', 'ios'])).code, 1);
+  const awake = await call(w, 'doctor');
+  assert.equal(awake.code, 0, awake.said);
+  await parkIdle(w, lane);
   assert.equal((await call(w, 'up', ['--platform', 'ios'])).code, 1);
   const tests = await call(w, 'exec', ['--', 'true']);
   assert.equal(tests.code, 0, tests.said);
   assert.equal((await call(w, 'doctor')).code, 1);
 });
 
-test('doctor never says ready of a phone whose last up failed, awake or parked, and says so of that phone alone', async t => {
+test('with several phones doctor never says ready of one whose last up failed, awake or parked, and says so of that one alone', async t => {
   const w = world(t);
   phones(w);
   for (const platform of ['ios', 'android']) assert.equal((await call(w, 'up', ['--platform', platform])).code, 0);

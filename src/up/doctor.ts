@@ -594,6 +594,8 @@ export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<Docto
   const found: { name: string; found: Found }[] = [];
   for (const one of checked) found.push({ name: one.name, found: await checksOf(deps, one) });
   checks.push(...found.flatMap(f => told(f.name, f.found.before)));
+  const isAlone = !several && (input.parkedBeside ?? []).length === 0;
+  if (isAlone && checked.some(c => c.platform !== 'web' && c.lane.device === null)) return finish(lane, checks);
   const services = await serviceChecks(deps, input.services, lane, up);
   checks.push(...services);
   for (const { lacks = [], name, up: again } of checked) {
@@ -783,7 +785,9 @@ function parkCheck(lane: LaneInfo, park: ParkStatus, beside: readonly string[], 
   const by = park.by === null ? '' : ` by pid ${String(park.by)}`;
   const problems = park.problems.length > 0 ? `; ${park.problems.join('; ')}` : '';
   const went =
-    lane.device === null ? 'its device went back to the pool and its services stopped' : `it has ${lane.device.name} back`;
+    lane.device && beside.length > 0
+      ? `it has ${lane.device.name} back`
+      : 'its device went back to the pool and its services stopped';
   const detail =
     park.state === 'parked'
       ? `lane ${lane.id} has been parked since ${formatTime(park.parkedAt ?? park.since)}, after going unused: ${went}, and its next call brings back ${describeRestarts(park.restarts)}${beside.length > 0 ? `; and ${listed(beside)}, each if there is room` : ''}${problems}`
