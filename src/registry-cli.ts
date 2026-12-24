@@ -775,8 +775,8 @@ async function releaseOne(deps: CliDeps, who: Owner, folder: string, name: strin
           const keeps = left.length > 0 ? `${left.join(', ')}, its servers and its data` : 'its servers and its data';
           deps.stderr(
             given
-              ? `${TOOL}: gave back ${screen.name}${given.device === null ? '' : `, ${given.device}`}; lane ${lane.id} stays up with ${keeps}\n`
-              : `${TOOL}: lane ${lane.id} no longer has ${screen.name}; it stays up with ${keeps}\n`,
+              ? `${TOOL}: gave back ${screen.name}${given.device === null ? '' : `, ${given.device}`}; lane ${lane.id} keeps ${keeps}\n`
+              : `${TOOL}: lane ${lane.id} no longer has ${screen.name}; it keeps ${keeps}\n`,
           );
         },
       );

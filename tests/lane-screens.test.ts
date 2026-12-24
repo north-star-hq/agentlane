@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict';
+import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
+import { browserPaths } from '../src/browser/paths.ts';
+import type { Ran } from '../src/driver/exec.ts';
+import { enginePaths, ensurePrivateDir } from '../src/driver/paths.ts';
+import type { EvidenceSystem } from '../src/evidence/device.ts';
+import { laneEvidence } from '../src/evidence/evidence.ts';
+import { writeInProgress } from '../src/evidence/files.ts';
 import { guard } from '../src/plugin/guard.ts';
 import { runHookCommand, SESSION_END_OWNER_ENV } from '../src/plugin/hook-cli.ts';
 import { DEFAULT_CONFIG, MINUTE_MS, type RegistryConfig } from '../src/registry/config.ts';
@@ -27,6 +34,7 @@ import { readRegistry } from './support/registry-read.ts';
 import { world as fakeWorld, type World } from './support/world.ts';
 
 const BUNDLE = 'com.example.fake';
+const RECORDER = 'recordVideo';
 const PARK_MS = 30 * MINUTE_MS;
 const PORTS = await portBlock();
 
@@ -50,6 +58,52 @@ function lines(file: string): string[] {
   return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n') : [];
 }
 
+/** xcrun and adb as device evidence runs them: recorders that run until they are interrupted. */
+class Recorders implements EvidenceSystem {
+  readonly running = new Set<number>();
+
+  run(): Promise<Ran> {
+    return Promise.resolve({ code: 0, signal: null, stdout: '', stderr: '', error: undefined });
+  }
+
+  start(): number | undefined {
+    return undefined;
+  }
+
+  commandOf(pid: number): string | undefined {
+    return this.running.has(pid) ? RECORDER : undefined;
+  }
+
+  startTimes(pids: readonly number[]): ReadonlyMap<number, string> {
+    return new Map(pids.filter(pid => this.running.has(pid)).map(pid => [pid, 'started']));
+  }
+
+  signal(pid: number): void {
+    this.running.delete(pid);
+  }
+}
+
+const started: ChildProcess[] = [];
+
+after(() => {
+  for (const driver of started) driver.kill('SIGKILL');
+});
+
+/** Starts a process that stands in for the driver of the row `id`, holding its lock until it is stopped. */
+function startDriver(w: World, id: string): ChildProcess {
+  const driver = spawn('sleep', ['60'], { stdio: 'ignore' });
+  started.push(driver);
+  const { pid } = driver;
+  assert.ok(pid);
+  const { dir, lock } = enginePaths(w.dir, id);
+  ensurePrivateDir(dir);
+  fs.writeFileSync(lock, JSON.stringify(w.procs.recycle(pid)));
+  driver.once('exit', () => {
+    w.procs.kill(pid);
+  });
+  return driver;
+}
+
 /** An iPhone lane `up` brought up, with an emulator called android, an iPhone called small and a browser called seller. */
 interface Several {
   w: World;
@@ -60,6 +114,9 @@ interface Several {
   small: LaneScreen;
   sim: FakeSim;
   adb: FakeAdb;
+  browser: FakeBrowser;
+  recorders: Recorders;
+  drivers: ChildProcess[];
   hooks: string;
   sweep: () => Promise<SweepReport>;
   cli: (command: string, args: string[]) => Promise<{ code: number; out: string }>;
@@ -88,7 +145,7 @@ async function several(w: World, owner: Owner = claude(w, 'session-1')): Promise
     (await w.registry().addScreen(refOf(lane), { name, device: { platform: device }, boot: true })).screen;
   const android = await add('android', 'android');
   const small = await add('small', 'ios');
-  await w.registry().addScreen(refOf(lane), { name: 'seller', browser: { driver: 'playwright' } });
+  const seller = (await w.registry().addScreen(refOf(lane), { name: 'seller', browser: { driver: 'playwright' } })).screen;
 
   const sim = new FakeSim();
   const pinned = { version: 1, lane: lane.id, config, bundleId: BUNDLE, launch: 'bundler-pin', updatedAt: 0 } as const;
@@ -109,6 +166,27 @@ async function several(w: World, owner: Owner = claude(w, 'session-1')): Promise
   adb.reverseRules.set(PORTS + 8, PORTS + 8);
 
   const browser = new FakeBrowser(tempDir('screens-browser'));
+  const { profile } = browserPaths(w.dir, seller.row.id, seller.row.browser?.session ?? '');
+  browser.add({ pid: 7_100_000, ppid: 1, pgid: 7_100_000, args: `/browsers/chrome --user-data-dir=${profile}` });
+  const recorders = new Recorders();
+  for (const [at, { id, device }] of [lane, android.row, small.row].entries()) {
+    const evidence = laneEvidence(w.dir, id);
+    const file = path.join(evidence, 'video.mp4');
+    fs.mkdirSync(evidence, { recursive: true });
+    fs.writeFileSync(file, 'video');
+    recorders.running.add(8_000_000 + at);
+    writeInProgress(evidence, 'video', {
+      version: 1,
+      target: 'device',
+      startedAt: w.clock.now(),
+      file,
+      pid: 8_000_000 + at,
+      command: RECORDER,
+      platform: device?.platform ?? 'ios',
+      device: device?.serial ?? device?.id ?? '',
+    });
+  }
+  const drivers = [lane, android.row, small.row].map(({ id }) => startDriver(w, id));
   const tools = {
     processes: w.procs,
     system: realServiceSystem,
@@ -116,6 +194,7 @@ async function several(w: World, owner: Owner = claude(w, 'session-1')): Promise
     ports: w.probe,
     devices: { ios: w.devices, android: w.emulators },
     browser,
+    evidence: recorders,
     sim,
     adb: () => adb,
   };
@@ -133,6 +212,9 @@ async function several(w: World, owner: Owner = claude(w, 'session-1')): Promise
     small,
     sim,
     adb,
+    browser,
+    recorders,
+    drivers,
     hooks,
     deps,
     sweep: () => runSweep({ ...tools, dir: w.dir, env, config: w.config, self: w.procs.spawn(), makesTemplates: false }),
@@ -192,11 +274,18 @@ function assertNothingLeft(s: Several, how: string, kept: readonly string[] = []
   assert.deepEqual(rows, [], `${how}: rows left behind`);
 }
 
+function driversRunning(s: Several): number {
+  return s.drivers.filter(d => d.exitCode === null && d.signalCode === null).length;
+}
+
 function assertPhonesClean(s: Several, how: string, kept: readonly string[] = []): void {
   assert.deepEqual(s.held(), [], `${how}: a phone is still held`);
   const booted = [...s.w.devices.all(), ...s.w.emulators.all()].filter(d => d.booted).map(d => d.name);
   assert.deepEqual(booted, [], `${how}: a phone was left running`);
   assert.deepEqual([...s.adb.reverseRules], [], `${how}: an adb reverse rule was left`);
+  assert.equal(driversRunning(s), 0, `${how}: a driver was left running`);
+  assert.equal(s.recorders.running.size, 0, `${how}: a recording was left running`);
+  assert.deepEqual(s.browser.table, [], `${how}: a browser was left running`);
   for (const id of [s.lane.device?.id, s.small.row.device?.id]) {
     const left = [
       ...(s.sim
@@ -436,6 +525,7 @@ test('release --on gives back one phone or browser, clean, and the lane keeps it
     assert.equal(given.code, 0, given.out);
     assert.deepEqual([...s.adb.reverseRules], []);
     assert.deepEqual(s.screens(), ['ios running', 'seller running', 'small running']);
+    assert.deepEqual([driversRunning(s), s.recorders.running.size, s.browser.table.length], [2, 2, 1]);
     assert.equal(w.emulators.all()[0]?.booted, false);
 
     const own = await s.cli('release', ['--on', 'ios']);
