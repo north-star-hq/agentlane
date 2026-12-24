@@ -57,12 +57,12 @@ A lane can hold [several phones and browsers](lanes.md#several-phones-and-browse
 | ----------- | --------------------- |
 | `--on <name>` of a phone | `AGENTLANE_ON`, and `AGENTLANE_PLATFORM`, `AGENTLANE_DEVICE` and, for an emulator, `ANDROID_SERIAL` and `AGENTLANE_EMULATOR_PORT` of that phone. |
 | `--on <name>` of a browser | `AGENTLANE_ON`, `AGENTLANE_PLATFORM` as `web`, and the variables [below](#on-a-browser-lane) for that browser. |
-| no name, several phones, or one that is put away or on its way back | None of those of a phone, also when the caller had them set. `AGENTLANE_DEVICE` and `ANDROID_SERIAL` hold a text in place of an id. |
+| no name, several phones, or one that is put away, on its way back or left out for room | None of those of a phone, also when the caller had them set. `AGENTLANE_DEVICE` and `ANDROID_SERIAL` hold a text in place of an id. |
 | no name, several browsers | Of the first browser `AGENTLANE_STORAGE_STATE`, `PLAYWRIGHT_TEST_BASE_URL` and `PLAYWRIGHT_BROWSERS_PATH`, which the project's own Playwright tests use, and none of the others. |
 
 In a lane with several phones, a command that is for none of them gets an `AGENTLANE_DEVICE` that no phone has: `none - name the phone with`, and the `exec --on` to use. A script that falls back on another phone when the variable is unset, as `"${AGENTLANE_DEVICE:-booted}"` does, then fails and reaches no other lane's. To tell such a value from an id, look for `none` at its start.
 
-A command that isn't for an Android phone, such as one under `--on ios`, gets an `ANDROID_SERIAL` of the same kind, and so do the hooks of an iPhone or a browser there. `adb` and Gradle's device tasks fail on it. With the variable unset, Gradle's connected tests would run on every emulator on the machine.
+A command that isn't for an Android phone, such as one under `--on ios`, gets an `ANDROID_SERIAL` of the same kind, and so do the hooks of an iPhone or a browser there. The same goes for a lane whose only phone runs Android, while that phone is put away, on its way back or left out for room: its commands and hooks get the text, and its commands an `adb` that refuses. `adb` and Gradle's device tasks fail on such a serial. With the variable unset, Gradle's connected tests would run on every emulator on the machine.
 
 A lane's only phone needs no name beside several browsers, and its only browser needs none beside several phones. [A command for one phone or browser](up.md#a-command-for-one-phone-or-browser) shows how to use the names.
 
