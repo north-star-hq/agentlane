@@ -356,24 +356,6 @@ test('an up that fails on a parked lane with another phone leaves it parked, and
   assert.equal(all.code, 0, all.said);
 });
 
-test("a phone whose up fails doesn't keep a parked lane's other phone and its servers from coming back", async t => {
-  const w = world(t);
-  phones(w);
-  await up(w.deps(), { ...OPTIONS, platform: 'ios' });
-  const { lane } = await up(w.deps(), { ...OPTIONS, platform: 'android' });
-  await parkIdle(w, lane.id);
-  fs.writeFileSync(path.join(w.project, 'no-ios-signin'), '');
-  const woken = await call(w, 'exec', ['--', 'true']);
-  assert.equal(woken.code, 0, woken.said);
-  assert.match(woken.said, /came back without ios: .*\nto fix: .* up --platform ios /);
-  const android = await call(w, 'doctor', ['--on', 'android']);
-  assert.equal(android.code, 0, android.said);
-  await parkIdle(w, lane.id);
-  assert.equal((await call(w, 'up', ['--platform', 'ios'])).code, 1);
-  const again = await call(w, 'exec', ['--', 'true']);
-  assert.equal(again.code, 0, again.said);
-});
-
 test('up for the browser of a parked lane waits for no phone when none is free, and says how to get it back', async t => {
   const w = world(t);
   phones(w);
@@ -433,7 +415,7 @@ test('two iPhones coming up at once lose none of the settings that every simulat
     shared = [...read, udid];
     await writeHardwareKeyboard(udid, connected);
   };
-  const ups = [{ ...OPTIONS, platform: 'ios' } as const, { ...OPTIONS, platform: 'ios', on: 'tablet' } as const];
+  const ups = ['ios', 'tablet'].map(on => ({ ...OPTIONS, platform: 'ios', on }) as const);
   const [ios, tablet] = await Promise.all(ups.map(options => up(w.deps(), options)));
   assert.ok(ios && tablet);
   assert.deepEqual([failures(ios), failures(tablet)], ['', '']);

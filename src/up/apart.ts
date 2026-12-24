@@ -30,7 +30,7 @@ export interface AppScreen {
 }
 
 /** What `up` recorded of a phone or browser of the lane; null for one it never brought up. */
-function recordOf(state: string, { own, platform, row }: LaneScreen): UpRecord | OnRecord | null {
+export function recordOf(state: string, { own, platform, row }: LaneScreen): UpRecord | OnRecord | null {
   const dir = laneDir(state, row.id);
   if (!own) return readOnRecord(dir);
   const record = readUpRecord(dir);

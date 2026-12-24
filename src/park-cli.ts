@@ -110,7 +110,11 @@ function said(done: PutAway, { name }: LaneScreen, lane: string, on: string | nu
     done.stopped === true
       ? `put ${name} away in ${took}: ${done.device} shut down`
       : `${name} is noted as put away after ${took}, but ${done.stopped === null ? `whether ${done.device} shut down could not be read` : `${done.device} did not shut down`}`;
-  const calls = on === null ? 'that needs a phone, and any command under exec that names no browser,' : `with --on ${on}`;
+  const isAlone = screens.length === 1;
+  const unnamed = isAlone
+    ? 'that needs a phone, and any command under exec,'
+    : `that needs a phone, and one under exec --on ${name},`;
+  const calls = on === null ? unnamed : `with --on ${on}`;
   const how = done.known
     ? 'on the screen it had, unless its emulator could not save that or another lane used it meanwhile. The answer says so then'
     : 'without the screen it had, which could not be read to know it again';

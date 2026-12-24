@@ -189,9 +189,8 @@ export function aimsOf(at: AimedLane, named: Named, env: NodeJS.ProcessEnv, call
         addCommand(stateDir, lane, platform),
       );
     }
-    const lost = found.kind === 'found' && found.screen.state === 'lost';
-    if (lost && !inside) throw refuse({ kind: 'lost', screen: found.screen });
-    return { screens: found.kind === 'found' && !lost ? [found.screen] : [], told: several };
+    const isThere = found.kind === 'found' && !(inside && found.screen.state === 'lost');
+    return { screens: isThere ? [found.screen] : [], told: several };
   }
   if (on.length === 0 && devices === undefined) return { screens: [], told: false };
   const choice = chooseScreens(screens, { on, need });

@@ -475,7 +475,7 @@ test("another worktree's server stops the command for every name, and nothing ru
   assert.equal(fs.existsSync(path.join(w.project, 'ran')), false);
 });
 
-test('a phone that was put away still makes a command name one, and naming it brings it back', LIMIT, async t => {
+test('a phone that is away still makes a command name one, and one left without room is refused', LIMIT, async t => {
   const { w, lane, exec, reached } = await withPhones(t);
   await parkIdle(w, lane.id);
   for (const args of [
@@ -506,9 +506,14 @@ test('a phone that was put away still makes a command name one, and naming it br
   );
   const given = await registry(w, 'release', ['--on', 'ios']);
   assert.equal(given.code, 0, given.said);
-  const alone = await exec('--', 'sh', '-c', 'printf %s "${ANDROID_SERIAL-none}" > alone.log');
-  assert.deepEqual([alone.code, w.read('alone.log')], [0, NO_SERIAL], alone.said);
+  for (const on of [[], ['--on', 'android']]) {
+    const alone = await exec(...on, '--', 'touch', 'alone');
+    assert.equal(alone.code, 2, alone.said);
+    assert.match(alone.said, /came back without android; nothing was read or changed\nto fix: .* up --platform android /);
+  }
+  assert.equal(fs.existsSync(path.join(w.project, 'alone')), false);
   fs.writeFileSync(settings, roomy);
+  await up(w.deps(), { ...OPTIONS, platform: 'android' });
   const back = await exec('--on', 'android', '--', 'sh', '-c', 'maestro test a.yaml');
   assert.equal(back.code, 0, back.said);
   assert.equal(screenOf(w, lane.id, 'android').state, 'running');

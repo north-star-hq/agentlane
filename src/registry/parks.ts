@@ -52,6 +52,18 @@ export interface LanePark {
   phone?: { used: boolean };
 }
 
+const COULD_NOT_COME = 'the last call could not bring it back: ';
+
+/** What a park notes of a call that could not bring back what it is about. */
+export function notBrought(why: string): string {
+  return `${COULD_NOT_COME}${why}`;
+}
+
+/** Whether a call has tried in vain to bring back what has this park, since it went away. */
+export function couldNotCome(park: Pick<LanePark, 'problems'> | null): boolean {
+  return park?.problems.some(problem => problem.startsWith(COULD_NOT_COME)) ?? false;
+}
+
 export const NOTHING_TO_RESTART: ParkRestarts = { device: null, services: [], shared: [], browser: null, app: null };
 
 function strings(value: unknown): string[] {

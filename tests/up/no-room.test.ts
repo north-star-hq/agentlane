@@ -112,6 +112,17 @@ test('a phone the lane came back without still counts: a call that names none is
   assert.deepEqual(screenStates(w, lane), ['ios running', 'android running']);
 });
 
+test('of two phones that one up names, the one with no room is refused and the other is brought up', async t => {
+  const w = world(t);
+  phones(w);
+  const lane = await withIphone(w, () => call(w, 'up', ['--platform', 'ios']));
+  await parkIdle(w, lane);
+  await claimedElsewhere(t, w);
+  const both = await call(w, 'up', ['--platform', 'ios,android'], { clock: hurried().clock });
+  assert.match(both.said, /android is ready, and ios is NOT ready/);
+  assert.deepEqual([both.code, screenStates(w, lane)], [3, ['ios lost', 'android running']]);
+});
+
 test("a phone that was only claimed holds up no call for another, still counts as the lane's, and doctor looks at it", async t => {
   const w = world(t);
   phones(w);
