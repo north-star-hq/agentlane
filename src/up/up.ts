@@ -214,7 +214,7 @@ import {
   startedAnew,
   stillRan,
 } from './waker.ts';
-import { upForRow } from './up-command.ts';
+import { upForRow, upNamed } from './up-command.ts';
 
 /** How long `up` queues for a pool device when not told otherwise. */
 export const UP_WAIT_MS = 600_000;
@@ -2084,7 +2084,12 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
   let firstLane: { ctx: Ctx; own: boolean } | null = null;
   let atWork: Ctx | null = null;
   let built: () => void = () => undefined;
-  const entry: LaneEntry = { stateDir: state, processes: deps.processes, clock: deps.clock };
+  const entry: LaneEntry = {
+    stateDir: state,
+    processes: deps.processes,
+    clock: deps.clock,
+    inside: insideBringUp(deps, seat),
+  };
   /** After a failure, a lane that has nothing beside its own row is awake with what it has, and not parked for the next call. */
   const endOwnWake = () => {
     const own = woken.findIndex(({ ref }) => !ref.phone && ref.id === held?.lane.id);
@@ -2320,11 +2325,8 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       const { ref, park, said } = phoneAway;
       const why =
         changedSince(registry.parkAt(ref) ?? park, placed.row.device) ?? (await startedAnew(deps, placed.row, park, ran));
-      const name = aim?.name ?? '';
-      if (why === null)
-        said.push(`${name} is back with its app at its start, not on the screen it was put away with: an up brought it back`);
-      else {
-        const lost = notAsItWas(name, why);
+      const lost = why === null ? null : notAsItWas(aim?.name ?? '', why);
+      if (lost !== null) {
         said.push(lost);
         tell(lost);
       }
@@ -2554,6 +2556,11 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     );
     requireHeld(ctx);
     if (brought && canPutAway(brought)) endWatch(state, row.id);
+    if (phoneAway?.said.length === 0) {
+      phoneAway.said.push(
+        `${aim?.name ?? ''} is back with its app at its start, not on the screen it was put away with: an up brought it back`,
+      );
+    }
     const [asleep] = woken;
     if (asleep && !asleep.ref.phone && own && aim && asleep.ref.id === lane.id) {
       await (attempt.phone ?? bringBackRest(given, lane, asleep.park, tell, aim.config.platform));
@@ -2588,6 +2595,11 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
   } catch (failure) {
     built();
     if (atWork) await stopLeft(atWork.ref);
+    woken
+      .find(handle => handle.ref.phone)
+      ?.said.push(
+        `${aim?.name ?? ''} is back, but the up that brought it back failed, so its app may not be on the screen it was put away with, and may not reach the lane's servers: run ${held && aim ? upNamed(state, held.lane, aim.name) : upAgain()} before you go on`,
+      );
     await attempt.others?.catch(() => undefined);
     endOwnWake();
     if (others.length > 0) leftParked ??= failure;

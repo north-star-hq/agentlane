@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { runDriverCommand } from '../../src/driver-cli.ts';
 import { identityOf, systemProcesses, type ProcessIdentity } from '../../src/processes.ts';
 import { databasePath } from '../../src/registry/paths.ts';
 import { readRegistryStatus, readScreens, Registry } from '../../src/registry/registry.ts';
@@ -465,6 +467,67 @@ test('a call that names the phone while another process puts it away waits for t
   assert.equal(back.code, 0, back.said);
   assert.equal(screen().row.device?.id, device?.id);
   assert.deepEqual([avds.all().length, screen().state, screen().park], [1, 'running', null]);
+});
+
+test("a command and an up for the browser go on while another call still brings the lane's phone back, and a hook of that call drives the phone", async t => {
+  const build = `if [ -e slow.log ]; then env > hook.env; ${untilGo('waits.log', 'go.log')}; fi; ${WITH_WEB.hooks.build}`;
+  const config = { ...WITH_WEB, hooks: { build }, preconditions: [], buildCache: undefined };
+  const { w, screen, exec } = await withPhones(t, ['android', 'web'], config);
+  assert.equal((await registry(w, 'park')).code, 0);
+  loseLinks(w);
+  fs.writeFileSync(path.join(w.project, 'slow.log'), '');
+  let back = false;
+  const android = call(w, 'up', ['--platform', 'android']).finally(() => (back = true));
+  try {
+    await until(() => has(w, 'waits.log') || back, 60_000);
+    assert.equal(screen().park?.state, 'waking');
+    const finished = async <T>(what: string, work: Promise<T>) => {
+      const ended = await Promise.race([work, new Promise<null>(resolve => setTimeout(resolve, 60_000, null))]);
+      assert.ok(ended, `${what} waited for the phone`);
+      return ended;
+    };
+    const command = await finished('the command', exec('--on', 'web', '--', 'touch', 'web.log'));
+    assert.equal(command.code, 0, command.said);
+    const web = await finished('the up', call(w, 'up', ['--platform', 'web']));
+    assert.equal(web.code, 0, web.said);
+
+    const env = Object.fromEntries(
+      w
+        .read('hook.env')
+        .split('\n')
+        .flatMap(line => (/^\w+=/.test(line) ? [[line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]] : [])),
+    ) as Record<string, string>;
+    const said: string[] = [];
+    const say = (text: string) => said.push(text);
+    const { cwd, devices, sim, adb } = w.deps();
+    const streams = { stdin: new PassThrough(), output: new PassThrough(), stdout: say, stderr: say };
+    const wake = upWaker(w.deps({ env }));
+    const drive = runDriverCommand('device', ['appearance', 'dark'], {
+      env,
+      cwd,
+      devices,
+      processes: systemProcesses,
+      ...(sim ? { sim } : {}),
+      ...(adb ? { adb } : {}),
+      ...streams,
+      wake,
+    });
+    assert.equal(
+      (
+        await finished(
+          "the hook's call",
+          drive.then(code => ({ code })),
+        )
+      ).code,
+      0,
+      said.join(''),
+    );
+    assert.equal(back, false);
+  } finally {
+    fs.writeFileSync(path.join(w.project, 'go.log'), '');
+    await android;
+  }
+  assert.equal((await android).code, 0);
 });
 
 test('two calls at once on a phone another lane had meanwhile both hear what was lost', async t => {

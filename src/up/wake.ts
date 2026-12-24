@@ -28,6 +28,8 @@ export interface LaneEntry {
   waitMs?: number;
   /** This process's identity, for a process table that can't read it. */
   self?: ProcessIdentity;
+  /** The call is made by what an `up` of the lane runs, such as a hook: that `up` waits for it, so it waits for no return. */
+  inside?: boolean;
 }
 
 export interface WakeHandle {
@@ -47,6 +49,11 @@ export interface WakeHandle {
  * away by itself, it brings that phone back alone, and says what it lost.
  */
 export type LaneWaker = (lane: Lane, park: LanePark, say: (line: string) => void, asked?: readonly string[]) => Promise<void>;
+
+/** Whether another process brings back what has this park, and may wait for this call as it does. */
+function waitsForThis(entry: LaneEntry, park: LanePark | null): boolean {
+  return entry.inside === true && park?.state === 'waking' && deadHolder(park, entry.processes) === null;
+}
 
 function openRegistry(entry: LaneEntry): Registry {
   return Registry.open({
@@ -87,6 +94,7 @@ function stillBusy(what: string, worktree: string, park: LanePark, waitedMs: num
  * runs, then takes the lane for waking if it is parked, so no other call wakes it meanwhile. Null when it is awake.
  * `ref` names the lane, or a phone or browser beside its own, which is put away and brought back by itself, or the phone
  * of either alone. `say` then gets what the call that brought such a phone back was told of it, when this one waited.
+ * For a call from `inside` an `up` of the lane, what is on its way back counts as awake.
  */
 export async function takeLane(
   entry: LaneEntry,
@@ -99,6 +107,7 @@ export async function takeLane(
   try {
     for (;;) {
       const seen = registry.parkAt(ref);
+      if (waitsForThis(entry, seen)) return null;
       const attempt = attemptId();
       const start = seen && registry.beginWake(ref, attempt, deadHolder(seen, entry.processes));
       if (!start || start.kind === 'awake') {
@@ -115,14 +124,14 @@ export async function takeLane(
   }
 }
 
-/** Waits while another call puts what `ref` names away or brings it back, and leaves it as that call does. */
+/** Waits while another call puts what `ref` names away, and leaves it away. One on its way back is not waited for. */
 export async function untilSettled(entry: LaneEntry, ref: ParkRef): Promise<void> {
   const registry = openRegistry(entry);
   const wait = patience(entry, registry, ref);
   try {
     for (;;) {
       const park = registry.parkAt(ref);
-      if (!park || park.state === 'parked' || deadHolder(park, entry.processes)) return;
+      if (park?.state !== 'parking' || deadHolder(park, entry.processes)) return;
       await wait(park, registry.rowOf(ref)?.worktree ?? entry.stateDir);
     }
   } finally {
@@ -204,7 +213,7 @@ export async function enterLane(
   say: (line: string) => void = log,
   asked?: readonly string[],
 ): Promise<Lane> {
-  if (!park) return lane;
+  if (!park || waitsForThis(entry, park)) return lane;
   const alone = park.phone && phoneCalled(entry.stateDir, lane.id, park);
   const up = alone ? () => upNamed(entry.stateDir, laneOf(entry.stateDir, lane), alone) : upForParked(entry.stateDir, lane);
   if (!wake && park.phone) {

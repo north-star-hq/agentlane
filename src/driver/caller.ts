@@ -67,6 +67,8 @@ export interface LaneOfCaller {
   park: LanePark | null;
   /** Every phone and browser of the lane, those that were put away included. */
   screens: LaneScreen[];
+  /** Whether what an `up` of the lane runs makes the call, such as a hook. */
+  inside: boolean;
   /** The name of the phone or browser whose hook makes the call; null for a call from anywhere else. */
   hookOf: string | null;
 }
@@ -127,13 +129,13 @@ export function laneOfCaller(caller: Caller): LaneOfCaller {
     aimAt(lane.worktree);
     if (caller.counts) recordCall(dir, { id: lane.id, token: lane.token }, (caller.clock ?? systemClock).now());
     const inside = insideBringUp(caller, { state: dir, owner: lane.owner, worktree: lane.worktree });
-    const parkOf = (park: LanePark | null) => (inside && park?.state === 'waking' ? null : park);
     return {
       lane,
       stateDir: dir,
       owner,
-      park: parkOf(registry.parkOf(lane.id)),
-      screens: registry.screens(lane.id).map(screen => ({ ...screen, park: parkOf(screen.park) })),
+      park: registry.parkOf(lane.id),
+      screens: registry.screens(lane.id),
+      inside,
       hookOf: inside ? (caller.env[ON_ENV] ?? null) : null,
     };
   } finally {
@@ -317,9 +319,10 @@ export async function enterCallerLane(
   { processes, wake, log, say = log }: Waking,
   aim: (entered: CallerLane) => void = aimAtScreen,
 ): Promise<CallerLane> {
-  const { stateDir } = called;
+  const { stateDir, inside } = called;
   const { name } = called.screen;
-  const enter = (row: Lane, park: LanePark | null) => enterLane({ stateDir, processes }, row, park, wake, log, say, [name]);
+  const entry = { stateDir, processes, inside };
+  const enter = (row: Lane, park: LanePark | null) => enterLane(entry, row, park, wake, log, say, [name]);
   const lane = await enter(called.lane, called.park);
   const running = (screen: LaneScreen, row: Lane): CallerLane => {
     const back = isPhone(screen) ? (row.device?.platform ?? screen.platform) : screen.platform;
@@ -350,7 +353,15 @@ export async function onEach<T>(
   if (parked) {
     const { processes, wake, log, say = log } = waking;
     const asked = called.map(({ screen }) => screen.name);
-    await enterLane({ stateDir: parked.stateDir, processes }, parked.lane, parked.park, wake, log, say, asked);
+    await enterLane(
+      { stateDir: parked.stateDir, processes, inside: parked.inside },
+      parked.lane,
+      parked.park,
+      wake,
+      log,
+      say,
+      asked,
+    );
   }
   const byName = (one: CallerLane) => {
     aimAtScreen(one, one.screen.name);

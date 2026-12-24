@@ -106,55 +106,73 @@ async function withPhones(
   }
 }
 
+/** Has the Android phone show what a call that waits for `SHOWN` looks for. */
+const SHOWN = 'Close sheet';
+const TAPS = { FAKE_TAPS: JSON.stringify({ open: 'example-sheet' }) };
+async function show({ w }: Phones): Promise<void> {
+  assert.ok(w.beside);
+  await callEngine({ ...w.target(), lane: w.beside }, { op: 'run', args: { yaml: 'appId: a.b\n---\n- tapOn: open\n' } });
+}
+
 test('park refuses a phone that a wait or a recording uses and says which, and then a call without a name reaches no phone', () =>
-  withPhones(async ({ w, adb, cli, tool, park, states }) => {
-    const both = ['ios running', 'android running'];
-    const waiting = cli('look', '--on', 'android', '--wait-for', 'Order received', '--timeout', '4');
-    await until(() => w.events().some(e => e.event === 'call'), 15_000, 'the wait to look');
-    const busy = await park('--on', 'android');
-    assert.equal(busy.code, 3, busy.said);
-    assert.match(busy.said, /android of lane \w+ is in use by look --wait-for "Order received"; it was not put away/);
-    assert.match((await waiting).err, /didn't appear within 4 s/);
+  withPhones(
+    async phones => {
+      const { w, adb, cli, tool, park, states } = phones;
+      const both = ['ios running', 'android running'];
+      const waiting = cli('look', '--on', 'android', '--wait-for', SHOWN, '--timeout', '120');
+      await until(() => w.events().some(e => e.event === 'call'), 15_000, 'the wait to look');
+      const busy = await park('--on', 'android');
+      assert.equal(busy.code, 3, busy.said);
+      assert.match(busy.said, /android of lane \w+ is in use by look --wait-for "Close sheet"; it was not put away/);
+      await show(phones);
+      assert.equal((await waiting).code, 0);
 
-    const notes = laneEvidence(w.stateDir, w.beside?.id ?? '');
-    writeInProgress(notes, 'video', { version: 1, target: 'device', startedAt: Date.now(), file: 'a.mp4' });
-    const recorded = await park('--on', 'android');
-    assert.equal(recorded.code, 3);
-    assert.match(recorded.said, /in use by a recording; it was not put away[^]*evidence video stop --on android/);
-    assert.deepEqual(states(), both);
-    clearInProgress(notes, 'video', 'device');
+      const notes = laneEvidence(w.stateDir, w.beside?.id ?? '');
+      writeInProgress(notes, 'video', { version: 1, target: 'device', startedAt: Date.now(), file: 'a.mp4' });
+      const recorded = await park('--on', 'android');
+      assert.equal(recorded.code, 3);
+      assert.match(recorded.said, /in use by a recording; it was not put away[^]*evidence video stop --on android/);
+      assert.deepEqual(states(), both);
+      clearInProgress(notes, 'video', 'device');
 
-    assert.equal((await park('--on', 'android')).code, 0);
-    assert.deepEqual(states(), ['ios running', 'android put away']);
-    const calls = () => w.events().filter(e => e.event === 'call').length;
-    const before = calls();
-    const unnamed = await cli('look');
-    assert.equal(unnamed.code, 2);
-    assert.match(unnamed.err, /has ios and android \(put away\); nothing was read or changed/);
-    assert.match((await tool('look', {})).join('\n'), /on: "ios" or on: "android"/);
-    assert.equal(calls(), before, 'a call without a name reached the phone that is left');
+      assert.equal((await park('--on', 'android')).code, 0);
+      assert.deepEqual(states(), ['ios running', 'android put away']);
+      const calls = () => w.events().filter(e => e.event === 'call').length;
+      const before = calls();
+      const unnamed = await cli('look');
+      assert.equal(unnamed.code, 2);
+      assert.match(unnamed.err, /has ios and android \(put away\); nothing was read or changed/);
+      assert.match((await tool('look', {})).join('\n'), /on: "ios" or on: "android"/);
+      assert.equal(calls(), before, 'a call without a name reached the phone that is left');
 
-    const back = await cli('look', '--on', 'android');
-    assert.equal(back.code, 0, back.err);
-    assert.match(back.out, /^android:\n.*Expo Example/);
-    assert.doesNotMatch(back.err, /lost/);
-    assert.deepEqual(states(), both);
+      const back = await cli('look', '--on', 'android');
+      assert.equal(back.code, 0, back.err);
+      assert.match(back.out, /^android:\n[^]*Close sheet/);
+      assert.doesNotMatch(back.err, /lost/);
+      assert.deepEqual(states(), both);
 
-    adb.memory = '';
-    const restarted = /android came back on its screen, but Android restarted by itself.*is lost.*up --platform android/;
-    assert.match((await tool('look', { on: 'android' })).at(-1) ?? '', restarted);
-    assert.doesNotMatch((await cli('look', '--on', 'android')).err, restarted);
-  }));
+      adb.memory = '';
+      const restarted = /android came back on its screen, but Android restarted by itself.*is lost.*up --platform android/;
+      assert.match((await tool('look', { on: 'android' })).at(-1) ?? '', restarted);
+      assert.doesNotMatch((await cli('look', '--on', 'android')).err, restarted);
+    },
+    { env: TAPS },
+  ));
 
 test("park refuses a phone that an agent's tool waits on, or that its driver runs a flow on", () =>
   withPhones(
-    async ({ w, tool, park, states }) => {
-      const waiting = tool('look', { on: 'android', waitFor: 'Order received', timeoutSeconds: 4 });
+    async phones => {
+      const { w, tool, park, states } = phones;
+      const hung = `${w.env.FAKE_LOG ?? ''}.hang`;
+      fs.writeFileSync(hung, 'the first flow runs');
+      const waiting = tool('look', { on: 'android', waitFor: SHOWN, timeoutSeconds: 120 });
       await until(() => w.events().some(e => e.event === 'call'), 15_000, 'the wait to look');
       const waited = await park('--on', 'android');
       assert.equal(waited.code, 3, waited.said);
-      assert.match(waited.said, /android of lane \w+ is in use by look waiting for "Order received"; it was not put away/);
+      assert.match(waited.said, /android of lane \w+ is in use by look waiting for "Close sheet"; it was not put away/);
+      await show(phones);
       await waiting;
+      fs.rmSync(hung);
 
       const android = w.beside;
       assert.ok(android);
@@ -167,7 +185,7 @@ test("park refuses a phone that an agent's tool waits on, or that its driver run
       assert.equal(await stopEngine(w.stateDir, android, 15_000), true);
       assert.equal((await run).interrupted, 'asked to stop');
     },
-    { env: { FAKE_HANG_TOOL: 'run' } },
+    { env: { ...TAPS, FAKE_HANG_TOOL: 'run' } },
   ));
 
 test('an answer mentions a phone without a call for five minutes once, and again only after a call on it', () =>
