@@ -379,7 +379,7 @@ test('a step of reset-app that fails on an emulator says what failed, what state
     },
     {
       step: 'start',
-      said: /^agentlane: reset-app failed launching the app: adb broke\. com\.example\.fake's data is cleared, and it may not be running; node_modules\/\.bin\/agentlane up launches it\n$/,
+      said: /^agentlane: reset-app failed launching the app: adb broke\. com\.example\.fake's data is cleared, and it may not be running; node_modules\/\.bin\/agentlane up --platform android launches it\n$/,
       calls: [...RESET_CALLS, `force-stop ${BUNDLE}`, DEV_CLIENT_START],
       running: false,
       data: false,
@@ -436,14 +436,14 @@ for (const [missing, spoil, said] of [
     (e: Emulator) => {
       fs.rmSync(path.join(e.w.project, 'build', 'app.apk'));
     },
-    '<apk>, the build up installed, is gone. node_modules/.bin/agentlane up builds it again',
+    '<apk>, the build up installed, is gone. node_modules/.bin/agentlane up --platform android builds it again',
   ],
   [
     'its APK changed since',
     (e: Emulator) => {
       fs.appendFileSync(path.join(e.w.project, 'build', 'app.apk'), '\n');
     },
-    "<apk> has changed since up installed it on the lane's emulator. node_modules/.bin/agentlane up installs the new build there",
+    "<apk> has changed since up installed it on the lane's emulator. node_modules/.bin/agentlane up --platform android installs the new build there",
   ],
 ] as const) {
   test(`reset-app on an emulator without the app and with ${missing} refuses before touching the emulator, saying why and that up fixes it`, async t => {
@@ -523,7 +523,7 @@ for (const [how, cacheMode, failed] of [
     assert.equal(await c.device('reset-app'), 1, c.out.join(''));
     assert.equal(
       c.err.join(''),
-      `agentlane: ${other} is not installed on ${e.serial}, and there is no build reset-app can trust to install: ${why}. node_modules/.bin/agentlane up installs ${other}\n`,
+      `agentlane: ${other} is not installed on ${e.serial}, and there is no build reset-app can trust to install: ${why}. node_modules/.bin/agentlane up --platform android installs ${other}\n`,
     );
     assert.deepEqual(e.adb.calls.slice(from), []);
   });

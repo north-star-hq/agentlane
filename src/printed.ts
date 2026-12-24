@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BIN, CLI, printAs, TOOL } from './name.ts';
-import { RESERVED_ON_NAMES } from './on-names.ts';
 import { shellQuote } from './registry/format.ts';
 import { splitExecArgs } from './up/exec-args.ts';
 
@@ -205,20 +204,24 @@ export function sameCallOn(command: string, args: readonly string[], names: read
   return calls.length === 1 ? `${calls.join('')}${rest}` : `say which one${rest}:\n${calls.map(call => `  ${call}`).join('\n')}`;
 }
 
-const calls = new AsyncLocalStorage<{ on: string | null }>();
+/** Gives the `up` that brings a phone or browser up again, with `plain` after it where a plain `up` does that. */
+export type UpAgain = (plain?: string) => string;
+
+const calls = new AsyncLocalStorage<{ on: string | null; up: UpAgain | null }>();
 
 /** Runs one call, whose `aimOn` holds for what that call prints and not for another's that runs beside it. */
 export function oneCall<T>(work: () => T): T {
-  return calls.run({ on: null }, work);
+  return calls.run({ on: null, up: null }, work);
 }
 
 /**
  * Aims what this call prints from here on at the phone or browser called `name`, in a lane whose calls need a name: its
- * answer, and the commands it says to run next. Null for a lane whose calls need none.
+ * answer, and the commands it says to run next. Null for a lane whose calls need none. `up` gives the `up` for that phone
+ * or browser, which can need a name where the calls don't.
  */
-export function aimOn(name: string | null): void {
+export function aimOn(name: string | null, up: UpAgain): void {
   const call = calls.getStore();
-  if (call) call.on = name;
+  if (call) Object.assign(call, { on: name, up });
 }
 
 /** The name this call's answer starts with; null in a lane whose calls need none. */
@@ -232,15 +235,9 @@ export function onIt(): string {
   return name === null ? '' : ` ${ON_OPTION} ${name}`;
 }
 
-/** The options of the `up` for the phone or browser called `name`; one that has its platform's name goes by that. */
-export function upOptionsFor(name: string): string {
-  return RESERVED_ON_NAMES.includes(name) ? `--platform ${name}` : `${ON_OPTION} ${name}`;
-}
-
-/** The options of the `up` for this call's phone or browser, to follow `up`; nothing where a plain `up` does. */
-export function upIt(): string {
-  const name = aimedOn();
-  return name === null ? '' : ` ${upOptionsFor(name)}`;
+/** The `up` that brings this call's phone or browser up again, with `plain` after it where a plain `up` does that. */
+export function upIt(plain = ''): string {
+  return calls.getStore()?.up?.(plain) ?? `${CLI} up${plain}`;
 }
 
 /** What a call answers, starting with the name of the phone or browser it came from where the lane's calls need one. */
@@ -254,6 +251,12 @@ export function fromIt(text: string): string {
 export function jsonFromIt(answer: object): object {
   const name = aimedOn();
   return name === null ? answer : { on: name, ...answer };
+}
+
+/** The folder of the lane in `worktree` that a command starting with `CLI` runs in. */
+export function folderOfNext(worktree: string): string {
+  const own = started === null ? null : folderOf(started);
+  return own !== null && worktreeOf(own) === worktree ? own : worktree;
 }
 
 /** Aims the commands printed from here on at the lane in `worktree`, which may be another folder than the call's. */

@@ -11,11 +11,12 @@ import { DriverError, messageOf } from '../driver/errors.ts';
 import { enginePaths } from '../driver/paths.ts';
 import { evidenceDir } from '../hooks/env.ts';
 import { CLI } from '../name.ts';
-import { onIt, upIt } from '../printed.ts';
+import { onIt } from '../printed.ts';
 import { UsageError } from '../registry/refusal.ts';
 import { notedTie } from '../registry/screens.ts';
 import type { LaneInfo } from '../registry/types.ts';
 import { hookLog, laneDir, readRowRecord } from '../up/lane-files.ts';
+import { upForRow } from '../up/up-command.ts';
 import { startDeviceVideo, stopDeviceVideo, writeDeviceLog, type DeviceTarget, type EvidenceSystem } from './device.ts';
 import {
   clearInProgress,
@@ -93,7 +94,7 @@ function pick(target: EvidenceTarget): string {
 
 export function deviceTargetOf(ctx: Pick<EvidenceContext, 'stateDir' | 'lane' | 'of' | 'env'>): DeviceTarget {
   const { device } = ctx.lane;
-  if (!device) throw new UsageError(`lane ${ctx.of} holds no simulator or emulator`, `${CLI} up${upIt()}`);
+  if (!device) throw new UsageError(`lane ${ctx.of} holds no simulator or emulator`, upForRow(ctx.stateDir, ctx.lane, 'phone'));
   const bundleId = readRowRecord(laneDir(ctx.stateDir, ctx.lane.id))?.bundleId ?? null;
   return device.platform === 'ios'
     ? { platform: 'ios', device: device.id, bundleId }
@@ -102,11 +103,11 @@ export function deviceTargetOf(ctx: Pick<EvidenceContext, 'stateDir' | 'lane' | 
 
 async function controlOf(ctx: EvidenceContext): Promise<BrowserControl> {
   const { lane } = ctx;
-  const up = `${CLI} up${upIt() || ' --platform web'}`;
-  if (!hasBrowser(lane)) throw new UsageError(`lane ${ctx.of} holds no browser`, up);
+  const up = () => upForRow(ctx.stateDir, lane, 'browser', ' --platform web');
+  if (!hasBrowser(lane)) throw new UsageError(`lane ${ctx.of} holds no browser`, up());
   const { control } = await browserOfLane(ctx.browser, ctx.stateDir, lane, ctx.env);
   if (!(await control.isOpen())) {
-    throw new DriverError(`the lane's ${control.driver} browser is not open`, `${up} (it opens the web app in it)`);
+    throw new DriverError(`the lane's ${control.driver} browser is not open`, `${up()} (it opens the web app in it)`);
   }
   return control;
 }
@@ -299,8 +300,9 @@ export async function keepLogs(
   kept.files.push(...copyLogs(lane, path.join(dir, 'services')));
   const hooks = path.join(dir, 'hooks');
   const rows = new Set(from.map(({ lane: row }) => row.id));
-  const forLane = path.basename(hookLog(lane, 'setup'));
-  kept.files.push(...copyLogs(path.join(lane, 'hooks'), hooks, name => rows.has(ctx.of) || name === forLane));
+  const setup = path.basename(hookLog(lane, 'setup'));
+  const lanesToo = ![...rows].some(id => fs.existsSync(hookLog(laneDir(ctx.stateDir, id), 'setup')));
+  kept.files.push(...copyLogs(path.join(lane, 'hooks'), hooks, name => rows.has(ctx.of) || (lanesToo && name === setup)));
   for (const id of rows) {
     if (id === ctx.of) continue;
     const into = rows.size === 1 ? hooks : path.join(hooks, notedTie(ctx.stateDir, id)?.name ?? id);

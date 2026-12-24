@@ -242,6 +242,7 @@ function targetOf(deps: DriverCliDeps, resolved: CallerLane): EngineTarget {
   return {
     stateDir: resolved.stateDir,
     lane: resolved.screen.row,
+    on: resolved.screen.name,
     env: deps.env,
     progress: line => {
       deps.stderr(`${TOOL}: ${line}\n`);
@@ -933,7 +934,7 @@ function laneAppConfig(
   platform: Platform,
 ): { config: MobileConfig; record: UpRecord | OnRecord } {
   const name = PLATFORM_NAME[platform];
-  const up = `${CLI} up${upIt()}`;
+  const up = upIt();
   const record = readRowRecord(laneDir(stateDir, screen.row.id));
   if (!record || !upPlatforms(record).includes(platform)) {
     throw new DriverError(

@@ -7,6 +7,7 @@ import type { ProjectConfig } from '../project/config.ts';
 import { loadLaneConfig } from '../project/config.ts';
 import { seenFrom } from '../up/aim.ts';
 import { laneDir, readRowRecord } from '../up/lane-files.ts';
+import { upForRow } from '../up/up-command.ts';
 import { readLane, readTie, type Registry } from '../registry/registry.ts';
 import type { ClaimedBrowser, LaneInfo, EndedBrowser } from '../registry/types.ts';
 import type { BrowserControl } from './control.ts';
@@ -70,6 +71,7 @@ export async function laneBrowser(ctx: BrowserContext, install?: InstalledDriver
     path.join(setting.paths.bin, SHIM[browser.driver]),
     { ...ctx.laneEnv, ...vars },
     ctx.cwd,
+    () => upForRow(ctx.stateDir, ctx.lane, 'browser'),
   );
   return { setting, vars, control };
 }

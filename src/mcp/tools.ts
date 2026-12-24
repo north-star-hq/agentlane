@@ -302,7 +302,7 @@ export function createToolHandler(context: ToolContext): (name: string, args: Re
         ? await browserLook(browser, lookArgs(args))
         : await browserScreenshot(browser, screenshotArgs(args));
     }
-    const target: EngineTarget = { stateDir, lane: entered.screen.row, env };
+    const target: EngineTarget = { stateDir, lane: entered.screen.row, on: entered.screen.name, env };
     if (name === 'look') return contentOf(await callEngine(target, { op: 'look', args: lookArgs(args) }));
     if (name === 'screenshot') return contentOf(await callEngine(target, { op: 'screenshot', args: screenshotArgs(args) }));
     const label = aimedOn();

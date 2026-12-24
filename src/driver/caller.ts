@@ -16,6 +16,7 @@ import { recordCall } from '../registry/touch.ts';
 import type { ClaimedBrowser, Lane, LaneStatus } from '../registry/types.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { laneDir, readUpRecord } from '../up/lane-files.ts';
+import { upForRow } from '../up/up-command.ts';
 import { enterLane, type LaneWaker } from '../up/wake.ts';
 import { addCommand } from './add-command.ts';
 import {
@@ -176,9 +177,15 @@ export function resolveCallerLane(caller: Caller): CallerLane {
     const { what, again } = caller.words ?? ANY_CALL;
     throw new UsageError(`${what} is for one at a time, not ${listed(names)}; ${UNTOUCHED}`, again(names));
   }
-  const several = needsNames(found.screens);
-  aimOn(several ? screen.name : null);
-  return { ...found, screen, named: several || (caller.on ?? []).length > 0 };
+  const called = { ...found, screen, named: needsNames(found.screens) || (caller.on ?? []).length > 0 };
+  aimAtScreen(called);
+  return called;
+}
+
+/** Aims what the call prints from here on at its phone or browser. */
+function aimAtScreen({ stateDir, screens, screen }: CallerLane): void {
+  const part = isPhone(screen) ? 'phone' : 'browser';
+  aimOn(needsNames(screens) ? screen.name : null, plain => upForRow(stateDir, screen.row, part, plain));
 }
 
 /** The row of the browser a call is for, once it is entered; null when the call is for a phone. */
@@ -208,10 +215,13 @@ export async function enterCallerLane(called: CallerLane, { processes, wake, log
   const enter = (row: Lane, park: LanePark | null) => enterLane({ stateDir, processes }, row, park, wake, log, say);
   const lane = await enter(called.lane, called.park);
   const running = (screen: LaneScreen, row: Lane): CallerLane => {
-    if (called.named && isPhone(screen) && row.device && row.device.platform !== screen.platform) {
-      throw noLongerHas(called);
-    }
-    return { ...called, lane, park: null, screen: { ...screen, row, state: 'running', park: null } };
+    const back = isPhone(screen) ? (row.device?.platform ?? screen.platform) : screen.platform;
+    const other = back !== screen.platform;
+    if (other && called.named) throw noLongerHas(called);
+    const now = { ...screen, ...(other ? { name: back, platform: back } : {}), row, state: 'running', park: null } as const;
+    const entered = { ...called, lane, park: null, screen: now };
+    aimAtScreen(entered);
+    return entered;
   };
   if (called.screen.own) return running(called.screen, lane);
   const screen = called.park ? asItIsNow(called, processes) : called.screen;

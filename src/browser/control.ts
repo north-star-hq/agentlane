@@ -3,7 +3,6 @@ import path from 'node:path';
 import { DriverError } from '../driver/errors.ts';
 import { runCommand, tail, type Ran } from '../driver/exec.ts';
 import { CLI } from '../name.ts';
-import { upIt } from '../printed.ts';
 import { parseAriaSnapshot, type AriaNode } from './aria.ts';
 import type { BrowserDriverName } from './kinds.ts';
 
@@ -39,17 +38,23 @@ export interface BrowserControl {
 
 const CALL_MS = 60_000;
 
-function failed(driver: string, args: readonly string[], ran: Ran): DriverError {
+/** The driver's CLI, and the `up` that opens the browser it drives again. */
+interface Driven {
+  cli: string;
+  up: () => string;
+}
+
+function failed({ cli, up }: Driven, args: readonly string[], ran: Ran): DriverError {
   const said = tail(`${ran.stdout}\n${ran.stderr}`.trim(), 8);
   return new DriverError(
-    `${driver} ${args.join(' ')} ${ran.error ?? `exited ${String(ran.code)}`}${said ? `:\n${said}` : ''}`,
-    `${CLI} doctor names what is wrong with the lane's browser or its web app; when it reports ready, close the browser with ${CLI} exec -- ${driver} close, and ${CLI} up${upIt()} opens a new one`,
+    `${cli} ${args.join(' ')} ${ran.error ?? `exited ${String(ran.code)}`}${said ? `:\n${said}` : ''}`,
+    `${CLI} doctor names what is wrong with the lane's browser or its web app; when it reports ready, close the browser with ${CLI} exec -- ${cli} close, and ${up()} opens a new one`,
   );
 }
 
-async function ok(driver: string, run: DriverRun, args: readonly string[], timeoutMs = CALL_MS): Promise<Ran> {
+async function ok(driven: Driven, run: DriverRun, args: readonly string[], timeoutMs = CALL_MS): Promise<Ran> {
   const ran = await run(args, timeoutMs);
-  if (ran.code !== 0 || ran.error !== undefined) throw failed(driver, args, ran);
+  if (ran.code !== 0 || ran.error !== undefined) throw failed(driven, args, ran);
   return ran;
 }
 
@@ -109,8 +114,9 @@ function copyCompanions(traces: readonly string[], into: string): string[] {
 /** playwright-cli 1.64 keeps one trace per session, and refuses a second `tracing-start` with this. */
 const TRACE_RUNS = 'Tracing has already been started';
 
-export function playwrightControl(run: DriverRun, cwd: string): BrowserControl {
-  const call = (args: readonly string[], timeoutMs?: number) => ok('playwright-cli', run, args, timeoutMs);
+export function playwrightControl(run: DriverRun, cwd: string, up: () => string): BrowserControl {
+  const driven = { cli: 'playwright-cli', up };
+  const call = (args: readonly string[], timeoutMs?: number) => ok(driven, run, args, timeoutMs);
   return {
     driver: 'playwright',
     tracesActions: true,
@@ -145,7 +151,7 @@ export function playwrightControl(run: DriverRun, cwd: string): BrowserControl {
     async traceStart() {
       const ran = await run(['tracing-start'], CALL_MS);
       if (ran.code === 0 && ran.error === undefined) return;
-      if (!`${ran.stdout}\n${ran.stderr}`.includes(TRACE_RUNS)) throw failed('playwright-cli', ['tracing-start'], ran);
+      if (!`${ran.stdout}\n${ran.stderr}`.includes(TRACE_RUNS)) throw failed(driven, ['tracing-start'], ran);
       await call(['tracing-stop']);
       await call(['tracing-start']);
     },
@@ -187,8 +193,9 @@ function listsSession(stdout: string, session: string): boolean {
   }
 }
 
-export function agentBrowserControl(run: DriverRun, session: string): BrowserControl {
-  const call = (args: readonly string[], timeoutMs?: number) => ok('agent-browser', run, args, timeoutMs);
+export function agentBrowserControl(run: DriverRun, session: string, up: () => string): BrowserControl {
+  const driven = { cli: 'agent-browser', up };
+  const call = (args: readonly string[], timeoutMs?: number) => ok(driven, run, args, timeoutMs);
   return {
     driver: 'agent-browser',
     tracesActions: false,
@@ -237,7 +244,15 @@ export function agentBrowserControl(run: DriverRun, session: string): BrowserCon
   };
 }
 
-export function controlFor(driver: BrowserDriverName, shim: string, env: NodeJS.ProcessEnv, cwd: string): BrowserControl {
+export function controlFor(
+  driver: BrowserDriverName,
+  shim: string,
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+  up: () => string,
+): BrowserControl {
   const run: DriverRun = (args, timeoutMs) => runCommand(shim, args, { env, cwd, timeoutMs: timeoutMs ?? CALL_MS });
-  return driver === 'playwright' ? playwrightControl(run, cwd) : agentBrowserControl(run, env.AGENT_BROWSER_SESSION ?? '');
+  return driver === 'playwright'
+    ? playwrightControl(run, cwd, up)
+    : agentBrowserControl(run, env.AGENT_BROWSER_SESSION ?? '', up);
 }

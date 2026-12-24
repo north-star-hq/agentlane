@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { agentBrowserControl, playwrightControl, type DriverRun } from '../../src/browser/control.ts';
+import { CLI } from '../../src/name.ts';
 
 function answering(answers: Record<string, string>): DriverRun {
   return args => {
@@ -15,18 +16,20 @@ function answering(answers: Record<string, string>): DriverRun {
   };
 }
 
+const UP = () => `${CLI} up`;
+
 test("agent-browser's session is open when its JSON session list names it, as agent-browser 0.39.0 prints it", async () => {
   const session = 'agentlane-1a2b3c4d';
   const list = (sessions: string[]) => JSON.stringify({ success: true, data: { sessions } });
-  assert.equal(await agentBrowserControl(answering({ '--json session list': list([session]) }), session).isOpen(), true);
-  assert.equal(await agentBrowserControl(answering({ '--json session list': list([]) }), session).isOpen(), false);
+  assert.equal(await agentBrowserControl(answering({ '--json session list': list([session]) }), session, UP).isOpen(), true);
+  assert.equal(await agentBrowserControl(answering({ '--json session list': list([]) }), session, UP).isOpen(), false);
   assert.equal(
-    await agentBrowserControl(answering({ '--json session list': list(['agentlane-ffffffff']) }), session).isOpen(),
+    await agentBrowserControl(answering({ '--json session list': list(['agentlane-ffffffff']) }), session, UP).isOpen(),
     false,
     "another lane's session is not this one",
   );
-  assert.equal(await agentBrowserControl(answering({ '--json session list': 'not json' }), session).isOpen(), false);
-  assert.equal(await agentBrowserControl(answering({}), session).isOpen(), false);
+  assert.equal(await agentBrowserControl(answering({ '--json session list': 'not json' }), session, UP).isOpen(), false);
+  assert.equal(await agentBrowserControl(answering({}), session, UP).isOpen(), false);
 });
 
 test("a stopped Playwright trace is kept with its network log, its stacks and the screencast frames it names, and no other trace's frames", async t => {
@@ -56,7 +59,7 @@ test("a stopped Playwright trace is kept with its network log, its stacks and th
     `- [Resources](${relative}/resources)`,
   ].join('\n');
   const into = path.join(root, 'claim', 'evidence', 'failed', 'trace');
-  const kept = await playwrightControl(answering({ 'tracing-stop': stopped }), project).traceStop(into);
+  const kept = await playwrightControl(answering({ 'tracing-stop': stopped }), project, UP).traceStop(into);
   assert.deepEqual(kept.map(file => path.relative(into, file)).sort(), [
     'resources',
     'screencast/page@1-20.jpeg',
@@ -87,7 +90,7 @@ test('a trace start on a Playwright session that already traces ends that trace 
     }
     return Promise.resolve(said(1, '### Error\nError: Target page, context or browser has been closed\n'));
   };
-  const control = playwrightControl(run, os.tmpdir());
+  const control = playwrightControl(run, os.tmpdir(), UP);
   await control.traceStart();
   assert.deepEqual(calls, ['tracing-start', 'tracing-stop', 'tracing-start']);
   assert.equal(tracing, true);
