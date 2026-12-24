@@ -3,6 +3,7 @@ import path from 'node:path';
 import { DriverError } from '../driver/errors.ts';
 import { runCommand, tail, type Ran } from '../driver/exec.ts';
 import { CLI } from '../name.ts';
+import { upIt } from '../printed.ts';
 import { parseAriaSnapshot, type AriaNode } from './aria.ts';
 import type { BrowserDriverName } from './kinds.ts';
 
@@ -42,7 +43,7 @@ function failed(driver: string, args: readonly string[], ran: Ran): DriverError 
   const said = tail(`${ran.stdout}\n${ran.stderr}`.trim(), 8);
   return new DriverError(
     `${driver} ${args.join(' ')} ${ran.error ?? `exited ${String(ran.code)}`}${said ? `:\n${said}` : ''}`,
-    `${CLI} doctor names what is wrong with the lane's browser or its web app; when it reports ready, close the browser with ${CLI} exec -- ${driver} close, and ${CLI} up opens a new one`,
+    `${CLI} doctor names what is wrong with the lane's browser or its web app; when it reports ready, close the browser with ${CLI} exec -- ${driver} close, and ${CLI} up${upIt()} opens a new one`,
   );
 }
 

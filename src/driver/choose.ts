@@ -95,11 +95,17 @@ export function unchosen(
     some.length > 0 ? again([...new Set(some.map(screen => screen.name))]) : add(null);
   const fit = lane.screens.filter(screen => fits(screen, lane.need));
   switch (choice.kind) {
-    case 'unnamed':
-      return new UsageError(
-        `${what} needs a name here: lane ${lane.id} has ${named(choice.fit)}; ${UNTOUCHED}`,
-        again([...new Set(choice.fit.map(({ name }) => name)), ...(lane.takesAll ? [ALL_ON_NAME] : [])]),
+    case 'unnamed': {
+      const names = [...new Set(choice.fit.map(screen => screen.name))];
+      const [name = '', ...others] = names;
+      return (
+        (others.length === 0 ? sharedName(lane.id, lane.screens, name) : null) ??
+        new UsageError(
+          `${what} needs a name here: lane ${lane.id} has ${named(choice.fit)}; ${UNTOUCHED}`,
+          again([...names, ...(lane.takesAll ? [ALL_ON_NAME] : [])]),
+        )
       );
+    }
     case 'several':
       return (
         sharedName(lane.id, lane.screens, choice.name) ??

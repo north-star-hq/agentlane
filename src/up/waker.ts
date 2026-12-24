@@ -207,9 +207,9 @@ function firstOfEach(screens: readonly LaneScreen[]): LaneScreen[] {
 
 /**
  * Brings back the phones and browsers beside the lane's own that were put away, all but `except`, side by side: each gets
- * its place in the order the lane lists them. One that can't come back
- * stays put away and is said to: the lane goes on without it. With `whole`, for a wake of the lane, its first phone and
- * its first browser come back or the wake fails, as those on its own row do, unless the config has no app for them.
+ * its place in the order the lane lists them. One that can't come back stays put away and is said to: the lane goes on
+ * without it. With `whole`, for a wake of the lane, its first phone and its first browser come back or the wake fails, as
+ * those on its own row do, unless the config has no app for them.
  */
 export async function bringBackBeside(
   deps: EnvDeps,

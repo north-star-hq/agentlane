@@ -393,7 +393,8 @@ export function createToolHandler(context: ToolContext): (name: string, args: Re
       const result = await answer(name, args, text => notes.push({ type: 'text', text }));
       return named(noted(result));
     } catch (error) {
-      return noted(errorResult(error));
+      const failed = errorResult(error);
+      return notes.length > 0 ? named(noted(failed)) : failed;
     }
   };
   return (name, args) => {

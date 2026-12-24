@@ -14,6 +14,7 @@ import type { Lane } from '../registry/types.ts';
 import { isEnding, laneDir } from '../up/lane-files.ts';
 import { addCommand } from './add-command.ts';
 import type { EngineConfig, EngineRequest, EngineResponse, RunningFlow } from './engine.ts';
+import { isPhone } from './choose.ts';
 import { DriverError, messageOf } from './errors.ts';
 import { isAlive, tail } from './exec.ts';
 import { describeIdle, readDriverSettings, takeIdleStop, type IdleStop } from './idle.ts';
@@ -336,7 +337,7 @@ function screensOfLane({ stateDir, processes = systemProcesses }: EngineTarget, 
 
 /**
  * Puts an engine of this version in the place of one an older agentlane started on the lane's own phone, once the lane has
- * more than that: the older one answers a call that doesn't say which phone it is for, and this one refuses it. An engine
+ * another phone: the older one answers a call that doesn't say which phone it is for, and this one refuses it. An engine
  * that runs a flow is left until the next call.
  */
 async function replaceOlder(target: EngineTarget): Promise<void> {
@@ -347,7 +348,7 @@ async function replaceOlder(target: EngineTarget): Promise<void> {
   try {
     const screens = screensOfLane(target, laneId);
     const own = screens.find(screen => screen.own)?.row;
-    if (screens.length < 2 || !own || (await engineFlows(stateDir, own)).length > 0) return;
+    if (screens.filter(isPhone).length < 2 || !own || (await engineFlows(stateDir, own)).length > 0) return;
     if ((await stopEngine(stateDir, own)) && own.id !== lane.id) await startEngine({ ...target, lane: own }, paths);
   } catch (error) {
     target.progress?.(`left the driver an older ${TOOL} started for lane ${laneId} running: ${messageOf(error)}`);

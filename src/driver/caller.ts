@@ -67,6 +67,8 @@ export interface LaneOfCaller {
 export interface CallerLane extends LaneOfCaller {
   /** The phone or browser the call is for. Its driver, recordings and browser session go by its `row`. */
   screen: LaneScreen;
+  /** Whether the call is for the one called that, and not for whichever phone or browser the lane has. */
+  named: boolean;
 }
 
 function claimCommand(worktree: string): string {
@@ -123,17 +125,23 @@ export function laneOfCaller(caller: Caller): LaneOfCaller {
   }
 }
 
-function noneFits({ lane, stateDir }: LaneOfCaller, need: ScreenKind): NotClaimed {
-  const has = `lane ${lane.id} in ${lane.worktree} holds`;
-  if (need === 'browser') {
-    return new NotClaimed(`${has} no browser`, `${CLI} up --platform web   (it claims a browser and opens the web app in it)`);
-  }
-  if (need === 'device') return new NotClaimed(`${has} ports but no simulator`, addCommand(stateDir, lane, null));
+/** The command that gives a lane what a call needs, when it has nothing of that kind. */
+function addFitting({ lane, stateDir }: LaneOfCaller, need: ScreenKind): string {
+  if (need === 'browser') return `${CLI} up --platform web   (it claims a browser and opens the web app in it)`;
+  if (need === 'device') return addCommand(stateDir, lane, null);
   const last = readUpRecord(laneDir(stateDir, lane.id))?.released?.at(-1);
-  return new NotClaimed(
-    `${has} ports but no simulator and no browser`,
-    last === undefined ? `${CLI} up` : addCommand(stateDir, lane, last),
-  );
+  return last === undefined ? `${CLI} up` : addCommand(stateDir, lane, last);
+}
+
+const LACKS: Record<ScreenKind, string> = {
+  browser: 'no browser',
+  device: 'ports but no simulator',
+  either: 'ports but no simulator and no browser',
+};
+
+function noneFits(found: LaneOfCaller, need: ScreenKind): NotClaimed {
+  const { id, worktree } = found.lane;
+  return new NotClaimed(`lane ${id} in ${worktree} holds ${LACKS[need]}`, addFitting(found, need));
 }
 
 const ANY_CALL: CallInWords = { what: 'the call', again: names => `name one with --on: ${names.join(', ')}` };
@@ -147,7 +155,9 @@ function refusal(found: LaneOfCaller, caller: Caller, choice: Exclude<Choice, { 
   const { need = 'device', words = ANY_CALL, takesAll = false } = caller;
   if (choice.kind === 'none') return noneFits(found, need);
   const { lane, stateDir, screens } = found;
-  return unchosen(choice, { id: lane.id, screens, need, takesAll }, words, name => addCommand(stateDir, lane, name));
+  return unchosen(choice, { id: lane.id, screens, need, takesAll }, words, name =>
+    name === null ? addFitting(found, need) : addCommand(stateDir, lane, name),
+  );
 }
 
 /** Every phone and browser of the lane the call is for: those it named, or the only one that fits. Refuses any other call. */
@@ -171,7 +181,8 @@ function allRefused({ screens }: LaneOfCaller, { need = 'device', words: { what,
 export function resolveCallerLanes(caller: Caller): [CallerLane, ...CallerLane[]] {
   const found = laneOfCaller(caller);
   const [first, ...others] = screensFor(found, caller);
-  return [{ ...found, screen: first }, ...others.map(screen => ({ ...found, screen }))];
+  const all = { ...found, named: needsNames(found.screens) || (caller.on ?? []).length > 0 };
+  return [{ ...all, screen: first }, ...others.map(screen => ({ ...all, screen }))];
 }
 
 /** The refusal of a call that can't be for several at once. */
@@ -228,12 +239,12 @@ export async function enterCallerLane(called: CallerLane, { processes, wake, log
   const { stateDir } = called;
   const enter = (row: Lane, park: LanePark | null) => enterLane({ stateDir, processes }, row, park, wake, log, say);
   const lane = await enter(called.lane, called.park);
-  const running = (screen: LaneScreen, row: Lane): CallerLane => ({
-    ...called,
-    lane,
-    park: null,
-    screen: { ...screen, row, state: 'running', park: null },
-  });
+  const running = (screen: LaneScreen, row: Lane): CallerLane => {
+    if (called.named && isPhone(screen) && row.device && row.device.platform !== screen.platform) {
+      throw noLongerHas(called);
+    }
+    return { ...called, lane, park: null, screen: { ...screen, row, state: 'running', park: null } };
+  };
   if (called.screen.own) return running(called.screen, lane);
   const screen = called.park ? asItIsNow(called, processes) : called.screen;
   return running(screen, await enter(screen.row, screen.park));
@@ -309,11 +320,15 @@ export async function whileWaiting<T>(
   }
 }
 
-function asItIsNow({ stateDir, lane, screen }: CallerLane, processes: ProcessTable): LaneScreen {
-  const registry = Registry.open({ dir: stateDir, processes, ports: tcpProbe, devices: {} });
+function noLongerHas({ stateDir, lane, screen }: CallerLane): NotClaimed {
+  return new NotClaimed(`lane ${lane.id} no longer has ${screen.name}`, addCommand(stateDir, lane, screen.name));
+}
+
+function asItIsNow(called: CallerLane, processes: ProcessTable): LaneScreen {
+  const registry = Registry.open({ dir: called.stateDir, processes, ports: tcpProbe, devices: {} });
   try {
-    const now = registry.screens(lane.id).find(s => s.row.id === screen.row.id);
-    if (!now) throw new NotClaimed(`lane ${lane.id} no longer has ${screen.name}`, addCommand(stateDir, lane, screen.name));
+    const now = registry.screens(called.lane.id).find(s => s.row.id === called.screen.row.id);
+    if (!now) throw noLongerHas(called);
     return now;
   } finally {
     registry.close();

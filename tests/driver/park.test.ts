@@ -228,6 +228,18 @@ test('on a parked lane with two phones an unnamed call brings back nothing, and 
       assert.match(unnamed.said, /has ios \(put away\) and android \(put away\); nothing was read or changed/);
       assert.deepEqual(woken, []);
 
+      const stuck = createToolHandler({
+        env: callerEnv(w),
+        cwd: w.worktree,
+        processes: systemProcesses,
+        wake: (_row, _park, say) => {
+          say('came back without its app');
+          return Promise.reject(new Error('no room'));
+        },
+      });
+      const { isError, content } = await stuck('look', { on: 'ios' });
+      assert.deepEqual([isError, content[0]], [true, { type: 'text', text: 'ios: came back without its app' }]);
+
       const first = await look('--on', 'ios');
       assert.match(first.said, /^ios:\n"Settings"$/m, first.said);
       assert.deepEqual(woken, ['the lane']);
