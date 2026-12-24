@@ -7,7 +7,7 @@ import type { Clock } from '../clock.ts';
 import { systemClock } from '../clock.ts';
 import type { BackendDevice, DeviceBackend, DeviceSpec, DeviceTemplate, Platform } from '../devices/backend.ts';
 import { DEVICE_NOUN, TemplateUnfit } from '../devices/backend.ts';
-import { tryLock, unlock } from '../driver/lock.ts';
+import { readHolder, tryLock, unlock } from '../driver/lock.ts';
 import { CLI, TOOL } from '../name.ts';
 import { commandIn } from '../printed.ts';
 import type { ProcessIdentity, ProcessTable } from '../processes.ts';
@@ -51,7 +51,7 @@ import {
 import type { OwnerGone } from './owner-checks.ts';
 import { dropCheck, noteChecked, noteGone, readCheck, RETURN_WINDOW_MS, startReap, stopReap } from './owner-checks.ts';
 import type { LaneHold } from './holds.ts';
-import { readHold, writeHold } from './holds.ts';
+import { dropHold, readHold, writeHold } from './holds.ts';
 import type { LanePark, ParkRestarts } from './parks.ts';
 import { dropPark, NOTHING_TO_RESTART, readPark, writePark } from './parks.ts';
 import { configPath, diskNames, lanesRoot, templatePlaceName, templateSetupName } from './paths.ts';
@@ -75,23 +75,19 @@ import {
 import type { ProjectPlatform } from '../project/config.ts';
 import type { DeviceMemory } from './memory.ts';
 import { memoryOf, memoryPids, platformMemory, recordMemory } from './memory.ts';
-import { isBeside, laneBeside, loadLane, ownerFromRow, processesOf } from './rows.ts';
+import { isBeside, laneBeside, loadLane, ownerFromRow, processesOf, untiedKey } from './rows.ts';
 import type { LaneScreen, ScreenTie } from './screens.ts';
 import {
-  alignBeside,
-  astray,
   besideRows,
   checkName,
   describeRow,
-  dropHolds,
-  freeKey,
-  hasBeside,
+  heldAs,
   insertTie,
   leftRows,
   notedTie,
-  noteRowEnded,
-  noteRows,
+  noteTie,
   screensOf,
+  sharedName,
   tieFrom,
   tieOf,
 } from './screens.ts';
@@ -222,8 +218,9 @@ export interface RegistryOptions {
   self?: ProcessIdentity;
   onStep?: (step: Step) => void;
   /**
-   * Called when a claim finds work for the sweep: a lane whose owner it found gone, which the sweep parks, a wait in the
-   * queue for a device, which such a park may free, or a template to make, once the lane's own device has booted.
+   * Called when a claim finds work for the sweep: a lane whose owner it found gone, which the sweep parks, a phone an
+   * older version left as it ended its lane, a wait in the queue for a device, which such a park may free, or a template
+   * to make, once the lane's own device has booted.
    */
   sweepSoon?: () => void;
   /**
@@ -308,8 +305,8 @@ interface Place {
   name: string;
   app: string | null;
   platform: ProjectPlatform;
-  /** Called once the registry has it, before its phone boots. */
-  recorded: () => void;
+  /** The process that was putting it away or bringing it back when it was looked at, once proven gone. */
+  dead: ProcessIdentity | null;
 }
 
 /** Where the registry keeps what a `Place` asks for. */
@@ -324,9 +321,19 @@ interface Seat {
 
 type ClaimRequest = LaneRequest & { place?: Place };
 
+/**
+ * What one claim has taken in the registry, which records takers by process: the places it holds in the pool, by the name
+ * each is recorded under, and its place in the queue. Other claims of the same process leave these alone.
+ */
+interface Taken {
+  names: Set<string>;
+  ticket: number | null;
+}
+
 interface Progress {
+  taken: Taken;
   notes: string[];
-  /** The claim found a lane's owner gone. */
+  /** The claim found work for the sweep: a lane's owner gone, or a phone an older agentlane left as it ended its lane. */
   found: boolean;
   replacedDriver: BrowserDriverName | null;
 }
@@ -454,6 +461,24 @@ export type ReapStart = { kind: 'taken'; lane: Lane; gone: OwnerGone } | { kind:
 
 const NOUN: Readonly<Record<Platform, string>> = { ios: 'simulator', android: 'emulator' };
 
+/** The phone a call asked for by name was put away after the call looked, so it has to be brought back first. */
+class PutAwayMeanwhile extends Error {}
+
+/** Another call is putting the phone or browser away, or bringing it back. */
+class PhoneBusy extends Refusal {}
+
+/** A release ended nothing, since lane `lane` got `screens` after the caller cleaned up the others: clean these up too. */
+export class AddedMeanwhile extends Error {
+  readonly lane: string;
+  readonly screens: readonly LaneScreen[];
+
+  constructor(lane: string, screens: readonly LaneScreen[]) {
+    super(`lane ${lane} got ${screens.map(s => s.name).join(', ')} while it was being released`);
+    this.lane = lane;
+    this.screens = screens;
+  }
+}
+
 function emulatorConsolePorts(): number[] {
   const ports: number[] = [];
   for (let p = EMULATOR_PORTS.last - 1; p >= EMULATOR_PORTS.first; p -= 2) ports.push(p);
@@ -501,11 +526,15 @@ function settlementKey(s: Settlement): string {
 }
 
 const DEFAULT_LOCK_WAIT_MS = 120_000;
-/** How long a call that adds a phone or browser waits on another call adding the same one, and how often it looks. */
-const ADDING_WAIT_MS = 120_000;
-const ADDING_POLL_MS = 50;
+/** How long a call that adds or gives back a phone or browser waits on another at the same one, and how often it looks. */
+const TURN_WAIT_MS = 10 * 60_000;
+const TURN_POLL_MS = 200;
 
 const unsettled = new Map<string, Settlement[]>();
+/** What the claims under way in this process have taken, by registry and process identity as `processKey` writes them. */
+const claimsUnderWay = new Map<string, Set<Taken>>();
+/** The locks calls of this process hold in `inTurn`, by file and process identity: a lock file lets its own process in. */
+const turnsHere = new Set<string>();
 
 const unreadableKeepers = new WeakSet<ProcessTable>();
 
@@ -523,7 +552,6 @@ export class Registry {
   private readonly onWait: (wait: PoolWait | SlowBoot) => void;
   private selfIdentity: ProcessIdentity | undefined;
   private keeperIdentity: ProcessIdentity | null | undefined;
-  private claiming = false;
 
   private constructor(options: RegistryOptions, config: RegistryConfig, store: Store) {
     this.dir = options.dir;
@@ -577,16 +605,44 @@ export class Registry {
     return this.keeperIdentity ?? null;
   }
 
+  private processKey(me: ProcessIdentity): string {
+    return `${this.dir}\0${String(me.pid)}\0${me.start}`;
+  }
+
+  /** Notes that a claim of this process begins, and returns what it takes and how to note that it is done. */
+  private beginClaim(me: ProcessIdentity): { taken: Taken; end: () => void } {
+    const key = this.processKey(me);
+    const all = claimsUnderWay.get(key) ?? new Set<Taken>();
+    const taken: Taken = { names: new Set(), ticket: null };
+    claimsUnderWay.set(key, all.add(taken));
+    return {
+      taken,
+      end: () => {
+        all.delete(taken);
+        if (all.size === 0 && claimsUnderWay.get(key) === all) claimsUnderWay.delete(key);
+      },
+    };
+  }
+
+  /** What this process's claims under way have taken, besides the claim that took `mine`. */
+  private takenByOthers(me: ProcessIdentity, mine: Taken | null): { names: ReadonlySet<string>; tickets: number[] } {
+    const others = [...(claimsUnderWay.get(this.processKey(me)) ?? [])].filter(t => t !== mine);
+    return {
+      names: new Set(others.flatMap(t => [...t.names])),
+      tickets: others.flatMap(t => (t.ticket === null ? [] : [t.ticket])),
+    };
+  }
+
   private stash(me: ProcessIdentity, settlements: readonly Settlement[]): void {
     if (settlements.length === 0) return;
-    const key = `${this.dir}\0${String(me.pid)}\0${me.start}`;
+    const key = this.processKey(me);
     const kept = unsettled.get(key) ?? [];
     const known = new Set(kept.map(settlementKey));
     unsettled.set(key, [...kept, ...settlements.filter(s => !known.has(settlementKey(s)))]);
   }
 
   private unstash(me: ProcessIdentity): Settlement[] {
-    const key = `${this.dir}\0${String(me.pid)}\0${me.start}`;
+    const key = this.processKey(me);
     const kept = unsettled.get(key) ?? [];
     unsettled.delete(key);
     return kept;
@@ -764,14 +820,8 @@ export class Registry {
     }
   }
 
-  async claim(request: LaneRequest): Promise<LaneOutcome> {
-    if (this.claiming) throw new Error('a Registry claims one lane at a time');
-    this.claiming = true;
-    try {
-      return await this.claimOnce(request);
-    } finally {
-      this.claiming = false;
-    }
+  claim(request: LaneRequest): Promise<LaneOutcome> {
+    return this.claimOnce(request);
   }
 
   /**
@@ -780,39 +830,36 @@ export class Registry {
    * One that was put away gets a phone again, the one it had when that is free. What the lane's own row can hold goes
    * there: a browser called `web`, and a phone called by its platform while the lane has no other as its own. Everything
    * else gets a row beside it. A phone beside another never waits in line: it is given now, or refused, naming what
-   * holds the room. A refusal changes nothing. Refused too are a name the lane has for another platform, and a `strict`
-   * request for another type than the phone of that name.
+   * holds the room. A refusal changes nothing. Refused too are a name the lane has for another platform or twice, and a
+   * `strict` request for another type than the phone of that name. A second call for the same name waits until the first
+   * has its phone ready, and any call waits while another gives that phone back, puts it away or brings it back, for up to
+   * TURN_WAIT_MS each. Calls for different names run side by side, also in one process.
    */
   async addScreen(ref: LaneRef, request: ScreenRequest): Promise<ScreenOutcome> {
     const platform: ProjectPlatform = request.device ? request.device.platform : 'web';
     const { name } = request;
     checkName(name, platform);
-    const row = this.requireLane(ref);
-    const own = laneBeside(this.store.db, row) ?? row;
-    const lane = { id: text(own, 'id'), token: text(own, 'token') };
-    if (this.claiming) throw new Error('a Registry claims one lane at a time');
-    this.claiming = true;
-    try {
-      const free = await this.addingAlone(lane.id, name);
+    const lane = this.laneRefOf(ref);
+    const until = Date.now() + TURN_WAIT_MS;
+    for (;;) {
       try {
-        return await this.addOnce(lane, own, request, platform, free);
-      } finally {
-        free();
+        const added = await this.inTurn(lane.id, name, () => this.addOnce(lane, request, platform));
+        if (added) return added;
+      } catch (error) {
+        if (!(error instanceof PhoneBusy) || Date.now() >= until) throw error;
+        await new Promise(resolve => setTimeout(resolve, TURN_POLL_MS));
       }
-    } finally {
-      this.claiming = false;
     }
   }
 
-  private async addOnce(
-    lane: LaneRef,
-    own: Row,
-    request: ScreenRequest,
-    platform: ProjectPlatform,
-    recorded: () => void,
-  ): Promise<ScreenOutcome> {
+  /** Null when the phone was put away while it was being asked for, to begin again with that. */
+  private async addOnce(lane: LaneRef, request: ScreenRequest, platform: ProjectPlatform): Promise<ScreenOutcome | null> {
     const { name, app = null } = request;
-    const had = this.screens(lane.id).find(s => s.name === name);
+    const own = this.requireLane(lane);
+    const screens = this.screens(lane.id);
+    const shared = sharedName(lane.id, screens, name);
+    if (shared) throw shared;
+    const had = screens.find(s => s.name === name);
     const parked = had && !had.own && had.platform === platform ? had.park : null;
     const asked = request.device ?? null;
     const notes: string[] = [];
@@ -822,7 +869,8 @@ export class Registry {
     }
     const was = parked?.restarts.device ?? null;
     const device = asked && was ? { ...asked, deviceType: was.deviceType, runtime: was.runtime, prefer: was.name } : asked;
-    const waking = had && parked ? this.wakeToAdd({ id: had.row.id, token: had.row.token }, parked, name, lane.id) : null;
+    const dead = had?.park ? this.deadHolderOf(had.park) : null;
+    const waking = had && parked ? this.wakeToAdd({ id: had.row.id, token: had.row.token }, parked, dead, name, lane.id) : null;
     try {
       const outcome = await this.claimOnce({
         owner: ownerFromRow(own),
@@ -834,7 +882,7 @@ export class Registry {
         waitMs: request.waitMs ?? 0,
         ...(request.boot === undefined ? {} : { boot: request.boot }),
         action: request.action ?? `add ${name}`,
-        place: { lane, name, app, platform, recorded },
+        place: { lane, name, app, platform, dead },
       });
       waking?.done();
       const now = loadLane(this.store.db, lane.id);
@@ -844,19 +892,25 @@ export class Registry {
       const told = [...new Set([...notes, ...outcome.notes])];
       return { lane: now, screen, created: had === undefined, notes: told, replacedDriver };
     } catch (error) {
+      if (error instanceof PutAwayMeanwhile) return null;
       waking?.failed(error);
       throw error;
     }
+  }
+
+  /** The lane `ref` names, also when it names a phone or browser beside its own. */
+  private laneRefOf(ref: LaneRef): LaneRef {
+    const row = this.requireLane(ref);
+    const own = laneBeside(this.store.db, row) ?? row;
+    return { id: text(own, 'id'), token: text(own, 'token') };
   }
 
   /**
    * Takes a phone or browser that was put away, so no other call brings it back meanwhile; null when this process has
    * taken it already, as `takeLane` does, and ends that itself.
    */
-  private wakeToAdd(ref: LaneRef, park: LanePark, name: string, lane: string) {
-    const { holder } = park;
-    if (holder && sameProcess(holder, this.self())) return null;
-    const dead = holder && isProven(judgeProcess(holder, this.processes.startTimes([holder.pid]))) ? holder : null;
+  private wakeToAdd(ref: LaneRef, park: LanePark, dead: ProcessIdentity | null, name: string, lane: string) {
+    if (this.isHeldBy(park, this.self())) return null;
     const attempt = randomBytes(6).toString('hex');
     const start = this.beginWake(ref, attempt, dead);
     if (start.kind === 'awake') return null;
@@ -871,9 +925,13 @@ export class Registry {
     };
   }
 
-  private rowBusy(name: string, lane: string, park: LanePark, worktree: string): Refusal {
+  private deadHolderOf({ holder }: LanePark): ProcessIdentity | null {
+    return holder && isProven(judgeProcess(holder, this.processes.startTimes([holder.pid]))) ? holder : null;
+  }
+
+  private rowBusy(name: string, lane: string, park: LanePark, worktree: string): PhoneBusy {
     const doing = park.state === 'waking' ? 'brought back' : 'put away';
-    return new Refusal(
+    return new PhoneBusy(
       'lane-busy',
       `${name} of lane ${lane} is being ${doing} by another call; nothing was changed`,
       [{ who: `pid ${String(park.holder?.pid ?? 'unknown')}`, folder: worktree, since: formatTime(park.since) }],
@@ -882,20 +940,48 @@ export class Registry {
   }
 
   /**
-   * Waits until no other call is adding `name` to the lane, so two at once make one phone rather than two of which the
-   * pool keeps one; returns what lets the next go on. A call that ended without doing so counts as done.
+   * Runs `work`, which adds or gives back `name` of lane `laneId`, once no other call is at the same name, in this process
+   * or another: so two calls make one phone, and none gives back what another is still preparing. A process that ended
+   * partway holds nobody up. Refused after TURN_WAIT_MS, with nothing changed.
    */
-  private async addingAlone(lane: string, name: string): Promise<() => void> {
+  async inTurn<T>(laneId: string, name: string, work: () => Promise<T>): Promise<T> {
     const me = this.self();
-    const file = path.join(lanesRoot(this.dir), lane, `adding-${name}.lock`);
+    const file = path.join(lanesRoot(this.dir), laneId, `adding-${name}.lock`);
+    const key = `${file}\0${String(me.pid)}\0${me.start}`;
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    const until = Date.now() + ADDING_WAIT_MS;
-    while (!tryLock(file, me, this.processes).acquired && Date.now() < until) {
-      await new Promise(resolve => setTimeout(resolve, ADDING_POLL_MS));
+    const until = Date.now() + TURN_WAIT_MS;
+    while (turnsHere.has(key) || !tryLock(file, me, this.processes).acquired) {
+      if (Date.now() >= until) throw this.stillAtIt(laneId, name, file);
+      await new Promise(resolve => setTimeout(resolve, TURN_POLL_MS));
     }
-    return () => {
+    turnsHere.add(key);
+    try {
+      return await work();
+    } finally {
+      turnsHere.delete(key);
       unlock(file, me);
-    };
+    }
+  }
+
+  private stillAtIt(laneId: string, name: string, file: string): Refusal {
+    const pid = readHolder(file)?.pid;
+    const since = fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs;
+    const lane = this.store.db.prepare('SELECT worktree FROM claims WHERE id = ?').get(laneId);
+    return new Refusal(
+      'lane-busy',
+      `another call has been adding or giving back ${name} of lane ${laneId} for longer than the ${formatAge(TURN_WAIT_MS)} this one waited; nothing was changed`,
+      [
+        {
+          who: `pid ${String(pid ?? 'unknown')}`,
+          folder: lane ? text(lane, 'worktree') : '(unknown)',
+          since: since === undefined ? '(unknown)' : formatTime(since),
+        },
+      ],
+      [
+        `${CLI} status   (${name}, once that call is done; then run the same command again)`,
+        ...(pid === undefined ? [] : [`kill ${String(pid)}   (only if that process is hung)`]),
+      ],
+    );
   }
 
   /** Every phone and browser of the lane by name, its own row's first, those that were put away included. */
@@ -919,24 +1005,50 @@ export class Registry {
     return describeRow(id, tieOf(this.store.db, id) ?? notedTie(this.dir, id));
   }
 
-  /** Brings every row beside a lane's own level with it, where an older agentlane left one behind. */
-  alignRows(): void {
-    if (astray(this.store.db).length === 0) return;
-    this.store.write(() => {
-      for (const lane of astray(this.store.db)) alignBeside(this.store.db, lane);
-    });
-  }
-
   /** The phones and browsers of lanes an older agentlane ended without them, for the sweep to give back. */
-  leftBehind(): { row: Lane; tie: ScreenTie }[] {
-    return leftRows(this.store.db).flatMap(found => {
-      const row = loadLane(this.store.db, text(found, 'id'));
-      return row ? [{ row, tie: tieFrom(found) }] : [];
+  leftBehind(): { row: Lane; tie: ScreenTie; park: LanePark | null; reaper: ProcessIdentity | null }[] {
+    const db = this.store.db;
+    return leftRows(db).flatMap(found => {
+      const id = text(found, 'id');
+      const row = loadLane(db, id);
+      const reaper = readCheck(db, id, text(found, 'owner_key'))?.gone?.reaper ?? null;
+      return row ? [{ row, tie: tieFrom(found), park: readPark(db, id), reaper }] : [];
     });
   }
 
-  /** Ends a row `leftBehind` gave, as a release ends one: its phone goes back to the pool once it is shut down. */
-  endLeft(ref: LaneRef, notes: string[] = []): boolean {
+  /**
+   * Takes a row `leftBehind` gave for this process alone to clean up and end, as attempt `attempt`. It is recorded as
+   * being parked, which keeps an older agentlane's sweep off it too, and lets the next sweep take it once a process that
+   * ended partway is among `dead`, those proven gone before this call. False while another process is at it.
+   */
+  beginLeft(ref: LaneRef, attempt: string, dead: readonly ProcessIdentity[]): boolean {
+    const me = this.self();
+    return this.store.write(() => {
+      const db = this.store.db;
+      const row = leftRows(db).find(r => text(r, 'id') === ref.id);
+      if (!row) return false;
+      const park = readPark(db, ref.id);
+      const reaper = readCheck(db, ref.id, text(row, 'owner_key'))?.gone?.reaper ?? null;
+      const at = [park?.holder ?? null, reaper].filter(p => p !== null);
+      if (at.some(p => !dead.some(d => sameProcess(d, p)))) return false;
+      writePark(db, ref.id, {
+        state: 'parking',
+        since: this.clock.now(),
+        parkedAt: park?.parkedAt ?? null,
+        holder: me,
+        attempt,
+        restarts: park?.restarts ?? NOTHING_TO_RESTART,
+        problems: park?.problems ?? [],
+      });
+      return true;
+    });
+  }
+
+  /**
+   * Ends the row attempt `attempt` of this process took with `beginLeft`, as a release ends one: its phone goes back to the
+   * pool once it is shut down. False when the attempt no longer holds it.
+   */
+  endLeft(ref: LaneRef, attempt: string, notes: string[] = []): boolean {
     const by = this.reaper();
     return (
       this.releasing(
@@ -944,7 +1056,7 @@ export class Registry {
         () => undefined,
         (me, keeper) => {
           const row = leftRows(this.store.db).find(r => text(r, 'id') === ref.id);
-          if (!row) return { ended: [], leases: [] };
+          if (!row || readPark(this.store.db, ref.id)?.attempt !== attempt) return { ended: [], leases: [] };
           by.worktree = text(row, 'worktree');
           this.store.actor = { who: by.label, folder: by.worktree };
           return this.endAndLease([row], 'released', by, me, keeper);
@@ -967,7 +1079,8 @@ export class Registry {
     const keeper = this.keeper();
     const started = this.clock.now();
     const deadline = started + request.waitMs;
-    const progress: Progress = { notes: [], found: false, replacedDriver: null };
+    const { taken, end } = this.beginClaim(me);
+    const progress: Progress = { taken, notes: [], found: false, replacedDriver: null };
     const settling: Settlement[] = this.unstash(me);
     const stopped = new Set<string>();
     let relisted = false;
@@ -1014,18 +1127,20 @@ export class Registry {
         }
         if (result.kind === 'leased') {
           if (result.leases.length === 0) continue;
+          for (const lease of result.leases) taken.names.add(lease.reservation);
           this.step('claim:lease-committed');
           settling.push(...this.workOn(result.leases, progress.notes, 'claim:stopped-device', true));
           continue;
         }
         if (result.kind === 'create') {
+          if (result.retire) taken.names.add(result.retire.reservation);
           this.step('claim:reserve-committed');
           this.create(result, settling, progress.notes);
           continue;
         }
         if (result.kind === 'done') {
           this.step('claim:committed');
-          request.place?.recorded();
+          end();
           const device = result.lane.device;
           const held = device ? this.backends[device.platform] : undefined;
           if (request.device && held) {
@@ -1049,6 +1164,7 @@ export class Registry {
         await this.clock.sleep(Math.min(this.pollMs, left));
       }
     } catch (error) {
+      end();
       this.abandon(me, keeper, settling);
       throw error;
     }
@@ -1305,16 +1421,19 @@ export class Registry {
     while (next.length > 0) next = settle(this.workOn(next, notes, step, true));
   }
 
+  /** What this process left taken in the pool, besides `covered` and what its claims under way are still at work on. */
   private ownRows(me: ProcessIdentity, covered: ReadonlySet<string>): { reservations: Row[]; leases: DeviceLease[] } {
     const db = this.store.db;
     const leased = leaseReservations(db);
     const places = new Set(this.templatePlaces().map(p => text(p, 'name')));
+    const { names } = this.takenByOthers(me, null);
+    const left = (name: string) => !covered.has(name) && !names.has(name);
     return {
       reservations: db
         .prepare('SELECT * FROM devices WHERE device_id IS NULL AND creator_pid = ? AND creator_start = ?')
         .all(me.pid, me.start)
-        .filter(row => !leased.has(text(row, 'name')) && !covered.has(text(row, 'name')) && !places.has(text(row, 'name'))),
-      leases: allLeases(db).filter(l => l.work !== 'borrow' && sameProcess(l.holder, me) && !covered.has(l.reservation)),
+        .filter(row => !leased.has(text(row, 'name')) && left(text(row, 'name')) && !places.has(text(row, 'name'))),
+      leases: allLeases(db).filter(l => l.work !== 'borrow' && sameProcess(l.holder, me) && left(l.reservation)),
     };
   }
 
@@ -1433,8 +1552,10 @@ export class Registry {
     );
   }
 
+  /** Gives up every claim of this process, which is about to exit, and lands what they left. */
   cancelPending(): Error | null {
     const me = this.self();
+    claimsUnderWay.delete(this.processKey(me));
     return this.abandon(me, this.keeper(), []);
   }
 
@@ -1445,7 +1566,7 @@ export class Registry {
     try {
       const listings = this.listOwn(me, pending);
       work = this.store.write(() => {
-        this.dropTicket(me);
+        this.dropTicket(me, null);
         const others = this.landLeftovers(pending, listings, me, keeper, []);
         return this.inWrite({ own: [], others }, me, keeper, [], 'claim:stopped-device');
       });
@@ -1475,8 +1596,7 @@ export class Registry {
     const db = this.store.db;
     const now = this.clock.now();
     const retiring = this.landLeftovers(settling, listings, me, keeper, progress.notes);
-    if (this.sweep(verdicts, now)) progress.found = true;
-    retiring.push(...this.takeBackLeft(caller, me, keeper, progress));
+    if (this.sweep(verdicts, now) || leftRows(db).length > 0) progress.found = true;
     const { listed, leases, returnedSinceSnapshot } = this.reconcileAll(
       verdicts,
       backend,
@@ -1530,8 +1650,8 @@ export class Registry {
       s => existingId === null || !db.prepare('SELECT 1 FROM ports WHERE claim_id = ? AND service = ?').get(existingId, s.name),
     );
     const refuse = (refusal: Refusal): AttemptResult => {
-      this.dropTicket(me);
-      this.dropReservation(me);
+      this.dropTicket(me, progress.taken);
+      this.dropReservation(me, progress.taken);
       return { kind: 'refused', refusal };
     };
     const portPlan = this.planPorts(wanted, listening, now);
@@ -1588,8 +1708,8 @@ export class Registry {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         laneId,
-        randomBytes(24).toString('base64url'),
-        seat ? freeKey(db, seat.lane, request.place?.name ?? '', laneId) : caller.key,
+        seat ? text(seat.lane, 'token') : randomBytes(24).toString('base64url'),
+        seat ? untiedKey(text(seat.lane, 'owner_key'), request.place?.name ?? '', laneId) : caller.key,
         request.owner.kind,
         request.owner.process?.pid ?? null,
         request.owner.process?.start ?? null,
@@ -1603,7 +1723,9 @@ export class Registry {
       );
       if (seat && request.place) {
         const { name, app, platform } = request.place;
-        insertTie(db, laneId, { lane: text(seat.lane, 'id'), name, app, platform });
+        const tie = { lane: text(seat.lane, 'id'), name, app, platform };
+        insertTie(db, laneId, tie);
+        noteTie(this.dir, laneId, tie);
       }
     }
     for (const pick of portPlan.picks) {
@@ -1643,13 +1765,8 @@ export class Registry {
         laneId,
       );
     }
-    this.dropTicket(me);
+    this.dropTicket(me, progress.taken);
     if (seat) this.use(text(seat.lane, 'id'), action, now);
-    const whole = seat ? text(seat.lane, 'id') : laneId;
-    if (hasBeside(db, whole)) {
-      alignBeside(db, whole);
-      if (seat && existingId === null) noteRows(db, this.dir, whole);
-    }
     this.step('claim:inserted');
     const lane = loadLane(db, laneId);
     if (!lane) throw new Error(`lane ${laneId} vanished inside its own transaction`);
@@ -1663,16 +1780,32 @@ export class Registry {
     const id = text(lane, 'id');
     const gone = readCheck(db, id, text(lane, 'owner_key'))?.gone ?? null;
     if (gone?.reaper) throw this.beingEnded(lane, gone);
+    const shared = sharedName(id, screensOf(db, id), place.name);
+    if (shared) throw shared;
     const beside = besideRows(db, id);
     const row = beside.find(r => text(r, 'on_name') === place.name);
     const phone = this.phoneOf(id);
     const own =
       !row && place.name === place.platform && (place.platform === 'web' || !phone || phone.platform === place.platform);
     if (row && tieFrom(row).platform !== place.platform) throw this.nameTaken(place, tieFrom(row).platform, row);
+    if (row) this.refuseAway(place, row);
+    else if (own && place.platform !== 'web' && phone) this.refuseAway(place, lane);
     const held = row ? this.phoneOf(text(row, 'id')) : own ? phone : null;
     if (held && device && spec) this.sameKind(place.name, held, device, spec, notes);
     const another = beside.some(r => tieFrom(r).platform !== 'web');
     return { lane, row, own, queues: own && (phone !== null || !another) };
+  }
+
+  /**
+   * Keeps a phone or browser from being handed out as running once another call has begun to put it away or bring it back,
+   * also when it began after this one looked. A lane parked with its own phone is for its caller to take first.
+   */
+  private refuseAway(place: Place, row: Row): void {
+    const id = text(row, 'id');
+    const park = readPark(this.store.db, id);
+    if (!park || this.isHeldBy(park, this.self()) || this.isHeldBy(park, place.dead)) return;
+    if (park.state !== 'parked') throw this.rowBusy(place.name, place.lane.id, park, text(row, 'worktree'));
+    if (id !== place.lane.id) throw new PutAwayMeanwhile(`${place.name} was put away`);
   }
 
   /** The phone a row holds, or the one it gave back when it was put away. */
@@ -1758,48 +1891,44 @@ export class Registry {
     );
   }
 
-  /** Records a use of the whole lane: of its own row and of each beside it, whichever phone or browser was called on. */
+  /** Records a use of the whole lane, whichever phone or browser was called on: the rows beside its own follow. */
   private use(laneId: string, action: string, now: number): void {
-    this.store.db
-      .prepare(
-        `UPDATE claims SET last_used_at = ?, last_action = ?
-           WHERE id = ? OR id IN (SELECT claim_id FROM lane_screens WHERE lane_id = ?)`,
-      )
-      .run(now, action, laneId, laneId);
+    this.store.db.prepare('UPDATE claims SET last_used_at = ?, last_action = ? WHERE id = ?').run(now, action, laneId);
   }
 
-  /**
-   * Finds the rows whose lane an older agentlane ended without them. The sweep ends each, once it has undone what `up`
-   * left on its phone; a claim that can start no sweep ends them itself, and returns their phones to shut down.
-   */
-  private takeBackLeft(caller: Caller, me: ProcessIdentity, keeper: ProcessIdentity | null, progress: Progress): DeviceLease[] {
-    const left = leftRows(this.store.db);
-    if (left.length === 0) return [];
-    if (this.sweepSoon) {
-      progress.found = true;
-      return [];
-    }
-    return this.endAndLease(left, 'released', caller, me, keeper).leases;
-  }
-
-  private ticketOf(me: ProcessIdentity): number | null {
+  /** The place in the queue of the claim that took `mine`, or one an earlier claim of this process left there. */
+  private ticketOf(me: ProcessIdentity, mine: Taken): number | null {
+    const { tickets } = this.takenByOthers(me, mine);
     const row = this.store.db
-      .prepare('SELECT MIN(ticket) AS ticket FROM queue WHERE waiter_pid = ? AND waiter_start = ?')
-      .get(me.pid, me.start);
+      .prepare(
+        `SELECT MIN(ticket) AS ticket FROM queue WHERE waiter_pid = ? AND waiter_start = ?
+           AND ticket NOT IN (${tickets.map(() => '?').join(', ')})`,
+      )
+      .get(me.pid, me.start, ...tickets);
     return row ? optInt(row, 'ticket') : null;
   }
 
-  private dropTicket(me: ProcessIdentity): void {
-    this.store.db.prepare('DELETE FROM queue WHERE waiter_pid = ? AND waiter_start = ?').run(me.pid, me.start);
+  /** Ends this process's places in the queue, but not those of its claims under way other than the one that took `mine`. */
+  private dropTicket(me: ProcessIdentity, mine: Taken | null): void {
+    const { tickets } = this.takenByOthers(me, mine);
+    this.store.db
+      .prepare(
+        `DELETE FROM queue WHERE waiter_pid = ? AND waiter_start = ? AND ticket NOT IN (${tickets.map(() => '?').join(', ')})`,
+      )
+      .run(me.pid, me.start, ...tickets);
+    if (mine) mine.ticket = null;
   }
 
-  private dropReservation(me: ProcessIdentity): void {
+  /** Ends this process's reservations of devices to create, but not those of its other claims, as `dropTicket` does. */
+  private dropReservation(me: ProcessIdentity, mine: Taken): void {
+    const others = [...this.takenByOthers(me, mine).names];
     this.store.db
       .prepare(
         `DELETE FROM devices WHERE device_id IS NULL AND creator_pid = ? AND creator_start = ?
-           AND NOT EXISTS (SELECT 1 FROM device_leases l WHERE l.reservation = devices.name)`,
+           AND NOT EXISTS (SELECT 1 FROM device_leases l WHERE l.reservation = devices.name)
+           AND name NOT IN (${others.map(() => '?').join(', ')})`,
       )
-      .run(me.pid, me.start);
+      .run(me.pid, me.start, ...others);
   }
 
   private sweep(verdicts: Verdicts, now: number): boolean {
@@ -1830,7 +1959,7 @@ export class Registry {
     const id = text(row, 'id');
     const key = text(row, 'owner_key');
     if (!noteGone(db, id, key, state, now)) return false;
-    dropHolds(db, id, key);
+    dropHold(db, id, key);
     return true;
   }
 
@@ -1865,7 +1994,6 @@ export class Registry {
       db.prepare('UPDATE claims SET owner_pid = ?, owner_start = ? WHERE id = ?').run(owner.process.pid, owner.process.start, id);
     }
     dropCheck(db, id);
-    alignBeside(db, id);
   }
 
   /**
@@ -1904,7 +2032,6 @@ export class Registry {
       );
       db.prepare('DELETE FROM holds WHERE claim_id = ?').run(id);
       dropCheck(db, id);
-      alignBeside(db, id);
       return db.prepare('SELECT * FROM claims WHERE id = ?').get(id);
     }
     return undefined;
@@ -2253,7 +2380,8 @@ export class Registry {
     const db = this.store.db;
     const platform = backend.platform;
     const noun = NOUN[platform];
-    let ticket = queues ? this.ticketOf(me) : Number.MAX_SAFE_INTEGER;
+    const { taken } = progress;
+    let ticket = queues ? this.ticketOf(me, taken) : Number.MAX_SAFE_INTEGER;
     if (ticket === null) {
       const inserted = db
         .prepare(
@@ -2263,6 +2391,7 @@ export class Registry {
       ticket = Number(inserted.lastInsertRowid);
       this.step('claim:ticketed');
     }
+    if (queues) taken.ticket = ticket;
     const aheadRow = db
       .prepare(
         `SELECT COUNT(*) AS ahead FROM queue q WHERE q.ticket < ? AND NOT EXISTS (
@@ -2273,23 +2402,24 @@ export class Registry {
     const ahead = aheadRow ? int(aheadRow, 'ahead') : 0;
     const { pool, places } = this.poolRows();
     const leased = leaseReservations(db);
+    const others = this.takenByOthers(me, taken).names;
     const isMine = (r: Row) =>
       optText(r, 'device_id') === null &&
       optInt(r, 'creator_pid') === me.pid &&
       optText(r, 'creator_start') === me.start &&
-      !leased.has(text(r, 'name'));
+      !leased.has(text(r, 'name')) &&
+      !others.has(text(r, 'name'));
     const rows = pool.filter(r => text(r, 'platform') === platform);
     const mine = rows.find(isMine);
     const free = rows.filter(r => {
       const id = optText(r, 'device_id');
       return id !== null && optText(r, 'claim_id') === null && listed.has(id);
     });
-    const others = rows.length - (mine ? 1 : 0);
-    const room = Math.max(0, poolCap(this.config, platform) - others);
+    const room = Math.max(0, poolCap(this.config, platform) - (rows.length - (mine ? 1 : 0)));
     const spareMemory = this.config.memoryBudgetMb - this.memoryInUse(pool, running, isMine);
     const fits = Math.floor(spareMemory / DEVICE_MEMORY_MB[platform]);
     const wait = (queuedAhead: number): Wait => {
-      this.dropReservation(me);
+      this.dropReservation(me, taken);
       return { kind: 'wait', platform, queuedAhead, ...this.poolHolders(now, ticket), pool: this.poolSummary(pool, running) };
     };
     const makeWay = (left: number) => this.makeWay(places, platform, left, spareMemory - DEVICE_MEMORY_MB[platform], now);
@@ -2303,7 +2433,7 @@ export class Registry {
       if (match) {
         const givenUp = makeWay(room);
         if (givenUp) return givenUp;
-        this.dropReservation(me);
+        this.dropReservation(me, taken);
         return { kind: 'assign', name: text(match, 'name') };
       }
       const score = (r: Row) =>
@@ -2312,13 +2442,18 @@ export class Registry {
       if (spare && room === 0 && !strict) {
         const givenUp = makeWay(room);
         if (givenUp) return givenUp;
-        this.dropReservation(me);
+        this.dropReservation(me, taken);
         progress.notes.push(
           `took free pool ${noun} ${text(spare, 'name')} (${text(spare, 'device_type_name')}, ${text(spare, 'runtime_name')}) though ${spec.deviceTypeName}, ${spec.runtimeName} was asked for: the pool is full, and a device type is a preference unless the lane is strict`,
         );
         return { kind: 'assign', name: text(spare, 'name') };
       }
-      if (room > 0) return makeWay(room - 1) ?? this.reserve(spec, backend, listed, me, now, mine, null);
+      const reserve = (retire: DeviceLease | null) => {
+        const plan = this.reserve(spec, backend, listed, me, now, mine, retire);
+        taken.names.add(plan.name);
+        return plan;
+      };
+      if (room > 0) return makeWay(room - 1) ?? reserve(null);
       if (spare) {
         const givenUp = makeWay(room);
         if (givenUp) return givenUp;
@@ -2330,7 +2465,7 @@ export class Registry {
           consolePort: null,
           now,
         });
-        if (retire) return this.reserve(spec, backend, listed, me, now, mine, retire);
+        if (retire) return reserve(retire);
       }
     }
     return wait(0);
@@ -2387,7 +2522,6 @@ export class Registry {
   private end(row: Row, reason: EndReason, by: Caller, now: number): EndedLane {
     const db = this.store.db;
     const id = text(row, 'id');
-    const tie = tieOf(db, id);
     const device = db.prepare('SELECT name FROM devices WHERE claim_id = ?').get(id);
     const processes = processesOf(db, id);
     const needed = laneActive(readPark(db, id)) ? laneNeeds(db, id) : [];
@@ -2425,10 +2559,6 @@ export class Registry {
     );
     db.prepare('DELETE FROM claims WHERE id = ?').run(id);
     markNeedsUnneeded(db, needed, now);
-    if (tie) {
-      noteRowEnded(this.dir, id, tie);
-      noteRows(db, this.dir, tie.lane);
-    }
     return ended;
   }
 
@@ -2440,15 +2570,24 @@ export class Registry {
     if (needed.length > 0 && !laneActive(readPark(db, laneId))) markNeedsUnneeded(db, needed, this.clock.now());
   }
 
-  /** Ends `rows`, each lane's with every row beside its own, and leases their phones to this process to shut down. */
+  /**
+   * Ends `rows`, each lane's with every row beside its own, and leases their phones to this process to shut down. With
+   * `undone`, as `heldAs` tells what the caller has cleaned up, it ends nothing while a lane has a phone or browser
+   * besides its own that is not among them, as one added meanwhile: see `AddedMeanwhile`.
+   */
   private endAndLease(
     rows: readonly Row[],
     reason: EndReason,
     by: Caller,
     me: ProcessIdentity,
     keeper: ProcessIdentity | null,
+    undone?: ReadonlySet<string>,
   ): { ended: EndedLane[]; leases: DeviceLease[] } {
     const db = this.store.db;
+    for (const lane of undone ? rows.map(row => text(row, 'id')) : []) {
+      const added = screensOf(db, lane).filter(s => !s.own && undone?.has(heldAs(s)) !== true);
+      if (added.length > 0) throw new AddedMeanwhile(lane, added);
+    }
     const now = this.clock.now();
     const leases: DeviceLease[] = [];
     const endRow = (row: Row): EndedLane => {
@@ -2732,10 +2871,7 @@ export class Registry {
     if (mine) {
       const gone = readCheck(db, text(mine, 'id'), key)?.gone ?? null;
       const moved = owner.process !== null && !sameIdentity(ownerFromRow(mine).process, owner.process);
-      if (gone === null && !moved) {
-        if (hasBeside(db, text(mine, 'id'))) this.alignRows();
-        return loadLane(db, text(mine, 'id'));
-      }
+      if (gone === null && !moved) return loadLane(db, text(mine, 'id'));
     } else if (owner.kind !== 'claude' || session === null) return null;
     const others = mine
       ? []
@@ -2999,7 +3135,8 @@ export class Registry {
     return ended;
   }
 
-  releaseOwn(owner: Owner, worktree: string | null, notes: string[] = []): EndedLane[] {
+  /** Ends the owner's lane in `worktree`, or every lane it has when null; `undone` as for `endAndLease`. */
+  releaseOwn(owner: Owner, worktree: string | null, notes: string[] = [], undone?: ReadonlySet<string>): EndedLane[] {
     const caller = this.caller(owner, worktree ?? '');
     return this.releasing(
       notes,
@@ -3010,12 +3147,12 @@ export class Registry {
           worktree === null
             ? db.prepare('SELECT * FROM claims WHERE owner_key = ? ORDER BY created_at').all(caller.key)
             : db.prepare('SELECT * FROM claims WHERE owner_key = ? AND worktree = ?').all(caller.key, worktree);
-        return this.endAndLease(rows, 'released', caller, me, keeper);
+        return this.endAndLease(rows, 'released', caller, me, keeper, undone);
       },
     );
   }
 
-  releaseById(id: string, by: Owner, force: boolean, notes: string[] = []): EndedLane {
+  releaseById(id: string, by: Owner, force: boolean, notes: string[] = [], undone?: ReadonlySet<string>): EndedLane {
     const caller = this.caller(by, '');
     const [ended] = this.releasing(
       notes,
@@ -3026,10 +3163,10 @@ export class Registry {
         const tie = tieOf(this.store.db, id);
         if (tie) throw this.notALane(id, tie, row);
         caller.worktree = text(row, 'worktree');
-        if (text(row, 'owner_key') === caller.key) return this.endAndLease([row], 'released', caller, me, keeper);
+        if (text(row, 'owner_key') === caller.key) return this.endAndLease([row], 'released', caller, me, keeper, undone);
         const state = ownerState(this.verdictFor(row, verdicts), worktreeState(text(row, 'worktree')));
-        if (isProven(state)) return this.endAndLease([row], state, caller, me, keeper);
-        if (force) return this.endAndLease([row], 'forced', caller, me, keeper);
+        if (isProven(state)) return this.endAndLease([row], state, caller, me, keeper, undone);
+        if (force) return this.endAndLease([row], 'forced', caller, me, keeper, undone);
         const now = this.clock.now();
         const forced = `${CLI} release --lane ${id} --force`;
         if (state === 'cant-tell') {
@@ -3068,25 +3205,52 @@ export class Registry {
     );
   }
 
-  /** Refuses while another call puts `screen` of the lane away or brings it back; `dead` as for `releaseScreen`. */
-  refuseBusy(lane: LaneRef, screen: Pick<LaneScreen, 'name'> & { row: LaneRef }, dead: ProcessIdentity | null): void {
-    const park = readPark(this.store.db, screen.row.id);
-    if (!park || park.state === 'parked' || this.heldByDead(park, dead)) return;
-    throw this.rowBusy(screen.name, lane.id, park, text(this.requireLane(lane), 'worktree'));
+  /**
+   * Refuses while another call puts `screen` of the lane away or brings it back, and while a running `exec --devices` has
+   * its phone on loan beside the ones it borrowed; `dead` as for `releaseScreen`.
+   */
+  refuseBusy(
+    lane: LaneRef,
+    { name, platform, row }: Pick<LaneScreen, 'name' | 'platform'> & { row: LaneRef },
+    dead: ProcessIdentity | null,
+  ): void {
+    const park = readPark(this.store.db, row.id);
+    const worktree = () => text(this.requireLane(lane), 'worktree');
+    if (park && park.state !== 'parked' && !this.isHeldBy(park, dead)) throw this.rowBusy(name, lane.id, park, worktree());
+    const run = platform === 'web' ? null : this.runWith(row.id);
+    if (!run) return;
+    const pid = String(run.holder.pid);
+    throw new Refusal(
+      'lane-busy',
+      `${name} of lane ${lane.id} is in use by a running exec --devices (pid ${pid}), with the devices it borrowed; nothing was given back`,
+      [{ who: `exec --devices, pid ${pid}`, folder: worktree(), since: formatTime(run.since) }],
+      [`${CLI} release --on ${name}   (again, once that command has ended)`, `${CLI} status   (the devices it has borrowed)`],
+    );
+  }
+
+  /** The loan of a run that still has devices borrowed beside the phone of row `id`; null when none does. */
+  private runWith(id: string): DeviceLease | null {
+    const lent = allLeases(this.store.db).filter(l => l.work === 'borrow' && l.lane === id);
+    if (lent.length === 0) return null;
+    const table = this.processes.startTimes(lent.map(l => l.holder.pid));
+    return lent.find(l => !isProven(judgeProcess(l.holder, table))) ?? null;
   }
 
   /**
-   * Gives back the phone or browser `screen` of the lane while the lane stays up, once `up`'s traces on it are undone:
-   * its phone goes to the pool when it is shut down, and its name is free again. What the lane's own row holds leaves the
-   * lane its ports, services, resources and record. Refused while another call puts it away or brings it back; `dead` is
-   * the holder of such a call that was proven gone before this one. Null when the lane no longer has it.
+   * Gives back the phone or browser `screen` of the lane, as `screens` gave it, while the lane stays up, once `up`'s
+   * traces on it are undone: its phone goes to the pool when it is shut down, and its name is free again. What the lane's
+   * own row holds leaves the lane its ports, services, resources and record. Refused as `refuseBusy` refuses; `dead` is
+   * the holder of a park or wake that was proven gone before this one. Null, and nothing given back, when the lane no
+   * longer has that very phone or browser. `recording` runs once it is taken from the lane and before that is committed,
+   * to note it in the lane's folder: a call interrupted in between is made whole by the same call again.
    */
   releaseScreen(
     ref: LaneRef,
-    screen: Pick<LaneScreen, 'name' | 'platform' | 'own'> & { row: LaneRef },
+    screen: Pick<LaneScreen, 'name' | 'platform' | 'own' | 'row' | 'park'>,
     by: Owner,
     dead: ProcessIdentity | null,
     notes: string[] = [],
+    recording: () => void = () => undefined,
   ): GivenBack | null {
     const caller = this.caller(by, '');
     const { name, platform } = screen;
@@ -3098,18 +3262,22 @@ export class Registry {
         const db = this.store.db;
         const lane = this.requireLane(ref);
         caller.worktree = text(lane, 'worktree');
-        const row = db.prepare('SELECT * FROM claims WHERE id = ? AND token = ?').get(screen.row.id, screen.row.token);
-        if (!row) return { ended: [], leases: [] };
         this.refuseBusy(ref, screen, dead);
+        const row = db.prepare('SELECT * FROM claims WHERE id = ?').get(screen.row.id);
+        if (!row || !screensOf(db, ref.id).some(s => heldAs(s) === heldAs(screen))) return { ended: [], leases: [] };
         const now = this.clock.now();
         this.use(ref.id, `release --on ${name}`, now);
         if (!screen.own) {
           const { ended, leases } = this.endAndLease([row], 'released', caller, me, keeper);
           given = { lane: ref.id, name, platform, device: ended[0]?.device ?? null };
+          recording();
           return { ended, leases };
         }
         const { gave, leases } = platform === 'web' ? this.takeOwnBrowser(ref.id) : this.takeOwnPhone(ref.id, me, keeper, now);
-        if (gave) given = { lane: ref.id, name, platform, device: leases[0]?.name ?? null };
+        if (gave) {
+          given = { lane: ref.id, name, platform, device: leases[0]?.name ?? null };
+          recording();
+        }
         return { ended: [], leases };
       },
     );
@@ -3510,13 +3678,11 @@ export class Registry {
         `SELECT c.* FROM claims c LEFT JOIN parks p ON p.claim_id = c.id
            WHERE c.id NOT IN (SELECT claim_id FROM lane_screens)
              AND c.last_used_at <= ?
-             AND NOT EXISTS (SELECT 1 FROM lane_screens s JOIN claims b ON b.id = s.claim_id
-               WHERE s.lane_id = c.id AND b.last_used_at > ?)
              AND (${due('c', 'p')} OR EXISTS (SELECT 1 FROM lane_screens s JOIN claims b ON b.id = s.claim_id
                LEFT JOIN parks q ON q.claim_id = b.id WHERE s.lane_id = c.id AND ${due('b', 'q')}))
            ORDER BY c.last_used_at, c.id`,
       )
-      .all(idleSince, idleSince, retrySince, retrySince)
+      .all(idleSince, retrySince, retrySince)
       .map(row => ({
         beside: this.besideOf(text(row, 'id')),
         ref: { id: text(row, 'id'), token: text(row, 'token') },
@@ -3546,7 +3712,6 @@ export class Registry {
       const hold = { reason, since: now, until: now + forMs };
       writeHold(db, id, owner, hold);
       this.use(id, 'keep', now);
-      alignBeside(db, id);
       const lane = loadLane(db, id);
       if (!lane) throw new Error(`lane ${id} vanished inside its own transaction`);
       return { lane, hold, replaced, park: readPark(db, id) };
@@ -3555,15 +3720,15 @@ export class Registry {
 
   /** Ends the hold the owner keyed `ownerKey` placed on the lane, as the sweep does once it finds that owner dead. */
   endHold(laneId: string, ownerKey: string): boolean {
-    return this.store.write(() => dropHolds(this.store.db, laneId, ownerKey));
+    return this.store.write(() => dropHold(this.store.db, laneId, ownerKey));
   }
 
   private parkActor(row: Row, doing: string): void {
     this.store.actor = { who: `${TOOL} ${doing} ${this.describeRow(text(row, 'id'))}`, folder: text(row, 'worktree') };
   }
 
-  private heldByDead(park: LanePark, dead: ProcessIdentity | null): boolean {
-    return dead !== null && park.holder !== null && sameProcess(dead, park.holder);
+  private isHeldBy(park: LanePark, by: ProcessIdentity | null): boolean {
+    return by !== null && park.holder !== null && sameProcess(by, park.holder);
   }
 
   /**
@@ -3588,7 +3753,7 @@ export class Registry {
         if (readHold(db, laneId, text(lane, 'owner_key'), this.clock.now())) return null;
       }
       const park = readPark(db, ref.id);
-      if (park && park.state !== 'parked' && !this.heldByDead(park, dead)) return null;
+      if (park && park.state !== 'parked' && !this.isHeldBy(park, dead)) return null;
       this.changePark(ref.id, () => {
         writePark(db, ref.id, {
           state: 'parking',
@@ -3699,7 +3864,7 @@ export class Registry {
       const db = this.store.db;
       const park = readPark(db, ref.id);
       if (!park) return { kind: 'awake' };
-      if (park.state !== 'parked' && !this.heldByDead(park, dead)) return { kind: 'busy', park, worktree: text(row, 'worktree') };
+      if (park.state !== 'parked' && !this.isHeldBy(park, dead)) return { kind: 'busy', park, worktree: text(row, 'worktree') };
       writePark(db, ref.id, { ...park, state: 'waking', since: this.clock.now(), holder: me, attempt });
       return { kind: 'taken', park };
     });

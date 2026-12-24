@@ -176,6 +176,50 @@ CREATE TABLE IF NOT EXISTS lane_screens (
   CHECK (claim_id != lane_id)
 ) STRICT;
 `;
+
+const ROWS_OF = (lane: string) => `(SELECT claim_id FROM lane_screens WHERE lane_id = ${lane})`;
+const HAS_ROWS = (lane: string) => `EXISTS (SELECT 1 FROM lane_screens WHERE lane_id = ${lane})`;
+const HOLD_ROWS = `BEGIN
+  DELETE FROM holds WHERE claim_id IN ${ROWS_OF('NEW.claim_id')};
+  INSERT INTO holds (claim_id, owner_key, reason, since, until)
+    SELECT id, owner_key, NEW.reason, NEW.since, NEW.until FROM claims WHERE id IN ${ROWS_OF('NEW.claim_id')};
+END`;
+
+/**
+ * What keeps the rows of a lane's further phones and browsers in step with the lane's own: its last use, its owner, its
+ * hold, and an owner found again. The registry does it itself, so it holds for a write by agentlane 0.8.0 or earlier
+ * too, which knows only the lane's own row and judges every row by itself.
+ */
+const ADDED_TRIGGERS: Readonly<Record<string, string>> = {
+  lane_screens_use: `AFTER UPDATE OF last_used_at ON claims WHEN ${HAS_ROWS('NEW.id')}
+    BEGIN
+      UPDATE claims SET last_used_at = NEW.last_used_at, last_action = NEW.last_action WHERE id IN ${ROWS_OF('NEW.id')};
+    END`,
+  lane_screens_owner: `AFTER UPDATE OF owner_key, owner_kind, owner_pid, owner_start ON claims WHEN ${HAS_ROWS('NEW.id')}
+    BEGIN
+      UPDATE claims SET owner_key = owner_key || '~' || id
+        WHERE worktree = NEW.worktree AND id NOT IN ${ROWS_OF('NEW.id')}
+          AND owner_key IN (SELECT NEW.owner_key || '#' || name FROM lane_screens WHERE lane_id = NEW.id);
+      UPDATE claims SET owner_kind = NEW.owner_kind, owner_pid = NEW.owner_pid, owner_start = NEW.owner_start,
+          owner_key = NEW.owner_key || '#' || (SELECT name FROM lane_screens WHERE claim_id = claims.id)
+        WHERE id IN ${ROWS_OF('NEW.id')};
+    END`,
+  lane_screens_join: `AFTER INSERT ON lane_screens
+    BEGIN
+      UPDATE claims SET last_used_at = last_used_at, owner_key = owner_key WHERE id = NEW.lane_id;
+      INSERT INTO holds (claim_id, owner_key, reason, since, until)
+        SELECT c.id, c.owner_key, h.reason, h.since, h.until FROM claims c
+          JOIN holds h ON h.claim_id = NEW.lane_id
+          JOIN claims l ON l.id = NEW.lane_id AND l.owner_key = h.owner_key
+          WHERE c.id = NEW.claim_id;
+    END`,
+  lane_screens_hold: `AFTER INSERT ON holds WHEN ${HAS_ROWS('NEW.claim_id')} ${HOLD_ROWS}`,
+  lane_screens_hold_again: `AFTER UPDATE ON holds WHEN ${HAS_ROWS('NEW.claim_id')} ${HOLD_ROWS}`,
+  lane_screens_unhold: `AFTER DELETE ON holds
+    BEGIN DELETE FROM holds WHERE claim_id IN ${ROWS_OF('OLD.claim_id')}; END`,
+  lane_screens_owner_back: `AFTER DELETE ON owner_checks WHEN EXISTS (SELECT 1 FROM claims WHERE id = OLD.claim_id)
+    BEGIN DELETE FROM owner_checks WHERE claim_id IN ${ROWS_OF('OLD.claim_id')}; END`,
+};
 const ADDED_TABLES = [
   'resources',
   'browsers',
@@ -436,12 +480,13 @@ export class Store {
   }
 
   private hasAdditions(): boolean {
+    const added = [...ADDED_TABLES, ...Object.keys(ADDED_TRIGGERS)];
     const found = this.db
       .prepare(
-        `SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN (${ADDED_TABLES.map(() => '?').join(', ')})`,
+        `SELECT COUNT(*) AS n FROM sqlite_master WHERE type IN ('table', 'trigger') AND name IN (${added.map(() => '?').join(', ')})`,
       )
-      .get(...ADDED_TABLES);
-    if (found === undefined || int(found, 'n') !== ADDED_TABLES.length) return false;
+      .get(...added);
+    if (found === undefined || int(found, 'n') !== added.length) return false;
     return ADDED_COLUMNS.every(c => this.hasColumn(c.table, c.column));
   }
 
@@ -452,6 +497,7 @@ export class Store {
   private addToFormat1(): void {
     this.db.exec(FORMAT_1_ADDITIONS);
     for (const c of ADDED_COLUMNS) if (!this.hasColumn(c.table, c.column)) this.db.exec(c.sql);
+    for (const [name, body] of Object.entries(ADDED_TRIGGERS)) this.db.exec(`CREATE TRIGGER IF NOT EXISTS ${name} ${body}`);
   }
 
   private version(): number {

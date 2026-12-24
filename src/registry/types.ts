@@ -243,7 +243,11 @@ export interface ScreenStatus {
   name: string;
   platform: ProjectPlatform;
   app: string | null;
+  /** Whether the lane's own row holds it, so that it is put away and brought back with the lane. */
+  own: boolean;
   state: ScreenState;
+  /** What went wrong as it was put away or brought back; the lane's `park` has those of its own. */
+  problems: string[];
   /** The phone it runs on. While it is put away, the one it gave back, which another lane may hold by now. */
   device: ClaimedDevice | null;
   deviceState: DeviceState | null;
