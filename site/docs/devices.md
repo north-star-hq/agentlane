@@ -12,17 +12,19 @@ Pool devices belong to agentlane, not to a project: simulators named `agentlane-
 | ------------------ | ------- | ------------------------------------------- |
 | Simulators         | 5       | `poolSize` in the registry's `config.json`  |
 | Emulators          | 5       | `emulatorPoolSize`                          |
-| Memory budget      | 20 GB   | `memoryBudgetGB`, counted at [2 to 4 GB per simulator](#background-services) and 3.4 GB per emulator |
+| Memory budget      | 20 GB   | `memoryBudgetGB`, counted at [2 to 4 GB per simulator](#background-services) and [4.5 or 6.5 GB per emulator](#lighter-emulators) |
 
 The pool never touches a simulator or emulator you made yourself. Emulators run headless, without a window, audio or boot animation, and keep Android's Quick Boot snapshot, so a pool emulator that has booted once comes back in seconds. A lane releases its device by shutting it down, and so does a lane that parks after 30 minutes without a call; the next call gets it, or another pool device, back.
 
-On a Mac, emulators draw on the Mac's GPU, with the Android emulator's own `-gpu host`. Without it, an emulator with no window draws on the processor. An emulator that exits or hangs when it starts this way is started again without it, in the same claim, and the claim says so. An emulator counts as hung when its Android has never answered `adb` 2 minutes 30 seconds after it started, not counting time the Mac slept. When the claim that started it was cut short, the next claim for the lane does the same. Releasing the lane ends a hung emulator too, which takes about a minute.
+On a Mac, agentlane starts emulators with two settings of its own. They draw on the Mac's GPU, with the Android emulator's own `-gpu host`, since an emulator with no window otherwise draws on the processor. And they have [less memory](#lighter-emulators) than the emulator would choose.
 
-Emulators on that Mac then start without the GPU until you update the Android emulator. They also do once an emulator's Android has answered `adb` but not booted within the 5 minutes a claim waits, which fails that claim. To try the GPU sooner, delete `emulators/no-gpu.json` in the registry's folder, which `status` names on its first line.
+An emulator that exits when it starts this way is started again with the memory the emulator chooses, and if it still exits, without the GPU too. One that hangs is started again with neither. All of that is in the same claim, and the claim says what it did. An emulator counts as hung when its Android has never answered `adb` 2 minutes 30 seconds after it started, not counting time the Mac slept. When the claim that started it was cut short, the next claim for the lane does the same. Releasing the lane ends a hung emulator too, which takes about a minute.
+
+Emulators on that Mac then start without the setting that failed until you update the Android emulator. After a hang that is both, since nothing tells which it was. They also do once an emulator's Android has answered `adb` but not booted within the 5 minutes a claim waits, which fails that claim. To try a setting again sooner, delete `no-gpu.json` or `no-small-memory.json` in the `emulators` folder of the registry's folder, which `status` names on its first line.
 
 A claim says so when its emulator hasn't booted after 30 seconds.
 
-An emulator can't load a snapshot it saved with the other setting. The first start of each pool emulator after you update agentlane is therefore a cold one, and so is each start where projects on agentlane 0.7.2 or older and projects on a newer version take turns with one emulator. Update agentlane in every project on the Mac to avoid that.
+An emulator can't load a snapshot it saved with other settings. The first start of each pool emulator after you update agentlane is therefore a cold one, and so is each start where projects on different settings take turns with one emulator: one on agentlane 0.8.0 or older and one on a newer version, or one that keeps [everything on](#lighter-emulators) and one that doesn't. Such a start took 14 to 24 s here, against 6 to 7 s from a snapshot. Update agentlane in every project on the Mac to avoid that.
 
 ## How a new simulator starts fast
 
@@ -139,6 +141,42 @@ The memory budget counts a simulator at 4 GB until agentlane has started it with
 Services are off for one start only. When anything else starts the simulator next, such as you or a project on an older agentlane, every service runs. So projects on different versions can share the pool. An older agentlane makes no template and copies none, so a simulator it creates goes through a full first boot. It never gives a template to a lane, and while one is made it counts its place in the pool and waits if it needs that place. The one exception is a lane whose own project goes back to a version before this one while its simulator runs: run `release` first, and `up` then starts it with every service.
 
 The list of services comes from [simslim](https://github.com/MobAI-App/simslim).
+
+## Lighter emulators
+
+On a Mac, a lane's emulator takes about 2 GB less memory than one with the emulator's own settings, a little under a third, so more of them fit. Two things do that, and each needs the other:
+
+- **Android has 1.5 GB of memory.** The emulator would give Android 16 2.5 GB. Android isn't told it is on a low-memory phone, so apps behave as they do on any other.
+- **Up to ten preinstalled Google apps are off**, such as Messages, Photos and the Google app, which otherwise keep running in the background on an idle emulator.
+
+|                                                    | The emulator's own memory, every app on | Lighter       |
+| -------------------------------------------------- | --------------------------------------- | ------------- |
+| Memory, idle                                       | 5.2 to 5.5 GB                           | 4.0 to 4.1 GB |
+| Memory, after opening five apps                    | 5.7 to 6.3 GB                           | 4.1 to 4.3 GB |
+| Memory, an Expo app driven by Maestro              | 5.8 to 6.4 GB                           | 3.8 to 4.4 GB |
+| Memory, after opening five apps from a cold start  | 5.3 to 5.5 GB                           | 3.4 to 3.6 GB |
+
+These are Pixel 8 emulators on Android 16, by the figure Activity Monitor shows, two to four runs each. All but the last row started from their Quick Boot snapshots. Apps took about 15% longer to open on the lighter one, 20 to 130 ms at the median. A minute of 1080p video in Chrome took 5.2 GB on the lighter one and 6.0 GB on the other.
+
+Google Play services, the keyboard, Chrome, web views, the photo picker, the camera, Maps and Gmail stay on, and so do push, notifications, location and Google sign-in. An app that shows a sign of needing one of the others gets it: `up` reads the permissions and `<queries>` of the installed app, and turns on what they point to before it launches the app. That takes a second or two and no restart. `up`'s `background services` step and `doctor`'s line of that name list what is off, and `doctor` fails when the app needs something that is off.
+
+These are the features, by the name that turns each one on. Settings' search, Digital Wellbeing and Personal Safety are off as well, with no name of their own.
+
+<!-- generated: emulator features -->
+
+An app can open a `tel:` or `sms:` link without declaring it. If yours does, keep `calls` or `messages` on in `simulator.keep`, the same list the iOS features go in:
+
+```json title="agentlane.json"
+{
+  "simulator": { "keep": ["calls", "speech"] }
+}
+```
+
+`"keep": "all"` gives the emulator its own memory and every app. `up` restarts a running emulator for that. For a lane without `agentlane.json`, `claim --platform android --keep calls,speech` takes the same names. agentlane 0.8.0 and older refuse a config that names `speech`, `assistant`, `photos` or `text-intelligence`.
+
+An app that needs a lot of memory itself, such as a large game, may want `"keep": "all"` too. When Android runs short, it first ends apps nobody is looking at, as a phone does.
+
+The memory budget counts an emulator at 4.5 GB, and at 6.5 GB once it runs with the memory the emulator chooses, for `"keep": "all"` or because it wouldn't start with less. When an emulator goes back to the pool, its apps are turned on again, so a project on an older agentlane finds it as it was.
 
 ## Capture hygiene
 
@@ -276,7 +314,7 @@ With borrowed devices, the command runs in a process session of its own, and `ex
 
 In its session the command has no controlling terminal. `/dev/tty` doesn't open, Ctrl-Z stops `exec` while the command runs on, and the command doesn't see the terminal resize. Give a command that would prompt its answers in flags or a file. A command that needs the terminal keeps it under `exec` without `--devices`, and under `exec --devices` when nothing was borrowed.
 
-The memory budget counts a borrowed simulator at 4 GB until it has booted, then [as it counts the lane's own](#background-services), and an emulator at 3.4 GB. A simulator that runs every background service was measured using 5.2 to 6.0 GiB during a UI-test suite, more than the 4 GB it counts for. Lower `memoryBudgetGB`, `poolSize` or `emulatorPoolSize` on a Mac that swaps during a run.
+The memory budget counts a borrowed simulator at 4 GB until it has booted, then [as it counts the lane's own](#background-services), and an emulator [at 4.5 or 6.5 GB](#lighter-emulators). A simulator that runs every background service was measured using 5.2 to 6.0 GiB during a UI-test suite, more than the 4 GB it counts for. Lower `memoryBudgetGB`, `poolSize` or `emulatorPoolSize` on a Mac that swaps during a run.
 
 `--devices` is refused, with exit 2, on a lane with no simulator or emulator, such as a web lane or one with the project's data alone.
 

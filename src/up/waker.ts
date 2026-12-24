@@ -1,3 +1,4 @@
+import { adbTools } from '../devices/adb.ts';
 import { CLI, TOOL } from '../name.ts';
 import { NoSuchApp, type ProjectPlatform } from '../project/config.ts';
 import { identityOf } from '../processes.ts';
@@ -12,6 +13,7 @@ import type { Lane } from '../registry/types.ts';
 import { namedOption } from './aim.ts';
 import { goneFix } from './checked.ts';
 import type { EnvDeps } from './deps.ts';
+import { slimEmulator } from './emulator.ts';
 import {
   changeUpRecord,
   laneDir,
@@ -61,6 +63,9 @@ async function claimDevice(deps: EnvDeps, lane: Lane, device: LanePark['restarts
         runtime: device.runtime,
         prefer: device.name,
         ...(device.platform === 'ios' && deps.sim ? slimDevice(deps.sim, { state: registry.dir, boots: device.booted }) : {}),
+        ...(device.platform === 'android'
+          ? slimEmulator(deps.devices.android, serial => adbTools(deps, serial), { state: registry.dir })
+          : {}),
       },
       waitMs: UP_WAIT_MS,
       boot: device.booted,

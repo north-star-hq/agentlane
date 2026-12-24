@@ -152,7 +152,7 @@ What capture hygiene sets on the lane's device. Leave it out for the defaults: t
 
 ## simulator
 
-Which background services the lanes' iOS simulators keep on beyond the ones the built app uses. [Simulators and emulators](devices.md#background-services) lists the features by name. Android ignores it.
+What the lanes' simulators and emulators keep on beyond what the app uses: iOS [background services](devices.md#background-services) and preinstalled [Android apps](devices.md#lighter-emulators). Both sections list the features by name. One list can hold names of both platforms, and each device takes its own.
 
 <!-- generated: config simulator -->
 

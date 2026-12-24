@@ -21,7 +21,8 @@ import {
   sysdirToImage,
 } from '../../src/devices/emulator.ts';
 import { identityOf, systemProcesses } from '../../src/processes.ts';
-import { gpuStarts } from '../../src/devices/gpu-start.ts';
+import { watchedStarts } from '../../src/devices/watched-start.ts';
+import { STOCK_EMULATOR_MB } from '../../src/registry/config.ts';
 import { UsageError } from '../../src/registry/refusal.ts';
 import { tempDir, untilGate } from '../support/fakes.ts';
 import { ownerEnv } from '../support/isolate.ts';
@@ -264,6 +265,8 @@ interface Course {
 
 interface BootOptions {
   host?: NodeJS.Platform;
+  /** The lane's project keeps the emulator as it comes. */
+  stock?: boolean;
   /** The boot's lane ends this many seconds from now. */
   heldFor?: number;
 }
@@ -273,6 +276,9 @@ interface Emulators {
   /** Boots as a claim's own process does, and gives back what the caller heard once it had booted and while it waited. */
   boot(name: string, port: number, options?: BootOptions): Promise<{ told: string[]; slow: string[] }>;
   shutdown(name: string): void;
+  memoryMb(name: string): number | null;
+  /** What adb was called with, oldest first. */
+  adbCalls(): string[];
   /** Each start's arguments, oldest first. */
   starts(): string[];
   /** The process ids of the starts, oldest first. */
@@ -296,10 +302,17 @@ const STAND_INS = {
   'emulator/emulator': `rm -f "$HOME/emulator-$4"
 echo "$$ $*" >> "$HOME/starts"
 case "$*" in *"-gpu host"*) . "$HOME/on-gpu";; *) . "$HOME/without";; esac
+case "$*" in *"-qemu -m"*) . "$HOME/small";; esac
 exec -a emulator /bin/bash -c 'read -r -t 300 <>"$0"' "$HOME/never" "$@"`,
-  'platform-tools/adb': `up="$HOME/$2"
+  'platform-tools/adb': `echo "$*" >> "$HOME/adb"
+up="$HOME/$2"
 [ -f "$up" ] || exit 1
-case "$*" in *sys.boot_completed) [ ! -s "$up" ] || echo 1;; *"emu avd name") read -r name < "$up"; echo "$name";; esac`,
+case "$*" in
+  *sys.boot_completed) [ ! -s "$up" ] || echo 1;;
+  *"emu avd name") read -r name < "$up"; echo "$name";;
+  *"packages -d") cat "$HOME/off";;
+  *"emu kill") [ ! -f "$HOME/stops" ] || { kill "$(tail -1 "$HOME/starts" | cut -d' ' -f1)"; rm "$up"; };;
+esac`,
 };
 let written: Record<string, string> | undefined;
 
@@ -321,11 +334,17 @@ function standIns(): Record<string, string> {
 const turnAfter = (seconds: number) => (seconds < 30 ? 10 : 20);
 
 /**
- * An SDK whose emulators take one course on the Mac's GPU and another without it.
+ * An SDK whose emulators take one course on the Mac's GPU and another without it, end as they start with the smaller memory
+ * when `small` says how, and stop when told to with `stops`, which most of these tests are about their not doing.
  * Time passes only while the last emulator started is up and hasn't booted, so a slow machine can't run a boot out of it, and it passes in
  * steps that end where a course or a lane does, so that a claim of minutes takes few of them.
  */
-function emulators(t: TestContext, onGpu: Course, without: Course = { boots: 0 }): Emulators {
+function emulators(
+  t: TestContext,
+  onGpu: Course,
+  without: Course = { boots: 0 },
+  { small = ':', stops = false, off = [] }: { small?: string; stops?: boolean; off?: readonly string[] } = {},
+): Emulators {
   const root = fakeSdk();
   const home = tempDir('emulator-home');
   const logDir = tempDir('emulator-logs');
@@ -333,6 +352,9 @@ function emulators(t: TestContext, onGpu: Course, without: Course = { boots: 0 }
   assert.equal(spawnSync('mkfifo', [path.join(home, 'never')]).status, 0);
   fs.writeFileSync(path.join(home, 'on-gpu'), onGpu.ends ?? ':');
   fs.writeFileSync(path.join(home, 'without'), without.ends ?? ':');
+  fs.writeFileSync(path.join(home, 'small'), small);
+  fs.writeFileSync(path.join(home, 'off'), off.map(pkg => `package:${pkg}\n`).join(''));
+  if (stops) fs.writeFileSync(path.join(home, 'stops'), '');
   for (const [tool, script] of Object.entries(standIns())) {
     fs.rmSync(path.join(root, tool));
     fs.symlinkSync(script, path.join(root, tool));
@@ -438,7 +460,9 @@ function emulators(t: TestContext, onGpu: Course, without: Course = { boots: 0 }
       wokeAt = clock.now();
     },
     passed: () => awake,
-    async boot(name, port, { host, heldFor = Infinity } = {}) {
+    memoryMb: name => backend().measure?.(name)?.memoryMb ?? null,
+    adbCalls: () => fs.readFileSync(path.join(home, 'adb'), 'utf8').trim().split('\n'),
+    async boot(name, port, { host, heldFor = Infinity, stock = false } = {}) {
       const told: string[] = [];
       const slow: string[] = [];
       claimed = awake;
@@ -446,6 +470,7 @@ function emulators(t: TestContext, onGpu: Course, without: Course = { boots: 0 }
       await backend(host).boot(name, port, note => told.push(note), {
         slow: note => slow.push(note),
         held: () => awake < endsAt,
+        stock,
       });
       return { told, slow };
     },
@@ -459,16 +484,18 @@ function avdNames(count: number): string[] {
   return Array.from({ length: count }, () => `agentlane-emu-${randomBytes(3).toString('hex')}`);
 }
 
-const drawn = (name: string, port: number) => `-avd ${name} -port ${String(port)} ${HEADLESS} -gpu host`;
 const plain = (name: string, port: number) => `-avd ${name} -port ${String(port)} ${HEADLESS}`;
+const drawn = (name: string, port: number) => `${plain(name, port)} -gpu host`;
+const small = (name: string, port: number) => `${plain(name, port)} -qemu -m 1536`;
+const light = (name: string, port: number) => `${drawn(name, port)} -qemu -m 1536`;
 const LANE_ENDED = /^DeviceBackendError: the lane ended while emulator/;
 
-test("an emulator draws on the Mac's GPU, and on Linux starts as it always has", async t => {
+test("an emulator draws on the Mac's GPU and has less memory, and on Linux starts as it always has", async t => {
   const e = emulators(t, { boots: 0 });
   const [mac = '', linux = ''] = avdNames(2);
   assert.deepEqual(await e.boot(mac, 5584), { told: [], slow: [] });
   assert.deepEqual(await e.boot(linux, 5582, { host: 'linux' }), { told: [], slow: [] });
-  assert.deepEqual(e.starts(), [drawn(mac, 5584), plain(linux, 5582)]);
+  assert.deepEqual(e.starts(), [light(mac, 5584), plain(linux, 5582)]);
 });
 
 test("an emulator that exits when it starts on the Mac's GPU starts again without it and says so, and later ones skip the GPU until the emulator is updated", async t => {
@@ -486,12 +513,55 @@ test("an emulator that exits when it starts on the Mac's GPU starts again withou
   e.setVersion('38.0.0');
   assert.equal((await e.boot(updated, 5580)).told.length, 1);
   assert.deepEqual(e.starts(), [
+    light(first, 5584),
     drawn(first, 5584),
     plain(first, 5584),
-    plain(second, 5582),
+    small(second, 5582),
+    light(updated, 5580),
     drawn(updated, 5580),
     plain(updated, 5580),
   ]);
+});
+
+test("an emulator that won't start with less memory starts again with its own and says so, and later ones start that way", async t => {
+  const e = emulators(t, { boots: 0 }, { boots: 0 }, { small: 'exit 1' });
+  const [first = '', second = ''] = avdNames(2);
+  const { told } = await e.boot(first, 5584);
+  assert.equal(told.length, 1);
+  assert.match(
+    told[0] ?? '',
+    new RegExp(
+      `^emulator ${first} exited before it booted .*started again with the emulator's own memory.*until the Android emul`,
+    ),
+  );
+  assert.equal(e.memoryMb(first), STOCK_EMULATOR_MB);
+  assert.deepEqual((await e.boot(second, 5582)).told, []);
+  assert.deepEqual(e.starts(), [light(first, 5584), drawn(first, 5584), drawn(second, 5582)]);
+});
+
+test("a running emulator starts again with its own memory when the lane's project asks for that, and counts for it", async t => {
+  const e = emulators(t, { boots: 0 }, { boots: 0 }, { stops: true });
+  const [name = ''] = avdNames(1);
+  await e.boot(name, 5584);
+  assert.equal(e.memoryMb(name), null);
+  await e.boot(name, 5584, { stock: true });
+  await e.boot(name, 5584, { stock: true });
+  assert.deepEqual(e.starts(), [light(name, 5584), drawn(name, 5584)]);
+  assert.equal(e.memoryMb(name), STOCK_EMULATOR_MB);
+});
+
+test('an emulator that goes back to the pool has the apps agentlane turned off on again, for a project on an older agentlane', async t => {
+  const off = ['com.google.android.tts', 'com.google.android.apps.wellbeing', 'com.example.off'];
+  const e = emulators(t, { boots: 0 }, { boots: 0 }, { stops: true, off });
+  const [name = ''] = avdNames(1);
+  await e.boot(name, 5584);
+  e.shutdown(name);
+  const ran = e.adbCalls();
+  const on = ran.find(call => call.includes('pm enable')) ?? '';
+  assert.match(on, /^-s emulator-5584 shell pm enable --user 0 com\.google\.android\.tts & pm enable .*wellbeing & wait/);
+  assert.match(on, /; pm install-existing --user 0 com\.google\.android\.apps\.wellbeing$/, 'a cold boot would lose it');
+  assert.equal(on.includes('com.example.off'), false);
+  assert.ok(ran.indexOf(on) < ran.findIndex(call => call.endsWith('emu kill')));
 });
 
 for (const [end, how] of [
@@ -505,7 +575,7 @@ for (const [end, how] of [
     const e = emulators(t, { ends: end });
     const [name = ''] = avdNames(1);
     await assert.rejects(e.boot(name, 5584), (error: Error) => error.message.includes(`exited before it booted (${how})`));
-    assert.deepEqual(e.starts(), [drawn(name, 5584)]);
+    assert.deepEqual(e.starts(), [light(name, 5584)]);
   });
 }
 
@@ -518,7 +588,7 @@ test("an emulator that hangs when it starts on the Mac's GPU is killed and start
   const [hung = 0, again = 0] = e.pids();
   assert.deepEqual([alive(hung), alive(again)], [false, true]);
   assert.deepEqual((await e.boot(second, 5582)).told, []);
-  assert.deepEqual(e.starts(), [drawn(first, 5584), plain(first, 5584), plain(second, 5582)]);
+  assert.deepEqual(e.starts(), [light(first, 5584), plain(first, 5584), plain(second, 5582)]);
 });
 
 test("a healthy emulator on the Mac's GPU that takes minutes to answer and to boot is left to finish, and its caller hears once that it is slow", async t => {
@@ -528,7 +598,7 @@ test("a healthy emulator on the Mac's GPU that takes minutes to answer and to bo
   assert.deepEqual(told, []);
   assert.equal(slow.length, 1);
   assert.match(slow[0] ?? '', new RegExp(`^emulator ${name} is still booting after 30 s`));
-  assert.deepEqual(e.starts(), [drawn(name, 5584)]);
+  assert.deepEqual(e.starts(), [light(name, 5584)]);
 });
 
 test('an emulator whose Android answers but has not booted in 300 s fails its claim and is left alone, and the next start skips the GPU', async t => {
@@ -537,7 +607,7 @@ test('an emulator whose Android answers but has not booted in 300 s fails its cl
   await assert.rejects(e.boot(first, 5584), /did not finish booting as emulator-5584 within 300 s.*start without the GPU/);
   assert.equal(alive(e.pids()[0] ?? 0), true);
   await e.boot(second, 5582);
-  assert.deepEqual(e.starts(), [drawn(first, 5584), plain(second, 5582)]);
+  assert.deepEqual(e.starts(), [light(first, 5584), plain(second, 5582)]);
 });
 
 test("when the start without the GPU doesn't boot either, the claim ends within its 300 s and the GPU isn't blamed", async t => {
@@ -545,11 +615,11 @@ test("when the start without the GPU doesn't boot either, the claim ends within 
   const [first = '', second = ''] = avdNames(2);
   await assert.rejects(
     e.boot(first, 5584),
-    /did not finish booting .*\nBefore that, on the Mac's GPU: emulator .* did not answer/,
+    /did not finish booting .*\nBefore that, with -gpu host -qemu -m 1536: emulator .* did not answer/,
   );
   assert.ok(e.passed() < 320, `the claim took ${String(e.passed())} s`);
   await assert.rejects(e.boot(second, 5582, { heldFor: 20 }), LANE_ENDED);
-  assert.equal(e.starts().at(-1), drawn(second, 5582));
+  assert.equal(e.starts().at(-1), light(second, 5582));
 });
 
 test('a hung emulator whose claim was cut short is killed by the next claim that waits for it, and starts again without the GPU', async t => {
@@ -561,31 +631,31 @@ test('a hung emulator whose claim was cut short is killed by the next claim that
   assert.match(told.join('\n'), /did not answer adb in the 1[5-7]\d s after it started\..*started again without it/);
   assert.ok(e.passed() < 200, `the two claims took ${String(e.passed())} s`);
   assert.equal(alive(e.pids()[0] ?? 0), false);
-  assert.deepEqual(e.starts(), [drawn(name, 5584), plain(name, 5584)]);
+  assert.deepEqual(e.starts(), [light(name, 5584), plain(name, 5584)]);
 });
 
 test('a claim that dies as it kills a hung emulator leaves it to the next claim, and none other kills it before', async t => {
   const e = emulators(t, {});
   const [name = ''] = avdNames(1);
   await assert.rejects(e.boot(name, 5584, { heldFor: 40 }), LANE_ENDED);
-  const source = JSON.stringify(path.resolve(import.meta.dirname, '../../src/devices/gpu-start.ts'));
-  const take = `import { gpuStarts } from ${source};
-const starts = gpuStarts(${JSON.stringify(e.logDir)});
+  const source = JSON.stringify(path.resolve(import.meta.dirname, '../../src/devices/watched-start.ts'));
+  const take = `import { watchedStarts } from ${source};
+const starts = watchedStarts(${JSON.stringify(e.logDir)});
 process.stdout.write(String(starts.take('${name}', starts.read('${name}'))));
 setTimeout(() => {}, 300_000);`;
-  const start = gpuStarts(e.logDir).read(name);
+  const start = watchedStarts(e.logDir).read(name);
   assert.ok(start);
   const taker = spawn(process.execPath, ['--input-type=module', '-e', take], { stdio: ['ignore', 'pipe', 'inherit'] });
   t.after(() => taker.kill('SIGKILL'));
   const [said] = (await once(taker.stdout, 'data')) as [Buffer];
   assert.equal(said.toString(), 'true');
-  assert.deepEqual([gpuStarts(e.logDir).read(name), gpuStarts(e.logDir).take(name, start)], [null, false]);
+  assert.deepEqual([watchedStarts(e.logDir).read(name), watchedStarts(e.logDir).take(name, start)], [null, false]);
   taker.kill('SIGKILL');
   await once(taker, 'exit');
   const { told } = await e.boot(name, 5584);
   assert.match(told.join('\n'), /did not answer adb .*started again without it/);
   assert.equal(alive(e.pids()[0] ?? 0), false);
-  assert.deepEqual(e.starts(), [drawn(name, 5584), plain(name, 5584)]);
+  assert.deepEqual(e.starts(), [light(name, 5584), plain(name, 5584)]);
 });
 
 test('a hung emulator that could not be killed is killed by the next claim', async t => {
@@ -636,12 +706,12 @@ test('the hours the Mac sleeps while an emulator boots are not held against it',
   const booting = e.boot(name, 5584);
   e.sleep(8 * 3600);
   assert.deepEqual((await booting).told, []);
-  assert.deepEqual(e.starts(), [drawn(name, 5584)]);
+  assert.deepEqual(e.starts(), [light(name, 5584)]);
 });
 
 for (const [what, flags, startOf] of [
   ['another AVD', `-avd other -gpu host`, (start: string) => start],
-  ['no GPU', '-avd NAME', (start: string) => start],
+  ['neither setting', '-avd NAME', (start: string) => start],
   ['another start time', '-avd NAME -gpu host', () => 'Mon Oct 12 00:00:00 2026'],
 ] as const) {
   test(`a process that has a hung emulator's pid but ${what} is never killed for it`, async t => {
@@ -670,7 +740,7 @@ test('no second emulator starts on an AVD that another process runs once the sta
   await until(() => isEmulator(other.pid));
   fs.writeFileSync(gate, '');
   await assert.rejects(booting, /exited before it booted \(exit code 1\), and another process runs/);
-  assert.deepEqual([e.starts(), alive(other.pid ?? 0)], [[drawn(name, 5584)], true]);
+  assert.deepEqual([e.starts(), alive(other.pid ?? 0)], [[light(name, 5584)], true]);
 });
 
 test('a claim whose emulator boots without the GPU succeeds when that can not be written down, and says so in its one line', async t => {

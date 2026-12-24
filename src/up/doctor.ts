@@ -45,6 +45,7 @@ import type { EnvDeps } from './deps.ts';
 import { laneDir, serviceLog } from './lane-files.ts';
 import type { LaneNeeds } from './lane-services.ts';
 import { toolchainFindings } from './preflight.ts';
+import { appUses, describeMissing, describePackages, emulatorPlan, offNow } from './emulator.ts';
 import { describeLacking, describeServices, readUses, slimPlan } from './simulator.ts';
 import { upForParked } from './up-command.ts';
 
@@ -183,6 +184,28 @@ async function androidAppChecks(adb: AdbTools, config: MobileConfig, { lane, up 
   return checks;
 }
 
+async function preinstalledAppsCheck(
+  deps: EnvDeps,
+  adb: AdbTools,
+  config: MobileConfig,
+  { row, up }: Checked,
+): Promise<DoctorCheck> {
+  const name = 'background services';
+  try {
+    const [uses, states] = await Promise.all([appUses(adb, config.app.bundleId), adb.packages()]);
+    const plan = emulatorPlan({ state: stateDir(deps.env), lane: row, config }, uses, deps.devices.android);
+    const missing = describeMissing(plan, states);
+    return {
+      name,
+      ok: missing === null,
+      detail: missing ?? describePackages(plan, offNow(states)),
+      fix: `${up} (it turns on what the emulator lacks)`,
+    };
+  } catch (error) {
+    return { name, ok: false, detail: message(error), fix: up };
+  }
+}
+
 async function emulatorCheck(deps: EnvDeps, { lane: { device }, up }: Checked): Promise<DoctorCheck> {
   if (!device?.serial) {
     return { name: 'device', ok: false, detail: `the lane's emulator ${device?.name ?? ''} is not running`, fix: up };
@@ -202,7 +225,9 @@ async function androidDeviceChecks(deps: EnvDeps, config: MobileConfig, checked:
   const serial = checked.lane.device?.serial;
   if (!serial || !checks[0]?.ok) return checks;
   try {
-    checks.push(...(await androidAppChecks(adbTools(deps, serial), config, checked)));
+    const adb = adbTools(deps, serial);
+    checks.push(await preinstalledAppsCheck(deps, adb, config, checked));
+    checks.push(...(await androidAppChecks(adb, config, checked)));
   } catch (error) {
     checks.push({ name: 'app', ok: false, detail: message(error), fix: up });
   }

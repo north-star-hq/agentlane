@@ -1166,7 +1166,7 @@ async function bootLent(w: World, devices: readonly { id: string; serial: string
 }
 
 test("an emulator borrow lends free emulators of the lane's exact device profile and system image first, then creates them, each with a console and adb port pair of its own that nothing else holds or listens on", async () => {
-  const w = world({ emulatorPoolSize: 6 });
+  const w = world({ emulatorPoolSize: 6, memoryBudgetMb: 6 * DEVICE_MEMORY_MB.android });
   try {
     const a = await emulatorLane(w, 'a');
     const own = consolePortOf(a.device?.serial);
@@ -1234,7 +1234,7 @@ test("an emulator borrow lends free emulators of the lane's exact device profile
     );
     const text = renderStatus(report);
     assert.match(text, new RegExp(`borrowed for lane ${a.id} by pid \\d+, adb serial emulator-5580  `));
-    assert.match(text, /^pool: 0 of 5 simulators, 6 of 6 emulators; claimed and borrowed devices use 13\.6 of 20 GB;/m);
+    assert.match(text, /^pool: 0 of 5 simulators, 6 of 6 emulators; claimed and borrowed devices use 18 of 27 GB;/m);
   } finally {
     w.close();
   }
@@ -1406,7 +1406,7 @@ test('lending and making emulators to lend count against the memory budget at th
     assert.equal(got.devices.length, 1, "memory for one beside the lane's own");
     assert.deepEqual(got.short, {
       limit: 'memory-budget',
-      reason: 'the memory budget allows no more emulators: 6.8 GB of 6.8 GB in use',
+      reason: 'the memory budget allows no more emulators: 9 GB of 9 GB in use',
     });
   } finally {
     w.close();
