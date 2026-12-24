@@ -2,17 +2,19 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { CLI } from '../name.ts';
+import { CLI, TOOL } from '../name.ts';
 import { commandFrom, commandIn, onIt } from '../printed.ts';
 import { identityOf, systemProcesses, type ProcessIdentity, type ProcessTable } from '../processes.ts';
 import { NotClaimed } from '../registry/refusal.ts';
 import type { Platform } from '../devices/backend.ts';
-import { describeRow, notedTie, otherRows } from '../registry/screens.ts';
+import { tcpProbe } from '../registry/ports.ts';
+import { Registry } from '../registry/registry.ts';
+import { describeRow, notedTie, type LaneScreen } from '../registry/screens.ts';
 import type { Lane } from '../registry/types.ts';
 import { isEnding, laneDir } from '../up/lane-files.ts';
 import { addCommand } from './add-command.ts';
 import type { EngineConfig, EngineRequest, EngineResponse, RunningFlow } from './engine.ts';
-import { DriverError } from './errors.ts';
+import { DriverError, messageOf } from './errors.ts';
 import { isAlive, tail } from './exec.ts';
 import { describeIdle, readDriverSettings, takeIdleStop, type IdleStop } from './idle.ts';
 import { ensureMaestro, findJdk17, MAESTRO_OVERRIDE_ENV, type InstallOptions } from './install.ts';
@@ -320,13 +322,33 @@ function coldStartNote(ms: number, idleStop: IdleStop): string {
   return `The driver had stopped after ${describeIdle(idleStop.idleMs)} without a call; this call started it again (${(ms / 1000).toFixed(1)} s).`;
 }
 
+function screensOfLane({ stateDir, processes = systemProcesses }: EngineTarget, laneId: string): LaneScreen[] {
+  const registry = Registry.open({ dir: stateDir, processes, ports: tcpProbe, devices: {} });
+  try {
+    return registry.screens(laneId);
+  } finally {
+    registry.close();
+  }
+}
+
 /**
- * Ends an engine an older agentlane started, once its lane has more than one phone or browser: it would answer a call
- * that doesn't say which phone it is for, where the one started in its place refuses. One that runs a flow is left.
+ * Puts an engine of this version in the place of one an older agentlane started on the lane's own phone, once the lane has
+ * more than that: the older one answers a call that doesn't say which phone it is for, and this one refuses it. An engine
+ * that runs a flow is left until the next call.
  */
-async function replaceOlder({ stateDir, lane }: EngineTarget, paths: EnginePaths): Promise<void> {
-  if (engineProtocol(paths.lock) !== FLOWS_PROTOCOL || otherRows(stateDir, lane.id).length === 0) return;
-  if ((await engineFlows(stateDir, lane)).length === 0) await stopEngine(stateDir, lane);
+async function replaceOlder(target: EngineTarget): Promise<void> {
+  const { stateDir, lane } = target;
+  const { lane: laneId } = phoneOf(target);
+  const paths = enginePaths(stateDir, laneId);
+  if (engineProtocol(paths.lock) !== FLOWS_PROTOCOL) return;
+  try {
+    const screens = screensOfLane(target, laneId);
+    const own = screens.find(screen => screen.own)?.row;
+    if (screens.length < 2 || !own || (await engineFlows(stateDir, own)).length > 0) return;
+    if ((await stopEngine(stateDir, own)) && own.id !== lane.id) await startEngine({ ...target, lane: own }, paths);
+  } catch (error) {
+    target.progress?.(`left the driver an older ${TOOL} started for lane ${laneId} running: ${messageOf(error)}`);
+  }
 }
 
 /** Sends a tool call to a phone's engine, starting the engine (and installing Maestro) first if none is running. */
@@ -337,7 +359,7 @@ export async function callEngine(
   const paths = enginePaths(target.stateDir, target.lane.id);
   const full = { ...request, on: phoneOf(target).name, lane: refOf(target.lane) } as EngineRequest;
   const timeoutMs = laneTimeoutMs(target.lane, full.op);
-  await replaceOlder(target, paths);
+  await replaceOlder(target);
   for (let round = 0; round < ROUNDS; round++) {
     refuseWhileReleasing(target, paths);
     let response = await send(paths, full, timeoutMs);

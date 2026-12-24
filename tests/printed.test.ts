@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { machineFailure } from '../src/failure.ts';
 import { BIN } from '../src/name.ts';
-import { printCommandsFor, upAgain } from '../src/printed.ts';
+import { printCommandsFor, sameCallOn, upAgain } from '../src/printed.ts';
 import { shellQuote } from '../src/registry/format.ts';
 import { tempDir } from './support/fakes.ts';
 
@@ -157,6 +157,20 @@ test('the up to run again has the options of the one that failed, and none of th
   for (const [args, expected] of AGAIN) {
     printCommandsFor({ cwd: folder(), script: SCRIPT, args, env: {} });
     assert.equal(upAgain(), `node ${shellQuote(SCRIPT)} ${expected}`);
+  }
+});
+
+test('the call to make for one phone is the call as it was made, with the name among its options and no text a flow was given', () => {
+  printCommandsFor({ cwd: folder(), script: SCRIPT, args: ['look'], env: {} });
+  for (const [command, args, expected] of [
+    ['look', ['--interactive'], 'look --interactive --on small'],
+    ['look', ['--on', 'ios', '--depth', '2'], 'look --depth 2 --on small'],
+    ['run', ['--on=ios', 'a flow.yaml'], "run 'a flow.yaml' --on small"],
+    ['device', ['location', '--', '-33.8,151.2'], 'device location --on small -- -33.8,151.2'],
+    ['run', ['login.yaml', '--env', 'PASSWORD=hunter2'], 'run --on small ...'],
+  ] as const) {
+    const again = sameCallOn(command, args, ['small']);
+    assert.equal(again.replace(/, with the other arguments.*/, ''), `node ${shellQuote(SCRIPT)} ${expected}`);
   }
 });
 

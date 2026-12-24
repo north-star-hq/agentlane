@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import { runDriverCommand, type DriverCliDeps } from '../../src/driver-cli.ts';
 import { callEngine } from '../../src/driver/client.ts';
 import type { EngineResponse } from '../../src/driver/engine.ts';
-import { enginePaths } from '../../src/driver/paths.ts';
+import { lockHolder } from '../../src/driver/lock.ts';
+import { ENGINE_PROTOCOL, enginePaths, engineProtocol, FLOWS_PROTOCOL } from '../../src/driver/paths.ts';
 import { laneEvidence } from '../../src/evidence/evidence.ts';
 import { createToolHandler, type ToolResult } from '../../src/mcp/tools.ts';
 import { systemProcesses } from '../../src/processes.ts';
@@ -19,6 +20,7 @@ import { realServiceSystem } from '../../src/services/system.ts';
 import { laneDir, writeOnRecord, writeUpRecord, type UpRecord } from '../../src/up/lane-files.ts';
 import { FakeAdb } from '../devices/fake-adb.ts';
 import { FakeSim } from '../devices/fake.ts';
+import { FakeRecorders } from '../support/fake-recorders.ts';
 import { driverWorld, until, type DriverWorld, type WorldOptions } from '../support/driver-world.ts';
 
 const SETTINGS = 'com.apple.settings.general';
@@ -194,7 +196,7 @@ test('in a lane with two phones a call that names neither reaches neither, and o
   }));
 
 test('each of two phones has its own recorded flow, screenshots and evidence, under its name', () =>
-  withPhones(async ({ w, ios, cli }) => {
+  withPhones(async ({ w, ios, android, deps, cli }) => {
     const ran = await Promise.all([
       callEngine(w.target(), { op: 'run', args: { yaml: tap(SETTINGS), appId: 'com.apple.Preferences' } }),
       cli('run', '--on', 'android', '--app-id', 'com.example.app', '--yaml', `${tap(SHEET)}- takeScreenshot: here\n`),
@@ -213,6 +215,7 @@ test('each of two phones has its own recorded flow, screenshots and evidence, un
       const driven = fs.readFileSync(path.join(folder, 'driver.log'), 'utf8');
       assert.equal(driven.includes('maestro run answered'), name === 'android', `${name}: ${driven}`);
     }
+
     const names = fs.readdirSync(laneEvidence(w.stateDir, ios.id)).filter(name => !name.startsWith('.'));
     assert.deepEqual(names.map(name => name.replace(/^\d{8}T\d{6}Z-/, '')).sort(), [
       'android-run-failed',
@@ -222,6 +225,18 @@ test('each of two phones has its own recorded flow, screenshots and evidence, un
     const listed = await cli('evidence', 'list', '--on', 'android', '--json');
     const { entries } = JSON.parse(listed.out) as { entries: string[] };
     assert.equal(entries.length === 2 && entries.every(entry => entry.includes('-android-')), true, listed.out);
+
+    const recorders = new FakeRecorders();
+    deps.evidence = recorders;
+    for (const name of ['ios', 'android']) assert.equal((await cli('evidence', 'video', 'start', '--on', name)).code, 0);
+    const stopped = await cli('evidence', 'video', 'stop', '--on', 'ios');
+    assert.match(stopped.out, /^ios: Kept the device recording: .*Z-ios-video\.mp4$/m, stopped.err);
+    const recording = recorders.started.filter(({ pid }) => recorders.commandOf(pid) !== undefined);
+    assert.deepEqual(
+      recording.map(({ args }) => args.includes(android.device?.serial ?? '')),
+      [true],
+      'the stop for one phone reached the recording of the other',
+    );
   }));
 
 /** A request as the tool server of agentlane 0.8.0 sends it, with no name. */
@@ -250,6 +265,12 @@ test("an older tool server's call names no phone, so the driver refuses it while
       assert.match(refused.error ?? '', new RegExp(`cd ${w.worktree} && \\S.* ${op} --on android`));
     }
     assert.deepEqual(reached(), { ios: [], android: [] });
+
+    const { lock } = enginePaths(w.stateDir, w.lane.id);
+    fs.writeFileSync(lock, JSON.stringify({ ...(lockHolder(lock) ?? {}), protocol: FLOWS_PROTOCOL }));
+    assert.equal((await cli('look', '--on', 'android')).code, 0);
+    assert.equal(engineProtocol(lock), ENGINE_PROTOCOL, "an older version's driver still answers calls without a name");
+
     await release('android');
     const answered = await sentByOlder(w, 'look', {});
     assert.equal(answered.ok, true, answered.error);
