@@ -991,9 +991,9 @@ export class Registry {
       const now = loadLane(this.store.db, lane.id);
       const screen = this.screens(lane.id).find(s => s.row.id === outcome.lane.id && s.platform === platform);
       if (!now || !screen) throw this.laneGone(lane.id);
-      const { replacedDriver } = outcome;
+      const { replacedDriver, madeDevice } = outcome;
       const told = [...new Set([...notes, ...outcome.notes])];
-      return { lane: now, screen, created: had === undefined, notes: told, replacedDriver };
+      return { lane: now, screen, created: had === undefined, notes: told, replacedDriver, madeDevice };
     } catch (error) {
       waking?.failed(error);
       if (error instanceof PutAwayMeanwhile) return null;
@@ -1293,13 +1293,13 @@ export class Registry {
             const boots = request.boot === true || held.platform === 'android';
             const work = held.platform === request.device.platform ? request.device : {};
             await this.ready(held, work, boots, result.lane, result.created, caller, me, keeper, progress);
-            const isNew = progress.made === device?.name;
-            if (result.given && (request.device.settlesData !== true || (isNew && request.device.clears !== true))) {
-              this.settleData(result.lane, request.device, isNew);
+            if (result.given && request.device.settlesData !== true) {
+              this.settleData(result.lane, request.device, progress.made === device?.name);
             }
           }
           const { notes, found, replacedDriver } = progress;
-          const outcome = { lane: result.lane, created: result.created, notes, found, replacedDriver };
+          const madeDevice = progress.made !== null && progress.made === device?.name;
+          const outcome = { lane: result.lane, created: result.created, notes, found, replacedDriver, madeDevice };
           return outcome;
         }
         this.step('claim:waiting');

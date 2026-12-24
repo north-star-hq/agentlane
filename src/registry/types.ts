@@ -209,6 +209,8 @@ export interface LaneOutcome {
   notes: string[];
   /** The driver the lane's browser had before this lane changed it; null when it kept its driver. */
   replacedDriver: BrowserDriverName | null;
+  /** Whether the pool made the device for this claim, so that nobody has used it. */
+  madeDevice: boolean;
 }
 
 export interface ScreenOutcome {
@@ -219,6 +221,8 @@ export interface ScreenOutcome {
   created: boolean;
   notes: string[];
   replacedDriver: BrowserDriverName | null;
+  /** Whether the pool made the device for this claim, so that nobody has used it. */
+  madeDevice: boolean;
 }
 
 /** One phone or browser given back with `release --on`, while its lane stays up. */

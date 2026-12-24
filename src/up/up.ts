@@ -1504,6 +1504,8 @@ interface Placed {
   added: LaneScreen | null;
   notes: string[];
   replacedDriver: BrowserDriverName | null;
+  /** Whether the pool made the phone's device for it. */
+  madeDevice: boolean;
 }
 
 /** What a claim got; `typed` to say the phone's device type too, where the lane has more than one or one was named. */
@@ -1611,7 +1613,8 @@ async function place(
     }
     const row = screen.own ? lane : screen.row;
     const told = [...notes, ...added.notes];
-    return { lane, row, created, added: added.created ? screen : null, notes: told, replacedDriver: added.replacedDriver };
+    const { replacedDriver, madeDevice } = added;
+    return { lane, row, created, added: added.created ? screen : null, notes: told, replacedDriver, madeDevice };
   } catch (error) {
     if (created && !among) releaseUnshared(registry, ref, owner);
     throw error;
@@ -2382,7 +2385,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
                   const previous = await noting(placed.lane)(() => Promise.resolve(noteStarting(placed)));
                   const got = before?.device?.id !== placed.row.device?.id;
                   const clears = company || (paired && got);
-                  if (mobile && (clears || got) && registry.dataOn(placed.row.id).of === "another's") {
+                  if (mobile && (clears || (got && !placed.madeDevice)) && registry.dataOn(placed.row.id).of === "another's") {
                     changeDataNote(laneDir(state, placed.row.id), note => ({ ...note, owed: true }));
                   }
                   return { ...placed, company: clears, previous };
