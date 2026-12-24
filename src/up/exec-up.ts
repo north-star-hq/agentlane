@@ -15,7 +15,7 @@ import { readScreens, Registry } from '../registry/registry.ts';
 import { findScreen } from '../registry/screens.ts';
 import type { Lane } from '../registry/types.ts';
 import type { EnvDeps } from './deps.ts';
-import { laneDir, lastUpFailed, readOnRecord, readUpRecord, upPlatforms } from './lane-files.ts';
+import { laneDir, lastUpFailed, ownPlatforms, readOnRecord, readUpRecord } from './lane-files.ts';
 import { LANE_WAIT_MS } from './wake.ts';
 
 /** Whose lane, in which folder, under which state folder. */
@@ -143,8 +143,9 @@ function covers(deps: EnvDeps, seat: LaneSeat, lane: Lane | null, platform: Proj
   if (lane === null) return false;
   if (platform === undefined) return true;
   const named = findScreen(readScreens(seat.state, lane.id), platform);
+  if (named.kind === 'none') return false;
   if (named.kind === 'several') return true;
-  if (named.kind === 'found' && !named.screen.own) {
+  if (!named.screen.own) {
     const beside = readOnRecord(laneDir(seat.state, named.screen.row.id));
     return (
       (named.screen.state === 'running' || named.screen.park?.phone !== undefined) &&
@@ -153,7 +154,7 @@ function covers(deps: EnvDeps, seat: LaneSeat, lane: Lane | null, platform: Proj
     );
   }
   const record = readUpRecord(laneDir(seat.state, lane.id));
-  return record !== null && upPlatforms(record).includes(platform) && !lastUpFailed(record, platform, deps.system);
+  return record !== null && ownPlatforms(record).includes(platform) && !lastUpFailed(record, platform, deps.system);
 }
 
 interface BringUpMark extends ProcessIdentity {
@@ -190,7 +191,7 @@ function readMark(raw: string | undefined): BringUpMark | null {
  * `restart` or `doctor` runs for that lane, while that process runs: the one the mark names holds the seat's turn, or
  * runs above this one.
  */
-export function insideBringUp(deps: EnvDeps, seat: LaneSeat): boolean {
+export function insideBringUp(deps: Pick<EnvDeps, 'env' | 'processes' | 'selfPid'>, seat: LaneSeat): boolean {
   const mark = readMark(deps.env[BRINGING_UP_ENV]);
   if (mark?.seat !== seatHash(seat)) return false;
   const named = (p: ProcessIdentity | undefined) => p?.pid === mark.pid && p.start === mark.start;

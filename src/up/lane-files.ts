@@ -11,7 +11,7 @@ import { commandIn } from '../printed.ts';
 import type { LaunchMode, ProjectPlatform } from '../project/config.ts';
 import type { ProcessIdentity } from '../processes.ts';
 import { LAST_CALL_FILE, lanesRoot } from '../registry/paths.ts';
-import { notedTie } from '../registry/screens.ts';
+import { notedTie, type LaneScreen } from '../registry/screens.ts';
 import type { ServiceSystem } from '../services/system.ts';
 import { HISTORY_KEEP_MS } from '../registry/registry.ts';
 import type { Phone } from './phone-type.ts';
@@ -27,12 +27,30 @@ export interface UpFor {
   platform: ProjectPlatform;
   /** Which of the config's `apps` runs there; null for the project's one app. */
   app: string | null;
+  /** The config `up` read for it; absent from a record that kept one for the whole lane. */
+  config?: string;
+}
+
+/**
+ * How the last `up` for a phone or browser of a lane went, as far as its lane has to know: `ready` once it ended so, `under
+ * way` while it runs, `failed` when it ended otherwise. One beside the lane's own can be `put away`, and starts what it
+ * alone needs as it comes back. `gone` is one the lane doesn't have now.
+ */
+export type UpStanding = 'ready' | 'under way' | 'failed' | 'put away' | 'gone';
+
+/** What a lane is up for, now. */
+export interface LaneUp extends UpFor {
+  config: string;
+  standing: UpStanding;
 }
 
 export interface UpRecord {
   version: 1;
   lane: string;
+  /** The config `up` read last for the lane's own phone or browser, or for the first beside them while it has neither. */
   config: string;
+  /** Those of its own phone and browser that `up` read another config for. */
+  configs?: Partial<Record<ProjectPlatform, string>>;
   /** Set while `config` is what `up` worked out for a project without one and hasn't written yet. */
   unwritten?: {
     /** Whether an `up` that worked it out also made this lane, and not one that found it here. */
@@ -104,7 +122,7 @@ export interface Unready {
  * lane's: `lane` is the lane's id and `platform` this one's platform. It is never in an `up.json`: agentlane 0.8.0 and
  * earlier end such a row as a lane, and run the project's teardown hook for a lane with an `up.json`.
  */
-export interface OnRecord extends Omit<UpRecord, 'unwritten' | 'platforms' | 'released' | 'beside'> {
+export interface OnRecord extends Omit<UpRecord, 'unwritten' | 'configs' | 'platforms' | 'released' | 'beside'> {
   /** The name `--on` takes. */
   name: string;
   platform: ProjectPlatform;
@@ -314,13 +332,63 @@ export function ownPlatforms(record: UpRecord | null): ProjectPlatform[] {
   return upPlatforms(record).filter(platform => !(record?.released ?? []).includes(platform));
 }
 
+/** The config `up` read for the row's phone or browser of `platform`, or without one the last it read there. */
+export function configOf(record: UpRecord | OnRecord, platform?: ProjectPlatform | null): string {
+  const own = platform && 'configs' in record ? record.configs[platform] : undefined;
+  return own ?? record.config;
+}
+
+/** What the lane's record has beside its own phone and browser, each with its config. */
+export function laneBeside(record: UpRecord | null): (UpFor & { config: string })[] {
+  if (!record) return [];
+  return (record.beside ?? []).map(up => ({ ...up, config: up.config ?? record.config }));
+}
+
 /**
- * Everything `up` brought the lane up for, which is what its services, shared services and data are for: its own phone and
- * browser, those beside them, and those it gave back since. None for a lane with the project's data only.
+ * Everything the lane's record says `up` brought it up for: its own phone and browser, those beside them, and those it gave
+ * back since. None for a lane with the project's data only.
  */
-export function laneUpFor(record: UpRecord | null): UpFor[] {
-  const own = [...new Set([...upPlatforms(record), ...(record?.released ?? [])])];
-  return [...own.map(platform => ({ name: platform, platform, app: null })), ...(record?.beside ?? [])];
+export function laneUpFor(record: UpRecord | null): (UpFor & { config: string })[] {
+  if (!record) return [];
+  const own = [...new Set([...upPlatforms(record), ...(record.released ?? [])])];
+  return [
+    ...own.map(platform => ({ name: platform, platform, app: null, config: configOf(record, platform) })),
+    ...laneBeside(record),
+  ];
+}
+
+/** Every config that a phone or browser of the lane was brought up with, the lane's own first. */
+export function configsOf(record: UpRecord): string[] {
+  return [...new Set([record.config, ...laneUpFor(record).map(up => up.config)])];
+}
+
+/**
+ * What the lane is up for, which is what its services, shared services and data are for, and how far each got. `screens`
+ * are its phones and browsers now: those beside its own count by them, since the `up` of agentlane 0.8.0 and earlier drops
+ * them from the lane's record.
+ */
+export function laneUps(
+  stateDir: string,
+  record: UpRecord | null,
+  screens: readonly LaneScreen[],
+  system: Pick<ServiceSystem, 'running'>,
+): LaneUp[] {
+  const standing = (known: Pick<UpRecord, 'unready'> | null, platform: ProjectPlatform): UpStanding => {
+    const entry = known?.unready?.find(u => u.platform === platform);
+    if (known && !entry) return 'ready';
+    return entry?.by && stillRuns(system, entry.by) ? 'under way' : 'failed';
+  };
+  const held = screens.flatMap(({ name, platform, app, own, row, state }): LaneUp[] => {
+    const known = own ? record : readOnRecord(laneDir(stateDir, row.id));
+    if (own && !upPlatforms(record).includes(platform)) return [];
+    const config = known ? configOf(known, platform) : record?.config;
+    if (config === undefined) return [];
+    const appName = app ?? (known && 'appName' in known ? known.appName : null);
+    const away = !own && state === 'put away';
+    return [{ name, platform, app: appName, config, standing: away ? 'put away' : standing(known, platform) }];
+  });
+  const gone = laneUpFor(record).filter(up => !held.some(h => h.name === up.name));
+  return [...held, ...gone.map(up => ({ ...up, standing: 'gone' as const }))];
 }
 
 /**
@@ -335,13 +403,14 @@ export function configPlatform(
 }
 
 /**
- * The folder a wake runs `up` from: the one holding the agentlane.json `up` last read for the lane, which can sit below
- * the git root the lane is keyed by; the lane's worktree when no record names one, or that folder is gone.
+ * The folder a wake runs `up` from: the one holding the agentlane.json `up` last read for the row, or for its phone or
+ * browser of `platform`, which can sit below the git root the lane is keyed by; the lane's worktree when no record names
+ * one, or that folder is gone.
  */
-export function wakeFolder(stateDir: string, lane: { id: string; worktree: string }): string {
-  const config = readRowRecord(laneDir(stateDir, lane.id))?.config;
-  const folder = config ? path.dirname(config) : null;
-  return folder !== null && fs.existsSync(folder) ? folder : lane.worktree;
+export function wakeFolder(stateDir: string, row: { id: string; worktree: string }, platform?: ProjectPlatform | null): string {
+  const record = readRowRecord(laneDir(stateDir, row.id));
+  const folder = record ? path.dirname(configOf(record, platform)) : null;
+  return folder !== null && fs.existsSync(folder) ? folder : row.worktree;
 }
 
 function writeRecord(file: string, record: UpRecord | OnRecord): void {

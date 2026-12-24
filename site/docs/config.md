@@ -93,6 +93,8 @@ An app with a `platform` is a phone app, and one without is a website:
 
 **Changing the list.** A lane remembers which app each phone and browser is for. When one of those apps is renamed or removed, a parked lane still comes back with its data, its services and its other apps. The call says which app is gone, how to give its phone or browser back, and which command opens one that is there.
 
+**A config for each app.** In a monorepo, each app's folder can have an `agentlane.json` of its own instead. Both apps can be up in one worktree's lane. `doctor` checks each by its own config, and a parked lane brings each back with its own hooks. A service that both configs name is one server, so `api` in both is shared. Two apps that each load from a server of their own need a name for each: `up` refuses a second `metro` that starts something else.
+
 ## services
 
 The long-running servers the apps need, by name. A name is lowercase letters, digits and dashes, and it becomes the port variable: `api-v2` gets `AGENTLANE_API_V2_PORT`. [Ports and dev servers](services.md) shows them in use.

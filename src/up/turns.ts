@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Clock } from '../clock.ts';
-import { oneCallAtATime, tryLock, unlock } from '../driver/lock.ts';
+import { oneCallAtATime, readHolder, tryLock, unlock } from '../driver/lock.ts';
 import { identityOf, type ProcessIdentity, type ProcessTable } from '../processes.ts';
 import { stateDir } from '../registry/paths.ts';
 import type { ServiceSystem } from '../services/system.ts';
@@ -55,6 +55,38 @@ async function alone<T>(deps: TurnDeps, file: string, work: () => Promise<T>, on
     return await work();
   } finally {
     unlock(file, me);
+  }
+}
+
+function buildsDir(laneDir: string): string {
+  return path.join(laneDir, 'building');
+}
+
+/** Notes that this process builds an app of the lane, under the name `run`, until the call it returns. */
+export function noteBuilding(laneDir: string, me: ProcessIdentity | undefined, run: string): () => void {
+  if (!me) return () => undefined;
+  const file = path.join(buildsDir(laneDir), run);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, JSON.stringify(me), { mode: 0o600 });
+  return () => {
+    fs.rmSync(file, { force: true });
+  };
+}
+
+/** The process of a build of the lane that is under way; undefined when none is. */
+export function buildUnderWay(laneDir: string, { running: alive }: TurnDeps['system']): number | undefined {
+  const files = fs.existsSync(buildsDir(laneDir)) ? fs.readdirSync(buildsDir(laneDir)) : [];
+  const builders = files.map(name => readHolder(path.join(buildsDir(laneDir), name))).filter(holder => holder !== undefined);
+  const starts = builders.length === 0 ? null : alive(builders.map(({ pid }) => pid));
+  return builders.find(({ pid, start }) => starts?.get(pid) === start)?.pid;
+}
+
+/** Waits until `busy` names no process any more, and tells `onWait` of the one it names each time it looks. */
+export async function untilFree(clock: Clock, busy: () => number | undefined, onWait: OnWait): Promise<void> {
+  const started = clock.now();
+  for (let pid = busy(); pid !== undefined; pid = busy()) {
+    onWait(pid, clock.now() - started);
+    await clock.sleep(POLL_MS);
   }
 }
 

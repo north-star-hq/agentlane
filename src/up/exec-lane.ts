@@ -5,7 +5,7 @@ import { EMULATOR_SERVICE } from '../registry/config.ts';
 import { AIMED_BINS } from '../registry/paths.ts';
 import type { LaneScreen } from '../registry/screens.ts';
 import type { Lane } from '../registry/types.ts';
-import { configPlatform, laneDir, type UpRecord } from './lane-files.ts';
+import { configOf, configPlatform, laneDir, readRowRecord, type UpRecord } from './lane-files.ts';
 import { NOT_SERVICES } from './lane-services.ts';
 
 /** A phone of the lane, as `exec` looks after it around a command. */
@@ -18,6 +18,8 @@ export interface CommandPhone {
   app: string | null;
   /** The name `--on` takes; null for a lane seen as its own row alone. */
   name: string | null;
+  /** The config `up` brought it up with; undefined where `up` never ran for it. */
+  config: string | undefined;
 }
 
 /** A lane as a command under `exec` sees it: with the one phone and the one browser of it that the command gets. */
@@ -44,6 +46,8 @@ export interface CommandLane {
   /** What the config is read for: a platform and its app of the config's `apps`. */
   platform: ProjectPlatform | null | undefined;
   app: string | null;
+  /** The config that was brought up with; undefined for a lane that `up` never ran in. */
+  config: string | undefined;
   /** The browser, when it isn't on the lane's own row. */
   site: LaneScreen | null;
 }
@@ -74,14 +78,19 @@ export function laneForCommand(
     named,
   );
   const first = named ?? (record?.platform ? null : (phone.one ?? site.one ?? screens[0] ?? null));
+  const configFor = ({ row, platform: its }: LaneScreen) => {
+    const goesBy = readRowRecord(laneDir(stateDir, row.id));
+    return goesBy ? configOf(goesBy, its) : undefined;
+  };
   const seenAs = {
     screens,
     names,
     platform: first?.platform ?? platform ?? configPlatform(record, lane),
     app: first?.app ?? null,
+    config: (first && configFor(first)) ?? record?.config,
   };
   if (!names && screens.every(s => s.own)) {
-    const own: CommandPhone = { row: lane, dir: laneDir(stateDir, lane.id), app: null, name: null };
+    const own = { row: lane, dir: laneDir(stateDir, lane.id), app: null, name: null, config: record?.config };
     const all = { lane, phone: own, openPhones: [], kept: [own], browser: lane, openBrowsers: [], bin: null, site: null };
     return { ...all, ...seenAs };
   }
@@ -101,6 +110,7 @@ export function laneForCommand(
     dir: laneDir(stateDir, screen.row.id),
     app: screen.app,
     name: screen.name,
+    config: configFor(screen),
   });
   const browser = site.one ?? site.open.find(s => s.own) ?? site.open[0] ?? null;
   const seen: Lane = {

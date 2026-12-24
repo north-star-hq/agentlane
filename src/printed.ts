@@ -222,6 +222,11 @@ export function oneCall<T>(work: () => T): T {
   return calls.run({ on: null, up: null }, work);
 }
 
+/** Runs a part of this call, whose own `aimOn` holds for that part alone. */
+export function partOfCall<T>(work: () => T): T {
+  return calls.run({ ...(calls.getStore() ?? { on: null, up: null }) }, work);
+}
+
 /** The same for the `up` of one phone or browser among several, whose `upAgain` names that one alone, by `options`. */
 export function oneUp<T>(options: readonly string[], work: () => T): T {
   return calls.run({ on: null, up: null, among: options }, work);

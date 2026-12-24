@@ -98,12 +98,13 @@ function lenientConfig(
  * The config as `up` sees it for the platform of the lane's device, even on a lane `up` ran for the web after it; null
  * when it has no app for that platform.
  */
-function deviceConfig(config: ProjectConfig | null, lane: Lane, app: string | null): MobileConfig | null {
+function deviceConfig(config: ProjectConfig | null, lane: Lane, app: string | null, file?: string): MobileConfig | null {
   const platform = lane.device?.platform;
   if (!config || !platform) return null;
-  if (config.platform === platform && config.apps.length === 0) return asMobile(config);
+  const own = file ?? config.file;
+  if (config.platform === platform && config.file === own && config.apps.length === 0) return asMobile(config);
   try {
-    return asMobile(loadLaneConfig(config.file, platform, app));
+    return asMobile(loadLaneConfig(own, platform, app));
   } catch {
     return null;
   }
@@ -499,15 +500,16 @@ async function execute(
   let { screens } = held;
   let aims = aimsOf(aimedAt(held), named, deps.env, call);
   const entry = { stateDir: state, processes: deps.processes, clock: deps.clock };
-  const log = (line: string) => {
+  const tell = (line: string) => {
     deps.log(`${TOOL} exec: ${line}`);
   };
-  const lane = await enterLane(entry, held.lane, held.park, upWaker(deps), log);
+  const asked = aims.screens.length > 0 ? aims.screens.map(s => s.name) : undefined;
+  const lane = await enterLane(entry, held.lane, held.park, upWaker(deps), tell, tell, asked);
   if (held.park) {
     screens = readScreens(state, lane.id);
     aims = aimsOf(aimedAt({ lane, screens }), named, deps.env, call);
   }
-  if (!inside && insideRun(deps, lane) === null) for (const line of idlePhoneLines(entry, lane.id, screens)) log(line);
+  if (!inside && insideRun(deps, lane) === null) for (const line of idlePhoneLines(entry, lane.id, screens)) tell(line);
   const record = readUpRecord(laneDir(state, lane.id));
   const entered = { caller, state, lane, record, screens, inside, unwritten, argv, call, devices, platform };
   const aimed = (own: EnvDeps, screen: LaneScreen, together: Together | null): Promise<Ended> =>
@@ -526,7 +528,7 @@ async function execute(
   if (first === null) {
     aimOn(null, plain => upForRow(state, lane, 'phone', plain));
     const only = inside ? null : onlyPhone(screens);
-    const taken = await takePhone(deps, state, lane, only, { what: commandWords(argv), log });
+    const taken = await takePhone(deps, state, lane, only, { what: commandWords(argv), log: tell });
     atEnd.push(taken.done);
     const from = { ...entered, lane: taken.lane, screens: only ? readScreens(state, lane.id) : screens };
     return (await execFor(deps, from, { screen: null, told: false }, null)).code;
@@ -615,15 +617,15 @@ async function execFor(deps: EnvDeps, entered: Entered, aim: Aim, together: Toge
   touchLane(registry, ref, `exec: ${command}`);
   const { config, problem } = unwritten
     ? withoutConfig(inside ? unwritten.found : `${unwritten.found}. To fix: ${unwritten.fix}`, deps.log)
-    : lenientConfig(record?.config ?? findProjectConfig(deps.cwd), seen, deps.log);
+    : lenientConfig(seen.config ?? findProjectConfig(deps.cwd), seen, deps.log);
   const outerRun = insideRun(deps, lane);
   const checked = {
     lane: phone ? lane : { ...lane, device: kept[0]?.row.device ?? null },
     config: config && names && !aim.screen ? { ...config, services: laneServices(config, laneUpFor(record)) } : config,
   };
   const check = outerRun !== null || inside ? null : new RunCheck(deps, checked.lane, dir, checked.config, argv, on);
-  const phones = kept.map(({ row, dir: phoneDir, app, name }): KeptPhone => {
-    const mobile = deviceConfig(config, row, app);
+  const phones = kept.map(({ row, dir: phoneDir, app, name, config: file }): KeptPhone => {
+    const mobile = deviceConfig(config, row, app, file);
     return {
       ref: { id: row.id, token: row.token },
       aimed: work =>

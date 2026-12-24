@@ -14,7 +14,7 @@ import {
 import { DEVICE_ENV, DEVICES_ENV, ON_ENV, PLATFORM_ENV } from '../hooks/env.ts';
 import { CLI, envName } from '../name.ts';
 import type { ProjectPlatform } from '../project/config.ts';
-import { PROJECT_PLATFORMS } from '../project/schema.ts';
+import { PROJECT_PLATFORMS, WEB_PLATFORM } from '../project/schema.ts';
 import { ALL_ON_NAME, namesIn } from '../on-names.ts';
 import { listed, shellQuote } from '../registry/format.ts';
 import { NotClaimed, UsageError } from '../registry/refusal.ts';
@@ -176,6 +176,13 @@ export function aimsOf(at: AimedLane, named: Named, env: NodeJS.ProcessEnv, call
   if (on.length === 0 && platform !== undefined) {
     const found = findScreen(screens, platform);
     if (found.kind === 'several') throw refuse({ kind: 'several', name: platform, fit: found.screens });
+    const others = screens.filter(s => (s.platform === WEB_PLATFORM) === (platform === WEB_PLATFORM));
+    if (found.kind === 'none' && !inside && others.length > 0) {
+      throw new NotClaimed(
+        `lane ${lane.id} has no ${platform}, only ${listed(others.map(s => s.name))}, and the command did not run`,
+        addCommand(stateDir, lane, platform),
+      );
+    }
     return { screens: found.kind === 'found' ? [found.screen] : [], told: several };
   }
   if (on.length === 0 && devices === undefined) return { screens: [], told: false };

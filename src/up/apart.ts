@@ -6,6 +6,7 @@ import type { ProjectConfig, ProjectPlatform } from '../project/config.ts';
 import type { LaneScreen } from '../registry/screens.ts';
 import { appOn } from './aim.ts';
 import {
+  configOf,
   laneDir,
   laneUpFor,
   ownPlatforms,
@@ -21,11 +22,10 @@ export interface AppScreen {
   row: string;
   platform: ProjectPlatform;
   appName: string | null;
-}
-
-/** The lane's phones or browsers for the same app on the same platform, this one among them, in the order the lane lists them. */
-function sameApp(located: ProjectConfig, screens: readonly LaneScreen[], { platform, appName }: AppScreen): LaneScreen[] {
-  return screens.filter(s => s.platform === platform && appOn(located, s) === appName);
+  /** The config it is brought up with. */
+  file: string;
+  /** Null for a browser. */
+  bundleId: string | null;
 }
 
 /** What `up` recorded of a phone or browser of the lane; null for one it never brought up. */
@@ -36,6 +36,19 @@ function recordOf(state: string, { own, platform, row }: LaneScreen): UpRecord |
   return ownPlatforms(record).includes(platform) ? record : null;
 }
 
+/**
+ * The lane's phones or browsers for the same app on the same platform, this one among them, in the order the lane lists
+ * them. Two configs have an app in common only by its bundle ID.
+ */
+function sameApp(located: ProjectConfig, screens: readonly LaneScreen[], state: string, mine: AppScreen): LaneScreen[] {
+  return screens.filter(screen => {
+    if (screen.platform !== mine.platform || appOn(located, screen) !== mine.appName) return false;
+    const record = screen.row.id === mine.row ? null : recordOf(state, screen);
+    if (record === null || configOf(record, mine.platform) === mine.file) return true;
+    return mine.bundleId !== null && record.bundleId === mine.bundleId;
+  });
+}
+
 /** A phone of the lane that `up` brought up, by the name `--on` takes, and what it recorded of it. */
 export interface UpPhone {
   name: string;
@@ -44,7 +57,7 @@ export interface UpPhone {
 
 /** The lane's other phones that `up` brought up for the same app on the same platform. */
 export function samePhones(located: ProjectConfig, screens: readonly LaneScreen[], state: string, mine: AppScreen): UpPhone[] {
-  return sameApp(located, screens, mine).flatMap(screen => {
+  return sameApp(located, screens, state, mine).flatMap(screen => {
     const record = screen.row.id === mine.row ? null : recordOf(state, screen);
     return record ? [{ name: screen.name, record }] : [];
   });
@@ -56,7 +69,7 @@ export function samePhones(located: ProjectConfig, screens: readonly LaneScreen[
  * no other `up` of the lane asks, and once for each.
  */
 export function isSecond(located: ProjectConfig, screens: readonly LaneScreen[], state: string, mine: AppScreen): boolean {
-  const same = sameApp(located, screens, mine);
+  const same = sameApp(located, screens, state, mine);
   const at = same.findIndex(s => s.row.id === mine.row);
   return same.some((screen, i) => {
     if (i === at) return false;

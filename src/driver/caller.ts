@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { hasBrowser } from '../browser/lane-browser.ts';
 import { systemClock, type Clock } from '../clock.ts';
+import { ON_ENV } from '../hooks/env.ts';
 import { CLI } from '../name.ts';
 import { ALL_ON_NAME } from '../on-names.ts';
 import { aimAt, aimOn, commandIn, oneCall, sameCallOn } from '../printed.ts';
@@ -16,6 +17,7 @@ import { sameScreen, screenOnRow, type LaneScreen } from '../registry/screens.ts
 import { keepTouching, recordCall } from '../registry/touch.ts';
 import type { ClaimedBrowser, Lane, LaneStatus } from '../registry/types.ts';
 import { resolveFolder } from '../registry-cli.ts';
+import { insideBringUp } from '../up/exec-up.ts';
 import { laneDir, readUpRecord } from '../up/lane-files.ts';
 import { canPutAway, idlePhoneLines, usePhone } from '../up/phone-use.ts';
 import { lostSince, type ReturnedDeps } from '../up/returned.ts';
@@ -65,6 +67,8 @@ export interface LaneOfCaller {
   park: LanePark | null;
   /** Every phone and browser of the lane, those that were put away included. */
   screens: LaneScreen[];
+  /** The name of the phone or browser whose hook makes the call; null for a call from anywhere else. */
+  hookOf: string | null;
 }
 
 export interface CallerLane extends LaneOfCaller {
@@ -122,7 +126,16 @@ export function laneOfCaller(caller: Caller): LaneOfCaller {
     if (!lane) throw new NotClaimed(`${describeOwner(owner)} holds no lane in ${folder.worktree}`, claimCommand(folder.worktree));
     aimAt(lane.worktree);
     if (caller.counts) recordCall(dir, { id: lane.id, token: lane.token }, (caller.clock ?? systemClock).now());
-    return { lane, stateDir: dir, owner, park: registry.parkOf(lane.id), screens: registry.screens(lane.id) };
+    const inside = insideBringUp(caller, { state: dir, owner: lane.owner, worktree: lane.worktree });
+    const parkOf = (park: LanePark | null) => (inside && park?.state === 'waking' ? null : park);
+    return {
+      lane,
+      stateDir: dir,
+      owner,
+      park: parkOf(registry.parkOf(lane.id)),
+      screens: registry.screens(lane.id).map(screen => ({ ...screen, park: parkOf(screen.park) })),
+      hookOf: inside ? (caller.env[ON_ENV] ?? null) : null,
+    };
   } finally {
     registry.close();
   }
@@ -163,11 +176,16 @@ function refusal(found: LaneOfCaller, caller: Caller, choice: Exclude<Choice, { 
   );
 }
 
-/** Every phone and browser of the lane the call is for: those it named, or the only one that fits. Refuses any other call. */
+/**
+ * Every phone and browser of the lane the call is for: those it named, or the only one that fits, or in a hook the one the
+ * hook runs for. Refuses any other call.
+ */
 export function screensFor(found: LaneOfCaller, caller: Caller): [LaneScreen, ...LaneScreen[]] {
   if (!caller.takesAll && caller.on?.includes(ALL_ON_NAME)) throw allRefused(found, caller);
   const choice = chooseScreens(found.screens, { on: caller.on ?? [], need: caller.need ?? 'device' });
   if (choice.kind === 'chosen') return choice.screens;
+  const ofHook = choice.kind === 'unnamed' ? choice.fit.find(screen => screen.name === found.hookOf) : undefined;
+  if (ofHook) return [ofHook];
   throw refusal(found, caller, choice);
 }
 
@@ -286,7 +304,8 @@ export async function enterCallerLane(
   aim: (entered: CallerLane) => void = aimAtScreen,
 ): Promise<CallerLane> {
   const { stateDir } = called;
-  const enter = (row: Lane, park: LanePark | null) => enterLane({ stateDir, processes }, row, park, wake, log, say);
+  const { name } = called.screen;
+  const enter = (row: Lane, park: LanePark | null) => enterLane({ stateDir, processes }, row, park, wake, log, say, [name]);
   const lane = await enter(called.lane, called.park);
   const running = (screen: LaneScreen, row: Lane): CallerLane => {
     const back = isPhone(screen) ? (row.device?.platform ?? screen.platform) : screen.platform;
@@ -316,7 +335,8 @@ export async function onEach<T>(
   const parked = waking && called.find(({ park }) => park !== null);
   if (parked) {
     const { processes, wake, log, say = log } = waking;
-    await enterLane({ stateDir: parked.stateDir, processes }, parked.lane, parked.park, wake, log, say);
+    const asked = called.map(({ screen }) => screen.name);
+    await enterLane({ stateDir: parked.stateDir, processes }, parked.lane, parked.park, wake, log, say, asked);
   }
   const byName = (one: CallerLane) => {
     aimAtScreen(one, one.screen.name);

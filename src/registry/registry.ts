@@ -1612,8 +1612,9 @@ export class Registry {
   }
 
   /**
-   * Prepares the lane's device and boots it when `boots`; when either fails, a lane this claim created is released. No
-   * template is made meanwhile, and one that is due is asked for once the device has booted.
+   * Prepares the lane's device and boots it when `boots`; when either fails, a lane this claim created is released, or
+   * gives this device back alone when another call has joined it meanwhile. No template is made meanwhile, and one that is
+   * due is asked for once the device has booted.
    */
   private async ready(
     backend: DeviceBackend,
@@ -1653,7 +1654,12 @@ export class Registry {
       if (created) {
         const work = this.store.write(() => {
           const row = this.store.db.prepare('SELECT * FROM claims WHERE id = ? AND token = ?').get(lane.id, lane.token);
-          const own = row ? this.endAndLease([row], 'released', caller, me, keeper).leases : [];
+          const joined = this.hasMore(lane, s => s.own && (s.platform !== 'web' || lane.browser !== null));
+          const { leases: own } = !row
+            ? { leases: [] }
+            : joined
+              ? this.takeOwnPhone(lane.id, me, keeper, this.clock.now())
+              : this.endAndLease([row], 'released', caller, me, keeper);
           return this.inWrite({ own, others: [] }, me, keeper, progress.notes, 'release:stopped-device');
         });
         this.afterWrite(work, me, keeper, progress.notes, 'release:stopped-device');
@@ -1663,6 +1669,13 @@ export class Registry {
       if (start !== null) this.endLaneStart(start);
     }
     if (this.templatesDue().length > 0) this.sweepSoon?.();
+  }
+
+  /** Whether the lane has more than the phone or browser that is `mine`: another one, data or a server, which is another call's. */
+  hasMore(ref: LaneRef, mine: (screen: LaneScreen) => boolean): boolean {
+    const lane = this.rowOf(ref);
+    if (!lane) return false;
+    return lane.resources.length > 0 || lane.processes.length > 0 || this.screens(ref.id).some(s => !mine(s));
   }
 
   private holds(lane: Lane, device: string): boolean {

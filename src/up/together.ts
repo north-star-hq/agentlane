@@ -5,18 +5,17 @@ import { oneUp } from '../printed.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
 import { resolveOwner, type Owner } from '../registry/owner.ts';
 import { databasePath, stateDir } from '../registry/paths.ts';
-import { readLane, Registry } from '../registry/registry.ts';
+import { Registry } from '../registry/registry.ts';
 import type { LaneScreen } from '../registry/screens.ts';
 import { recordCall } from '../registry/touch.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { aimUp } from './aim.ts';
 import type { EnvDeps } from './deps.ts';
-import { laneDir, lastUpFailed, ownPlatforms, readUpRecord } from './lane-files.ts';
 import { refuseTypeForSeveral, withType } from './phone-type.ts';
 import { setupTurns, sideBySide } from './turns.ts';
 import { failedOn, locateConfig, releaseLeft, up, type UpOptions, type UpResult } from './up.ts';
 import { enterLane, type LaneWaker } from './wake.ts';
-import { bringBackBeside, bringBackOwn, bringBackRest, failWith, leftOwn } from './waker.ts';
+import { bringBackBeside, bringBackOwn, failWith } from './waker.ts';
 
 /** One of the phones and browsers an `up` for several brings up. */
 export interface UpTarget {
@@ -56,30 +55,22 @@ async function onRegistry<T>(
 /**
  * Wakes a lane for the `up`s of `names`. What can't come back leaves the rest to go on, as in a lane that is awake: the
  * `up` for it says why, and of one that none is for the caller hears here. Only a lane that can't have its own phone back
- * at all stays parked, since it would lose that phone awake.
+ * at all, when one of them is for it, stays parked, since it would lose that phone awake.
  */
 function wakerFor(deps: EnvDeps, names: readonly string[]): LaneWaker {
   return async (lane, park, say) => {
-    const state = stateDir(deps.env);
     let stays = false;
-    const lacksItsPhone = () => park.restarts.device !== null && !readLane(state, lane)?.device;
     const own = async (placed: () => void) => {
       try {
-        await bringBackOwn(deps, lane, park, say, () => {
-          if (!lacksItsPhone()) placed();
-        });
+        await bringBackOwn(deps, lane, park, say, { asked: names, placed });
       } catch (error) {
-        const record = readUpRecord(laneDir(state, lane.id));
-        const stuck = record && ownPlatforms(record).find(p => lastUpFailed(record, p, deps.system));
-        if (!stuck || lacksItsPhone()) {
-          stays = true;
-          throw error;
-        }
-        if (!names.includes(stuck)) say(leftOwn(lane, stuck, error));
-        await bringBackRest(deps, lane, park, say, stuck);
+        stays = true;
+        throw error;
       }
     };
-    const beside = () => (stays ? Promise.resolve() : bringBackBeside(deps, lane, say));
+    const beside = async () => {
+      if (!stays) await bringBackBeside(deps, lane, say, { asked: names });
+    };
     failWith(await sideBySide([own, beside]));
   };
 }

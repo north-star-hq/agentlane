@@ -9,7 +9,7 @@ import { readScreens } from '../registry/registry.ts';
 import { notedTie, type LaneScreen } from '../registry/screens.ts';
 import type { LaneInfo } from '../registry/types.ts';
 import { namingOptions, upOptionsFor } from './aim.ts';
-import { laneDir, laneUpFor, readRowRecord, readUpRecord, wakeFolder } from './lane-files.ts';
+import { configOf, laneDir, laneUpFor, readRowRecord, readUpRecord, wakeFolder } from './lane-files.ts';
 
 /** The row that holds a phone or browser: a lane's own, or one beside it. */
 type ScreenRow = Pick<LaneInfo, 'id' | 'worktree' | 'device'>;
@@ -82,9 +82,10 @@ export function upForRow(stateDir: string, row: ScreenRow, part: RowPart, plain 
   const one = heldBy(stateDir, row, part);
   const screens = readScreens(stateDir, laneIdOf(stateDir, row));
   const here = folderOfNext(row.worktree);
-  const folder = wakeFolder(stateDir, row);
+  const folder = wakeFolder(stateDir, row, one?.platform);
   const found = configFile(here);
-  const recorded = readRowRecord(laneDir(stateDir, row.id))?.config;
+  const record = readRowRecord(laneDir(stateDir, row.id));
+  const recorded = record ? configOf(record, one?.platform) : undefined;
   const stays = recorded === undefined || !fs.existsSync(recorded) || (found !== null && sameFolder(path.dirname(found), folder));
   const start = stays ? CLI : commandIn(folder);
   return `${start} up${optionsForOne(folder, one, screens) || plain}`;
@@ -116,9 +117,9 @@ export function upForParked(stateDir: string, row: ScreenRow): () => string {
 export function upNamed(stateDir: string, lane: Pick<LaneInfo, 'id' | 'worktree'>, name: string): string {
   const screens = readScreens(stateDir, lane.id);
   const there = screens.find(s => s.name === name);
-  const folder = wakeFolder(stateDir, there?.row ?? lane);
   const one = there ?? laneUpFor(readUpRecord(laneDir(stateDir, lane.id))).find(up => up.name === name);
   const platform = one?.platform ?? PROJECT_PLATFORMS.find(p => p === name);
+  const folder = wakeFolder(stateDir, there?.row ?? lane, platform);
   const options = platform ? namingOptions(configIn(folder), { name, platform }, screens) : ` --on ${name}`;
   return `${commandIn(folder)} up${options}`;
 }

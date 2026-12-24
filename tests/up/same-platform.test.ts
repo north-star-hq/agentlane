@@ -427,8 +427,9 @@ test('what a phone that was given back had on it is on no phone the lane gets af
 test('one build serves both phones, also without a build cache, until the code it is made from changes', async t => {
   const w = world(t);
   const gate = path.join(w.root, 'gate');
-  const build = `${PROJECT.hooks.build}; ${untilGate(gate)}`;
-  w.write({ ...UNCACHED, hooks: { ...PROJECT.hooks, build } });
+  const { signin } = PROJECT.hooks;
+  fs.mkdirSync(path.join(w.project, 'node_modules'));
+  w.write({ ...UNCACHED, hooks: { signin, build: `${PROJECT.hooks.build}; ${untilGate(gate)}` } });
   const lines: string[] = [];
   const told = { log: (line: string) => lines.push(line) };
   const starts = Promise.all([

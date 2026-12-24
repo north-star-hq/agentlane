@@ -20,6 +20,7 @@ import {
 import { isKeepName, type KeepAny } from '../devices/slim-android.ts';
 import type { SimTools } from '../devices/tools.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
+import { upIt } from '../printed.ts';
 import { findProjectConfig, loadProjectConfig, runsOn, type ProjectConfig } from '../project/config.ts';
 import { DEVICE_MEMORY_MB } from '../registry/config.ts';
 import type { DeviceMemory } from '../registry/memory.ts';
@@ -369,8 +370,8 @@ function listOff(off: readonly string[]): string {
   return `off: ${(features.length > 0 ? features : off).join(', ')}`;
 }
 
-/** What a running simulator with `off` turned off goes without, and how to turn one of those on. */
-export function describeServices(plan: SlimPlan, off: readonly string[], runtimeName: string): string {
+/** What a running simulator with `off` turned off goes without, and how to turn one of those on, which takes `up`. */
+export function describeServices(plan: SlimPlan, off: readonly string[], runtimeName: string, up = upIt()): string {
   if (off.length === 0) {
     if (plan.full === 'kept') return `every one is on, as simulator.keep in ${CONFIG_FILE} or claim --keep asks`;
     if (plan.full === 'forgets') {
@@ -388,7 +389,7 @@ export function describeServices(plan: SlimPlan, off: readonly string[], runtime
     ...(kept.length > 0 ? [`on for the app: ${kept.join(', ')}`] : []),
     listOff(off),
     ...(plan.full === null && featuresOff(off).length > 0
-      ? [`to turn one on, add it to simulator.keep in ${CONFIG_FILE}, then ${CLI} up`]
+      ? [`to turn one on, add it to simulator.keep in ${CONFIG_FILE}, then ${up}`]
       : []),
   ].join('; ');
 }
