@@ -130,9 +130,6 @@ export interface ProjectApp extends Pick<ProjectConfig, 'baseApp' | 'platformApp
   name: string;
 }
 
-/** The apps of a config's `apps` a lane was brought up for, by the platform each runs on. */
-export type LaneApps = Partial<Record<ProjectPlatform, string>>;
-
 export interface ProjectConfig {
   file: string;
   dir: string;
@@ -630,22 +627,25 @@ export function declaredPlatforms(config: ProjectConfig): ProjectPlatform[] {
 
 /** A call that leaves open which app of the config it means, or means one that isn't there or can't run where asked. */
 export class NoSuchApp extends UsageError {
+  /** What is wrong with the config or the call; the message says on top of it what the call left undone. */
   readonly problem: string;
 
-  constructor(problem: string, fix: string) {
-    super(problem, fix);
+  constructor(problem: string, fix: string, undone = '') {
+    super(`${problem}${undone}`, fix);
     this.name = 'NoSuchApp';
     this.problem = problem;
   }
 }
 
+const NOTHING_STARTED = ', so nothing was started';
+
 const names = (apps: readonly ProjectApp[]) => listed(apps.map(app => app.name));
 
 /** What a refusal over the config's apps says to run: a plain `up`, and what that brings up. */
 function plainUp({ apps }: ProjectConfig): string {
-  const first = apps[0]?.name ?? '';
-  const other = apps.length > 1 ? `; to bring up another app, list it first in ${CONFIG_FILE}` : '';
-  return `run ${CLI} up with no --platform, which brings up ${first}, the first app listed${other}`;
+  const [first, second] = apps;
+  const other = second ? `; or name another: ${CLI} up --on ${second.name}` : '';
+  return `run ${CLI} up with no --platform, which brings up ${first?.name ?? ''}, the first app listed${other}`;
 }
 
 /** What a refusal over an app that isn't there says to run: the only app for `platform`, else a plain `up`. */
@@ -715,29 +715,36 @@ export function forPlatform(config: ProjectConfig, platform: ProjectPlatform): P
   if (app && others.length === 0) return viewOfApp(config, app, platform);
   if (app) {
     throw new NoSuchApp(
-      `${platform} fits several apps in ${config.file}, ${names([app, ...others])}, so nothing was started`,
+      `${platform} fits several apps in ${config.file}, ${names([app, ...others])}`,
       plainUp(config),
+      NOTHING_STARTED,
     );
   }
   const phones = platform === WEB_PLATFORM ? [] : config.apps.filter(a => a.baseApp !== null);
   if (phones.length > 0) {
     throw new NoSuchApp(
-      `${config.file} lists no app for ${platform}, so nothing was started: ${names(phones)} ${phones.length === 1 ? 'is' : 'are'} for ${platform === 'ios' ? 'android' : 'ios'} only`,
+      `${config.file} lists no app for ${platform}: ${names(phones)} ${phones.length === 1 ? 'is' : 'are'} for ${platform === 'ios' ? 'android' : 'ios'} only`,
       addPlatform(config, phones, platform),
+      NOTHING_STARTED,
     );
   }
   throw new NoSuchApp(
-    `${config.file} lists no ${platform === WEB_PLATFORM ? 'website' : 'phone app'}, only ${names(config.apps)}, so nothing was started for ${platform}`,
+    `${config.file} lists no ${platform === WEB_PLATFORM ? 'website' : 'phone app'}, only ${names(config.apps)}`,
     plainUp(config),
+    NOTHING_STARTED,
   );
 }
 
 /**
- * The config as a lane up for `platform` has it, `name` being the app its record has there. A config with `app` and
- * `web` has one app for each platform, whatever the record says; with `apps` and no name, it is the only one that fits.
+ * The config for what a lane was brought up for: a platform, and the name its record has for the app there. A config with
+ * `app` and `web` has one app for each platform, whatever the record says; with `apps` and no name, it is the only one
+ * that fits.
  */
-export function forLaneApp(config: ProjectConfig, platform: ProjectPlatform, name: string | undefined): PlatformConfig {
-  return config.apps.length === 0 || name === undefined ? forPlatform(config, platform) : forApp(config, name, platform);
+export function viewFor(
+  config: ProjectConfig,
+  { platform, app }: { platform: ProjectPlatform; app: string | null },
+): PlatformConfig {
+  return config.apps.length === 0 || app === null ? forPlatform(config, platform) : forApp(config, app, platform);
 }
 
 function onPlatform(config: ProjectConfig, platform: ProjectPlatform): PlatformConfig {
@@ -768,17 +775,6 @@ function onPlatform(config: ProjectConfig, platform: ProjectPlatform): PlatformC
 }
 
 /**
- * A view for one app of `apps`, with the other app its lane is up for where a config with `app` and `web` has it: the
- * phone app beside a website as `baseApp`, and the website beside a phone app as `web`.
- */
-export function besideLaneApps<C extends ProjectConfig>(config: C, apps: LaneApps | undefined): C {
-  const on = (platform: ProjectPlatform) => config.apps.find(app => app.name === apps?.[platform] && runsOn(app, platform));
-  const phone = config.baseApp ? undefined : (on('ios') ?? on('android'));
-  const web = config.web ?? on(WEB_PLATFORM)?.web ?? null;
-  return { ...config, web, ...(phone ? { baseApp: phone.baseApp, platformApps: phone.platformApps } : {}) };
-}
-
-/**
  * The config as `up --no-app` sees it: the project's data alone, for no platform, with no app, web app or service to
  * run. Its resources, shared services, hooks and preconditions stay.
  */
@@ -788,21 +784,22 @@ export function withoutApp(config: ProjectConfig): ProjectConfig {
 }
 
 /**
- * The config a lane was brought up with: for its platform, while the config still declares that platform, and the
- * project's data alone for a lane `up --no-app` made (`platform` null). With `apps`, it is for the app the lane's record
- * names there, and the project's data alone once the config lists that app no more: another app's values would be wrong.
+ * The config a lane's phone or browser was brought up with: for its platform, while the config still declares that
+ * platform, and the project's data alone for a lane `up --no-app` made (`platform` null). With `apps`, it is for the app
+ * its record names, and the project's data alone once the config lists that app no more: another app's values would be
+ * wrong.
  */
 export function loadLaneConfig(
   file: string,
   platform: ProjectPlatform | null | undefined,
-  apps: LaneApps | undefined,
+  app: string | null = null,
 ): ProjectConfig {
   const loaded = loadProjectConfig(file);
   if (platform === null) return withoutApp(loaded);
   if (platform === undefined) return loaded;
   if (loaded.apps.length === 0) return declaredPlatforms(loaded).includes(platform) ? forPlatform(loaded, platform) : loaded;
   try {
-    return besideLaneApps(forLaneApp(loaded, platform, apps?.[platform]), apps);
+    return viewFor(loaded, { platform, app });
   } catch (error) {
     if (error instanceof NoSuchApp) return withoutApp(loaded);
     throw error;

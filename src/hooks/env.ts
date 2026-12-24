@@ -20,6 +20,8 @@ export const LAUNCH_ARGS_ENV = envName('LAUNCH_ARGS');
 export const LANE_TOKEN_ENV = envName('LANE_TOKEN');
 export const WEB_URL_ENV = envName('WEB_URL');
 export const EVIDENCE_ENV = envName('EVIDENCE');
+/** For the hooks `up` runs: the name of the phone or browser it brings up, as `--on` takes it. */
+export const ON_ENV = envName('ON');
 /**
  * For a command under `exec --devices`: the devices it has, the lane's own first, separated by commas, each as
  * AGENTLANE_DEVICE names the lane's own: a simulator's UDID or an emulator's adb serial.
@@ -62,10 +64,15 @@ export function webUrl(config: ProjectConfig | null, lane: LaneInfo): string | n
   return web && port !== undefined ? `http://localhost:${String(port)}${web.path}` : null;
 }
 
+/**
+ * The variables a command run for a lane gets, as one of its phones or browsers sees it (`seenFrom`): `logsDir` is the
+ * lane's folder, and `rowDir` that of the phone's or browser's own row, which holds its evidence.
+ */
 export function laneVariables(
   lane: LaneInfo & { token?: string },
   config: ProjectConfig | null,
   logsDir: string | null,
+  rowDir: string | null = logsDir,
 ): Record<string, string> {
   const vars: Record<string, string> = { [envName('LANE')]: lane.id };
   if (lane.token !== undefined) vars[LANE_TOKEN_ENV] = lane.token;
@@ -84,7 +91,7 @@ export function laneVariables(
   if (config?.app) vars[VARIANT_ENV] = config.app.variant;
   if (logsDir) {
     vars[LOGS_ENV] = logsDir;
-    vars[EVIDENCE_ENV] = evidenceDir(logsDir);
+    vars[EVIDENCE_ENV] = evidenceDir(rowDir ?? logsDir);
   }
   for (const resource of lane.resources) Object.assign(vars, resource.exports);
   return vars;
@@ -145,10 +152,11 @@ export function laneEnvironment(
   config: ProjectConfig | null,
   logsDir: string | null,
   extra: Readonly<Record<string, string>> = {},
+  rowDir: string | null = logsDir,
 ): NodeJS.ProcessEnv {
   return hookEnvironment(
     base,
-    { ...laneVariables(lane, config, logsDir), ...emulatorSerial(lane), ...ownerPin(lane.owner), ...extra },
+    { ...laneVariables(lane, config, logsDir, rowDir), ...emulatorSerial(lane), ...ownerPin(lane.owner), ...extra },
     resourceVariables(config),
   );
 }

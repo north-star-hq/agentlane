@@ -68,7 +68,7 @@ import { formatTime } from './registry/format.ts';
 import { NotClaimed, Refusal, UsageError } from './registry/refusal.ts';
 import { touchLane } from './registry/touch.ts';
 import type { Lane } from './registry/types.ts';
-import { laneDir, readRowRecord, recordedApps, upPlatforms, type OnRecord, type UpRecord } from './up/lane-files.ts';
+import { laneDir, readRowRecord, upPlatforms, type OnRecord, type UpRecord } from './up/lane-files.ts';
 import { upAppFile, upInstallsFix } from './up/up-app.ts';
 import { SWEEP_INTERVAL_MS } from './up/sweep.ts';
 import type { LaneWaker } from './up/wake.ts';
@@ -927,7 +927,7 @@ function laneAppConfig(
   if (!fs.existsSync(record.config)) {
     throw new DriverError(`${record.config}, which up read for lane ${lane.id}, is gone`, up);
   }
-  const config = asMobile(loadLaneConfig(record.config, platform, recordedApps(record)));
+  const config = asMobile(loadLaneConfig(record.config, platform, 'appName' in record ? record.appName : null));
   if (config?.platform !== platform) throw new DriverError(`${record.config} no longer declares an ${name} app`, up);
   if (config.app.bundleId !== record.bundleId) {
     throw new DriverError(

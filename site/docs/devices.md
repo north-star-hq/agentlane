@@ -68,6 +68,8 @@ By default, an iOS lane gets the newest installed iOS runtime and the newest iPh
 npx agentlane claim --platform android --device-type pixel_8 --strict --boot
 ```
 
+A lane can have [a phone of each platform](up.md#a-second-phone-in-the-same-lane), or more, on the same servers and data. Each takes a place in the pool and counts for the memory budget. To split one test suite over several devices while it runs, [borrow them for that command](#more-devices-for-one-command) instead.
+
 ## Background services
 
 A simulator starts more than 200 iOS processes, most of them for things an app under test never asks for, such as Siri, News or the App Store. agentlane turns those services off before the simulator boots. A lane's simulator then needs about a quarter of the memory when idle and a third while an agent drives an app, so a Mac holds more lanes at once:

@@ -11,10 +11,11 @@ import { upAgain } from '../printed.ts';
 import { formatAge, formatTime } from '../registry/format.ts';
 import { describeOwner, ownerKey, ownerPin, type Owner } from '../registry/owner.ts';
 import { NotClaimed, Refusal } from '../registry/refusal.ts';
-import { Registry } from '../registry/registry.ts';
+import { readScreens, Registry } from '../registry/registry.ts';
+import { findScreen } from '../registry/screens.ts';
 import type { Lane } from '../registry/types.ts';
 import type { EnvDeps } from './deps.ts';
-import { laneDir, lastUpFailed, readUpRecord, upPlatforms } from './lane-files.ts';
+import { laneDir, lastUpFailed, readOnRecord, readUpRecord, upPlatforms } from './lane-files.ts';
 import { LANE_WAIT_MS } from './wake.ts';
 
 /** Whose lane, in which folder, under which state folder. */
@@ -139,6 +140,12 @@ function laneNow(deps: EnvDeps, seat: LaneSeat): Lane | null {
 function covers(deps: EnvDeps, seat: LaneSeat, lane: Lane | null, platform: ProjectPlatform | undefined): boolean {
   if (lane === null) return false;
   if (platform === undefined) return true;
+  const named = findScreen(readScreens(seat.state, lane.id), platform);
+  if (named.kind === 'several') return true;
+  if (named.kind === 'found' && !named.screen.own) {
+    const beside = readOnRecord(laneDir(seat.state, named.screen.row.id));
+    return named.screen.state === 'running' && beside !== null && !lastUpFailed(beside, platform, deps.system);
+  }
   const record = readUpRecord(laneDir(seat.state, lane.id));
   return record !== null && upPlatforms(record).includes(platform) && !lastUpFailed(record, platform, deps.system);
 }

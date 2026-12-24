@@ -1,21 +1,17 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { systemClock } from '../../src/clock.ts';
 import { systemProcesses } from '../../src/processes.ts';
-import { databasePath } from '../../src/registry/paths.ts';
 import { tcpProbe } from '../../src/registry/ports.ts';
 import { readRegistryStatus } from '../../src/registry/registry.ts';
 import { UsageError } from '../../src/registry/refusal.ts';
 import { runRegistryCommand } from '../../src/registry-cli.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
-import { laneDir, lastCallFile, readUpRecord } from '../../src/up/lane-files.ts';
-import { runSweep } from '../../src/up/sweep.ts';
+import { laneDir, readUpRecord } from '../../src/up/lane-files.ts';
 import { up } from '../../src/up/up.ts';
-import { alive, CONFIG, failures, OPTIONS, until, WEB, world, type World } from '../support/up-world.ts';
+import { alive, CONFIG, failures, OPTIONS, parkIdle, registry, until, WEB, world, type World } from '../support/up-world.ts';
 
 const SITE_SERVER = `import { createServer } from 'node:http';
 createServer((req, res) => res.end(req.url === '/health' ? 'ok' : 'page ' + req.url))
@@ -43,33 +39,6 @@ const WEB_ONLY = {
     { name: 'a web check', run: 'true', fix: 'none', platforms: ['web'] },
   ],
 };
-
-/** Parks the lane as the sweep does for one that had no call for half an hour. */
-async function parkIdle(w: World, id: string): Promise<void> {
-  const db = new DatabaseSync(databasePath(w.state), { timeout: 5000 });
-  try {
-    db.prepare('UPDATE claims SET last_used_at = ? WHERE id = ?').run(Date.now() - 31 * 60_000, id);
-  } finally {
-    db.close();
-  }
-  fs.rmSync(lastCallFile(laneDir(w.state, id)), { force: true });
-  const { env, devices } = w.deps();
-  const report = await runSweep({
-    dir: w.state,
-    env,
-    processes: systemProcesses,
-    system: realServiceSystem,
-    clock: systemClock,
-    devices,
-    ports: tcpProbe,
-    browser: w.browser,
-  });
-  assert.deepEqual(
-    report.outcomes.map(o => [o.kind, o.lane]),
-    [['parked', id]],
-    JSON.stringify(report),
-  );
-}
 
 function setUp(w: World, config: unknown = WEB_ONLY): void {
   fs.writeFileSync(path.join(w.project, 'site.mjs'), SITE_SERVER);
@@ -299,7 +268,6 @@ test('a lane up for the second website stays on it in exec and doctor, and after
   assert.match(said.join(''), /for its app admin/);
   await parkIdle(w, lane.id);
   assert.equal(await url(), admin);
-  assert.equal(readUpRecord(laneDir(w.state, lane.id))?.apps?.web, 'admin');
 });
 
 test('a parked lane whose phone app was renamed comes back with the rest, says which app is gone, and the up it names opens the new one', async t => {
@@ -312,31 +280,32 @@ test('a parked lane whose phone app was renamed comes back with the rest, says w
   const { lane } = await up(w.deps(), OPTIONS);
   const phone = await up(w.deps(), { ...OPTIONS, platform: 'ios' });
   assert.equal(phone.doctor.ok, true, failures(phone));
-  const udid = phone.lane.device?.id;
-  assert.ok(udid);
   w.write(listing('courier'));
 
-  const wake = async () => {
+  const wake = async (device: string) => {
     await parkIdle(w, lane.id);
     const lines: string[] = [];
     const script = 'echo "$AGENTLANE_WEB_URL $AGENTLANE_DEVICE" > lane.out';
     const deps = { ...w.deps(), log: (line: string) => lines.push(line) };
     assert.equal(await runUpCommand('exec', ['--', 'sh', '-c', script], deps, () => undefined), 0, lines.join('\n'));
-    assert.equal(w.read('lane.out').trim(), `http://localhost:${String(WEB)}/shop ${udid}`);
+    assert.equal(w.read('lane.out').trim(), `http://localhost:${String(WEB)}/shop ${device}`.trim());
     return lines.join('\n');
   };
   const gone =
-    /came back without its app on ios: .* lists no app driver; .*\nto fix: run \S+ up --platform ios, which brings up courier/;
-  assert.match(await wake(), gone);
+    /came back without driver: .* lists no app driver; .*\nto fix: run \S+ release --on driver, .* keeps the lane; then run \S+ up --platform ios, which brings up courier/;
+  assert.match(await wake(''), gone);
   const services_ = w.processes().map(p => p.service);
   assert.deepEqual(services_.sort(), ['api', 'site']);
   const plain = await up(w.deps(), OPTIONS);
   assert.equal(plain.doctor.ok, true, failures(plain));
-  assert.match(await wake(), gone);
+  assert.match(await wake(''), gone);
 
   const courier = await up(w.deps(), { ...OPTIONS, platform: 'ios' });
   assert.equal(courier.doctor.ok, true, failures(courier));
-  assert.doesNotMatch(await wake(), /came back without/);
+  assert.match(await wake(courier.lane.device?.id ?? 'no phone'), gone);
+  const released = await registry(w, 'release', ['--on', 'driver']);
+  assert.equal(released.code, 0, released.said);
+  assert.doesNotMatch(await wake(courier.lane.device?.id ?? 'no phone'), /came back without/);
 });
 
 test('a lane keeps its app when the config moves to apps: doctor and exec agree, and where two sites fit neither guesses', async t => {

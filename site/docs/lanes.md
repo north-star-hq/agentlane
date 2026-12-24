@@ -32,11 +32,18 @@ One lane can hold a device and a browser at once, so a project with a mobile app
 
 ### Several phones and browsers
 
-A lane can hold more than one phone and more than one browser, all on the same servers and data. Each goes by a name. The lane's first phone is called by its platform, `ios` or `android`, and its browser is called `web`. Another one takes a name of its own, such as `seller`, or its platform's name when the lane has none of that platform yet.
+A lane can hold more than one phone and more than one browser, all on the same servers and data. [`up`](up.md#a-second-phone-in-the-same-lane) adds one to a lane that is running:
+
+```sh
+npx agentlane up --platform android
+```
+
+Each goes by a name. The lane's first phone is called by its platform, `ios` or `android`, and its browser is called `web`. Another one takes a name of its own, such as `seller`, or its platform's name when the lane has none of that platform yet. In a project with [`apps`](config.md#apps) each is called by its app.
 
 They live and end together:
 
 - A call on any of them counts as a call on the lane, so none is parked while another is in use, and `keep` holds them all.
+- A parked lane [comes back](#parking) with all of them.
 - When the lane ends, each goes back to the pool, and the project's teardown hook runs once.
 - Each counts toward the pool's size and the memory budget. Another phone never waits in the [queue](#queues): the lane gets it at once, or a refusal that names what holds the room and leaves the lane as it was.
 - `status` lists each under its lane, with its name, whether it is running or put away, and its device.
@@ -163,7 +170,7 @@ For a five-minute idle window, set `"parkMinutes": 5` in the machine's [`config.
 
 A parked lane has stopped its dev servers, its browser, its driver and Maestro, and any screen recording. It has shut its simulator or emulator down and given it back to the pool, and removed the bundler pin, the dial defaults and the `adb reverse` rules it set. It keeps its ports, its resources such as its database, its browser's saved login, and its record. `status` says since when it has been parked and what its next call brings back, and `lanes --json` has a `park` field.
 
-The next call brings everything back before it runs: `exec`, `restart`, `up`, any MCP tool, and the CLI's `look`, `run`, `screenshot`, `record`, `driver start`, `evidence` and `device`. The lane gets its own device back when that is still free, and another from the pool when it isn't, waiting in the queue as `up` does when the pool is full. It skips the setup hook and the resources' `create`, since the lane still has what they made. Each of a lane's other phones and browsers stays put away until it is used by name. `doctor` doesn't wake a lane: it warns `parked` and names the calls that do. A call that comes while the lane is being parked or brought back waits for that to finish, for up to 30 minutes, then refuses with `lane-busy`.
+The next call brings everything back before it runs: `exec`, `restart`, `up`, any MCP tool, and the CLI's `look`, `run`, `screenshot`, `record`, `driver start`, `evidence` and `device`. The lane gets its own device back when that is still free, and another from the pool when it isn't, waiting in the queue as `up` does when the pool is full. It skips the setup hook and the resources' `create`, since the lane still has what they made. A lane's other phones and browsers come back with it. They don't wait in the queue: one with no room stays put away, and the call says so and goes on. Naming it tries again. One you gave back with `release --on` stays away. `doctor` doesn't wake a lane: it warns `parked` and names the calls that do. A call that comes while the lane is being parked or brought back waits for that to finish, for up to 30 minutes, then refuses with `lane-busy`.
 
 A parked lane no longer needs its shared services. When the last lane that needs one parks, the shared service stops 5 minutes later, and its data stays. Waking a lane starts its shared services again before its services start, so the lane comes back to the same database.
 

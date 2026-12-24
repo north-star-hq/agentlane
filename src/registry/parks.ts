@@ -137,11 +137,11 @@ export function describeRestarts(restarts: ParkRestarts): string {
 
 /**
  * What becomes of a parked lane, in words: what its next call brings back, and that `away`, the names of phones and
- * browsers beside its own, come back when they are next used.
+ * browsers beside its own, come back with it.
  */
 export function describeParked(restarts: ParkRestarts, away: readonly string[] = []): string {
   const back = `its next call brings back ${describeRestarts(restarts)}`;
   if (away.length === 0) return back;
-  const others = `${away.join(' and ')} ${away.length === 1 ? 'is' : 'are'} put away until used by name`;
-  return describeRestarts(restarts) === NOTHING ? others : `${back}; ${others}`;
+  const others = `${away.join(' and ')}, each if there is room`;
+  return describeRestarts(restarts) === NOTHING ? `its next call brings back ${others}` : `${back}; and ${others}`;
 }

@@ -898,7 +898,7 @@ test('a phone given back while its lane is parked does not come back with it, an
     assert.equal((await s.cli('release', ['--on', 'ios'])).code, 0);
     assert.equal(w.registry().parkOf(s.lane.id)?.restarts.device, null);
     const { out } = await s.cli('status', []);
-    assert.match(out, /ago\); android and seller and small are put away until used by name$/m);
+    assert.match(out, /ago\); its next call brings back android and seller and small, each if there is room$/m);
     assert.match(out, new RegExp(`problem +seller: .* the browser of lane ${s.lane.id} may still run`));
   } finally {
     w.close();

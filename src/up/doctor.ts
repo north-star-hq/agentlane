@@ -8,7 +8,6 @@ import { realBrowserTools, type BrowserTools } from '../browser/tools.ts';
 import { stateDir } from '../registry/paths.ts';
 import { adbTools, type AdbTools } from '../devices/adb.ts';
 import { checkAndroidHygiene, describeReverse, REACT_NATIVE_DEVICE_PORT } from '../devices/android.ts';
-import { DEVICE_NOUN } from '../devices/backend.ts';
 import { bundlerLocation, readBundlerPin } from '../devices/bundler.ts';
 import { readDialDefault } from '../devices/dial.ts';
 import { checkHygiene } from '../devices/hygiene.ts';
@@ -25,16 +24,23 @@ import {
   type VariantVerdict,
 } from '../devices/variant.ts';
 import { CLI } from '../name.ts';
-import type { MobileConfig, ProjectConfig, ProjectPlatform, SharedServiceConfig } from '../project/config.ts';
+import type { MobileConfig, ProjectConfig, ProjectPlatform, ServiceConfig, SharedServiceConfig } from '../project/config.ts';
 import { asMobile } from '../project/config.ts';
 import type { OwnerState } from '../registry/owner.ts';
 import { AGENTS, describeOwner, describeState } from '../registry/owner.ts';
-import { formatTime } from '../registry/format.ts';
+import { formatTime, listed } from '../registry/format.ts';
 import { readLaneNeeds } from '../registry/registry.ts';
 import { SHARED_READY_RUN_MAX_MS } from '../registry/shared.ts';
 import { describeRestarts } from '../registry/parks.ts';
 import type { ClaimedDevice, LaneInfo, ParkStatus } from '../registry/types.ts';
-import { explainInspection, inspectService, insteadOfLeaving, listenersElsewhere, runsInWorktree } from '../services/services.ts';
+import {
+  explainInspection,
+  freshPort,
+  inspectService,
+  insteadOfLeaving,
+  listenersElsewhere,
+  runsInWorktree,
+} from '../services/services.ts';
 import type { EnvDeps } from './deps.ts';
 import { laneDir, serviceLog } from './lane-files.ts';
 import { toolchainFindings } from './preflight.ts';
@@ -54,6 +60,25 @@ export interface DoctorReport {
   checks: DoctorCheck[];
 }
 
+/** One of the lane's phones or browsers, to check beside what the whole lane runs. */
+export interface Checked {
+  /** The name `--on` takes. */
+  name: string;
+  platform: ProjectPlatform;
+  /** The config it was brought up with, or why the config gives none any more, and what to do. */
+  config: ProjectConfig | { problem: string; fix: string };
+  /** The lane as it sees it: the lane's servers and data, and that phone or browser alone. */
+  lane: LaneInfo;
+  /** The id of the lane's row that holds it, by which its browser and the app's features are kept. */
+  row: string;
+  /** The iOS build `up` installed last, from its record. */
+  installed?: InstalledBuild | undefined;
+  /** Whether it was put away, to come back when it is next used by name. */
+  away?: boolean;
+  /** The command that brings it up again. */
+  up: string;
+}
+
 export interface DoctorInput {
   config: ProjectConfig | null;
   configProblem: string | null;
@@ -64,20 +89,26 @@ export interface DoctorInput {
   lane: LaneInfo | null;
   ownerState: OwnerState | null;
   folder: string;
-  /** The platform `--platform` asked to check; without it, the lane's device decides. */
-  platform?: ProjectPlatform | undefined;
-  /** The iOS build `up` installed last, from the lane's up record. */
-  installed?: InstalledBuild | undefined;
+  /** The phones and browsers to check; with more than one, each line about one starts with its name. */
+  checked: readonly Checked[];
+  /** The services the lane should run. */
+  services: readonly ServiceConfig[];
+  /** The platform `--platform` asked for when the lane has nothing of it to check. */
+  lacking?: { asked: ProjectPlatform; has: readonly string[] } | undefined;
+  /** What the lane was brought up for and has given back since, when it has no phone or browser left. */
+  givenBack?: readonly { name: string; up: string }[] | undefined;
   /** How the lane is parked; null or absent while it is awake. */
   park?: ParkStatus | null | undefined;
+  /** The names of the phones and browsers beside its own that a parked lane brings back. */
+  parkedBeside?: readonly string[] | undefined;
   /** Where each part of the project's setup stands, for a caller that needs it too. */
   setup?: readonly PartStatus[];
   /** Variables the shared services' ready checks get: the mark of the process running this doctor and its owner's pin. */
   readyEnv?: Readonly<Record<string, string>> | undefined;
 }
 
-function variantCheck(verdict: VariantVerdict, expected: string): DoctorCheck {
-  return { name: 'app variant', ok: verdict.ok, detail: verdict.detail, fix: `${UP} installs the ${expected} build again` };
+function variantCheck(verdict: VariantVerdict, expected: string, up: string): DoctorCheck {
+  return { name: 'app variant', ok: verdict.ok, detail: verdict.detail, fix: `${up} installs the ${expected} build again` };
 }
 
 const UP = `${CLI} up`;
@@ -111,17 +142,17 @@ export function reversePorts(config: MobileConfig, lane: LaneInfo): Map<number, 
   return wanted;
 }
 
-async function androidAppChecks(adb: AdbTools, config: MobileConfig, lane: LaneInfo): Promise<DoctorCheck[]> {
+async function androidAppChecks(adb: AdbTools, config: MobileConfig, { lane, up }: Checked): Promise<DoctorCheck[]> {
   const { bundleId } = config.app;
   const checks: DoctorCheck[] = [];
   const installed = await adb.appInstalled(bundleId);
-  checks.push({ name: 'app installed', ok: installed, detail: `${bundleId} ${installed ? 'is' : 'is not'} installed`, fix: UP });
+  checks.push({ name: 'app installed', ok: installed, detail: `${bundleId} ${installed ? 'is' : 'is not'} installed`, fix: up });
   if (!installed) return checks;
   checks.push(
-    variantCheck(judgeAndroidVariant(bundleId, await adb.debuggable(bundleId), config.app.variant), config.app.variant),
+    variantCheck(judgeAndroidVariant(bundleId, await adb.debuggable(bundleId), config.app.variant), config.app.variant, up),
   );
   const running = await adb.appRunning(bundleId);
-  checks.push({ name: 'app running', ok: running, detail: `${bundleId} ${running ? 'is' : 'is not'} running`, fix: UP });
+  checks.push({ name: 'app running', ok: running, detail: `${bundleId} ${running ? 'is' : 'is not'} running`, fix: up });
   const wanted = reversePorts(config, lane);
   if (wanted.size > 0) {
     const rules = await adb.reverses();
@@ -133,23 +164,17 @@ async function androidAppChecks(adb: AdbTools, config: MobileConfig, lane: LaneI
         missing.length === 0
           ? `adb reverse forwards ${describeReverse(wanted)}`
           : `adb reverse lacks ${describeReverse(new Map(missing))}, so the app can't reach those servers`,
-      fix: UP,
+      fix: up,
     });
   }
   return checks;
 }
 
-async function androidDeviceChecks(deps: EnvDeps, config: MobileConfig, lane: LaneInfo): Promise<DoctorCheck[]> {
-  const device = lane.device;
+async function androidDeviceChecks(deps: EnvDeps, config: MobileConfig, checked: Checked): Promise<DoctorCheck[]> {
+  const { device } = checked.lane;
+  const { up } = checked;
   if (!device?.serial) {
-    return [
-      {
-        name: 'device',
-        ok: false,
-        detail: `the lane's emulator ${device?.name ?? ''} is not running`,
-        fix: `${CLI} release, then ${UP}`,
-      },
-    ];
+    return [{ name: 'device', ok: false, detail: `the lane's emulator ${device?.name ?? ''} is not running`, fix: up }];
   }
   const adb = adbTools(deps, device.serial);
   const booted = await adb.bootCompleted();
@@ -158,19 +183,19 @@ async function androidDeviceChecks(deps: EnvDeps, config: MobileConfig, lane: La
       name: 'device',
       ok: booted,
       detail: `${device.name} (${device.deviceTypeName}, ${device.runtimeName}, ${device.serial}) is ${booted ? 'booted' : 'not booted'}`,
-      fix: UP,
+      fix: up,
     },
   ];
   if (!booted) return checks;
   try {
-    checks.push(...(await androidAppChecks(adb, config, lane)));
+    checks.push(...(await androidAppChecks(adb, config, checked)));
   } catch (error) {
-    checks.push({ name: 'app', ok: false, detail: message(error), fix: UP });
+    checks.push({ name: 'app', ok: false, detail: message(error), fix: up });
   }
   return checks;
 }
 
-async function androidHygieneCheck(deps: EnvDeps, config: MobileConfig, serial: string): Promise<DoctorCheck> {
+async function androidHygieneCheck(deps: EnvDeps, config: MobileConfig, serial: string, up: string): Promise<DoctorCheck> {
   try {
     const hygiene = await checkAndroidHygiene(adbTools(deps, serial), config.hygiene);
     const off = hygiene.steps.filter(s => !s.ok);
@@ -180,10 +205,10 @@ async function androidHygieneCheck(deps: EnvDeps, config: MobileConfig, serial: 
       detail: hygiene.ok
         ? hygiene.steps.map(s => `${s.step} ${s.got}`).join('; ')
         : off.map(s => `${s.step} reads ${s.got}, not ${s.wanted}`).join('; '),
-      fix: UP,
+      fix: up,
     };
   } catch (error) {
-    return { name: 'hygiene', ok: false, detail: message(error), fix: UP };
+    return { name: 'hygiene', ok: false, detail: message(error), fix: up };
   }
 }
 
@@ -191,43 +216,42 @@ async function backgroundServicesCheck(
   deps: EnvDeps,
   sim: SimTools,
   config: MobileConfig,
-  lane: LaneInfo & { device: ClaimedDevice },
+  device: ClaimedDevice,
+  { row, up }: Checked,
 ): Promise<DoctorCheck> {
   const name = 'background services';
-  const { device } = lane;
   try {
     const [bundle, off] = await Promise.all([sim.appContainer(device.id, config.app.bundleId), sim.readServicesOff(device.id)]);
-    const plan = slimPlan({ state: stateDir(deps.env), lane: lane.id, config }, device.runtime, readUses(bundle));
+    const plan = slimPlan({ state: stateDir(deps.env), lane: row, config }, device.runtime, readUses(bundle));
     const lacking = describeLacking(plan, off);
     return {
       name,
       ok: lacking === null,
       detail: lacking ?? describeServices(plan, off, device.runtimeName),
-      fix: `${UP} (it restarts the simulator with what it lacks on)`,
+      fix: `${up} (it restarts the simulator with what it lacks on)`,
     };
   } catch (error) {
-    return { name, ok: false, detail: message(error), fix: UP };
+    return { name, ok: false, detail: message(error), fix: up };
   }
 }
 
 async function appChecks(
   sim: SimTools,
   config: MobileConfig,
-  lane: LaneInfo,
   udid: string,
-  built: InstalledBuild | undefined,
+  { lane, installed: built, up }: Checked,
 ): Promise<DoctorCheck[]> {
   const { bundleId } = config.app;
   const checks: DoctorCheck[] = [];
   const installed = await sim.appInstalled(udid, bundleId);
-  checks.push({ name: 'app installed', ok: installed, detail: `${bundleId} ${installed ? 'is' : 'is not'} installed`, fix: UP });
+  checks.push({ name: 'app installed', ok: installed, detail: `${bundleId} ${installed ? 'is' : 'is not'} installed`, fix: up });
   if (!installed) return checks;
   const container = await sim.appContainer(udid, bundleId);
   if (container !== undefined) {
-    checks.push(variantCheck(judgeIosVariant(readIosBundle(container), config.app.variant, built), config.app.variant));
+    checks.push(variantCheck(judgeIosVariant(readIosBundle(container), config.app.variant, built), config.app.variant, up));
   }
   const running = await sim.appRunning(udid, bundleId);
-  checks.push({ name: 'app running', ok: running, detail: `${bundleId} ${running ? 'is' : 'is not'} running`, fix: UP });
+  checks.push({ name: 'app running', ok: running, detail: `${bundleId} ${running ? 'is' : 'is not'} running`, fix: up });
   if (!running) return checks;
 
   const commandLine = await sim.appCommandLine(udid, bundleId);
@@ -242,7 +266,7 @@ async function appChecks(
       detail: has(wanted)
         ? `the dev client was launched with ${wanted.join(' ')}`
         : `the app's arguments are '${args}', without ${wanted.join(' ')}`,
-      fix: UP,
+      fix: up,
     });
   }
   if (config.app.launch === 'bundler-pin' && port !== undefined) {
@@ -252,7 +276,7 @@ async function appChecks(
       name: 'bundler pin',
       ok: pin === wanted,
       detail: pin === wanted ? `RCT_jsLocation reads back ${pin}` : `RCT_jsLocation reads '${pin ?? 'nothing'}', not ${wanted}`,
-      fix: UP,
+      fix: up,
     });
   }
   const dial = dialArguments(config, lane);
@@ -270,7 +294,7 @@ async function appChecks(
         : kept
           ? `the app was relaunched without arguments, and its defaults hold ${key} = ${pair[1] ?? ''}`
           : `the app's arguments are '${args}', without ${pair.join(' ')}`,
-      fix: config.app.launch === 'hook' ? `pass $${LAUNCH_ARGS_ENV} to the app in the launch hook, then ${UP}` : UP,
+      fix: config.app.launch === 'hook' ? `pass $${LAUNCH_ARGS_ENV} to the app in the launch hook, then ${up}` : up,
     });
   }
   return checks;
@@ -329,160 +353,213 @@ function wiringChecks(
   ];
 }
 
-export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<DoctorReport> {
-  const checks: DoctorCheck[] = [];
-  const { config, lane } = input;
-  checks.push(
-    config
-      ? {
-          name: 'config',
-          ok: true,
-          detail: `${config.file}${config.appName === null ? '' : `, for its app ${config.appName}`}`,
-          fix: '',
-        }
-      : {
-          name: 'config',
-          ok: false,
-          detail: input.configProblem ?? 'no config',
-          fix:
-            input.configFix ??
-            setupFix(
-              input.configMissing
-                ? `${UP} (in a web or Expo project, it works one out), or write it by hand ('${CLI} schema' prints its JSON Schema)`
-                : `fix it by hand ('${CLI} schema' prints its JSON Schema)`,
-            ),
-        },
-  );
-  const setup = config ? (input.setup ?? setupStatus(config, stateDir(deps.env))) : [];
-  checks.push(...setupChecks(setup), ...wiringChecks(config, input.folder, deps.env, setup));
-  const asked = input.platform;
-  const held = lane?.device;
-  const mismatch = asked !== undefined && asked !== 'web' && held && held.platform !== asked ? { asked, held } : undefined;
-  if (!lane) {
-    checks.push({ name: 'lane', ok: false, detail: `this session holds no lane in ${input.folder}`, fix: UP });
-  } else if (mismatch) {
-    checks.push({
-      name: 'lane',
-      ok: false,
-      detail: `this folder's lane ${lane.id} holds ${mismatch.held.name}, ${DEVICE_NOUN[mismatch.held.platform]}, and doctor is checking ${mismatch.asked}`,
-      fix: `${CLI} release here, then ${UP} --platform ${mismatch.asked}; or run ${CLI} doctor --platform ${mismatch.held.platform}`,
-    });
-  } else {
-    const alive = input.ownerState === 'alive';
-    checks.push({
-      name: 'lane',
-      ok: alive,
-      detail: `lane ${lane.id} held by ${describeOwner(lane.owner)} in ${lane.worktree}${alive ? '' : `: ${describeState(input.ownerState ?? 'cant-tell')}`}`,
-      fix: UP,
-    });
+/** What the checks of one phone or browser found: before the lane's services are checked, and after. */
+interface Found {
+  before: DoctorCheck[];
+  after: (services: readonly DoctorCheck[]) => Promise<DoctorCheck[]>;
+}
+
+const NOTHING_AFTER = () => Promise.resolve([]);
+
+async function emulatorChecks(deps: EnvDeps, config: MobileConfig, checked: Checked): Promise<Found> {
+  const before = await androidDeviceChecks(deps, config, checked);
+  const serial = checked.lane.device?.serial;
+  if (!serial || !before[0]?.ok) return { before, after: NOTHING_AFTER };
+  return { before, after: async () => [await androidHygieneCheck(deps, config, serial, checked.up)] };
+}
+
+async function simulatorChecks(deps: EnvDeps, config: MobileConfig, checked: Checked): Promise<Found> {
+  const { sim } = deps;
+  const { up } = checked;
+  const held = checked.lane.device;
+  if (!held || !sim) {
+    const claims = `${UP} --platform ios (it claims one and opens the app on it)`;
+    return {
+      before: [{ name: 'device', ok: false, detail: 'the lane holds no simulator', fix: claims }],
+      after: NOTHING_AFTER,
+    };
   }
-  const mobile = config && asMobile(config);
-  if (config) {
+  const udid = held.id;
+  const device = await sim.device(udid);
+  const booted = device?.state === 'Booted';
+  const before: DoctorCheck[] = [
+    {
+      name: 'device',
+      ok: booted,
+      detail: device
+        ? `${device.name} (${held.deviceTypeName}, ${held.runtimeName}, ${udid}) is ${device.state}`
+        : `simulator ${udid} no longer exists`,
+      fix: up,
+    },
+  ];
+  if (!booted) return { before, after: NOTHING_AFTER };
+  before.push(await backgroundServicesCheck(deps, sim, config, held, checked));
+  try {
+    before.push(...(await appChecks(sim, config, udid, checked)));
+  } catch (error) {
+    before.push({ name: 'app', ok: false, detail: message(error), fix: up });
+  }
+  return { before, after: async () => [await hygieneCheck(sim, udid, config, up)] };
+}
+
+async function hygieneCheck(sim: SimTools, udid: string, config: MobileConfig, up: string): Promise<DoctorCheck> {
+  try {
+    const hygiene = await checkHygiene(sim, udid, config.hygiene);
+    const off = hygiene.steps.filter(s => !s.ok);
+    return {
+      name: 'hygiene',
+      ok: hygiene.ok,
+      detail: hygiene.ok
+        ? hygiene.steps.map(s => (s.unconfirmed ? `${s.step} unconfirmed: ${s.unconfirmed}` : `${s.step} ${s.got}`)).join('; ')
+        : off.map(s => `${s.step} reads ${s.got}, not ${s.wanted}`).join('; '),
+      fix: up,
+      ...(hygiene.ok && hygiene.steps.some(s => s.unconfirmed) ? { warning: true } : {}),
+    };
+  } catch (error) {
+    return { name: 'hygiene', ok: false, detail: message(error), fix: up };
+  }
+}
+
+async function webChecks(deps: EnvDeps, config: ProjectConfig, checked: Checked): Promise<Found> {
+  const tools = deps.browser ?? realBrowserTools;
+  const { lane, row, up } = checked;
+  const state = stateDir(deps.env);
+  const claims = `${up} (it claims one and opens the web app in it)`;
+  const before = hasBrowser(lane)
+    ? await browserChecks(tools, state, { ...lane, id: row }, deps.env, up)
+    : [{ name: 'browser', ok: false, detail: `lane ${lane.id} holds no browser`, fix: claims }];
+  return { before, after: async services => [await webAppCheck(tools, config, lane, services, laneDir(state, lane.id), up)] };
+}
+
+async function checksOf(deps: EnvDeps, checked: Checked): Promise<Found> {
+  const { config, name, platform, up } = checked;
+  if ('problem' in config) {
+    return { before: [{ name: 'app', ok: false, detail: config.problem, fix: config.fix }], after: NOTHING_AFTER };
+  }
+  if (checked.away) {
+    const detail = `${name} was put away to free its room, and comes back when it is next used by name`;
+    return { before: [{ name: 'device', ok: true, warning: true, detail, fix: up }], after: NOTHING_AFTER };
+  }
+  const mobile = asMobile(config);
+  if (!mobile) return webChecks(deps, config, checked);
+  return platform === 'android' ? emulatorChecks(deps, mobile, checked) : simulatorChecks(deps, mobile, checked);
+}
+
+/** What the config says each checked phone or browser needs of this machine, each tool once. */
+async function toolchainChecks(deps: EnvDeps, configs: readonly ProjectConfig[]): Promise<DoctorCheck[]> {
+  const found = new Map<string, DoctorCheck>();
+  let drives = false;
+  for (const config of configs) {
+    const mobile = asMobile(config);
     const preflight = await toolchainFindings(
       config,
       { env: deps.env, toolchain: deps.toolchain, backend: mobile ? deps.devices[mobile.platform] : undefined },
       false,
     );
-    checks.push(...preflight.findings);
-    if (config.driver && mobile) {
-      checks.push({ name: 'Maestro', ok: true, detail: describeMaestroBuild(await maestroBuild(deps.env)), fix: '' });
-    }
+    for (const finding of preflight.findings) if (!found.has(finding.name)) found.set(finding.name, finding);
+    drives ||= config.driver !== null && mobile !== null;
   }
-  if (lane && !mismatch && input.park) {
-    checks.push(parkCheck(lane, input.park));
-    return finish(lane, checks);
-  }
-  if (!config || !lane || mismatch) return finish(lane, checks);
-  checks.push(...resourceChecks(config, lane));
-  checks.push(...(await sharedChecks(deps, config, lane, input.readyEnv ?? {})));
-  if (config.platform === null) return finish(lane, checks);
-  const tools = deps.browser ?? realBrowserTools;
-  if (config.web && hasBrowser(lane)) {
-    const open = mobile ? `${UP} --platform web` : UP;
-    checks.push(...(await browserChecks(tools, stateDir(deps.env), lane, deps.env, open)));
-  } else if (!mobile && config.web) {
-    checks.push({
-      name: 'browser',
+  const maestro = drives
+    ? [{ name: 'Maestro', ok: true, detail: describeMaestroBuild(await maestroBuild(deps.env)), fix: '' }]
+    : [];
+  return [...found.values(), ...maestro];
+}
+
+function configCheck(input: DoctorInput): DoctorCheck {
+  const { config } = input;
+  if (!config) {
+    return {
+      name: 'config',
       ok: false,
-      detail: `lane ${lane.id} holds no browser`,
-      fix: `${UP} (it claims one and opens the web app in it)`,
-    });
+      detail: input.configProblem ?? 'no config',
+      fix:
+        input.configFix ??
+        setupFix(
+          input.configMissing
+            ? `${UP} (in a web or Expo project, it works one out), or write it by hand ('${CLI} schema' prints its JSON Schema)`
+            : `fix it by hand ('${CLI} schema' prints its JSON Schema)`,
+        ),
+    };
   }
+  const apps = [
+    ...new Set(input.checked.flatMap(c => ('problem' in c.config || c.config.appName === null ? [] : [c.config.appName]))),
+  ];
+  const which = apps.length === 0 ? '' : `, for its ${apps.length === 1 ? 'app' : 'apps'} ${listed(apps)}`;
+  return { name: 'config', ok: true, detail: `${config.file}${which}`, fix: '' };
+}
 
-  if (!mobile) {
-    checks.push(...(await serviceChecks(deps, config, lane)));
-    checks.push(await webAppCheck(tools, config, lane, checks, laneDir(stateDir(deps.env), lane.id)));
-    return finish(lane, checks);
-  }
-
-  if (lane.device?.platform === 'android') {
-    const deviceChecks = await androidDeviceChecks(deps, mobile, lane);
-    checks.push(...deviceChecks);
-    checks.push(...(await serviceChecks(deps, config, lane)));
-    const serial = lane.device.serial;
-    if (serial && deviceChecks[0]?.ok) checks.push(await androidHygieneCheck(deps, mobile, serial));
-    return finish(lane, checks);
-  }
-
-  const udid = lane.device?.id;
-  const sim = deps.sim;
-  if (!udid || !sim) {
-    checks.push({
-      name: 'device',
+function laneCheck({ lane, folder, lacking, ownerState }: DoctorInput): DoctorCheck {
+  if (!lane) return { name: 'lane', ok: false, detail: `this session holds no lane in ${folder}`, fix: UP };
+  if (lacking) {
+    const { asked, has } = lacking;
+    return {
+      name: 'lane',
       ok: false,
-      detail: 'the lane holds no simulator',
-      fix: `${UP} --platform ios (it claims one and opens the app on it)`,
-    });
-    return finish(lane, checks);
+      detail: `lane ${lane.id} has ${listed(has)}, and doctor is checking ${asked}`,
+      fix: `${UP} --platform ${asked}   (adds ${asked} to the lane, on the same servers and data); or run ${CLI} doctor, which checks what the lane has`,
+    };
   }
-  const device = await sim.device(udid);
-  const booted = device?.state === 'Booted';
-  checks.push({
-    name: 'device',
-    ok: booted,
-    detail: device
-      ? `${device.name} (${lane.device?.deviceTypeName ?? ''}, ${lane.device?.runtimeName ?? ''}, ${udid}) is ${device.state}`
-      : `simulator ${udid} no longer exists`,
+  const alive = ownerState === 'alive';
+  return {
+    name: 'lane',
+    ok: alive,
+    detail: `lane ${lane.id} held by ${describeOwner(lane.owner)} in ${lane.worktree}${alive ? '' : `: ${describeState(ownerState ?? 'cant-tell')}`}`,
     fix: UP,
-  });
+  };
+}
 
-  if (booted) {
-    if (lane.device) checks.push(await backgroundServicesCheck(deps, sim, mobile, { ...lane, device: lane.device }));
-    try {
-      checks.push(...(await appChecks(sim, mobile, lane, udid, input.installed)));
-    } catch (error) {
-      checks.push({ name: 'app', ok: false, detail: message(error), fix: UP });
-    }
+function givenBackCheck(lane: LaneInfo, givenBack: NonNullable<DoctorInput['givenBack']>): DoctorCheck {
+  const names = listed(givenBack.map(g => g.name));
+  return {
+    name: 'phones and browsers',
+    ok: true,
+    warning: true,
+    detail: `lane ${lane.id} has none: it gave ${names} back, and keeps its servers and its data`,
+    fix: givenBack.map(g => `${g.up}   (brings ${g.name} up again in this lane)`).join('; or '),
+  };
+}
+
+export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<DoctorReport> {
+  const { config, lane, checked } = input;
+  const checks: DoctorCheck[] = [configCheck(input)];
+  const setup = config ? (input.setup ?? setupStatus(config, stateDir(deps.env))) : [];
+  checks.push(...setupChecks(setup), ...wiringChecks(config, input.folder, deps.env, setup), laneCheck(input));
+  if (config) {
+    const views = checked.flatMap(c => ('problem' in c.config ? [] : [c.config]));
+    checks.push(...(await toolchainChecks(deps, views.length > 0 ? views : [config])));
   }
-
-  checks.push(...(await serviceChecks(deps, config, lane)));
-
-  if (booted) {
-    try {
-      const hygiene = await checkHygiene(sim, udid, config.hygiene);
-      const off = hygiene.steps.filter(s => !s.ok);
-      checks.push({
-        name: 'hygiene',
-        ok: hygiene.ok,
-        detail: hygiene.ok
-          ? hygiene.steps.map(s => (s.unconfirmed ? `${s.step} unconfirmed: ${s.unconfirmed}` : `${s.step} ${s.got}`)).join('; ')
-          : off.map(s => `${s.step} reads ${s.got}, not ${s.wanted}`).join('; '),
-        fix: UP,
-        ...(hygiene.ok && hygiene.steps.some(s => s.unconfirmed) ? { warning: true } : {}),
-      });
-    } catch (error) {
-      checks.push({ name: 'hygiene', ok: false, detail: message(error), fix: UP });
-    }
+  if (lane && !input.lacking && input.park) {
+    checks.push(parkCheck(lane, input.park, input.parkedBeside ?? []));
+    return finish(lane, checks);
   }
+  if (!config || !lane || input.lacking) return finish(lane, checks);
+  const up = checked[0]?.up ?? UP;
+  checks.push(...resourceChecks(config, lane, up));
+  checks.push(...(await sharedChecks(deps, config, lane, input.readyEnv ?? {}, up)));
+  const several = checked.length > 1;
+  const told = (name: string, some: readonly DoctorCheck[]) =>
+    several ? some.map(c => ({ ...c, name: `${name}: ${c.name}` })) : some;
+  const found: { name: string; found: Found }[] = [];
+  for (const one of checked) found.push({ name: one.name, found: await checksOf(deps, one) });
+  checks.push(...found.flatMap(f => told(f.name, f.found.before)));
+  const services = await serviceChecks(deps, input.services, lane, up);
+  checks.push(...services);
+  for (const f of found) checks.push(...told(f.name, await f.found.after(services)));
+  if (checked.length === 0 && (input.givenBack ?? []).length > 0) checks.push(givenBackCheck(lane, input.givenBack ?? []));
   return finish(lane, checks);
 }
 
-async function serviceChecks(deps: EnvDeps, config: ProjectConfig, lane: LaneInfo): Promise<DoctorCheck[]> {
+async function serviceChecks(
+  deps: EnvDeps,
+  services: readonly ServiceConfig[],
+  lane: LaneInfo,
+  up: string,
+): Promise<DoctorCheck[]> {
   const checks: DoctorCheck[] = [];
-  for (const service of config.services) {
+  for (const service of services) {
     const port = lane.ports.find(p => p.service === service.name)?.port;
     if (port === undefined) {
-      checks.push({ name: `service ${service.name}`, ok: false, detail: 'the lane has no port for it', fix: UP });
+      checks.push({ name: `service ${service.name}`, ok: false, detail: 'the lane has no port for it', fix: up });
       continue;
     }
     const recorded = lane.processes.find(p => p.service === service.name) ?? null;
@@ -490,9 +567,8 @@ async function serviceChecks(deps: EnvDeps, config: ProjectConfig, lane: LaneInf
     const foreign = seen.listeners?.filter(l => !l.ours) ?? [];
     const elsewhere = listenersElsewhere(deps.system, seen.listeners ?? [], lane.worktree);
     const own = foreign.every(l => runsInWorktree(deps.system, l, lane.worktree));
-    const clear = own
-      ? `stop ${foreign.map(l => `pid ${String(l.pid)}`).join(', ')}, then ${UP}`
-      : `${CLI} release, then ${UP} for a fresh port`;
+    const who = foreign.map(l => `pid ${String(l.pid)}`).join(', ');
+    const clear = own ? `stop ${who}, then ${up}` : `if ${who} may be stopped, stop it, then ${up}; ${freshPort()}`;
     const code =
       elsewhere.length === 0
         ? ''
@@ -506,7 +582,7 @@ async function serviceChecks(deps: EnvDeps, config: ProjectConfig, lane: LaneInf
           ? `${clear}${seen.leader === 'alive' ? '' : `; if ${service.name}'s start command left it there, ${insteadOfLeaving(service.name, foreign)}`}`
           : elsewhere.length > 0
             ? `make services.${service.name}.start run this worktree's code (its cwd and the paths it starts), then ${CLI} restart ${service.name}`
-            : `${UP} (it restarts the service)`,
+            : `${up} (it restarts the service)`,
     });
   }
   return checks;
@@ -516,9 +592,10 @@ async function sharedReady(
   deps: EnvDeps,
   spec: SharedServiceConfig,
   readyEnv: Readonly<Record<string, string>>,
+  up: string,
 ): Promise<DoctorCheck> {
   const name = `shared ${spec.name}`;
-  const fix = `${UP} (it starts ${spec.name})`;
+  const fix = `${up} (it starts ${spec.name})`;
   const timeoutMs = Math.min(spec.timeoutMs, SHARED_READY_RUN_MAX_MS);
   try {
     const run = await runCheck(spec.ready, {
@@ -546,25 +623,26 @@ async function sharedChecks(
   config: ProjectConfig,
   lane: LaneInfo,
   readyEnv: Readonly<Record<string, string>>,
+  up: string,
 ): Promise<DoctorCheck[]> {
   const checks: DoctorCheck[] = [];
   for (const name of readLaneNeeds(stateDir(deps.env), lane.id)) {
     const spec = config.shared.find(s => s.name === name);
     checks.push(
       spec
-        ? await sharedReady(deps, spec, readyEnv)
+        ? await sharedReady(deps, spec, readyEnv, up)
         : {
             name: `shared ${name}`,
             ok: false,
             detail: `lane ${lane.id} needs it, and ${config.file} declares no shared service ${name}`,
-            fix: `${UP} (it records what the lane needs now)`,
+            fix: `${up} (it records what the lane needs now)`,
           },
     );
   }
   return checks;
 }
 
-function resourceChecks(config: ProjectConfig, lane: LaneInfo): DoctorCheck[] {
+function resourceChecks(config: ProjectConfig, lane: LaneInfo, up: string): DoctorCheck[] {
   const declared = config.resources.map(r => r.name);
   const names = [...new Set([...declared, ...lane.resources.map(r => r.name)])];
   return names.map(name => {
@@ -575,7 +653,7 @@ function resourceChecks(config: ProjectConfig, lane: LaneInfo): DoctorCheck[] {
         name: `resource ${name}`,
         ok: false,
         detail: `lane ${lane.id} has no ${name}: ${config.file} declared it after up last ran`,
-        fix: `${UP} (it creates it)`,
+        fix: `${up} (it creates it)`,
       };
     }
     if (!held.exports) {
@@ -583,7 +661,7 @@ function resourceChecks(config: ProjectConfig, lane: LaneInfo): DoctorCheck[] {
         name: `resource ${name}`,
         ok: false,
         detail: "its create failed or did not finish, so the lane's commands lack its values",
-        fix: `${UP} (it runs create again; the create log is in the lane's resources folder)`,
+        fix: `${up} (it runs create again; the create log is in the lane's resources folder)`,
       };
     }
     const kept = declared.includes(name)
@@ -604,12 +682,13 @@ async function webAppCheck(
   lane: LaneInfo,
   checks: readonly DoctorCheck[],
   dir: string,
+  up: string,
 ): Promise<DoctorCheck> {
   const url = webUrl(config, lane);
   const service = config.web?.service ?? '';
   const served = checks.find(c => c.name === `service ${service}`)?.ok === true;
-  if (url === null) return { name: 'web app', ok: false, detail: `the lane has no port for ${service}`, fix: UP };
-  if (!served) return { name: 'web app', ok: false, detail: `${url}, but ${service} is not healthy`, fix: UP };
+  if (url === null) return { name: 'web app', ok: false, detail: `the lane has no port for ${service}`, fix: up };
+  if (!served) return { name: 'web app', ok: false, detail: `${url}, but ${service} is not healthy`, fix: up };
   const answer = await tools.probe(url);
   return {
     name: 'web app',
@@ -620,16 +699,16 @@ async function webAppCheck(
         : answer.status === 200
           ? url
           : `${url} answers HTTP ${String(answer.status)}${answer.status < 500 ? '' : `, a server error`}`,
-    fix: answer === null ? UP : `read what ${service} says about it in ${serviceLog(dir, service)}`,
+    fix: answer === null ? up : `read what ${service} says about it in ${serviceLog(dir, service)}`,
   };
 }
 
-function parkCheck(lane: LaneInfo, park: ParkStatus): DoctorCheck {
+function parkCheck(lane: LaneInfo, park: ParkStatus, beside: readonly string[]): DoctorCheck {
   const by = park.by === null ? '' : ` by pid ${String(park.by)}`;
   const problems = park.problems.length > 0 ? `; ${park.problems.join('; ')}` : '';
   const detail =
     park.state === 'parked'
-      ? `lane ${lane.id} has been parked since ${formatTime(park.parkedAt ?? park.since)}, after going unused: its device went back to the pool and its services stopped, and its next call brings back ${describeRestarts(park.restarts)}${problems}`
+      ? `lane ${lane.id} has been parked since ${formatTime(park.parkedAt ?? park.since)}, after going unused: its device went back to the pool and its services stopped, and its next call brings back ${describeRestarts(park.restarts)}${beside.length > 0 ? `; and ${listed(beside)}, each if there is room` : ''}${problems}`
       : `lane ${lane.id} is being ${park.state === 'parking' ? 'parked' : 'brought back'}${by} since ${formatTime(park.since)}${problems}`;
   return {
     name: 'parked',

@@ -903,12 +903,12 @@ export class Registry {
    * lane its first: from the pool or made, with ports of its own, and booted when `boot` says so or it is an emulator.
    * One that was put away gets a phone again, the one it had when that is free. What the lane's own row can hold goes
    * there: a browser called `web`, and a phone called by its platform while the lane has no other as its own. Everything
-   * else gets a row beside it. A phone beside another never waits in line: it is given now, or refused, naming what
-   * holds the room. A refusal changes nothing. Refused too are a name the lane has for another platform or twice, and a
-   * `strict` request for another type than the phone of that name. A second call for the same name waits until the first
-   * has its phone ready, and any call waits while another gives that phone back, puts it away or brings it back, for up to
-   * TURN_WAIT_MS each. Calls for different names run side by side, also in one process. Refused at once while the whole
-   * lane is being ended.
+   * else gets a row beside it. The lane's first phone waits in line, whatever its name; a phone beside another never does:
+   * it is given now, or refused, naming what holds the room. A refusal changes nothing. Refused too are a name the lane
+   * has for another platform or twice, and a `strict` request for another type than the phone of that name. A second call
+   * for the same name waits until the first has its phone ready, and any call waits while another gives that phone back,
+   * puts it away or brings it back, for up to TURN_WAIT_MS each. Calls for different names run side by side, also in one
+   * process. Refused at once while the whole lane is being ended.
    */
   async addScreen(ref: LaneRef, request: ScreenRequest): Promise<ScreenOutcome> {
     const platform: ProjectPlatform = request.device ? request.device.platform : 'web';
@@ -1908,8 +1908,8 @@ export class Registry {
     else if (own && place.platform !== 'web' && phone) this.refuseAway(place, lane);
     const held = row ? this.phoneOf(text(row, 'id')) : own ? phone : null;
     if (held && device && spec) this.sameKind(place.name, held, device, spec, notes);
-    const another = beside.some(r => tieFrom(r).platform !== 'web');
-    return { lane, row, own, queues: own && (phone !== null || !another) };
+    const first = beside.find(r => tieFrom(r).platform !== 'web');
+    return { lane, row, own, queues: phone ? own : first === row };
   }
 
   /**
@@ -4515,15 +4515,31 @@ export function readLane(dir: string, ref: { id: string; token?: string }, lockW
   }
 }
 
-/** The phones and browsers beside the own one of lane `laneId`, read as `readLane` reads; none once the lane has ended. */
-export function readBeside(dir: string, laneId: string, lockWaitMs = DEFAULT_LOCK_WAIT_MS): LaneScreen[] {
+/** Every phone and browser of lane `laneId` by name, read as `readLane` reads; none once the lane has ended. */
+export function readScreens(dir: string, laneId: string, lockWaitMs = DEFAULT_LOCK_WAIT_MS): LaneScreen[] {
   const store = Store.openToRead(dir, lockWaitMs);
   if (!store) return [];
   try {
-    return store.lacking().includes('lane_screens') ? [] : screensOf(store.db, laneId).filter(s => !s.own);
+    return store.lacking().some(table => table === 'lane_screens' || table === 'parks') ? [] : screensOf(store.db, laneId);
   } finally {
     store.close();
   }
+}
+
+/** The lane a row belongs to and its name there, read as `readLane` reads; null for a lane's own row. */
+export function readTie(dir: string, id: string, lockWaitMs = DEFAULT_LOCK_WAIT_MS): { lane: string; name: string } | null {
+  const store = Store.openToRead(dir, lockWaitMs);
+  try {
+    const tied = store && !store.lacking().includes('lane_screens') ? tieOf(store.db, id) : null;
+    return tied ?? notedTie(dir, id);
+  } finally {
+    store?.close();
+  }
+}
+
+/** The phones and browsers beside the own one of lane `laneId`, read as `readLane` reads; none once the lane has ended. */
+export function readBeside(dir: string, laneId: string, lockWaitMs = DEFAULT_LOCK_WAIT_MS): LaneScreen[] {
+  return readScreens(dir, laneId, lockWaitMs).filter(s => !s.own);
 }
 
 /** The id of `owner`'s lane in `worktree`, read as `readLane` reads; null when it holds none there. */

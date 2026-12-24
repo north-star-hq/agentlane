@@ -152,6 +152,8 @@ test('doctor warns when the plugin and an earlier init both wire Claude Code, an
       configProblem: 'no config',
       lane: null,
       ownerState: null,
+      checked: [],
+      services: [],
       folder: p.dir,
     });
     const rendered = renderDoctor({ ok: true, lane: null, checks: report.checks.filter(c => c.name.startsWith('wiring')) });
@@ -240,6 +242,8 @@ async function claudeLines(p: Project, env: NodeJS.ProcessEnv): Promise<Record<s
     configProblem: 'no config',
     lane: null,
     ownerState: null,
+    checked: [],
+    services: [],
     folder: p.dir,
   });
   return Object.fromEntries(
