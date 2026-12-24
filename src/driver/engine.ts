@@ -357,6 +357,17 @@ export async function runEngine(config: EngineConfig, deps: EngineDeps = {}): Pr
       error: `${request.op} needs a name here: lane ${laneId} has ${listed(names)}, and the ${TOOL} this call came from is too old to say which; nothing was read or changed\nto fix: run it from a shell, with the rest of the call as it was:\n${again}\nor restart this session, so that its tools come from the ${TOOL} this project has now`,
     };
   };
+  const misnamed = ({ on, ...request }: EngineRequest): EngineResponse | null => {
+    if (on === undefined || on === config.phone.name || !stillHeld()) return null;
+    const again = isToolCall(request.op)
+      ? `\nto fix: run it from a shell, with the rest of the call as it was:\n  ${config.cli} ${asCommand(request, on)}`
+      : '';
+    return {
+      pid: process.pid,
+      ok: false,
+      error: `${request.op} is for ${on}, and it reached the driver of ${config.phone.name}, another phone of lane ${laneId}; nothing was read or changed${again}`,
+    };
+  };
   const refusal = (request: EngineRequest, reason: string): EngineResponse =>
     laneEnded && actsOnDevice(request.op) ? laneGone() : stoppingAnswer(reason);
   const cutShort = (request: EngineRequest, reason: string): EngineResponse =>
@@ -501,7 +512,7 @@ export async function runEngine(config: EngineConfig, deps: EngineDeps = {}): Pr
       void shutdown('asked to stop');
       return Promise.resolve({ pid: process.pid, ok: true, text: 'Stopping the driver.' });
     }
-    const refused = unnamed(request);
+    const refused = unnamed(request) ?? misnamed(request);
     if (refused) return Promise.resolve(refused);
     if (request.op === 'flows') return Promise.resolve({ pid: process.pid, ok: true, flows: [...flows.values()] });
     return serialized(request);
