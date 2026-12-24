@@ -7,7 +7,7 @@ import { DeviceStateError } from './devices/common.ts';
 import { DeviceCommandError } from './devices/xcrun.ts';
 import { DriverError, messageOf } from './driver/errors.ts';
 import { blindDoctorLine, machineFailure, sandboxLine, type Attempt } from './failure.ts';
-import { APP_ENV, DEVICES_ENV, ON_ENV } from './hooks/env.ts';
+import { APP_ENV, DEVICES_ENV, EVIDENCE_ENV, laneVariables, LOGS_ENV, ON_ENV } from './hooks/env.ts';
 import { HookFailed } from './hooks/run.ts';
 import { CLI, CONFIG_FILE, envName, TOOL } from './name.ts';
 import { identityOf } from './processes.ts';
@@ -28,7 +28,7 @@ import { resolveFolder } from './registry-cli.ts';
 import { ServiceFailed } from './services/services.ts';
 import { checkedOf, givenBackOf, laneChecked, type LaneView } from './up/checked.ts';
 import { configPlatform, laneDir, laneUpFor, readUpRecord, type UpRecord } from './up/lane-files.ts';
-import { laneConfig, laneServices } from './up/lane-services.ts';
+import { laneConfig, laneServices, NOT_SERVICES } from './up/lane-services.ts';
 import type { EnvDeps } from './up/deps.ts';
 import { upTogether, type UpTarget } from './up/together.ts';
 import { diagnose, renderDoctor, withChecks, type Checked, type DoctorInput } from './up/doctor.ts';
@@ -358,18 +358,33 @@ async function endOf(target: UpTarget, run: () => Promise<UpResult>, args: strin
   } catch (error) {
     const said: string[] = [];
     const attempt = { command: 'up', args, env };
-    const code = await report(error, 'up', attempt, { log: line => said.push(line) }, name).catch((unknown: unknown) => {
-      said.push(`${TOOL}: ${messageOf(unknown)}`);
-      return EXIT_FAILED;
-    });
+    const code = await report(error, 'up', attempt, { log: line => said.push(line) }, failedBeside(error) ?? name).catch(
+      (unknown: unknown) => {
+        said.push(`${TOOL}: ${messageOf(unknown)}`);
+        return EXIT_FAILED;
+      },
+    );
     return { name, code, said, result: null };
   }
 }
 
-/** The variables all of `results` have the same value for: those of one phone alone would aim a shell at it. */
-function sharedVariables(results: readonly UpResult[]): [string, string][] {
-  const all = results.flatMap(({ env }) => Object.entries(env));
-  return Object.entries(Object.fromEntries(all)).filter(([key, value]) => results.every(({ env }) => env[key] === value));
+/**
+ * The variables all `ends` have the same value for: those of one phone alone would aim a shell at it. Where one has no
+ * result to compare with, those the lane has whatever its phones and browsers are.
+ */
+function sharedVariables(ends: readonly UpEnd[]): [string, string][] {
+  const results = ends.flatMap(({ result }) => result ?? []);
+  const every = results.map(({ env }) => env);
+  const [first] = results;
+  if (first && results.length < ends.length) every.push(lanesVariables(first));
+  return Object.entries(every[0] ?? {}).filter(([key, value]) => every.every(env => env[key] === value));
+}
+
+/** What an `up` exports of the lane itself: its id, folder and logs, its services' ports and its resources' values. */
+function lanesVariables({ lane, env }: UpResult): Record<string, string> {
+  const ports = lane.ports.filter(p => !NOT_SERVICES.includes(p.service));
+  const vars = laneVariables({ ...lane, device: null, browser: null, ports }, null, env[LOGS_ENV] ?? null);
+  return Object.fromEntries(Object.entries(vars).filter(([key]) => key !== EVIDENCE_ENV));
 }
 
 function printEnds(ends: readonly UpEnd[], json: boolean, deps: EnvDeps, stdout: (text: string) => void): number {
@@ -382,9 +397,7 @@ function printEnds(ends: readonly UpEnd[], json: boolean, deps: EnvDeps, stdout:
       ...(result ? shownOf(result, said) : { error: said.join('\n') }),
     }));
     stdout(`${JSON.stringify({ ok: failed.length === 0, failed: failed.map(({ name }) => name), answers }, null, 2)}\n`);
-  } else
-    for (const [key, value] of sharedVariables(ends.flatMap(({ result }) => result ?? [])))
-      stdout(`export ${key}=${shellQuote(value)}\n`);
+  } else for (const [key, value] of sharedVariables(ends)) stdout(`export ${key}=${shellQuote(value)}\n`);
   const [first] = failed;
   if (json && !first) return 0;
   for (const { name, said } of ends) for (const line of ['', `${name}:`, ...said]) deps.log(line);

@@ -8,6 +8,7 @@ import { systemProcesses } from '../../src/processes.ts';
 import { readRegistryStatus, readScreens } from '../../src/registry/registry.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import { up } from '../../src/up/up.ts';
+import type { FakeDevices } from '../support/fakes.ts';
 import { BUNDLE, CONFIG, failures, OPTIONS, parkIdle, registry, until, world, type World } from '../support/up-world.ts';
 
 /** Waits until the other phone's hook runs too, which it never does when the phones come up one after the other. */
@@ -76,14 +77,22 @@ test('of two phones brought up together one that fails leaves the other ready, a
     ['ios', 'android'],
   ] as const) {
     fs.writeFileSync(path.join(w.root, `no-${fails}`), '');
-    const ran = await call(w, 'up', ['--platform', 'ios,android', '--no-cache', '--json']);
+    const json = fails === 'ios' ? ['--json'] : [];
+    const ran = await call(w, 'up', ['--platform', 'ios,android', '--no-cache', ...json]);
     assert.equal(ran.code, 1, ran.err);
-    const shown = JSON.parse(ran.out) as { ok: boolean; failed: string[]; answers: { on: string; ok: boolean }[] };
-    assert.deepEqual([shown.ok, shown.failed], [false, [fails]]);
-    assert.deepEqual(
-      shown.answers.map(({ on, ok }) => `${on} ${String(ok)}`),
-      [`ios ${String(fails !== 'ios')}`, `android ${String(fails !== 'android')}`],
-    );
+    if (fails === 'ios') {
+      const shown = JSON.parse(ran.out) as { ok: boolean; failed: string[]; answers: { on: string; ok: boolean }[] };
+      assert.deepEqual([shown.ok, shown.failed], [false, ['ios']]);
+      assert.deepEqual(
+        shown.answers.map(({ on, ok }) => `${on} ${String(ok)}`),
+        ['ios false', 'android true'],
+      );
+    } else {
+      assert.match(ran.out, /^export DATABASE_URL=/m);
+      assert.match(ran.out, /^export AGENTLANE_API_PORT=/m);
+      const ofOne = /AGENTLANE_(DEVICE|PLATFORM|VARIANT|EVIDENCE)=/;
+      assert.doesNotMatch(ran.out, ofOne, 'a shell is aimed at the phone that is ready');
+    }
     assert.match(ran.err, new RegExp(`agentlane up: ${stays} is ready, and ${fails} is NOT ready`));
     assert.match(
       ran.err,
@@ -98,6 +107,56 @@ test('of two phones brought up together one that fails leaves the other ready, a
     assert.equal(again.code, 0, again.err);
     assert.equal((await registry(w, 'release')).code, 0);
   }
+});
+
+test('of the phones of a parked lane brought back by one up, one that fails leaves the other ready, and up says how each ended', async t => {
+  const w = world(t);
+  w.write(PHONES);
+  assert.equal((await call(w, 'up', ['--platform', 'ios,android'])).code, 0);
+  const lane = laneOf(w);
+  await parkIdle(w, lane);
+  fs.writeFileSync(path.join(w.project, 'app.json'), '{"name":"changed"}\n');
+  fs.writeFileSync(path.join(w.root, 'no-ios'), '');
+  const ran = await call(w, 'up', ['--platform', 'ios,android', '--json']);
+  assert.equal(ran.code, 1, ran.err);
+  const { answers, ...shown } = JSON.parse(ran.out) as { ok: boolean; failed: string[]; answers: { on: string; ok: boolean }[] };
+  assert.deepEqual(shown, { ok: false, failed: ['ios'] });
+  assert.deepEqual(
+    answers.map(({ on, ok }) => `${on} ${String(ok)}`),
+    ['ios false', 'android true'],
+  );
+  assert.match(ran.err, /give ios back with .* release --on ios\n[^]*agentlane up: android is ready, and ios is NOT ready/);
+  assert.doesNotMatch(ran.err, /release$/m, 'it offers to end the lane, which has a phone that works');
+  assert.equal((await call(w, 'exec', ['--on', 'android', '--', 'true'])).code, 0);
+
+  await parkIdle(w, lane);
+  const ios = w.deps().devices.ios as FakeDevices;
+  for (const { id } of ios.all()) ios.delete(id);
+  ios.failCreate = true;
+  const none = await call(w, 'up', ['--platform', 'ios,android']);
+  assert.equal(none.code, 1, none.err);
+  assert.match(
+    none.err,
+    /\n\nios:\n[^]*create failed[^]*\n\nandroid:\n[^]*give ios back with [^]*\n\nagentlane up: ios and android are NOT ready$/,
+  );
+  assert.deepEqual(names(w, lane), ['ios put away', 'android put away'], 'the lane lost a phone it could not have back');
+});
+
+test('up --platform ios,android refused for both leaves no lane behind, and each says what it was refused for', async t => {
+  const w = world(t);
+  const refusing = { ...PHONES, preconditions: [{ name: 'packages', run: 'test -d nope', fix: 'run npm ci', before: 'build' }] };
+  w.write(refusing);
+  const ran = await call(w, 'up', ['--platform', 'ios,android']);
+  assert.equal(ran.code, 3, ran.err);
+  assert.equal(ran.err.match(/refused before any build, .*: packages: /g)?.length, 2, ran.err);
+  assert.deepEqual(readRegistryStatus({ dir: w.state, processes: systemProcesses }).lanes, []);
+
+  w.write(PHONES);
+  const { lane } = await up(w.deps(), OPTIONS);
+  assert.equal((await registry(w, 'release', ['--on', 'ios'])).code, 0);
+  w.write(refusing);
+  assert.equal((await call(w, 'up', ['--platform', 'ios,android'])).code, 3);
+  assert.equal(laneOf(w), lane.id, 'the refusal ended a lane it had not made');
 });
 
 test('two iPhones brought up together build the app one after the other, since both builds write the same files', async t => {

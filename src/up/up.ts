@@ -1248,6 +1248,16 @@ function describeResources(made: { created: string[]; kept: string[] }): string 
   return parts.filter(p => p !== '').join('; ');
 }
 
+/**
+ * Ends a lane the `up`s of one call made and left with nothing, as when each was refused before its build, and says which;
+ * null when the lane stays.
+ */
+export function releaseLeft(registry: Registry, owner: Owner, worktree: string): string | null {
+  const lane = registry.find(owner, worktree);
+  if (!lane || lane.resources.length > 0 || lane.processes.length > 0) return null;
+  return releaseUnshared(registry, lane, owner) ? lane.id : null;
+}
+
 /** Ends a lane this run made, unless another call has given it a phone or browser since, one that isn't `mine`. */
 function releaseUnshared(registry: Registry, ref: LaneRef, owner: Owner, mine: LaneScreen | null = null): boolean {
   if (registry.screens(ref.id).some(s => s.name !== mine?.name)) return false;
@@ -1294,6 +1304,8 @@ interface Wanted {
   placed: () => void;
   /** The device type `--device-type` names; null without one. */
   type: DeviceSpec | null;
+  /** Whether it is one of several in one call, which work in the lane this one may make. */
+  among: boolean;
 }
 
 /**
@@ -1303,7 +1315,7 @@ interface Wanted {
  */
 async function place(
   registry: Registry,
-  { owner, worktree, projectRoot, waitMs, services, aim, type, placed }: Wanted,
+  { owner, worktree, projectRoot, waitMs, services, aim, type, among, placed }: Wanted,
   held: Held | null,
   made: (lane: LaneRef | null) => void,
 ): Promise<Placed> {
@@ -1369,7 +1381,7 @@ async function place(
     const told = [...notes, ...added.notes];
     return { lane, row, created, added: added.created ? screen : null, notes: told, replacedDriver: added.replacedDriver };
   } catch (error) {
-    if (created) releaseUnshared(registry, ref, owner);
+    if (created && !among) releaseUnshared(registry, ref, owner);
     throw error;
   } finally {
     made(null);
@@ -1470,6 +1482,11 @@ const besideOthers = new WeakMap<Error, string>();
 /** The phone or browser whose `up` ended with `error`, where the lane has others, which stay as they were; null elsewhere. */
 export function failedBeside(error: unknown): string | null {
   return error instanceof Error ? (besideOthers.get(error) ?? null) : null;
+}
+
+/** Notes that `error` is about the phone or browser `name` of a lane that has others. */
+export function failedOn(error: Error, name: string): void {
+  besideOthers.set(error, name);
 }
 
 export async function up(deps: EnvDeps, options: UpOptions): Promise<UpResult> {
@@ -1824,9 +1841,14 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
             return await claiming(async () => {
               const lane = held && registry.rowOf(held.lane);
               const there = lane && { lane, screens: registry.screens(lane.id) };
-              const got = await place(registry, { ...wanted, services: needed(recordNow()), aim, type }, there, ref => {
-                made.lane = ref;
-              });
+              const got = await place(
+                registry,
+                { ...wanted, services: needed(recordNow()), aim, type, among: options.among !== undefined },
+                there,
+                ref => {
+                  made.lane = ref;
+                },
+              );
               return { ...got, previous: noteStarting(got) };
             });
           } finally {
@@ -1954,7 +1976,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
         if (bootingWithSetup) await bootingWithSetup;
         if (error instanceof Unmet) {
           const undo = () => {
-            undoClaim(ctx, placed, owner, attempt.run);
+            undoClaim(ctx, placed, owner, attempt.run, options.among !== undefined);
             return Promise.resolve();
           };
           await claiming(() => (upFor ? registry.inTurn(lane.id, upFor.name, undo) : undo()));
@@ -2148,9 +2170,10 @@ function withBeside(known: UpRecord | null, up: UpFor, at: { lane: string; confi
 
 /**
  * After a refusal before any build, gives back what this run got: the lane it made, unless another call has added to it
- * since, or its phone or browser alone. One that a later `up` has been given stays. Runs in this name's turn.
+ * since, or its phone or browser alone. One that a later `up` has been given stays. Runs in this name's turn. An `up`
+ * `among` those of one call leaves the lane to `releaseLeft`, since the others are still at work in it.
  */
-function undoClaim(ctx: Ctx, { created, added }: Placed, owner: Owner, run: string): void {
+function undoClaim(ctx: Ctx, { created, added }: Placed, owner: Owner, run: string, among: boolean): void {
   const { registry, ref, row, config } = ctx;
   if (!created && !added) return;
   if (config.platform !== null && !isLastUp(ctx.dir, config.platform, run)) {
@@ -2158,7 +2181,7 @@ function undoClaim(ctx: Ctx, { created, added }: Placed, owner: Owner, run: stri
     return;
   }
   const got = registry.screens(ref.id).find(s => s.row.id === row.id && s.platform === config.platform) ?? null;
-  if (created && releaseUnshared(registry, ref, owner, got)) {
+  if (created && !among && releaseUnshared(registry, ref, owner, got)) {
     say(ctx, `released lane ${ref.id}, which this run made, so the refusal leaves nothing behind`);
     return;
   }

@@ -161,12 +161,14 @@ export async function bringBackRest(deps: EnvDeps, lane: Lane, park: LanePark, s
       tellSignedOut(await up({ ...deps, cwd: folder }, { ...ofWake(folder), on: platform, stampOfWake }), say);
     } catch (error) {
       if (error instanceof NoSuchApp) say(withoutApp(lane, platform, error));
-      else
-        say(
-          `lane ${lane.id} came back without ${platform}: ${whyNot(error)}\nto fix: ${CLI} up --platform ${platform}   (tries again; the rest of the lane is up)`,
-        );
+      else say(leftOwn(lane, platform, error));
     }
   }
+}
+
+/** What a call hears of the lane's own phone or browser that didn't come back, which leaves the rest of the lane up. */
+export function leftOwn(lane: Lane, platform: ProjectPlatform, error: unknown): string {
+  return `lane ${lane.id} came back without ${platform}: ${whyNot(error)}\nto fix: ${CLI} up --platform ${platform}   (tries again; the rest of the lane is up)`;
 }
 
 /** Tells the caller of a phone that came back without the sign-in it had. */
@@ -256,7 +258,7 @@ export async function bringBackBeside(
 }
 
 /** Throws what the first of `ends` that failed threw, once all have ended. */
-function failWith(ends: readonly PromiseSettledResult<unknown>[]): void {
+export function failWith(ends: readonly PromiseSettledResult<unknown>[]): void {
   const failed = ends.find(end => end.status === 'rejected');
   if (failed) throw failed.reason;
 }
