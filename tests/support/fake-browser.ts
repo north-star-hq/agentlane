@@ -111,9 +111,9 @@ export class FakeBrowser implements BrowserTools {
       : { kind, what: `${driver} 1.63.0 is installed where 1.64.0 is pinned` };
   }
 
-  control(driver: BrowserDriverName, shim: string, env: NodeJS.ProcessEnv, cwd: string): BrowserControl {
+  control(driver: BrowserDriverName, shim: string, env: NodeJS.ProcessEnv, cwd: string, up: () => string): BrowserControl {
     const fake = new FakeControl(this, driver, shim, env);
-    return driver === 'playwright' && this.playwrightCli ? playwrightControl(playwrightCli(this, fake, env, cwd), cwd) : fake;
+    return driver === 'playwright' && this.playwrightCli ? playwrightControl(playwrightCli(this, fake, env, cwd), cwd, up) : fake;
   }
 
   readonly processes: BrowserProcessSystem = {

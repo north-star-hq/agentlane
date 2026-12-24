@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { chooseScreens, needsNames, type Asked } from '../../src/driver/choose.ts';
+import { chooseScreens, needsNames, unchosen, type Asked } from '../../src/driver/choose.ts';
 import type { LaneScreen } from '../../src/registry/screens.ts';
 
 const IOS = { name: 'ios', platform: 'ios' };
@@ -76,4 +76,15 @@ test('one phone beside one browser needs no names; a second of either does', () 
     named.map(has => needsNames(has as LaneScreen[])),
     [false, false, false, true, true, true, true],
   );
+});
+
+test('two phones of one name are told apart by the names the pool gave them, not by the name they share', () => {
+  const phone = (name: string) => ({ ...IOS, state: 'running', park: null, row: { device: { name } } });
+  const screens = [phone('pool-aaa'), phone('pool-bbb')] as unknown as LaneScreen[];
+  const choice = chooseScreens(screens, { on: [], need: 'device' });
+  assert.ok(choice.kind === 'unnamed');
+  const again = (names: readonly string[]) => `look --on ${names.join(',')}`;
+  const { message } = unchosen(choice, { id: '1a2b3c4d', screens, need: 'device' }, { what: 'look', again }, () => 'up');
+  assert.match(message, /release --on pool-aaa, or .*release --on pool-bbb/);
+  assert.doesNotMatch(message, /look --on/);
 });

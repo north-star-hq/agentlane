@@ -13,6 +13,7 @@ import { setHygieneLocation, stoppedByTestSession, type HygieneOptions } from '.
 import type { SimTools } from '../devices/tools.ts';
 import { APP_ENV, DEVICES_ENV, endingLane, laneEnvironment, LOAN_ENV, ON_ENV, webUrl } from '../hooks/env.ts';
 import { CLI, TOOL } from '../name.ts';
+import { aimOn, oneCall, upIt } from '../printed.ts';
 import type { MobileConfig, ProjectConfig } from '../project/config.ts';
 import { asMobile, findProjectConfig, loadLaneConfig } from '../project/config.ts';
 import type { ProcessInfo, Standing } from '../processes.ts';
@@ -45,6 +46,7 @@ import { laneForCommand, type CommandLane } from './exec-lane.ts';
 import { insideBringUp, throughDoor, type Door, type LaneSeat } from './exec-up.ts';
 import { insideRun, RUN_ENV, RunCheck, webUrlVariable } from './run-check.ts';
 import { untrustedReason, upAppFile } from './up-app.ts';
+import { upForRow } from './up-command.ts';
 import { enterLane } from './wake.ts';
 import { upWaker } from './waker.ts';
 
@@ -253,7 +255,7 @@ async function restoreLocationAfterCommand(
   const udid = device.id;
   const log = quiet ? () => undefined : deps.log;
   const since = new Date(Math.max(ran.start.getTime(), ran.end.getTime() - LOCATION_WINDOW_MS));
-  const fix = `if ${CLI} doctor's hygiene line warns, ${CLI} up sets it again`;
+  const fix = `if ${CLI} doctor's hygiene line warns, ${upIt()} sets it again`;
   let stopped: boolean;
   try {
     if ((await sim.device(udid))?.state !== 'Booted') return;
@@ -273,7 +275,7 @@ async function restoreLocationAfterCommand(
     );
   } catch (error) {
     log(
-      `${TOOL} exec: could not set the simulated location on ${udid} back after an XCTest session that ended while the command ran stopped it (${firstLine(error)}); ${CLI} up sets it again`,
+      `${TOOL} exec: could not set the simulated location on ${udid} back after an XCTest session that ended while the command ran stopped it (${firstLine(error)}); ${upIt()} sets it again`,
     );
   }
 }
@@ -381,7 +383,11 @@ function takeHeldLane(deps: EnvDeps, seat: LaneSeat): Held | null {
  * process above it, goes away while the command runs, exec ends the command and every process below it, and returns
  * 129 as a hung-up command would.
  */
-export async function execInLane(deps: EnvDeps, argv: readonly string[], options: ExecOptions = {}): Promise<number> {
+export function execInLane(deps: EnvDeps, argv: readonly string[], options: ExecOptions = {}): Promise<number> {
+  return oneCall(() => execute(deps, argv, options));
+}
+
+async function execute(deps: EnvDeps, argv: readonly string[], options: ExecOptions): Promise<number> {
   const [command, ...args] = argv;
   if (command === undefined) throw new UsageError('exec needs a command', `${CLI} exec -- <command> [args...]`);
   const caller = callerOf(deps);
@@ -415,6 +421,7 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   const record = readUpRecord(dir);
   const seen = laneForCommand(state, whole, record, door?.platform ?? (inside ? deps.env[ON_ENV] : undefined));
   const { lane, onPhone, phoneDir, onBrowser } = seen;
+  aimOn(null, plain => upForRow(state, onPhone, 'phone', plain));
   if (devices !== undefined) refuseDevicesOn(lane, seen.platform);
   const site = { dir: state, processes: deps.processes, clock: deps.clock };
   const ref = { id: lane.id, token: lane.token };

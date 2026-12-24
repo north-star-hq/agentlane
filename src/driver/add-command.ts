@@ -1,8 +1,8 @@
 import { CLI } from '../name.ts';
-import { commandIn, upOptionsFor } from '../printed.ts';
 import { declaredPlatforms, loadProjectConfig } from '../project/config.ts';
 import type { Lane } from '../registry/types.ts';
-import { laneDir, readUpRecord, wakeFolder } from '../up/lane-files.ts';
+import { laneDir, readUpRecord } from '../up/lane-files.ts';
+import { upNamed } from '../up/up-command.ts';
 
 const KEEPS = 'the servers and the data stay';
 
@@ -25,6 +25,5 @@ export function addCommand(stateDir: string, lane: Pick<Lane, 'id' | 'worktree'>
   const phone = record?.released?.findLast(p => p !== 'web') ?? (record ? phonePlatform(record.config) : undefined);
   const wanted = name ?? phone;
   if (wanted === undefined) return `${CLI} claim --boot   (it gives this lane a simulator, and ${KEEPS}), then call again`;
-  const up = `${commandIn(wakeFolder(stateDir, lane))} up ${upOptionsFor(wanted)}`;
-  return `${up}   (it brings ${wanted} up in this lane, and ${KEEPS}), then call again`;
+  return `${upNamed(stateDir, lane, wanted)}   (it brings ${wanted} up in this lane, and ${KEEPS}), then call again`;
 }

@@ -689,7 +689,8 @@ export function forApp(config: ProjectConfig, name: string, platform?: ProjectPl
   const app = config.apps.find(a => a.name === name);
   if (!app) {
     const has = config.apps.length > 0 ? `its apps are ${names(config.apps)}` : 'it has no apps';
-    const fix = config.apps.length > 0 ? upInstead(config, platform) : `run ${CLI} up`;
+    const usual = platform === undefined || platform === config.platform;
+    const fix = config.apps.length > 0 ? upInstead(config, platform) : `run ${CLI} up${usual ? '' : ` --platform ${platform}`}`;
     throw new NoSuchApp(`${config.file} lists no app ${name}; ${has}`, fix);
   }
   if (platform !== undefined && !runsOn(app, platform)) {

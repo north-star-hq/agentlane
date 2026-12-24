@@ -34,6 +34,8 @@ export interface EngineTarget {
   stateDir: string;
   /** The registry row that holds the phone: a lane's own, or one beside it. */
   lane: Lane;
+  /** The name of the phone the call chose, which its driver checks against its own; the row's when nothing chose. */
+  on?: string;
   env: NodeJS.ProcessEnv;
   /** Progress lines for a slow first start (the first-use Maestro download). */
   progress?: (line: string) => void;
@@ -359,7 +361,7 @@ export async function callEngine(
   request: Omit<ToolRequest, 'lane'> | { op: 'status' },
 ): Promise<EngineResponse> {
   const paths = enginePaths(target.stateDir, target.lane.id);
-  const full = { ...request, on: phoneOf(target).name, lane: refOf(target.lane) } as EngineRequest;
+  const full = { ...request, on: target.on ?? phoneOf(target).name, lane: refOf(target.lane) } as EngineRequest;
   const timeoutMs = laneTimeoutMs(target.lane, full.op);
   await replaceOlder(target);
   for (let round = 0; round < ROUNDS; round++) {
