@@ -46,8 +46,8 @@ import {
   browserRow,
   commandInWords,
   enterCallerLane,
-  idleNote,
   laneOfCaller,
+  notesAfter,
   onEach,
   resolveCallerLanes,
   severalFailed,
@@ -277,8 +277,7 @@ async function onThose(deps: DriverCliDeps, caller: Caller, options: CallOptions
     return await answerFor(deps, caller, now, wakingOf(deps), options, work);
   } finally {
     done();
-    const note = idleNote(first, deps.processes);
-    if (note !== null) deps.stderr(`${TOOL}: ${note}\n`);
+    for (const note of await notesAfter(called, deps)) deps.stderr(`${TOOL}: ${note}\n`);
   }
 }
 

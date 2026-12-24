@@ -23,6 +23,7 @@ import { toolchain } from '../support/up-world.ts';
 
 interface Phones {
   w: DriverWorld;
+  adb: FakeAdb;
   states: () => string[];
   cli: (command: string, ...args: string[]) => Promise<{ code: number; out: string; err: string }>;
   tool: (name: string, args: Record<string, unknown>) => Promise<string[]>;
@@ -64,6 +65,7 @@ async function withPhones(body: (p: Phones) => Promise<void>, { only = false } =
   try {
     await body({
       w,
+      adb,
       states: () => readScreens(w.stateDir, w.lane.id).map(s => `${s.name} ${s.state}`),
       cli: async (command, ...args) => {
         const [out, err]: [string[], string[]] = [[], []];
@@ -100,7 +102,7 @@ async function withPhones(body: (p: Phones) => Promise<void>, { only = false } =
 }
 
 test('park refuses a phone that a wait or a recording uses and says which, and then a call without a name reaches no phone', () =>
-  withPhones(async ({ w, cli, tool, park, states }) => {
+  withPhones(async ({ w, adb, cli, tool, park, states }) => {
     const both = ['ios running', 'android running'];
     const waiting = cli('look', '--on', 'android', '--wait-for', 'Order received', '--timeout', '4');
     await until(() => w.events().some(e => e.event === 'call'), 15_000, 'the wait to look');
@@ -132,6 +134,11 @@ test('park refuses a phone that a wait or a recording uses and says which, and t
     assert.match(back.out, /^android:\n.*Expo Example/);
     assert.doesNotMatch(back.err, /lost/);
     assert.deepEqual(states(), both);
+
+    adb.memory = '';
+    const restarted = /android came back on its screen, but Android restarted by itself.*is lost.*up --platform android/;
+    assert.match((await tool('look', { on: 'android' })).at(-1) ?? '', restarted);
+    assert.doesNotMatch((await cli('look', '--on', 'android')).err, restarted);
   }));
 
 test('an answer mentions a phone without a call for five minutes once, and again only after a call on it', () =>

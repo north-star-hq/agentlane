@@ -129,6 +129,7 @@ for (const names of [
     const entry = { stateDir: w.state, processes: systemProcesses };
     await enterLane(entry, row, park, upWaker(w.deps()), line => said.push(line));
     assert.doesNotMatch(said.join(''), /lost/);
+    assert.match(said.join(''), /an edit made since.*doesn't show: .*up --platform android opens the app/);
     assert.equal(screen().row.device?.id, device?.id);
     assert.deepEqual(adb().reverseRules, rules);
     const back = await exec('--platform', 'android', '--', 'sh', '-c', 'echo "$ANDROID_SERIAL" > on.log');
@@ -193,13 +194,13 @@ test('a phone whose emulator went to another lane comes back on another one and 
   assert.equal(screen().row.device?.id, second);
 });
 
-test('a phone whose emulator starts without what it had saved is brought up again, and the call says so', async t => {
+test('a phone whose emulator starts from what it had saved an earlier time is brought up again, and the call says so', async t => {
   const { w, adb, exec } = await withPhones(t, ['ios', 'android']);
-  adb().front = 'a sign-in done by hand';
   const emulator = adb();
+  const earlier = emulator.memory;
   assert.equal((await registry(w, 'park', ['--on', 'android'])).code, 0);
   dropLinks(w);
-  emulator.front = 'the launcher';
+  emulator.memory = earlier;
   const back = await exec('--platform', 'android', '--', 'true');
   assert.equal(back.code, 0, back.said);
   assert.match(back.said, /android is back as up leaves it, .*did not start from what it had saved.*lost/);
@@ -282,17 +283,22 @@ test('a phone that was put away stays so through a park of the whole lane, and g
   }
 });
 
-test("a lane's only phone can be put away without its name, and the next command brings it back", async t => {
+test("a lane's only phone can be put away without its name, and the next command brings it back and says when Android restarts under it", async t => {
   const { w, screen, adb, exec } = await withPhones(t, ['android']);
   adb().front = 'the third item of a list';
   const parked = await registry(w, 'park');
   assert.equal(parked.code, 0, parked.said);
   dropLinks(w);
   assert.equal(screen().state, 'put away');
-  const back = await exec('--', 'sh', '-c', 'echo "$ANDROID_SERIAL" > on.log');
+  const running = exec('--', 'sh', '-c', 'echo "$ANDROID_SERIAL" > on.log; while [ ! -e go.log ]; do sleep 0.05; done');
+  await until(() => fs.existsSync(path.join(w.project, 'on.log')), 30_000);
+  assert.equal(adb().front, 'the third item of a list');
+  adb().memory = '';
+  fs.writeFileSync(path.join(w.project, 'go.log'), '');
+  const back = await running;
   assert.equal(back.code, 0, back.said);
   assert.equal(w.read('on.log').trim(), screen().row.device?.serial);
-  assert.equal(adb().front, 'the third item of a list');
+  assert.match(back.said, /Android restarted by itself after that.*is lost/);
 });
 
 test('park refuses an iPhone, with the command that frees its memory instead', async t => {

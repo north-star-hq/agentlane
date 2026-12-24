@@ -166,6 +166,7 @@ import {
   slimPlan,
 } from './simulator.ts';
 import { canPutAway, markUsed } from './phone-use.ts';
+import { endWatch } from './returned.ts';
 import { inTurn, type SetupTurn } from './turns.ts';
 import { LANE_WAIT_MS, settleWake, takeLane, type LaneEntry, type WakeHandle } from './wake.ts';
 import { bringBackBeside, bringBackOwn, bringBackRest, changedSince, notAsItWas } from './waker.ts';
@@ -740,14 +741,15 @@ export function relaunchApp(deps: EnvDeps, row: Lane, config: MobileConfig): Pro
 
 /**
  * Gives an emulator that is back from its snapshot, which `record` says `up` brought up, its way to the lane's servers
- * again, so that the app on its screen can go on.
+ * again, so that the app on its screen can go on. Says whether that app loads its code from a bundler.
  */
-export async function reconnectPhone(deps: EnvDeps, row: Lane, record: UpRecord | OnRecord): Promise<void> {
+export async function reconnectPhone(deps: EnvDeps, row: Lane, record: UpRecord | OnRecord): Promise<boolean> {
   const config = asMobile(loadLaneConfig(record.config, 'android', 'appName' in record ? record.appName : null));
-  if (!config) return;
+  if (!config) return false;
   await onLaneDevice(deps, row, config, async ctx => {
     if (ctx.target.platform === 'android') await ensureReverse(ctx.target.adb, deviceNetwork(ctx));
   });
+  return config.app.bundler !== null;
 }
 
 /**
@@ -1944,7 +1946,10 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
         }),
       report => (report.ok ? 'ready' : `${String(report.checks.filter(c => !c.ok).length)} check(s) failed`),
     );
-    if (brought && canPutAway(brought)) markUsed(state, row.id);
+    if (brought && canPutAway(brought)) {
+      markUsed(state, row.id);
+      endWatch(state, row.id);
+    }
     const [asleep] = woken;
     if (asleep && own && aim && asleep.ref.id === lane.id) {
       await bringBackRest(given, lane, asleep.park, tell, aim.config.platform);

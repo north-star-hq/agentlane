@@ -25,6 +25,8 @@ export class FakeAdb implements AdbTools {
   readonly failing = new Map<string, Error>();
   /** What is in front, which each start of an app changes. */
   front = 'the launcher';
+  /** What `mark` left in its memory. */
+  memory = '';
   stickyNight = false;
 
   constructor(serial: string) {
@@ -148,9 +150,17 @@ export class FakeAdb implements AdbTools {
     this.granted.clear();
     return Promise.resolve();
   }
+  mark(value: string): Promise<void> {
+    this.memory = value;
+    return Promise.resolve();
+  }
+  marked(): Promise<string> {
+    const failure = this.failing.get('screen');
+    return failure ? Promise.reject(failure) : Promise.resolve(this.memory);
+  }
   screen(): Promise<string> {
     const failure = this.failing.get('screen');
-    return failure ? Promise.reject(failure) : Promise.resolve(this.front);
+    return failure ? Promise.reject(failure) : Promise.resolve(`${this.memory} ${this.front}`);
   }
   now(): Date {
     return new Date();

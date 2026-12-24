@@ -18,6 +18,7 @@ import type { ClaimedBrowser, Lane, LaneStatus } from '../registry/types.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { laneDir, readUpRecord } from '../up/lane-files.ts';
 import { canPutAway, idlePhoneLines, usePhone } from '../up/phone-use.ts';
+import { lostSince, type ReturnedDeps } from '../up/returned.ts';
 import { enterLane, type LaneWaker } from '../up/wake.ts';
 import { addCommand } from './add-command.ts';
 import {
@@ -244,10 +245,20 @@ export function atWork<T extends readonly CallerLane[]>(called: T, what: string)
   }
 }
 
-/** What the answer of a call on `called` adds of the lane's phones that nobody calls on. */
-export function idleNote({ stateDir, lane, screens }: LaneOfCaller, processes: ProcessTable): string | null {
-  const lines = idlePhoneLines({ stateDir, processes }, lane.id, screens);
-  return lines.length > 0 ? lines.join('\n') : null;
+/**
+ * What the answer of a call on `called` adds: of a phone it was for, that Android restarted after it came back, and of the
+ * lane's other phones, that nobody calls on one.
+ */
+export async function notesAfter(
+  called: readonly [CallerLane, ...CallerLane[]],
+  deps: Omit<ReturnedDeps, 'clock'> & { processes: ProcessTable },
+): Promise<string[]> {
+  const [{ stateDir, lane, screens }] = called;
+  const phones = called.filter(({ screen }) => canPutAway(screen));
+  const lost = await Promise.all(
+    phones.map(({ screen }) => lostSince({ ...deps, clock: systemClock }, stateDir, screen, lane.id).catch(() => null)),
+  );
+  return [...lost.filter(line => line !== null), ...idlePhoneLines({ stateDir, processes: deps.processes }, lane.id, screens)];
 }
 
 export interface Waking {

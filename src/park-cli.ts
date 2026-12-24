@@ -94,10 +94,13 @@ function said(done: PutAway, { name }: LaneScreen, lane: string, on: string | nu
   }
   const others = screens.filter(s => s.name !== name && s.state === 'running').map(s => s.name);
   const keeps = [...others, 'its servers', 'its data'];
+  const how = done.saved
+    ? 'on the same screen, unless another lane uses that emulator first'
+    : "as up leaves it, since it didn't answer adb and its screen can't be known again";
   return [
     ...done.notes,
-    `put ${name} away in ${(done.ms / 1000).toFixed(1)} s: ${done.device} saved its screen and shut down. Lane ${lane} keeps ${listed(keeps)}`,
-    `the next call ${on === null ? 'that needs a phone' : `with --on ${on}`} brings it back, such as ${back}: on the same screen, unless another lane uses that emulator first`,
+    `put ${name} away in ${(done.ms / 1000).toFixed(1)} s: ${done.device} ${done.saved ? 'saved its screen and ' : ''}shut down. Lane ${lane} keeps ${listed(keeps)}`,
+    `the next call ${on === null ? 'that needs a phone' : `with --on ${on}`} brings it back, such as ${back}: ${how}`,
     ...done.problems.map(p => `PROBLEM: ${p}`),
   ];
 }

@@ -8,7 +8,7 @@ import {
   atWork,
   browserRow,
   enterCallerLane,
-  idleNote,
+  notesAfter,
   onEach,
   resolveCallerLanes,
   severalFailed,
@@ -390,8 +390,7 @@ export function createToolHandler(context: ToolContext): (name: string, args: Re
       return await answerFor(name, now, waking, work);
     } finally {
       done();
-      const idle = idleNote(called[0], processes);
-      if (idle !== null) after(idle);
+      for (const note of await notesAfter(called, context)) after(note);
     }
   };
   const answerFor = async (

@@ -1,3 +1,4 @@
+import { TOOL } from '../name.ts';
 import { shellQuote } from '../registry/format.ts';
 import { UsageError } from '../registry/refusal.ts';
 import { findAndroidSdk, MAESTRO_DRIVER_PACKAGE } from './emulator.ts';
@@ -34,14 +35,18 @@ export interface AdbTools {
   permission(action: 'grant' | 'revoke', pkg: string, permission: string): Promise<void>;
   clearPermissionFlags(pkg: string, permission: string): Promise<void>;
   resetPermissions(): Promise<void>;
-  /**
-   * What tells the screen from any other: this start of Android, the activity in front and the process of `pkg`. A restored
-   * snapshot has all three as they were when it was saved.
-   */
+  /** Leaves a mark in the emulator's memory, which only a snapshot saved from here on has. */
+  mark(value: string): Promise<void>;
+  /** The mark in its memory; empty once Android has started again. */
+  marked(): Promise<string>;
+  /** What tells the screen from any other: the last mark, the activity in front and the process of `pkg`. */
   screen(pkg: string | null): Promise<string>;
   now(): Date;
   sleep(ms: number): Promise<void>;
 }
+
+/** Android keeps a debug property in memory alone, and lets the shell set it. */
+const MARK_PROPERTY = `debug.${TOOL}.saved`;
 
 export function adbPath(env: NodeJS.ProcessEnv): string {
   const sdk = findAndroidSdk(env);
@@ -209,14 +214,20 @@ export function createAdbTools(serial: string, options: { adb: string; exec?: Ex
     async resetPermissions() {
       await shell(['pm', 'reset-permissions']);
     },
+    async mark(value) {
+      await shell(['setprop', MARK_PROPERTY, value]);
+    },
+    async marked() {
+      return (await shell(['getprop', MARK_PROPERTY])).trim();
+    },
     async screen(pkg) {
-      const [boot, activities, app] = await Promise.all([
-        shell(['cat', '/proc/sys/kernel/random/boot_id']),
+      const [mark, activities, app] = await Promise.all([
+        tools.marked(),
         shell(['dumpsys', 'activity', 'activities']),
         pkg === null ? null : exec(options.adb, ['-s', serial, 'shell', deviceCommand(['pidof', pkg])]),
       ]);
       const front = parseResumedActivity(activities) ?? 'nothing in front';
-      return [boot.trim(), front, app?.stdout.trim() ?? ''].join(' ');
+      return [mark, front, app?.stdout.trim() ?? ''].join(' ');
     },
     now: () => new Date(),
     sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),

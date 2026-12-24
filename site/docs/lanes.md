@@ -186,8 +186,11 @@ npx agentlane park --on android
 
 The emulator saves what it is at, shuts down and goes back to the pool. The lane keeps its servers, its data and its other phones and browsers. The phone keeps its name and still counts as the lane's, so a call that names no phone still asks for one, and never reaches the one that is left. `status` says since when it has been put away.
 
-The next call that names it brings it back, such as `look --on android` or `exec --platform android`. It opens on the screen it was on, with the way to the lane's servers open again. If another lane used that emulator meanwhile, or the emulator didn't start from what it had saved, the phone comes back as `up` leaves it, with the app at its start. The answer then says so, because what was done by hand is lost, such as a sign-in. The pool lends an emulator that was put away only when no other free one fits.
+The next call that names it brings it back, such as `look --on android` or `exec --platform android`. It opens on the screen it was on, with the way to the lane's servers open again. The app runs the code it had, and hot reload no longer reaches it, because React Native takes that up again only when the app reloads. So after an edit, run `up --platform android`, which opens the app with the current code. The answer says so.
 
+If another lane used that emulator meanwhile, or the emulator didn't start from what it had saved, the phone comes back as `up` leaves it, with the app at its start. The answer then says so, because what was done by hand is lost, such as a sign-in. The pool lends an emulator that was put away only when no other free one fits.
+
+- **When Android restarts by itself.** An emulator does that now and then after it has loaded what it saved, mostly on a busy Mac, and the screen is lost. Each call on the phone in the first 10 minutes looks for it, and its answer says so with the command that opens the app again.
 - **While something uses the phone.** `park` refuses with exit 3, changes nothing and names what uses it: a command under `exec`, a `look --wait-for`, a flow, an `up`, or a recording.
 - **While it is away.** Nothing on the phone runs, so a background job, a timer or a download in the app stops until it is back.
 - **When the whole lane parks.** The phone stays away when the lane comes back, until a call names it.

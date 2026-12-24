@@ -1,5 +1,6 @@
-import { adbTools } from '../devices/adb.ts';
+import { adbTools, type AdbTools } from '../devices/adb.ts';
 import { CLI, TOOL } from '../name.ts';
+import { commandIn, upOptionsFor } from '../printed.ts';
 import { NoSuchApp, type ProjectPlatform } from '../project/config.ts';
 import { identityOf } from '../processes.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
@@ -28,6 +29,7 @@ import { deadHolder } from './park.ts';
 import { slimDevice } from './simulator.ts';
 import { sideBySide } from './turns.ts';
 import { reconnectPhone, up, UP_WAIT_MS, type UpOptions } from './up.ts';
+import { untilStarted, watchReturned } from './returned.ts';
 import { phoneCalled, settleWake, takeLane, type LaneEntry, type LaneWaker } from './wake.ts';
 
 type Say = (line: string) => void;
@@ -189,15 +191,13 @@ const SCREEN_WAIT_MS = 5000;
 const SCREEN_POLL_MS = 250;
 
 /** Whether the emulator shows what it showed as it was put away: its snapshot may not have been saved, or not have loaded. */
-async function showsAgain(deps: EnvDeps, row: Lane, { app, screen }: LanePark['restarts']): Promise<boolean> {
-  const serial = row.device?.serial;
-  if (screen === undefined || !serial) return false;
-  const adb = adbTools(deps, serial);
-  const until = deps.clock.now() + SCREEN_WAIT_MS;
+async function showsAgain({ clock }: EnvDeps, adb: AdbTools, { app, screen }: LanePark['restarts']): Promise<boolean> {
+  if (screen === undefined) return false;
+  const until = clock.now() + SCREEN_WAIT_MS;
   for (;;) {
     if ((await adb.screen(app).catch(() => null)) === screen) return true;
-    if (deps.clock.now() >= until) return false;
-    await deps.clock.sleep(SCREEN_POLL_MS);
+    if (clock.now() >= until) return false;
+    await clock.sleep(SCREEN_POLL_MS);
   }
 }
 
@@ -215,6 +215,14 @@ export function changedSince(park: LanePark, now: ClaimedDevice | null): string 
 /** What a caller hears of a phone that came back without the screen it had. */
 export function notAsItWas(name: string, why: string): string {
   return `${name} is back as up leaves it, not on the screen it was put away with, since ${why}. What was done on it by hand is lost, such as a sign-in: look at the screen before you go on`;
+}
+
+/**
+ * What a caller hears of an app that came back on its screen and loads its code from a bundler. React Native ends hot
+ * reload for good when the link to the bundler drops, shows nothing of it, and takes it up again only as the app reloads.
+ */
+function withOldCode(name: string, up: string): string {
+  return `${name} is back on the screen it had, running the code it had then. Hot reload doesn't reach it any more, so an edit made since, or from now on, doesn't show: ${up} opens the app with the code as it is now, at its start`;
 }
 
 /**
@@ -242,9 +250,16 @@ async function bringBackPhone(deps: EnvDeps, row: Lane, park: LanePark, say: Say
   }
   let why = changedSince(after, back.device);
   if (why === null) {
-    if (record?.reversed && record.reversed.length > 0) await reconnectPhone(deps, back, record);
-    if (device === null || (await showsAgain(deps, back, park.restarts))) return;
-    why = `${device.name} did not start from what it had saved`;
+    const bundled = record?.reversed && record.reversed.length > 0 ? await reconnectPhone(deps, back, record) : false;
+    if (device === null) return;
+    const adb = adbTools(deps, back.device?.serial ?? '');
+    if (await showsAgain(deps, adb, park.restarts)) {
+      watchReturned(state, back, await adb.marked(), deps.clock);
+      if (bundled) say(withOldCode(name, `${commandIn(wakeFolder(state, row))} up ${upOptionsFor(name)}`));
+      return;
+    }
+    why = `${device.name} did not start from what it had saved, or Android restarted right after`;
+    await untilStarted(adb, deps.clock);
   }
   if (record) await bringBackNamed(deps, { id: row.id, worktree: row.worktree }, name);
   say(notAsItWas(name, why));

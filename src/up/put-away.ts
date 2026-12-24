@@ -14,12 +14,16 @@ import { laneDir, readRowRecord, stillRuns } from './lane-files.ts';
 import { attemptId, bootedNow, deadHolder, type ParkDeps } from './park.ts';
 import { canPutAway, phoneUses } from './phone-use.ts';
 import { clearDeviceState } from './release.ts';
+import { endWatch } from './returned.ts';
 
 export type PutAway =
-  /** It was put away by this call, in `ms`. */
-  | { kind: 'put-away'; device: string; ms: number; notes: string[]; problems: string[] }
+  /** It was put away by this call, in `ms`; `saved` says whether its screen was read, to know it by when it is back. */
+  | { kind: 'put-away'; device: string; ms: number; saved: boolean; notes: string[]; problems: string[] }
   /** It was away already since `since`, by itself or with its `lane`. */
   | { kind: 'away'; with: 'itself' | 'lane'; since: number };
+
+const ANSWER_WAIT_MS = 5000;
+const ANSWER_POLL_MS = 250;
 
 const NOT_PUT_AWAY = 'it was not put away';
 
@@ -95,14 +99,24 @@ function inUse(lane: string, name: string, busy: readonly Busy[]): Refusal {
   );
 }
 
-/** What the emulator shows, to know it by once it is back; undefined when it can't be read, so that it counts as lost then. */
-async function screenOf(deps: ParkDeps, row: Lane, bundleId: string | null): Promise<string | undefined> {
+/**
+ * What the emulator shows, to know it by once it is back, with `mark` on it: an emulator that dies before it has saved
+ * starts from what it saved an earlier time, which can be the same app in front, further back. adb's link to an emulator
+ * can drop for a moment, so this asks for a while. Undefined when it can't be read, so that it counts as lost then.
+ */
+async function screenOf(deps: ParkDeps, row: Lane, bundleId: string | null, mark: string): Promise<string | undefined> {
   const serial = row.device?.serial;
   if (!serial) return undefined;
-  try {
-    return await adbTools(deps, serial).screen(bundleId);
-  } catch {
-    return undefined;
+  const adb = adbTools(deps, serial);
+  const until = deps.clock.now() + ANSWER_WAIT_MS;
+  for (;;) {
+    try {
+      await adb.mark(mark);
+      return await adb.screen(bundleId);
+    } catch {
+      if (deps.clock.now() >= until) return undefined;
+      await deps.clock.sleep(ANSWER_POLL_MS);
+    }
   }
 }
 
@@ -146,7 +160,7 @@ export async function putAway(deps: ParkDeps, registry: Registry, lane: Lane, sc
     const record = readRowRecord(laneDir(dir, row.id));
     const booted = bootedNow(deps.devices[device.platform], device.id) ?? true;
     const [shown] = await Promise.all([
-      booted ? screenOf(deps, held, record?.bundleId ?? null) : undefined,
+      booted ? screenOf(deps, held, record?.bundleId ?? null, attempt) : undefined,
       stopLaneEngine(dir, row.id, { processes: deps.processes }).catch((error: unknown) => {
         problems.push(messageOf(error));
       }),
@@ -165,6 +179,7 @@ export async function putAway(deps: ParkDeps, registry: Registry, lane: Lane, sc
       app: record?.bundleId ?? null,
       ...(shown === undefined ? {} : { screen: shown }),
     };
+    endWatch(dir, row.id);
     if (!registry.finishPark(ref, attempt, restarts, problems, notes)) {
       throw new Refusal(
         'lane-busy',
@@ -178,7 +193,7 @@ export async function putAway(deps: ParkDeps, registry: Registry, lane: Lane, sc
       registry.noteParkProblems(ref, [line]);
       problems.push(line);
     }
-    return { kind: 'put-away', device: pool, ms: deps.clock.now() - started, notes, problems };
+    return { kind: 'put-away', device: pool, ms: deps.clock.now() - started, saved: shown !== undefined, notes, problems };
   } catch (error) {
     registry.giveUp(ref, attempt, [`putting it away stopped partway: ${messageOf(error)}`]);
     throw error;

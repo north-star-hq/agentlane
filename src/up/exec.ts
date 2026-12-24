@@ -384,15 +384,20 @@ function takeHeldLane(deps: EnvDeps, seat: LaneSeat): Held | null {
  * 129 as a hung-up command would.
  */
 export async function execInLane(deps: EnvDeps, argv: readonly string[], options: ExecOptions = {}): Promise<number> {
-  const atEnd: (() => void)[] = [];
+  const atEnd: (() => Promise<void>)[] = [];
   try {
     return await runInLane(deps, argv, options, atEnd);
   } finally {
-    for (const end of atEnd) end();
+    for (const end of atEnd) await end();
   }
 }
 
-async function runInLane(deps: EnvDeps, argv: readonly string[], options: ExecOptions, atEnd: (() => void)[]): Promise<number> {
+async function runInLane(
+  deps: EnvDeps,
+  argv: readonly string[],
+  options: ExecOptions,
+  atEnd: (() => Promise<void>)[],
+): Promise<number> {
   const [command, ...args] = argv;
   if (command === undefined) throw new UsageError('exec needs a command', `${CLI} exec -- <command> [args...]`);
   const caller = callerOf(deps);
