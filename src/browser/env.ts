@@ -57,6 +57,8 @@ export interface BrowserSetting {
   on: string | null;
   /** Whether it was added beside its lane's own browser. */
   beside: boolean;
+  /** Which website of the config's `apps` it was added for; null where none was named. */
+  app?: string | null;
 }
 
 /** Marks a driver call as the toolkit's own. It keeps a sign-in itself where it closes a browser, so the wrapper doesn't. */
@@ -85,6 +87,8 @@ export interface Shim {
   paths: Pick<BrowserPaths, 'dir' | 'keptLogin'>;
   /** Whether a command that closes the browser keeps its sign-in for the next one. */
   keepsLogin: boolean;
+  /** As `BrowserSetting` has it. */
+  app?: string | null | undefined;
 }
 
 function keepLogin({ keepsLogin, paths }: Shim, open: string, save: string): string {
@@ -101,8 +105,9 @@ fi
 }
 
 /** Playwright's tab commands all act on one current tab, also across the contexts that `--isolated-context` keeps apart. */
-function oneCurrentTab(): string {
-  return `${TOOL}: the tabs of one browser share one current tab, whatever their context, and every command acts on that tab. For a second signed-in user, open a second browser under a name of its own: ${commandAnywhere()} up --platform web --on <name>`;
+function oneCurrentTab({ app }: Shim): string {
+  const another = app ? `--on <name> --app ${app}` : '--platform web --on <name>';
+  return `${TOOL}: the tabs of one browser share one current tab, whatever their context, and every command acts on that tab. For a second signed-in user, open a second browser under a name of its own: ${commandAnywhere()} up ${another}`;
 }
 
 /**
@@ -127,7 +132,7 @@ for arg in "$@"; do
   case "$arg" in
     -s=*|--session=*) session=\${arg#*=} ;;
     -s|--session) named=1 ;;
-    --isolated-context|--isolated-context=*) printf '%s\\n' ${shellQuote(oneCurrentTab())} >&2 ;;
+    --isolated-context|--isolated-context=*) printf '%s\\n' ${shellQuote(oneCurrentTab(shim))} >&2 ;;
     kill-all)
       echo "${TOOL}: playwright-cli kill-all stops every Playwright browser on this Mac, other lanes' too. Run playwright-cli close-all: it closes this lane's sessions." >&2
       exit 2 ;;
@@ -210,7 +215,8 @@ function writeExecutable(file: string, content: string): void {
  */
 export function writeDriverFiles(setting: BrowserSetting, laneId: string): string {
   const { paths, install, browser } = setting;
-  const shim: Shim = { cli: install.cli, lane: laneId, session: browser.session, paths, keepsLogin: setting.on !== null };
+  const { session } = browser;
+  const shim: Shim = { cli: install.cli, lane: laneId, session, paths, keepsLogin: setting.on !== null, app: setting.app };
   for (const dir of [paths.dir, paths.bin, paths.output, paths.evidence]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   writeFile(path.join(paths.bin, BROWSERS_RECORD), browsersRecord(install), 0o600);
   if (browser.driver === 'playwright') {

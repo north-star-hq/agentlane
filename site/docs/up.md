@@ -162,7 +162,7 @@ An env file that git ignores isn't in a fresh worktree. When another worktree ha
 
 ## Choosing a platform
 
-`--platform` picks `ios`, `android` or `web`. Without it, `up` uses `app.platform` from the config, or `web` when the config declares only a web app. In a config with [`apps`](config.md#apps), `up` opens the first app listed, and `--platform` the only app that can run there. When several can, `up` starts nothing and names them. When none can, it says which line in the config lets one. Several platforms with commas [come up side by side](#a-second-phone-in-the-same-lane). What the lane has already stays: `up --platform web` after `up --platform ios` keeps the simulator and adds the browser.
+`--platform` picks `ios`, `android` or `web`. Without it, `up` uses `app.platform` from the config, or `web` when the config declares only a web app. In a config with [`apps`](config.md#apps), `up` opens the first app listed, and `--platform` the only app that can run there. When several can, `up` starts nothing and prints the command for each, such as `up --on admin`. When none can, it says which line in the config lets one. Several platforms with commas [come up side by side](#a-second-phone-in-the-same-lane). What the lane has already stays: `up --platform web` after `up --platform ios` keeps the simulator and adds the browser.
 
 ```sh
 npx agentlane up --platform android
@@ -182,7 +182,7 @@ npx agentlane up --platform android    # an Android phone beside it
 
 The Android phone gets the app installed, launched and signed in. It uses the lane's servers and data, so what you add on one phone shows on the other. The iPhone keeps running, no healthy server restarts and no resource's `create` runs again. Your `setup` hook does run, as on every `up`, since a platform may need an install of its own. `--no-setup` skips it.
 
-- **Names.** A phone goes by its platform, `ios` or `android`, and the browser is `web`. In a project with [`apps`](config.md#apps) each goes by its app's name. To give one another name, pass it with the platform: `up --platform ios --on tablet`. `up --on tablet` brings that one up again later. A name the lane doesn't have is refused unless you say what it is, since it may be a typo.
+- **Names.** A phone goes by its platform, `ios` or `android`, and the browser is `web`. In a project with [`apps`](config.md#apps) each goes by its app's name. To give one another name, pass it with the platform, `up --platform ios --on tablet`, or with the app where there are `apps`, `up --on seller --app shop`. `up --on tablet` brings that one up again later. A name the lane doesn't have is refused unless you say what it is, since it may be a typo.
 - **Your hooks.** Each hook runs for one phone, and gets that phone's `AGENTLANE_DEVICE`, `AGENTLANE_PLATFORM` and `ANDROID_SERIAL`, and its name in [`AGENTLANE_ON`](environment.md#only-in-some-commands). An iPhone's hook gets an `ANDROID_SERIAL` that no phone has, so Gradle's device tasks can't reach another lane's emulator from it.
 - **No room.** When there is room for one of two, the first one named gets it. When the pool or the memory budget is full, `up` refuses at once and says what uses the room. It doesn't wait, and the lane and its other phone stay as they were.
 - **A step that fails.** The phone that was joining stays in the lane, and the next `up --platform android` goes on from there. The first phone and the servers aren't touched. `release --on android` gives the new one back. An emulator that never boots is given back at once.
@@ -190,7 +190,7 @@ The Android phone gets the app installed, launched and signed in. It uses the la
 - **Two at once.** `up --platform ios,android` brings up both side by side, in a new lane or one that has either. The setup hook runs once, with the variables of the first one named, and the servers and data are started once. If a phone needs an install of its own, have the hook do it for both, or bring them up one after the other. When one phone fails, the other stays up, also in a lane that was parked, and `up` says which is ready and how to try the other again. When both are refused before a build, a lane that this `up` made goes too. The exports it prints are the ones both share, so `AGENTLANE_DEVICE` isn't among them, also when only one phone is ready. Two separate calls may bring up a phone each at the same time too. The second one's `setup` hook then waits while the first builds, since a fresh install could take away what the build reads.
 - **Given back meanwhile.** When a phone is given back while its `up` still runs, that `up` stops there and says so. It does nothing more on the phone, which another lane may have by then.
 
-A second browser works the same way, for [two signed-in users](browsers.md#two-signed-in-users) of one website: `up --platform web --on seller`. It starts signed out unless you add `--signin`.
+A second browser works the same way, for [two signed-in users](browsers.md#two-signed-in-users) of one website: `up --platform web --on seller`, or `up --on seller --app shop` in a project with `apps`. It starts signed out unless you add `--signin`.
 
 Lines about one phone start with its name once the lane has another. [What a lane holds](lanes.md#several-phones-and-browsers) says how they live and end together, and [`doctor`](doctor.md#a-lane-with-several-phones) checks them all.
 
@@ -214,7 +214,7 @@ npx agentlane exec -- pnpm test
 It runs the preflight with only the checks that need no device or browser, the preconditions that name no platform, setup, the `shared` step with the shared services the resources need, the resources, and doctor. It claims no device, browser or port, and builds, starts and launches nothing. The commands then run under `exec`, which gives them the resources' values.
 
 - A project that declares no resources is refused, since there is no data to bring up.
-- `--no-app` can't be used with `--platform`, `--on`, `--no-cache`, `--refresh-cache` or `--timeout`, since it builds nothing and waits for no simulator.
+- `--no-app` can't be used with `--platform`, `--on`, `--app`, `--no-cache`, `--refresh-cache` or `--timeout`, since it builds nothing and waits for no simulator.
 - In a folder whose lane already has the app, `--no-app` is refused, and `exec`, with or without `--no-app`, gives the command the resources' values there.
 - A plain `up` later in the same folder adds the app to the lane, with the same data.
 

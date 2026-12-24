@@ -115,10 +115,16 @@ function servicesOf(config: ProjectConfig, up: UpFor): ServiceConfig[] {
   return viewOrNull(config, up)?.services ?? servicesFor(withoutApp(config), [up.platform]);
 }
 
+/** The services that phone apps of the config's `apps` load from. */
+export function appBundlers({ apps }: ProjectConfig): string[] {
+  return [...new Set(apps.flatMap(app => app.baseApp?.bundler ?? []))];
+}
+
 /**
  * What a lane up for `ups` runs and has: what each of them needs, by the config it was brought up with, and the resources
  * of `config`, the one at hand. Given what the lane `has`, one that isn't up counts only for what is there already, so a
- * phone whose `up` failed or still runs leaves the lane and the others as they are. A service that two configs name is one.
+ * phone whose `up` failed or still runs leaves the lane and the others as they are. One that was given back no longer
+ * counts for the bundler of its app. A service that two configs name is one.
  */
 export function laneNeeds(config: ProjectConfig, ups: readonly Counted[], has?: LaneHas): LaneNeeds {
   const configs = new Map([[config.file, config]]);
@@ -138,7 +144,8 @@ export function laneNeeds(config: ProjectConfig, ups: readonly Counted[], has?: 
     if (!from) continue;
     configs.set(from.file, from);
     const whole = !has || up.name === has.about || (up.standing ?? 'ready') === 'ready';
-    const all = servicesOf(from, up);
+    const left = up.standing === 'gone' ? appBundlers(from) : [];
+    const all = servicesOf(from, up).filter(s => !left.includes(s.name));
     const there = up.standing === 'put away' ? has?.running : has?.services;
     const counted = whole ? all : all.filter(s => there?.includes(s.name));
     for (const service of counted) if (!services.has(service.name)) services.set(service.name, service);
@@ -199,7 +206,7 @@ export function laneConfig(config: ProjectConfig, record: UpRecord | null): Proj
  * The lane and the config as one of its servers has them in its environment, or its data for a `service` of null. Of the
  * lane's phones it is told of the one that needs it, or of the lane's only one, and of none when several need it, since it
  * serves them all. A lane that has everything on its own row is as it is, and the config is `config`, the one at hand,
- * unless the server is of another's.
+ * unless the server is of another's. It names none of `apps`, whichever of them the lane has now.
  */
 export function forServer<L extends LaneInfo>(
   { lane, config, ups, screens }: { lane: L; config: ProjectConfig; ups: readonly LaneUp[]; screens: readonly LaneScreen[] },
@@ -214,7 +221,8 @@ export function forServer<L extends LaneInfo>(
   };
   if (screens.every(s => s.own)) {
     const known = service === null || config.allServices.some(s => isDeepStrictEqual(s, service));
-    return { lane, config: known ? config : (viewAt(config, ups.find(needs) ?? null) ?? config) };
+    const goesBy = known ? config : (viewAt(config, ups.find(needs) ?? null) ?? config);
+    return { lane, config: { ...goesBy, appName: null } };
   }
   const usual = (web: boolean) => {
     const some = there.filter(up => (up.platform === WEB_PLATFORM) === web);
@@ -229,7 +237,7 @@ export function forServer<L extends LaneInfo>(
   const seen = held?.own ? lane : { ...lane, device: held?.row.device ?? null, ports: [...servers, ...(held?.row.ports ?? [])] };
   return {
     lane: seen,
-    config: { ...(viewAt(config, lead) ?? withoutApp(config)), web: viewAt(config, site)?.web ?? null },
+    config: { ...(viewAt(config, lead) ?? withoutApp(config)), appName: null, web: viewAt(config, site)?.web ?? null },
   };
 }
 

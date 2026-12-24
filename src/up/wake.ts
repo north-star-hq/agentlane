@@ -12,6 +12,7 @@ import { NotClaimed, Refusal } from '../registry/refusal.ts';
 import { Registry } from '../registry/registry.ts';
 import { describeRow, notedTie } from '../registry/screens.ts';
 import type { Lane } from '../registry/types.ts';
+import { GoneApp } from './aim.ts';
 import { attemptId, deadHolder } from './park.ts';
 import { upForParked, upForRow, upNamed } from './up-command.ts';
 
@@ -191,6 +192,9 @@ export async function enterLane(
       failure = error;
     }
     settleWake(entry, handle, failure);
+    if (failure instanceof GoneApp) {
+      throw new DriverError(`could not bring ${handle.what} back: ${failure.problem}`, failure.fix);
+    }
     if (failure !== null) {
       throw new DriverError(
         `could not bring ${handle.what} back: ${messageOf(failure)}`,

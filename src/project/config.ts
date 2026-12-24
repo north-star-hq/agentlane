@@ -602,15 +602,18 @@ function resolveApp(base: AppConfig, platformApps: Partial<Record<Platform, Plat
   };
 }
 
+/** Whether a service is a bundler that only other apps of `apps` than this view's load from. */
+export function isOthersBundler({ apps, baseApp, web }: ProjectConfig, service: string): boolean {
+  return service !== baseApp?.bundler && service !== web?.service && apps.some(app => app.baseApp?.bundler === service);
+}
+
 /**
  * The services this view's apps need on `platforms`: every one that isn't for other platforms only, and isn't a bundler
  * that only other apps of `apps` use.
  */
 export function servicesFor(config: ProjectConfig, platforms: readonly ProjectPlatform[]): ServiceConfig[] {
-  const own = [config.baseApp?.bundler, config.web?.service];
-  const others = new Set(config.apps.map(app => app.baseApp?.bundler).filter(name => !own.includes(name)));
   return config.allServices.filter(
-    s => !others.has(s.name) && (s.platforms === null || s.platforms.some(p => platforms.includes(p))),
+    s => !isOthersBundler(config, s.name) && (s.platforms === null || s.platforms.some(p => platforms.includes(p))),
   );
 }
 
@@ -643,17 +646,29 @@ const names = (apps: readonly ProjectApp[]) => listed(apps.map(app => app.name))
 
 /** What a refusal over the config's apps says to run: a plain `up`, and what that brings up. */
 function plainUp({ apps }: ProjectConfig): string {
-  const [first, second] = apps;
-  const other = second ? `; or name another: ${CLI} up --on ${second.name}` : '';
-  return `run ${CLI} up with no --platform, which brings up ${first?.name ?? ''}, the first app listed${other}`;
+  return `run ${CLI} up with no --platform, which brings up ${apps[0]?.name ?? ''}, the first app listed`;
 }
 
-/** What a refusal over an app that isn't there says to run: the only app for `platform`, else a plain `up`. */
+/**
+ * The `up` for each of `apps`, for a call that has to say which it means: on `platform`, and under the name `on` when the
+ * call gave its phone or browser one.
+ */
+export function upEach(apps: readonly ProjectApp[], platform?: ProjectPlatform, on?: string): string {
+  const ups = apps.map(app => {
+    const elsewhere = platform !== undefined && platform !== ownPlatform(app) ? ` --platform ${platform}` : '';
+    return `${CLI} up${elsewhere} --on ${on ?? app.name}${on === undefined ? '' : ` --app ${app.name}`}`;
+  });
+  return ups.join(', or ');
+}
+
+/** What a refusal over an app that isn't there says to run: an `up` for those that run on `platform`, else a plain one. */
 function upInstead(config: ProjectConfig, platform: ProjectPlatform | undefined): string {
-  const [fit, ...others] = platform === undefined ? [] : appsOn(config, platform);
-  return platform !== undefined && fit && others.length === 0
-    ? `run ${CLI} up --platform ${platform}, which brings up ${fit.name}`
-    : plainUp(config);
+  const fit = platform === undefined ? [] : config.apps.filter(app => canRun(config, app, platform));
+  const [only, ...others] = fit;
+  if (platform === undefined || !only) return plainUp(config);
+  return others.length === 0
+    ? `run ${CLI} up --platform ${platform}, which brings up ${only.name}`
+    : `run ${upEach(fit, platform)}`;
 }
 
 /** What a refusal says when phone apps are for the other platform only: the line that says one runs on `platform` too. */
@@ -670,18 +685,25 @@ export function runsOn({ web, baseApp, platformApps }: ProjectApp, platform: Pro
   return baseApp?.platform === platform || platformApps[platform] !== undefined;
 }
 
-/** The apps of `apps` that can run on `platform`; a phone app can't where its bundler's platforms leave it out. */
-function appsOn(config: ProjectConfig, platform: ProjectPlatform): ProjectApp[] {
-  const kind = config.apps.filter(app => runsOn(app, platform));
-  const able = kind.filter(({ baseApp }) => {
-    const bundler = config.allServices.find(s => s.name === baseApp?.bundler);
-    return !bundler?.platforms || bundler.platforms.includes(platform);
-  });
-  return able.length > 0 ? able : kind.slice(0, 1);
+/** Whether `app` can run on `platform`: a phone app that runs there can't where its bundler's platforms leave it out. */
+function canRun({ allServices }: ProjectConfig, app: ProjectApp, platform: ProjectPlatform): boolean {
+  const bundler = allServices.find(s => s.name === app.baseApp?.bundler);
+  return runsOn(app, platform) && (!bundler?.platforms || bundler.platforms.includes(platform));
 }
 
-function viewOfApp(config: ProjectConfig, { name, ...own }: ProjectApp, platform?: ProjectPlatform): PlatformConfig {
-  return onPlatform({ ...config, ...own, appName: name }, platform ?? own.baseApp?.platform ?? WEB_PLATFORM);
+/** The apps of `apps` that can run on `platform`, or without any the first that is for it, whose refusal says what is wrong. */
+function appsOn(config: ProjectConfig, platform: ProjectPlatform): ProjectApp[] {
+  const able = config.apps.filter(app => canRun(config, app, platform));
+  return able.length > 0 ? able : config.apps.filter(app => runsOn(app, platform)).slice(0, 1);
+}
+
+/** The platform an app of `apps` is opened on when none is named. */
+function ownPlatform({ baseApp }: Pick<ProjectApp, 'baseApp'>): ProjectPlatform {
+  return baseApp?.platform ?? WEB_PLATFORM;
+}
+
+function viewOfApp(config: ProjectConfig, { name, ...own }: ProjectApp, platform = ownPlatform(own)): PlatformConfig {
+  return onPlatform({ ...config, ...own, appName: name }, platform);
 }
 
 /** The config as `up` sees it for one app of its `apps`, on `platform` or on the app's own. */
@@ -708,16 +730,17 @@ export function forApp(config: ProjectConfig, name: string, platform?: ProjectPl
 
 /**
  * The config as `up` sees it for one platform: app.ios or app.android replace the app's fields they name. A platform
- * the config declares no app for is refused, and so is one that several apps of its `apps` can run on.
+ * the config declares no app for is refused, and so is one that several apps of its `apps` can run on. `on` is the name
+ * the call gave its phone or browser, for the refusal to repeat.
  */
-export function forPlatform(config: ProjectConfig, platform: ProjectPlatform): PlatformConfig {
+export function forPlatform(config: ProjectConfig, platform: ProjectPlatform, on?: string): PlatformConfig {
   if (config.apps.length === 0) return onPlatform(config, platform);
   const [app, ...others] = appsOn(config, platform);
   if (app && others.length === 0) return viewOfApp(config, app, platform);
   if (app) {
     throw new NoSuchApp(
       `${platform} fits several apps in ${config.file}, ${names([app, ...others])}`,
-      plainUp(config),
+      `run ${upEach([app, ...others], platform, on)}`,
       NOTHING_STARTED,
     );
   }

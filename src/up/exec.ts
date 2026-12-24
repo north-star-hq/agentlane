@@ -17,6 +17,7 @@ import { isPhone, needsNames } from '../driver/choose.ts';
 import { RUNNER_TOKEN_ENV } from '../driver/maestro-child.ts';
 import {
   APP_ENV,
+  APP_NAME_ENV,
   DEVICES_ENV,
   endingLane,
   evidenceDir,
@@ -29,7 +30,7 @@ import {
 import { CLI, envName, TOOL } from '../name.ts';
 import { aimOn, oneCall, upIt } from '../printed.ts';
 import type { MobileConfig, ProjectConfig, ProjectPlatform } from '../project/config.ts';
-import { asMobile, findProjectConfig, loadLaneConfig } from '../project/config.ts';
+import { asMobile, findProjectConfig, loadLaneConfig, loadProjectConfig, upEach } from '../project/config.ts';
 import { PROJECT_PLATFORMS } from '../project/schema.ts';
 import type { ProcessInfo, Standing } from '../processes.ts';
 import { describeOwner, resolveOwner, sessionChain } from '../registry/owner.ts';
@@ -42,7 +43,18 @@ import { resolveFolder } from '../registry-cli.ts';
 import type { LanePark } from '../registry/parks.ts';
 import type { ClaimedDevice, Lane, LaneRef } from '../registry/types.ts';
 import type { ServiceSystem } from '../services/system.ts';
-import { laneDir, laneUpFor, readRowRecord, readUpRecord, unwrittenConfig, upPlatforms, type UpRecord } from './lane-files.ts';
+import { goneFrom } from './aim.ts';
+import {
+  configOf,
+  laneDir,
+  laneUpFor,
+  ownPlatforms,
+  readRowRecord,
+  readUpRecord,
+  unwrittenConfig,
+  upPlatforms,
+  type UpRecord,
+} from './lane-files.ts';
 import { laneServices } from './lane-services.ts';
 import type { EnvDeps } from './deps.ts';
 import { reversePorts } from './doctor.ts';
@@ -92,6 +104,49 @@ function lenientConfig(
   } catch (error) {
     return withoutConfig((error as Error).message, log);
   }
+}
+
+/** A project's config; null where it can't be read, which the commands that need one say. */
+function configAt(file: string): ProjectConfig | null {
+  try {
+    return loadProjectConfig(file);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Says of each phone and browser the command gets, one it named or the only one of its kind, that its app has left the
+ * config: the command then goes without what the config says of it. Costs a project without `apps` nothing.
+ */
+function sayGone(
+  state: string,
+  config: ProjectConfig | null,
+  { screens, openPhones, openBrowsers }: CommandLane,
+  named: LaneScreen | null,
+  log: (line: string) => void,
+): void {
+  if (config === null || config.apps.length === 0) return;
+  const given = screens.filter(s => s.state === 'running' && (isPhone(s) ? openPhones : openBrowsers).length === 0);
+  for (const screen of named ? [named] : given) {
+    const { row, platform, own, name } = screen;
+    const record = readRowRecord(laneDir(state, row.id));
+    if (record === null || (own && 'platforms' in record && !ownPlatforms(record).includes(platform))) continue;
+    const file = configOf(record, platform);
+    const its = file === config.file ? config : configAt(file);
+    const gone = its && goneFrom(its, screen);
+    if (!gone) continue;
+    log(`${TOOL} exec: ${name} is up, but ${gone.problem}, so the command goes without its app's own values`);
+    log(`to fix: ${gone.fix}`);
+  }
+}
+
+/** The `up` for what a command names that is an app of the project's `apps`; null where it names none. */
+function upForApps(cwd: string, on: readonly string[]): string | null {
+  const names = on.filter(name => !PROJECT_PLATFORMS.some(p => p === name));
+  const file = names.length === 0 ? null : findProjectConfig(cwd);
+  const apps = file === null ? [] : (configAt(file)?.apps ?? []).filter(app => names.includes(app.name));
+  return apps.length === 0 ? null : upEach(apps);
 }
 
 /**
@@ -490,9 +545,10 @@ async function execute(
   }
   if (!held) {
     const wanted = PROJECT_PLATFORMS.find(p => on.includes(p));
+    const up = upForApps(deps.cwd, on) ?? `${CLI} up${wanted === undefined ? '' : ` --platform ${wanted}`}`;
     throw new NotClaimed(
       `${describeOwner(owner)} holds no lane in ${folder.worktree}`,
-      `${CLI} up${wanted === undefined ? '' : ` --platform ${wanted}`}${on.length === 0 ? '' : '   (--on takes a phone or browser the lane has), then call again'}`,
+      `${up}${on.length === 0 ? '' : '   (--on takes a phone or browser the lane has), then call again'}`,
     );
   }
   const unwritten = unwrittenConfig(readUpRecord(laneDir(state, held.lane.id)), deps.system);
@@ -619,6 +675,7 @@ async function execFor(deps: EnvDeps, entered: Entered, aim: Aim, together: Toge
     ? withoutConfig(inside ? unwritten.found : `${unwritten.found}. To fix: ${unwritten.fix}`, deps.log)
     : lenientConfig(seen.config ?? findProjectConfig(deps.cwd), seen, deps.log);
   const outerRun = insideRun(deps, lane);
+  if (!inside && outerRun === null) sayGone(state, config, seen, aim.screen, deps.log);
   const checked = {
     lane: phone ? lane : { ...lane, device: kept[0]?.row.device ?? null },
     config: config && names && !aim.screen ? { ...config, services: laneServices(config, laneUpFor(record)) } : config,
@@ -642,6 +699,8 @@ async function execFor(deps: EnvDeps, entered: Entered, aim: Aim, together: Toge
   let env = laneEnvironment(callers, lane, config, dir, tools);
   if (seen.openPhones.length > 0) env = { ...env, ...noPhoneVariables(screens, lane) };
   if (seen.openPhones.length > 1 && !aim.screen) env = without(env, [envName('PLATFORM')]);
+  const { openPhones, openBrowsers } = seen;
+  if (!aim.screen && (phone ? openPhones : [...openPhones, ...openBrowsers]).length > 0) env = without(env, [APP_NAME_ENV]);
   if (!phone) env = without(env, [RUNNER_TOKEN_ENV]);
   if (on !== null && aim.screen) env = { ...env, [ON_ENV]: on, [envName('PLATFORM')]: aim.screen.platform };
   if (seen.openPhones.length + seen.openBrowsers.length > 0) env[EXEC_CALL_ENV] = `${call.start}\n${call.command}`;
