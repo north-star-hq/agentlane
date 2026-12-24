@@ -341,7 +341,7 @@ function assertPhonesClean(s: Several, how: string, kept: readonly string[] = []
 }
 
 test('a phone added by name shares the lane, counts in the pool and the budget, and asking for it again gives the same one', async () => {
-  const w = world({ memoryBudgetMb: 12_000 });
+  const w = world({ memoryBudgetMb: 13_000 });
   try {
     const owner = w.procs.owner();
     const registry = w.registry();
@@ -385,7 +385,7 @@ test('a phone added by name shares the lane, counts in the pool and the budget, 
       (error: unknown) =>
         error instanceof Refusal &&
         error.code === 'pool-busy' &&
-        error.message.includes('11.4 GB of the 12 GB memory budget in use') &&
+        error.message.includes('12.5 GB of the 13 GB memory budget in use') &&
         error.message.includes(`android of lane ${lane.id}`) &&
         error.message.includes('release --on android'),
     );

@@ -6,6 +6,7 @@ import { test, type TestContext } from 'node:test';
 import type { DeviceBackend } from '../../src/devices/backend.ts';
 import { DeviceBackendError, TemplateUnfit } from '../../src/devices/backend.ts';
 import { guard } from '../../src/plugin/guard.ts';
+import { DEVICE_MEMORY_MB } from '../../src/registry/config.ts';
 import { ownerKey } from '../../src/registry/owner.ts';
 import { configPath, databasePath } from '../../src/registry/paths.ts';
 import { reportPrunable } from '../../src/registry/prune.ts';
@@ -254,7 +255,7 @@ test('a lane or run that needs the place or the memory of a template being made 
     { why: 'the memory budget', config: { memoryBudgetMb: 8000 }, next: w => take(w, 'b', { boot: true }) },
     {
       why: 'the memory budget, for an emulator',
-      config: { memoryBudgetMb: 8000 },
+      config: { memoryBudgetMb: DEVICE_MEMORY_MB.ios + DEVICE_MEMORY_MB.android },
       next: w => take(w, 'b', { device: { platform: 'android' } }),
     },
     {
@@ -317,7 +318,7 @@ test('a template that gives way keeps its place and its memory until its simulat
     },
     {
       why: 'the memory budget, for an emulator',
-      config: { memoryBudgetMb: 8000 },
+      config: { memoryBudgetMb: DEVICE_MEMORY_MB.ios + DEVICE_MEMORY_MB.android },
       next: w => assert.rejects(take(w, 'b', { device: { platform: 'android' } }), /no pool emulator is free/),
     },
     {

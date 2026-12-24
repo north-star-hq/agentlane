@@ -62,3 +62,11 @@ export async function requireInstalled(tools: SimTools, udid: string, bundleId: 
     );
   }
 }
+
+/** What `pm list packages` or `pm path` prints, without the `package:` before each. */
+export function parsePackages(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map(line => /^package:(.+)$/.exec(line.trim())?.[1])
+    .filter((p): p is string => p !== undefined && p !== '');
+}

@@ -20,7 +20,11 @@ export interface RegistryConfig {
 export const HOUR_MS = 3_600_000;
 export const MINUTE_MS = 60_000;
 
-export const DEVICE_MEMORY_MB: Readonly<Record<Platform, number>> = { ios: 4000, android: 3400 };
+/** What each platform's device counts for until it is measured. For Android that is the emulator agentlane starts on a Mac. */
+export const DEVICE_MEMORY_MB: Readonly<Record<Platform, number>> = { ios: 4000, android: 4500 };
+
+/** What an emulator with the memory it chooses itself and every preinstalled app on counts for, once it runs. */
+export const STOCK_EMULATOR_MB = 6500;
 
 export const EMULATOR_PORTS: PortBlock = { first: 5554, last: 5585 };
 export const EMULATOR_SERVICE = 'emulator';
@@ -86,14 +90,14 @@ export function parseConfig(raw: unknown, source: string): RegistryConfig {
   const emulatorPoolSize = count('emulatorPoolSize', DEFAULT_CONFIG.emulatorPoolSize);
   let memoryBudgetMb = DEFAULT_CONFIG.memoryBudgetMb;
   if (raw.memoryBudgetGB !== undefined) {
-    const oneDevice = Math.max(...Object.values(DEVICE_MEMORY_MB)) / 1000;
-    if (typeof raw.memoryBudgetGB !== 'number' || !(raw.memoryBudgetGB >= oneDevice)) {
+    const oneSimulator = DEVICE_MEMORY_MB.ios / 1000;
+    if (typeof raw.memoryBudgetGB !== 'number' || !(raw.memoryBudgetGB >= oneSimulator)) {
       throw bad(
-        `memoryBudgetGB must be a number of at least ${String(oneDevice)} (one simulator)`,
+        `memoryBudgetGB must be a number of at least ${String(oneSimulator)} (one simulator)`,
         `set "memoryBudgetGB": ${String(DEFAULT_CONFIG.memoryBudgetMb / 1000)} (the default)`,
       );
     }
-    memoryBudgetMb = Math.round(raw.memoryBudgetGB * 1000);
+    memoryBudgetMb = Math.max(Math.round(raw.memoryBudgetGB * 1000), ...Object.values(DEVICE_MEMORY_MB));
   }
   let parkMs = DEFAULT_CONFIG.parkMs;
   if (raw.parkMinutes !== undefined) {

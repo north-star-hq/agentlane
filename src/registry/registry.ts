@@ -1598,7 +1598,7 @@ export class Registry {
    */
   private async ready(
     backend: DeviceBackend,
-    { prepare, measure }: Pick<DeviceRequest, 'prepare' | 'measure'>,
+    { prepare, measure, stock, settle }: Pick<DeviceRequest, 'prepare' | 'measure' | 'stock' | 'settle'>,
     boots: boolean,
     lane: Lane,
     created: boolean,
@@ -1622,9 +1622,12 @@ export class Registry {
           this.onWait({ slowBoot });
         },
         held: () => this.holds(lane, id),
+        stock: stock?.(lane) ?? false,
       });
       this.step('claim:booted');
       if (measure) this.countDevice(id, await measure(id));
+      else if (backend.measure) this.countDevice(id, backend.measure(id));
+      if (settle) progress.notes.push(...(await settle(lane)));
     } catch (error) {
       const lost = this.lostDevice(lane, lane.device);
       if (lost) throw lost;

@@ -15,9 +15,9 @@ import {
   SLIMMABLE,
   usedFeatures,
   type FeatureUse,
-  type Keep,
   type SlimPlan,
 } from '../devices/slim.ts';
+import { isKeepName, type KeepAny } from '../devices/slim-android.ts';
 import type { SimTools } from '../devices/tools.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { findProjectConfig, loadProjectConfig, runsOn, type ProjectConfig } from '../project/config.ts';
@@ -26,7 +26,7 @@ import type { DeviceMemory } from '../registry/memory.ts';
 import { NotClaimed } from '../registry/refusal.ts';
 import { readLane } from '../registry/registry.ts';
 import { notedTie } from '../registry/screens.ts';
-import type { ClaimedDevice, DeviceRequest } from '../registry/types.ts';
+import type { ClaimedDevice, DeviceRequest, Lane } from '../registry/types.ts';
 import { laneDir } from './lane-files.ts';
 
 function writeJson(file: string, value: unknown): void {
@@ -70,8 +70,8 @@ function keepFile(dir: string): string {
   return path.join(dir, 'simulator-keep.json');
 }
 
-/** Records what `claim --keep` named, for the lane's simulator to keep each time the lane gets one. */
-function writeLaneKeep(dir: string, keep: Keep): void {
+/** Records what `claim --keep` named, for the lane's device to keep each time the lane gets one. */
+function writeLaneKeep(dir: string, keep: KeepAny): void {
   writeJson(keepFile(dir), keep);
 }
 
@@ -80,10 +80,10 @@ function claimedConfigFile(dir: string): string {
   return path.join(dir, 'simulator-config.json');
 }
 
-function laneKeep(dir: string): Keep {
+function laneKeep(dir: string): KeepAny {
   const raw = readJson(keepFile(dir));
   if (raw === 'all') return raw;
-  return Array.isArray(raw) ? raw.filter((f): f is string => typeof f === 'string').filter(isFeature) : [];
+  return Array.isArray(raw) ? raw.filter((f): f is string => typeof f === 'string').filter(isKeepName) : [];
 }
 
 export interface SlimSource {
@@ -91,6 +91,16 @@ export interface SlimSource {
   /** The id of the lane's row that holds the simulator: its own, or one beside it, which keeps what the lane's does. */
   lane: string;
   config: ProjectConfig | null;
+}
+
+/** What the project's config and the lane's `claim --keep` name between them. */
+export function keepsOf({ state, lane, config }: SlimSource): KeepAny {
+  const beside = notedTie(state, lane);
+  const keeps = [
+    config?.simulator.keep ?? [],
+    ...[lane, ...(beside ? [beside.lane] : [])].map(id => laneKeep(laneDir(state, id))),
+  ];
+  return keeps.includes('all') ? 'all' : keeps.flatMap(k => (k === 'all' ? [] : k));
 }
 
 /** The bundle id on iOS of the app this view is for, whatever platform it is on, else of the first app of `apps` for iOS. */
@@ -106,12 +116,11 @@ function iosBundleId(config: ProjectConfig | null): string | null {
 export function slimPlan(source: SlimSource, runtime: string, uses?: readonly FeatureUse[]): SlimPlan {
   const { state, lane, config } = source;
   const dir = laneDir(state, lane);
-  const beside = notedTie(state, lane);
-  const keeps = [config?.simulator.keep ?? [], laneKeep(dir), ...(beside ? [laneKeep(laneDir(state, beside.lane))] : [])];
+  const keep = keepsOf(source);
   const bundleId = iosBundleId(config);
   const read = uses ?? (bundleId === null ? undefined : laneUses(dir, bundleId));
   const guess = read === undefined && bundleId !== null ? parseUses(readJson(lastSeenFile(state, bundleId))) : undefined;
-  return planSlim(runtime, keeps.includes('all') ? 'all' : keeps.flatMap(k => (k === 'all' ? [] : k)), read ?? [], guess);
+  return planSlim(runtime, keep === 'all' ? keep : keep.filter(isFeature), read ?? [], guess);
 }
 
 /** The features the app in `bundle` uses; undefined when the bundle can't be read. */
@@ -155,7 +164,7 @@ export async function leaveOff(sim: SimTools, udid: string, plan: SlimPlan): Pro
   }
 }
 
-function andList(names: readonly string[]): string {
+export function andList(names: readonly string[]): string {
   return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1) ?? ''}`;
 }
 
@@ -294,30 +303,39 @@ export interface SlimClaim {
   /** Where the claim runs, which may be an app's folder inside the worktree; absent for a lane that is woken. */
   folder?: string;
   /** What the claim's `--keep` names, which the lane then keeps. */
-  keep?: Keep | undefined;
+  keep?: KeepAny | undefined;
   /** Whether the claim boots the simulator. */
   boots: boolean;
 }
 
+/** What a claimed device is planned from, once what the claim asks the lane to keep is on record. */
+export function claimedSource({ state, keep, folder }: Omit<SlimClaim, 'boots'>, lane: Lane): SlimSource {
+  const dir = laneDir(state, lane.id);
+  const config = claimedConfig(dir, lane.worktree, folder);
+  if (keep !== undefined) writeLaneKeep(dir, keep);
+  return { state, lane: lane.id, config };
+}
+
+/** Throws once the device a claim gave the lane may be another lane's; call it before each step that changes the device. */
+export function stillClaimed(state: string, lane: Lane, device: ClaimedDevice): () => void {
+  return () => {
+    if (readLane(state, lane)?.device?.id === device.id) return;
+    throw new NotClaimed(
+      `lane ${lane.id} lost ${device.name} while it was being claimed, so nothing more is done on it`,
+      `${CLI} claim   (gives this folder a simulator again)`,
+    );
+  };
+}
+
 /** What a claim asks of its simulator for a lane `up` does not run on: to start with only the services the lane needs. */
 export function slimDevice(sim: SimTools, claim: SlimClaim): Pick<DeviceRequest, 'prepare' | 'measure'> {
-  const { state, keep, folder } = claim;
   return {
     prepare: async lane => {
       const { device } = lane;
       if (device === null) return [];
-      const requireHeld = () => {
-        if (readLane(state, lane)?.device?.id === device.id) return;
-        throw new NotClaimed(
-          `lane ${lane.id} lost ${device.name} while it was being claimed, so nothing more is done on it`,
-          `${CLI} claim   (gives this folder a simulator again)`,
-        );
-      };
+      const requireHeld = stillClaimed(claim.state, lane, device);
       try {
-        const dir = laneDir(state, lane.id);
-        const config = claimedConfig(dir, lane.worktree, folder);
-        if (keep !== undefined) writeLaneKeep(dir, keep);
-        const plan = slimPlan({ state, lane: lane.id, config }, device.runtime);
+        const plan = slimPlan(claimedSource(claim, lane), device.runtime);
         return await prepareClaimed(sim, plan, device, claim.boots, requireHeld);
       } catch (error) {
         if (error instanceof NotClaimed) throw error;

@@ -1663,9 +1663,9 @@ test('a claim whose device listing shows a simulator booted that a release gave 
 
 for (const idle of ['simulator', 'emulator'] as const) {
   test(`a parked lane's ${idle} keeps its place in the pool and its memory until it is shut down, and then makes room for the next claim`, async () => {
-    const w = world({ poolSize: 2, emulatorPoolSize: 2, memoryBudgetMb: 4000 });
+    const device = { platform: idle === 'simulator' ? 'ios' : 'android' } as const;
+    const w = world({ poolSize: 2, emulatorPoolSize: 2, memoryBudgetMb: DEVICE_MEMORY_MB[device.platform] });
     try {
-      const device = { platform: idle === 'simulator' ? 'ios' : 'android' } as const;
       const held = await w.registry().claim(w.request(w.procs.owner(), w.folder('idle'), { device, boot: true }));
       assert.ok(held.lane.device);
       const backend = idle === 'simulator' ? w.devices : w.emulators;

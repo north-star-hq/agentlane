@@ -205,6 +205,10 @@ export class FakeDevices implements DeviceBackend {
   /** Set by `useTemplates`, with the build the Mac's runtimes have now. */
   templates?: TemplateMaker;
   build: string | null = null;
+  readonly slims = true;
+  measure?: NonNullable<DeviceBackend['measure']>;
+  /** The emulators last booted with the memory they choose themselves. */
+  readonly stock = new Set<string>();
   /** Thrown by each copy of a template, once the new device exists. */
   failCopy: Error | null = null;
 
@@ -352,6 +356,8 @@ export class FakeDevices implements DeviceBackend {
     await Promise.resolve();
     await this.onBoot?.(id);
     if (this.failBoot) throw new DeviceBackendError('boot failed (fake)');
+    if (watch?.stock) this.stock.add(id);
+    else this.stock.delete(id);
     if (watch?.held?.() === false) throw new DeviceBackendError('the lane ended (fake)');
     if (this.slowBootNote !== null) watch?.slow?.(this.slowBootNote);
     if (this.bootNote !== null) tell?.(this.bootNote);
