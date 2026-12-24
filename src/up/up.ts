@@ -98,7 +98,7 @@ import { keepTouching, laneHasEnded, recordCall } from '../registry/touch.ts';
 import type { ClaimedDevice, Lane, LaneRef } from '../registry/types.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { explainInspection, inspectService } from '../services/services.ts';
-import { aimUp, goesOnOwnRow, openedElsewhere, seenFrom, withoutItsPhone, type Aim } from './aim.ts';
+import { aimUp, goesOnOwnRow, openedElsewhere, refuseOthers, seenFrom, withoutItsPhone, type Aim } from './aim.ts';
 import { comeBack } from './coming-back.ts';
 import { laneAt } from './standing.ts';
 import {
@@ -143,6 +143,7 @@ import {
   laneHas,
   laneNeeds,
   laneServices,
+  neededAndLeft,
   refuseSameServer,
   serverEnvironment,
   sharedByName,
@@ -157,6 +158,7 @@ import { changeDataNote, dataGone } from './app-data.ts';
 import { clearAppData, gaveBack, hasCompany, isSecond, samePhones, type UpPhone } from './apart.ts';
 import { runSetupHook } from './cut-install.ts';
 import type { EnvDeps } from './deps.ts';
+import { firstLine } from './exec-devices.ts';
 import { checkedOf } from './checked.ts';
 import type { DoctorReport } from './doctor.ts';
 import { serversTurnFile, stopLeftBundlers } from './idle-bundlers.ts';
@@ -2050,6 +2052,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
   const asked = { on, platform, app: typeof app === 'string' ? app : undefined };
   const elsewhere = openedElsewhere(state, located);
   let aim = withApp ? aimUp(located, asked, held?.screens ?? [], elsewhere) : null;
+  if (on !== undefined && held?.lost && held.lost.name === aim?.name) refuseOthers(located, held.lost, elsewhere);
   /** The lane's folder and that of the row this up is for, null while the lane has none. */
   const rowDirNow = () => {
     if (!held) return null;
@@ -2483,7 +2486,8 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       const screens = registry.screens(lane.id);
       const ups = laneUps(state, readUpRecord(dir), screens, deps.system);
       const has = laneHas(known, registry.needsOf(lane.id), registry.parkOf(lane.id), upFor?.name);
-      return { known, screens, ups, needs: laneNeeds(project(), ups, has) };
+      const { needed: needs, left } = neededAndLeft(project(), ups, has);
+      return { known, screens, ups, needs, left };
     };
     /** The lane as one of its servers sees it, or its data for null. */
     const whole = (service: ServiceConfig | null): Whole => {
@@ -2494,16 +2498,29 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     };
     /** What the lane runs, but for bundlers that only other apps of the project load from, which are for their own `up`. */
     const ownServices = () => lanes().needs.services.filter(service => !isOthersBundler(ctx.config, service.name));
+    const startOne = (service: ServiceConfig) =>
+      run.step(
+        `service ${service.name}`,
+        () => ensureService(whole(service), service),
+        detail => detail,
+      );
     const servers = () =>
       turn(async () => {
         for (const service of ownServices()) {
-          await run.step(
-            `service ${service.name}`,
-            () => ensureService(whole(service), service),
-            detail => detail,
-          );
+          await startOne(service);
         }
+        if (!waking || own) for (const service of lanes().left.services) await goOnWithout(service, () => startOne(service));
       });
+    /** Does the `work` for a server that only an app the lane gave back is for: the lane goes on without it when that fails. */
+    const goOnWithout = async ({ name }: { name: string }, work: () => Promise<unknown>) => {
+      try {
+        await work();
+      } catch (error) {
+        tell(
+          `${name} did not start, and this lane goes on without it, since only an app it gave back is for it: ${firstLine(error)}`,
+        );
+      }
+    };
 
     const approval =
       target?.platform === 'ios' && mobile?.app.scheme
@@ -2583,6 +2600,10 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       try {
         registry.followResourceNeeds(ref, config.resources);
         await sharedStep(whole(null), run, lanes().needs.shared, checkVars);
+        if (!waking || own) {
+          for (const shared of lanes().left.shared)
+            await goOnWithout(shared, () => sharedStep(whole(null), run, [shared], checkVars));
+        }
         if (config.resources.length > 0 && !waking) {
           const all = whole(null);
           const made = await run.step(
@@ -2800,12 +2821,13 @@ function ownRecord(
       }),
     );
   const deviceType = at.deviceType ?? previous?.deviceType;
+  const last = platforms.length > 0 || previous?.config === config.file ? (previous?.platform ?? null) : null;
   return {
     version: 1,
     lane: at.lane,
     config: config.file,
     ...(configs && Object.keys(configs).length > 0 ? { configs } : {}),
-    platform: platform ?? previous?.platform ?? null,
+    platform: platform ?? last,
     platforms,
     ...(released.length > 0 ? { released } : {}),
     ...(beside.length > 0 ? { beside } : {}),

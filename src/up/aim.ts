@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { CLI } from '../name.ts';
-import { commandIn, folderOfCall } from '../printed.ts';
+import { commandFrom, folderOfCall } from '../printed.ts';
 import {
   findConfigFile,
   forApp,
@@ -11,6 +11,7 @@ import {
   runsOn,
   upEach,
   viewFor,
+  viewOrNull,
   type PlatformConfig,
   type ProjectConfig,
   type ProjectPlatform,
@@ -19,9 +20,18 @@ import { PROJECT_PLATFORMS, WEB_PLATFORM } from '../project/schema.ts';
 import { EMULATOR_SERVICE } from '../registry/config.ts';
 import { listed } from '../registry/format.ts';
 import { UsageError } from '../registry/refusal.ts';
-import { checkName, findScreen, type LaneScreen } from '../registry/screens.ts';
+import { checkName, findScreen, notedTie, type LaneScreen } from '../registry/screens.ts';
 import type { LaneInfo } from '../registry/types.ts';
-import { configOf, laneDir, readRowRecord, upPlatforms } from './lane-files.ts';
+import {
+  configOf,
+  configsOf,
+  laneDir,
+  ownPlatforms,
+  readRowRecord,
+  readUpRecord,
+  upPlatforms,
+  type UpRecord,
+} from './lane-files.ts';
 import { NOT_SERVICES } from './lane-services.ts';
 
 /** What a call to `up` or `doctor` names: a phone or browser, a platform, an app of the config's `apps`, or none of them. */
@@ -57,8 +67,13 @@ export function appOn(config: ProjectConfig, { platform, app }: LaneScreen): str
   }
 }
 
-/** The config of another project that a phone or browser of the lane was opened with; null for one of this project's. */
-export type OpenedElsewhere = (screen: Pick<LaneScreen, 'name' | 'platform' | 'row' | 'own'>) => string | null;
+type Shown = Pick<LaneScreen, 'name' | 'platform' | 'app' | 'row' | 'own'>;
+
+/**
+ * The config of another project that a phone or browser of the lane was opened with; null for one of this project's, which
+ * counts as `named` when the call gave its name.
+ */
+export type OpenedElsewhere = (screen: Shown, named?: boolean) => string | null;
 
 function hasApps(file: string): boolean {
   try {
@@ -68,13 +83,42 @@ function hasApps(file: string): boolean {
   }
 }
 
+/** Whether `located` has the app that `up` recorded of a phone or browser, as after its config moved to another folder. */
+function hasItsApp(
+  located: ProjectConfig,
+  { bundleId, openedOn }: Pick<UpRecord, 'bundleId' | 'openedOn'>,
+  screen: Known,
+): boolean {
+  const view = viewOrNull(located, screen);
+  if (!view) return false;
+  if (view.platform !== WEB_PLATFORM) return bundleId === null || view.app?.bundleId === bundleId;
+  return openedOn?.web == null || openedOn.web === view.web?.service;
+}
+
+/**
+ * The config of the app that a phone or browser of the lane shows when `located` isn't that; null for one that `up` never
+ * ran for. A config that is gone counts while `located` is another that the lane goes by.
+ */
+export function shownFrom(stateDir: string, located: ProjectConfig, screen: Shown): string | null {
+  const { platform, row, own } = screen;
+  const record = readRowRecord(laneDir(stateDir, row.id));
+  if (!record || (own && !ownPlatforms(record).includes(platform))) return null;
+  const file = configOf(record, platform);
+  if (file === located.file) return null;
+  if (fs.existsSync(file)) return file;
+  const lane = readUpRecord(laneDir(stateDir, notedTie(stateDir, row.id)?.lane ?? row.id));
+  return lane && configsOf(lane).includes(located.file) && !hasItsApp(located, record, screen) ? file : null;
+}
+
 /**
  * Tells the phones and browsers that `located` says nothing of, by the config `up` last read for each. Between two configs
  * with `app` and `web`, the phone or browser called by its platform's name is whichever's `up` came last, as it has always
- * been.
+ * been, unless the call gives that name: the name means the phone or browser with the app it shows.
  */
 export function openedElsewhere(stateDir: string, located: ProjectConfig): OpenedElsewhere {
-  return ({ name, platform, row, own }) => {
+  return (screen, named = false) => {
+    if (named) return shownFrom(stateDir, located, screen);
+    const { name, platform, row, own } = screen;
     const record = readRowRecord(laneDir(stateDir, row.id));
     if (!record || (own && !upPlatforms(record).includes(platform))) return null;
     const file = configOf(record, platform);
@@ -143,13 +187,22 @@ function isElsewhere(file: string): boolean {
   return folder !== null && fs.existsSync(folder) && findConfigFile(folder) !== file;
 }
 
+/** What starts an `agentlane` command that goes by the config `file`: in this call's folder, or first going to its own. */
+export function startFor(file: string): string {
+  return isElsewhere(file) ? commandFrom(path.dirname(file)) : CLI;
+}
+
+/** The fix a refusal over the config `file` gives, with its `up`s for the folder of that config. */
+export function fixThere(file: string, fix: string): string {
+  return isElsewhere(file) ? fix.replaceAll(`${CLI} up`, `${startFor(file)} up`) : fix;
+}
+
 /**
  * What to do about a phone or browser whose app its config, `file`, has no more: it is given back, and the lane is up
  * without it.
  */
 export function goneFix(error: NoSuchApp, { name }: Pick<LaneScreen, 'name'>, file: string): string {
-  const then = isElsewhere(file) ? `then, in ${path.dirname(file)},` : 'then';
-  return `run ${CLI} release --on ${name}, which gives ${name} back and keeps the lane; ${then} ${error.fix}`;
+  return `run ${CLI} release --on ${name}, which gives ${name} back and keeps the lane; then ${fixThere(file, error.fix)}`;
 }
 
 /** The app of a phone or browser the lane has is not in the config's `apps` any more; its fix gives that one back first. */
@@ -202,8 +255,14 @@ function whichApp(
 
 /** The refusal of a name that is a phone or browser of another project's in the same lane: it is opened from there. */
 function openThere(located: ProjectConfig, screen: LaneScreen, file: string): UsageError {
-  const there = `run ${commandIn(path.dirname(file))} up${namedOption(screen)}`;
   const { name } = screen;
+  if (!fs.existsSync(file)) {
+    return new UsageError(
+      `${name} was opened with ${file}, which is gone, and this folder's config is ${located.file}; nothing was changed`,
+      `run ${CLI} release --on ${name}   (gives ${name} back; the lane keeps the rest)`,
+    );
+  }
+  const there = `run ${commandFrom(path.dirname(file))} up${namedOption(screen)}`;
   const here = located.apps.some(app => app.name === name)
     ? `; for the ${name} of ${located.file}, pick another name: ${CLI} up --on <name> --app ${name}`
     : '';
@@ -211,6 +270,12 @@ function openThere(located: ProjectConfig, screen: LaneScreen, file: string): Us
     `${name} was opened with ${file}, and this folder's config is ${located.file}; nothing was changed`,
     `${there}${here}`,
   );
+}
+
+/** Refuses an `up` that names a phone or browser which shows another project's app: its name means it as it is. */
+export function refuseOthers(located: ProjectConfig, screen: LaneScreen, elsewhere: OpenedElsewhere): void {
+  const file = elsewhere(screen, true);
+  if (file !== null) throw openThere(located, screen, file);
 }
 
 /**
@@ -245,8 +310,7 @@ export function aimUp(
   if (found.kind === 'several') throw whichOne(found.screens, on);
   if (found.kind === 'found') {
     const { screen } = found;
-    const file = elsewhere(screen);
-    if (file !== null) throw openThere(located, screen, file);
+    refuseOthers(located, screen, elsewhere);
     const other = platform !== undefined && platform !== screen.platform ? KIND[platform] : null;
     const otherApp = app !== undefined && app !== appOn(located, screen) ? app : null;
     if (other !== null || otherApp !== null) {
@@ -308,6 +372,11 @@ export function namingOptions(located: PlatformConfig | null, screen: Known, scr
   const its = located?.apps.find(a => a.name === (app ?? name));
   const says = its && (its.baseApp?.platform ?? WEB_PLATFORM) === platform;
   return `${says ? '' : ` --platform ${platform}`}${namedOption(screen)}${its && its.name !== name ? ` --app ${its.name}` : ''}`;
+}
+
+/** What says which app of `apps` a new phone or browser called `name` is for, where neither its name nor its platform does. */
+export function appOption({ apps, appName }: Pick<PlatformConfig, 'apps' | 'appName'>, name: string): string {
+  return apps.length > 1 && appName !== null && appName !== name ? ` --app ${appName}` : '';
 }
 
 /** The option that names a phone or browser the lane has. */

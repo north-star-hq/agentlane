@@ -38,6 +38,7 @@ import { checkedOf, givenBackOf, laneChecked, type LaneView } from './up/checked
 import {
   configPlatform,
   endOfLastUp,
+  laneConfigFile,
   laneDir,
   laneUps,
   readRowRecord,
@@ -51,6 +52,7 @@ import { spareOf } from './up/idle-bundlers.ts';
 import { upTogether, type UpTarget } from './up/together.ts';
 import { diagnose, renderDoctor, withChecks, type Checked, type DoctorInput } from './up/doctor.ts';
 import { testChecks } from './up/doctor-tests.ts';
+import { upToAdd } from './up/up-command.ts';
 import { scriptChecks } from './up/script-bypass.ts';
 import { execInLane } from './up/exec.ts';
 import { parseOn } from './up/exec-aim.ts';
@@ -620,7 +622,10 @@ function lookedAt(
   if (all.length === 0 && !record) return withoutRecord(located, platform ?? configPlatform(record, lane) ?? undefined, view);
   const phones = screens.filter(s => s.platform !== WEB_PLATFORM);
   if (platform !== undefined && platform !== WEB_PLATFORM && found?.kind === 'none' && phones.length > 0) {
-    return { ...withoutRecord(located, platform, null), lacking: { asked: platform, has: phones.map(s => s.name) } };
+    return {
+      ...withoutRecord(located, platform, null),
+      lacking: { asked: platform, has: phones.map(s => s.name), up: upToAdd(state, lane, platform) },
+    };
   }
   const ups = laneUps(state, record, screens, now.system);
   const has = laneHas(lane, readLaneNeeds(state, lane.id), null, ups.length === 1 ? ups[0]?.name : undefined);
@@ -678,10 +683,10 @@ async function runDoctor(args: string[], deps: EnvDeps, stdout: (text: string) =
   const lane = status.lanes.find(c => c.ownerKey === key && c.worktree === folder.worktree) ?? null;
   if (lane) touchOwnLane({ dir: state, processes: deps.processes, clock: deps.clock }, owner, folder.worktree, 'doctor');
   const record = lane ? readUpRecord(laneDir(state, lane.id)) : null;
-  const file = record && !record.unwritten ? record.config : findProjectConfig(deps.cwd);
+  const screens = lane ? readScreens(state, lane.id) : [];
+  const file = record && !record.unwritten ? laneConfigFile(state, record, screens) : findProjectConfig(deps.cwd);
   const none = { config: null, checked: [], services: [] };
   let looked: Looked = { ...none, configProblem: `no ${CONFIG_FILE} in ${deps.cwd} or above it` };
-  const screens = lane ? readScreens(state, lane.id) : [];
   if (file) {
     try {
       const located = loadProjectConfig(file);

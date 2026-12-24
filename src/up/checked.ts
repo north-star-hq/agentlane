@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import { CLI } from '../name.ts';
 import {
   loadProjectConfig,
   NoSuchApp,
@@ -15,7 +14,7 @@ import type { LaneInfo, ParkStatus } from '../registry/types.ts';
 import { goneFix, goneFrom, openedElsewhere, seenFrom, upOptionsFor } from './aim.ts';
 import type { Checked } from './doctor.ts';
 import { configOf, laneDir, laneUpFor, ownPlatforms, readRowRecord, type UpFor, type UpRecord } from './lane-files.ts';
-import { upForRow, upNamed } from './up-command.ts';
+import { fixFor, goneConfig, startIn, upForRow, upNamed } from './up-command.ts';
 
 /** What `doctor` looks at in a lane: the config, the lane, its phones and browsers, and what `up` recorded of it. */
 export interface LaneView {
@@ -46,17 +45,24 @@ export function checkedOf(view: LaneView, screen: Screen, config?: ProjectConfig
   const { name, platform, row } = screen;
   let goesBy: Checked['config'];
   let { file } = located;
+  const record = readRowRecord(laneDir(stateDir, row.id));
+  const brought = record ? configOf(record, platform) : located.file;
+  const there = screens.find(s => s.row.id === row.id && s.name === name);
+  const gone = there ? goneConfig(stateDir, lane.worktree, there) : null;
   try {
     const its = config ?? configAt(view, screen);
     file = its.file;
     goesBy = config ?? viewFor(its, screen);
   } catch (error) {
-    const there = screens.some(s => s.name === name);
-    if (error instanceof NoSuchApp) goesBy = { problem: error.problem, fix: there ? goneFix(error, screen, file) : error.fix };
+    const has = screens.some(s => s.name === name);
+    if (error instanceof NoSuchApp) goesBy = { problem: error.problem, fix: has ? goneFix(error, screen, file) : error.fix };
     else if (error instanceof ProjectConfigError) goesBy = { problem: error.message, fix: `fix ${error.file} by hand` };
     else throw error;
   }
-  const elsewhere = 'file' in goesBy && goesBy.file !== located.file;
+  if (gone !== null) {
+    goesBy = { problem: `${gone}, which ${name} was brought up with, is gone`, fix: fixFor(stateDir, lane, name, '') };
+  }
+  const elsewhere = brought !== located.file && (gone !== null || fs.existsSync(brought));
   const part = platform === WEB_PLATFORM ? 'browser' : 'phone';
   return {
     name,
@@ -64,12 +70,13 @@ export function checkedOf(view: LaneView, screen: Screen, config?: ProjectConfig
     config: goesBy,
     lane: seenFrom(lane, screen),
     row: row.id,
-    installed: readRowRecord(laneDir(stateDir, row.id))?.installed,
+    installed: record?.installed,
     ...(screen.state === 'put away' ? { away: true } : {}),
-    ...(lane.park || !isLeftBehind(screens.find(s => s.row.id === row.id && s.name === name)) ? {} : { left: true }),
+    ...(lane.park || !isLeftBehind(there) ? {} : { left: true }),
     up: elsewhere
       ? upForRow(stateDir, row, part)
-      : `${CLI} up${upOptionsFor(located, screen, screens, openedElsewhere(stateDir, located))}`,
+      : `${startIn(lane.worktree, located.file)} up${upOptionsFor(located, screen, screens, openedElsewhere(stateDir, located))}`,
+    claims: `${startIn(lane.worktree, brought)} up --platform ${platform}`,
   };
 }
 
@@ -124,7 +131,7 @@ export function givenBackOf(
         name: up.name,
         up: elsewhere
           ? upNamed(stateDir, lane, up.name)
-          : `${CLI} up${upOptionsFor(located, up, screens, openedElsewhere(stateDir, located))}`,
+          : `${startIn(lane.worktree, located.file)} up${upOptionsFor(located, up, screens, openedElsewhere(stateDir, located))}`,
       };
     });
 }

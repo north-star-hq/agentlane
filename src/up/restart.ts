@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { hookEnvironment, resourceVariables } from '../hooks/env.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
-import { commandWith } from '../printed.ts';
+import { aimOn, commandWith, oneCall } from '../printed.ts';
 import type { PlatformConfig, ProjectPlatform, ServiceConfig } from '../project/config.ts';
 import { findProjectConfig, forPlatform, loadProjectConfig, withoutApp } from '../project/config.ts';
 import { identityOf } from '../processes.ts';
@@ -15,7 +15,16 @@ import { recordCall } from '../registry/touch.ts';
 import type { ServiceProcess } from '../registry/types.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { ServiceFailed } from '../services/services.ts';
-import { configPlatform, laneDir, laneUps, readUpRecord, unwrittenConfig, type UpFor } from './lane-files.ts';
+import {
+  configPlatform,
+  laneConfigFile,
+  laneDir,
+  laneUps,
+  readUpRecord,
+  unwrittenConfig,
+  type LaneUp,
+  type UpFor,
+} from './lane-files.ts';
 import type { LaneServices } from './lane-services.ts';
 import {
   claimedPort,
@@ -32,7 +41,7 @@ import {
 import type { EnvDeps } from './deps.ts';
 import { checkVariables, insideBringUp } from './exec-up.ts';
 import { startSharedForLane } from './shared.ts';
-import { upForRow } from './up-command.ts';
+import { startIn, upForRow, upNamed } from './up-command.ts';
 import { enterLane } from './wake.ts';
 import { upWaker } from './waker.ts';
 
@@ -103,7 +112,8 @@ export async function restart(deps: EnvDeps, names: readonly string[], worktree?
     );
     const dir = laneDir(state, lane.id);
     const record = readUpRecord(dir);
-    const file = record?.config ?? findProjectConfig(folder.worktree);
+    const screens = registry.screens(lane.id);
+    const file = laneConfigFile(state, record, screens) ?? findProjectConfig(folder.worktree);
     if (!file || !fs.existsSync(file)) {
       throw new UsageError(
         `no ${CONFIG_FILE} in ${folder.worktree} or above it, so its services are unknown`,
@@ -111,7 +121,6 @@ export async function restart(deps: EnvDeps, names: readonly string[], worktree?
       );
     }
     const located = loadProjectConfig(file);
-    const screens = registry.screens(lane.id);
     const ups = laneUps(state, record, screens, deps.system);
     const upFor: UpFor[] = record ? ups : unrecordedUp(located, configPlatform(null, lane));
     const config = record
@@ -129,13 +138,11 @@ export async function restart(deps: EnvDeps, names: readonly string[], worktree?
     const own = laneServices(located, upFor);
     /** The `up` that starts the service: that of the phone or browser that needs it, a plain one where that does. */
     const upWith = ({ name }: ServiceConfig) => {
-      const user = screens.find(s =>
-        laneServices(
-          located,
-          ups.filter(up => up.name === s.name),
-        ).some(s => s.name === name),
-      );
-      return user ? upForRow(state, user.row, user.platform === WEB_PLATFORM ? 'browser' : 'phone') : `${CLI} up`;
+      const needs = (up: LaneUp) => laneServices(located, [up]).some(s => s.name === name);
+      const user = screens.find(s => ups.some(up => up.name === s.name && needs(up)));
+      if (user) return upForRow(state, user.row, user.platform === WEB_PLATFORM ? 'browser' : 'phone');
+      const had = ups.find(up => up.config !== located.file && needs(up));
+      return had ? upNamed(state, lane, had.name) : `${startIn(lane.worktree, located.file)} up`;
     };
     const restartOwn =
       own.length > 0
@@ -151,7 +158,7 @@ export async function restart(deps: EnvDeps, names: readonly string[], worktree?
         if (other && runsHere) {
           throw new UsageError(
             `'${name}' is the bundler of ${listed(users)}, and lane ${lane.id} has no phone up for ${users.length === 1 ? 'it' : 'them'}`,
-            `${restartOwn}; or ${CLI} up --on ${users[0] ?? ''}   (opens ${users[0] ?? ''}, and starts ${name})`,
+            `${restartOwn}; or ${startIn(lane.worktree, located.file)} up --on ${users[0] ?? ''}   (opens ${users[0] ?? ''}, and starts ${name})`,
           );
         }
         throw new UsageError(
@@ -205,11 +212,14 @@ export async function restart(deps: EnvDeps, names: readonly string[], worktree?
       const services: LaneServices = { deps, registry, ref, lane, dir, env };
       const stopped = await stopClaimedService(services, recorded);
       try {
-        const detail = await startClaimedService(services, service, port);
+        const detail = await oneCall(() => {
+          aimOn(null, () => upWith(service));
+          return startClaimedService(services, service, port);
+        });
         done.push({ service: service.name, port, stopped, started: detail, ms: deps.clock.now() - started });
       } catch (error) {
         deps.log(
-          `${TOOL} restart: ${service.name} is not running under lane ${lane.id}, which keeps port ${String(port)}, the device, the app and every other service. Fix the cause above, then run ${CLI} restart ${service.name} again (or ${CLI} up)`,
+          `${TOOL} restart: ${service.name} is not running under lane ${lane.id}, which keeps port ${String(port)}, the device, the app and every other service. Fix the cause above, then run ${CLI} restart ${service.name} again (or ${upWith(service)})`,
         );
         throw error;
       }

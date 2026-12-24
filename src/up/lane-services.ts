@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { BROWSER_DEBUG_SERVICE, BROWSER_STREAM_SERVICE } from '../browser/kinds.ts';
 import { laneEnvironment } from '../hooks/env.ts';
-import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
+import { CONFIG_FILE, TOOL } from '../name.ts';
+import { upIt } from '../printed.ts';
 import type { PlatformConfig, ProjectConfig, ResourceConfig, ServiceConfig, SharedServiceConfig } from '../project/config.ts';
 import { loadProjectConfig, servicesFor, viewOrNull, withoutApp } from '../project/config.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
@@ -159,9 +160,26 @@ export function laneServices(config: ProjectConfig, ups: readonly Counted[], has
   return laneNeeds(config, ups, has).services;
 }
 
-/** The shared services a lane up for `ups` needs: those its resources and its services name. */
-export function laneShared(config: ProjectConfig, ups: readonly Counted[], has?: LaneHas): SharedServiceConfig[] {
-  return laneNeeds(config, ups, has).shared;
+/**
+ * What a lane needs, apart from what is `left` there by phones and browsers it gave back whose apps have a config of their
+ * own: servers that no app the lane still has names, and that it goes on without when they don't start.
+ */
+export function neededAndLeft(
+  config: ProjectConfig,
+  ups: readonly LaneUp[],
+  has: LaneHas,
+): { needed: LaneNeeds; left: Pick<LaneNeeds, 'services' | 'shared'> } {
+  const needed = laneNeeds(
+    config,
+    ups.filter(up => up.standing !== 'gone' || goesBy(config, up)),
+    has,
+  );
+  const all = laneNeeds(config, ups, has);
+  const isLeft = (some: readonly { name: string }[]) => (one: { name: string }) => !some.some(s => s.name === one.name);
+  return {
+    needed,
+    left: { services: all.services.filter(isLeft(needed.services)), shared: all.shared.filter(isLeft(needed.shared)) },
+  };
 }
 
 function only<T>(some: readonly T[]): T | null {
@@ -407,7 +425,7 @@ export async function startClaimedService(c: LaneServices, service: ServiceConfi
     const own = foreign.every(l => runsInWorktree(deps.system, l, c.lane.worktree));
     throw new PortTaken(
       service.name,
-      `can't start: ${String(port)} is held by a process the toolkit did not start: ${describeListeners(foreign)}. ${own ? `Stop it, and run ${CLI} up again` : `If it may be stopped, stop it and run ${CLI} up again; ${freshPort()}`}. If an earlier start of ${service.name} left it there, ${insteadOfLeaving(service.name, foreign)}`,
+      `can't start: ${String(port)} is held by a process the toolkit did not start: ${describeListeners(foreign)}. ${own ? `Stop it, and run ${upIt()} again` : `If it may be stopped, stop it and run ${upIt()} again; ${freshPort()}`}. If an earlier start of ${service.name} left it there, ${insteadOfLeaving(service.name, foreign)}`,
     );
   }
   const proc = startService(deps.system, service, c.env, log);

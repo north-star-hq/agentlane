@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CLI } from '../name.ts';
+import { upIt } from '../printed.ts';
 import { chainFrom } from '../processes.ts';
 import { connects, listenersOn, runsElsewhere } from '../services/services.ts';
 import type { ServiceSystem } from '../services/system.ts';
@@ -154,7 +155,7 @@ export function freshPortFixes(pids: readonly number[]): string[] {
   const who = pids.map(pid => `pid ${String(pid)}`).join(', ');
   return [
     `${CLI} release   (then ${CLI} up, which gives this lane a fresh port and leaves ${who} running)`,
-    `kill ${pids.join(' ')}   (only if ${who} is yours to stop; then ${CLI} up)`,
+    `kill ${pids.join(' ')}   (only if ${who} is yours to stop; then ${upIt()})`,
   ];
 }
 
