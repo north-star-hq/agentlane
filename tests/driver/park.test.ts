@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
@@ -15,7 +16,7 @@ import { readRegistryStatus } from '../../src/registry/registry.ts';
 import type { LaneStatus } from '../../src/registry/types.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
 import type { EnvDeps } from '../../src/up/deps.ts';
-import { laneDir, lastCallFile } from '../../src/up/lane-files.ts';
+import { laneDir, lastCallFile, writeUpRecord } from '../../src/up/lane-files.ts';
 import { runSweep, type SweepReport } from '../../src/up/sweep.ts';
 import { upWaker } from '../../src/up/waker.ts';
 import { FakeProbe } from '../support/fakes.ts';
@@ -175,6 +176,26 @@ test('a look from the CLI and from MCP on a parked device lane gets its simulato
     assert.equal(laneOf(w).park, null);
     assert.equal(laneOf(w).device?.id, udid);
     assert.equal(booted(w, udid), true);
+
+    const config = path.join(w.worktree, 'agentlane.json');
+    const courier = { platform: 'ios', bundleId: 'com.example.app', launch: 'hook', hooks: { launch: 'true' } };
+    fs.writeFileSync(config, JSON.stringify({ apps: { courier } }));
+    writeUpRecord(laneDir(w.stateDir, w.lane.id), {
+      version: 1,
+      lane: w.lane.id,
+      config,
+      platform: 'ios',
+      apps: { ios: 'driver' },
+      bundleId: 'com.example.app',
+      launch: 'hook',
+      pinned: false,
+      updatedAt: Date.now(),
+    });
+    await parked(w);
+    const without = await mcp('look', {});
+    assert.notEqual(without.isError, true, JSON.stringify(without.content));
+    assert.match(JSON.stringify(without.content[0]), /lists no app driver; .*up --platform ios, which brings up courier/);
+    assert.equal(laneOf(w).device?.id, udid);
   }));
 
 test('a call on a parked lane with no way to bring it back is refused, naming up', () =>

@@ -61,6 +61,7 @@ import {
   besideLaneApps,
   findProjectConfig,
   forApp,
+  forLaneApp,
   forPlatform,
   loadProjectConfig,
   withoutApp,
@@ -101,6 +102,7 @@ import {
 import {
   claimedPort,
   recordedProcess,
+  servicesOfPlatforms,
   sharedNeedsOfPlatforms,
   startClaimedService,
   stopClaimedService,
@@ -156,6 +158,8 @@ export interface UpOptions {
    * that app of the config's `apps`.
    */
   app?: boolean | string | undefined;
+  /** With `app: false`, the platforms whose services come up too: those a waking lane has no app for any more. */
+  servicesOf?: readonly ProjectPlatform[] | undefined;
   /** The caller is waking a parked lane, and holds it for that: the resources it made stay as they are. */
   waking?: boolean | undefined;
   /** The app stamp an earlier `up` of this same wake wrote, which this one keeps while the lane still holds its device. */
@@ -208,9 +212,15 @@ export function locateConfig(start: string): PlatformConfig {
 }
 
 /** The view of the config this `up` brings up, beside what the lane it may already have is up for. */
-function configFor(located: PlatformConfig, { app, platform }: UpOptions, held: UpRecord | null): ProjectConfig {
-  if (app === false) return withoutApp(located);
-  if (typeof app === 'string') return besideLaneApps(forApp(located, app, platform), held?.apps);
+function configFor(located: PlatformConfig, options: UpOptions, held: UpRecord | null): ProjectConfig {
+  const { app, platform, waking } = options;
+  if (app === false) {
+    const data = withoutApp(located);
+    return { ...data, services: servicesOfPlatforms(data, options.servicesOf ?? []) };
+  }
+  const name = typeof app === 'string' ? app : undefined;
+  if (waking && platform !== undefined) return besideLaneApps(forLaneApp(located, platform, name), held?.apps);
+  if (name !== undefined) return besideLaneApps(forApp(located, name, platform), held?.apps);
   return besideLaneApps(platform === undefined ? located : forPlatform(located, platform), held?.apps);
 }
 

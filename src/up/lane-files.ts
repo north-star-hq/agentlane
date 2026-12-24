@@ -66,13 +66,13 @@ function sameProcess(a: ProcessIdentity, b: ProcessIdentity): boolean {
   return a.pid === b.pid && a.start === b.start;
 }
 
-/** The record's apps once an `up` for `config` runs in the lane: its app takes the place of the one on its platform. */
+/** The record's apps once an `up` for `config` runs in the lane: its app, or none without a name, in its platform's place. */
 export function upApps(
   previous: UpRecord | null,
   { appName, platform }: Pick<ProjectConfig, 'appName' | 'platform'>,
 ): Pick<UpRecord, 'apps'> {
-  if (platform !== null && appName === null) return {};
-  const apps = { ...previous?.apps, ...(platform !== null && appName !== null ? { [platform]: appName } : {}) };
+  const others = Object.entries(previous?.apps ?? {}).filter(([p]) => p !== platform);
+  const apps: LaneApps = Object.fromEntries(platform === null || appName === null ? others : [...others, [platform, appName]]);
   return Object.keys(apps).length > 0 ? { apps } : {};
 }
 

@@ -395,7 +395,7 @@
             "ios",
             "android"
           ],
-          "description": "The platform `up` claims a device for, unless `up --platform` names another."
+          "description": "The platform the app is for. It runs on the other one too when it has an `ios` or `android` block for it."
         },
         "bundleId": {
           "type": "string",
@@ -418,7 +418,7 @@
         "bundler": {
           "type": "string",
           "pattern": "^[a-z][a-z0-9-]*$",
-          "description": "The service the app loads its JavaScript from. Default: the only service of type metro."
+          "description": "The service the app loads its JavaScript from. Default: the only service of type metro, and none when `launch` is hook."
         },
         "variant": {
           "type": "string",
@@ -455,7 +455,7 @@
         "ios": {
           "type": "object",
           "additionalProperties": false,
-          "description": "What differs on iOS: these replace the app's bundleId, output and device when `up` runs for iOS.",
+          "description": "What differs on iOS: these replace the app's bundleId, output and device when `up` runs for iOS. An app for the other platform runs on iOS only with this block, which is empty (`{}`) when nothing differs.",
           "properties": {
             "bundleId": {
               "type": "string",
@@ -493,7 +493,7 @@
         "android": {
           "type": "object",
           "additionalProperties": false,
-          "description": "What differs on Android: these replace the app's bundleId, output and device when `up` runs for Android.",
+          "description": "What differs on Android: these replace the app's bundleId, output and device when `up` runs for Android. An app for the other platform runs on Android only with this block, which is empty (`{}`) when nothing differs.",
           "properties": {
             "bundleId": {
               "type": "string",

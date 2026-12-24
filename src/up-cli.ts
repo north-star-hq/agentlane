@@ -15,8 +15,7 @@ import type { LaneApps, ProjectConfig, ProjectPlatform } from './project/config.
 import {
   besideLaneApps,
   findProjectConfig,
-  forApp,
-  forPlatform,
+  forLaneApp,
   loadProjectConfig,
   NoSuchApp,
   ProjectConfigError,
@@ -366,9 +365,7 @@ function doctorConfig(
   const platform = asked ?? ranFor;
   if (platform === undefined) return loaded;
   if (platform === null) return withoutApp(loaded);
-  const app = apps?.[platform];
-  if (loaded.apps.length > 0 && app !== undefined) return besideLaneApps(forApp(loaded, app, platform), apps);
-  return loaded.apps.length > 0 && asked === undefined ? loaded : besideLaneApps(forPlatform(loaded, platform), apps);
+  return besideLaneApps(forLaneApp(loaded, platform, apps?.[platform]), apps);
 }
 
 async function runDoctor(args: string[], deps: EnvDeps, stdout: (text: string) => void): Promise<number> {

@@ -302,6 +302,80 @@ test('a lane up for the second website stays on it in exec and doctor, and after
   assert.equal(readUpRecord(laneDir(w.state, lane.id))?.apps?.web, 'admin');
 });
 
+test('a parked lane whose phone app was renamed comes back with the rest, says which app is gone, and the up it names opens the new one', async t => {
+  const w = world(t);
+  const { setup, build } = CONFIG.hooks;
+  const services = { metro: CONFIG.services.metro, api: CONFIG.services.api, site: { ...SITE, platforms: ['web'] } };
+  const sites = { shop: { path: '/shop' }, admin: { path: '/admin' } };
+  const listing = (phone: string) => ({ apps: { ...sites, [phone]: CONFIG.app }, services, hooks: { setup, build } });
+  setUp(w, listing('driver'));
+  const { lane } = await up(w.deps(), OPTIONS);
+  const phone = await up(w.deps(), { ...OPTIONS, platform: 'ios' });
+  assert.equal(phone.doctor.ok, true, failures(phone));
+  const udid = phone.lane.device?.id;
+  assert.ok(udid);
+  w.write(listing('courier'));
+
+  const wake = async () => {
+    await parkIdle(w, lane.id);
+    const lines: string[] = [];
+    const script = 'echo "$AGENTLANE_WEB_URL $AGENTLANE_DEVICE" > lane.out';
+    const deps = { ...w.deps(), log: (line: string) => lines.push(line) };
+    assert.equal(await runUpCommand('exec', ['--', 'sh', '-c', script], deps, () => undefined), 0, lines.join('\n'));
+    assert.equal(w.read('lane.out').trim(), `http://localhost:${String(WEB)}/shop ${udid}`);
+    return lines.join('\n');
+  };
+  const gone =
+    /came back without its app on ios: .* lists no app driver; .*\nto fix: run \S+ up --platform ios, which brings up courier/;
+  assert.match(await wake(), gone);
+  const services_ = w.processes().map(p => p.service);
+  assert.deepEqual(services_.sort(), ['api', 'site']);
+  const plain = await up(w.deps(), OPTIONS);
+  assert.equal(plain.doctor.ok, true, failures(plain));
+  assert.match(await wake(), gone);
+
+  const courier = await up(w.deps(), { ...OPTIONS, platform: 'ios' });
+  assert.equal(courier.doctor.ok, true, failures(courier));
+  assert.doesNotMatch(await wake(), /came back without/);
+});
+
+test('a lane keeps its app when the config moves to apps: doctor and exec agree, and where two sites fit neither guesses', async t => {
+  const w = world(t);
+  const { setup, build } = CONFIG.hooks;
+  const services = { metro: CONFIG.services.metro, api: CONFIG.services.api, site: { ...SITE, platforms: ['web'] } };
+  const rest = { services, hooks: { setup, build } };
+  setUp(w, { app: CONFIG.app, web: { path: '/shop' }, ...rest });
+  const { lane } = await up(w.deps(), { ...OPTIONS, platform: 'web' });
+  const doctor = async () => {
+    const said: string[] = [];
+    const code = await runUpCommand('doctor', [], w.deps(), text => said.push(text));
+    return { code, said: said.join('') };
+  };
+  const url = async () => {
+    const script = 'echo "$AGENTLANE_WEB_URL" > url.out';
+    assert.equal(await runUpCommand('exec', ['--', 'sh', '-c', script], w.deps(), () => undefined), 0);
+    return w.read('url.out').trim();
+  };
+  w.write({ apps: { rider: CONFIG.app, shop: { path: '/shop' } }, ...rest });
+  const one = await doctor();
+  assert.equal(one.code, 0, one.said);
+  assert.match(one.said, /for its app shop/);
+  assert.equal(await url(), `http://localhost:${String(WEB)}/shop`);
+
+  w.write({ apps: { rider: CONFIG.app, shop: { path: '/shop' }, admin: { path: '/admin' } }, ...rest });
+  const two = await doctor();
+  assert.equal(two.code, 1, two.said);
+  assert.match(two.said, /several apps in .*, shop and admin/);
+  assert.doesNotMatch(two.said, /release/);
+  assert.equal(await url(), '');
+
+  await parkIdle(w, lane.id);
+  assert.equal(await url(), '');
+  const rider = await up(w.deps(), OPTIONS);
+  assert.equal(rider.doctor.ok, true, failures(rider));
+  assert.equal(rider.lane.id, lane.id);
+});
+
 test("an app never gets another app's build from the cache, when both use the project's build cache", async t => {
   const w = world(t);
   const build = (name: string) =>

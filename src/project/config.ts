@@ -14,15 +14,7 @@ import { ALL_ON_NAME, RESERVED_ON_NAMES } from '../on-names.ts';
 import { listed } from '../registry/format.ts';
 import { UsageError } from '../registry/refusal.ts';
 import { explainApps } from './app-mistakes.ts';
-import type {
-  DATABASE_STATES,
-  HOOK_NAMES,
-  LAUNCH_MODES,
-  PRECONDITION_STAGES,
-  PROJECT_PLATFORMS,
-  SETUP_PARTS,
-  SETUP_STATES,
-} from './schema.ts';
+import type { DATABASE_STATES, HOOK_NAMES, LAUNCH_MODES, PRECONDITION_STAGES, SETUP_PARTS, SETUP_STATES } from './schema.ts';
 import {
   BUILT_IN_SERVICE_TYPES,
   DEFAULT_DIAL_VALUE,
@@ -32,6 +24,7 @@ import {
   DEFAULT_TEARDOWN_SECONDS,
   DEFAULT_VARIANT,
   DEFAULT_WEB_PATH,
+  PROJECT_PLATFORMS,
   projectSchema,
   WEB_PLATFORM,
 } from './schema.ts';
@@ -301,7 +294,7 @@ function phoneAppProblems(
     problems.push(problem(hook.at, `is not used when ${at}.launch is "${launch}"; remove it, or set ${at}.launch to "hook"`));
   }
   const metro = metrosOf(services);
-  const usual = 'other' in hook && metro.length > 1 ? undefined : metro[0];
+  const usual = 'other' in hook && (launch === 'hook' || metro.length > 1) ? undefined : metro[0];
   const bundlerService = bundler === undefined ? usual : services.find(([name]) => name === bundler);
   const missing = bundlerService?.[1].platforms?.filter(p => p === 'ios' || p === 'android') ?? null;
   if (bundlerService && missing !== null && !missing.includes(platform)) {
@@ -583,10 +576,9 @@ function projectApp(name: string, own: RawPhoneApp | RawWebsite, raw: RawConfig,
   if (!isPhoneApp(own)) {
     return { name, baseApp: null, platformApps: {}, web: webConfig(own, services), hooks, buildCache: null };
   }
-  const [metro = null, ...others] = metros(services);
   return {
     name,
-    baseApp: appConfig(own, others.length === 0 ? metro : null),
+    baseApp: appConfig(own, own.launch === 'hook' ? null : (metros(services)[0] ?? null)),
     platformApps: platformAppsOf(own),
     web: null,
     hooks,
@@ -631,11 +623,12 @@ export function hasPhoneApp(config: ProjectConfig): boolean {
 }
 
 export function declaredPlatforms(config: ProjectConfig): ProjectPlatform[] {
-  const mobile: Platform[] = hasPhoneApp(config) ? ['ios', 'android'] : [];
-  return config.web || config.apps.some(app => app.web !== null) ? [...mobile, WEB_PLATFORM] : mobile;
+  if (config.apps.length > 0) return PROJECT_PLATFORMS.filter(platform => config.apps.some(app => runsOn(app, platform)));
+  const mobile: Platform[] = config.baseApp ? ['ios', 'android'] : [];
+  return config.web ? [...mobile, WEB_PLATFORM] : mobile;
 }
 
-/** A call that leaves open which app of the config's `apps` it means, or means one that isn't there. */
+/** A call that leaves open which app of the config it means, or means one that isn't there or can't run where asked. */
 export class NoSuchApp extends UsageError {
   readonly problem: string;
 
@@ -655,8 +648,26 @@ function plainUp({ apps }: ProjectConfig): string {
   return `run ${CLI} up with no --platform, which brings up ${first}, the first app listed${other}`;
 }
 
-function runsOn(app: ProjectApp, platform: ProjectPlatform): boolean {
-  return platform === WEB_PLATFORM ? app.web !== null : app.baseApp !== null;
+/** What a refusal over an app that isn't there says to run: the only app for `platform`, else a plain `up`. */
+function upInstead(config: ProjectConfig, platform: ProjectPlatform | undefined): string {
+  const [fit, ...others] = platform === undefined ? [] : appsOn(config, platform);
+  return platform !== undefined && fit && others.length === 0
+    ? `run ${CLI} up --platform ${platform}, which brings up ${fit.name}`
+    : plainUp(config);
+}
+
+/** What a refusal says when phone apps are for the other platform only: the line that says one runs on `platform` too. */
+function addPlatform(config: ProjectConfig, apps: readonly ProjectApp[], platform: ProjectPlatform): string {
+  const [only, ...others] = apps;
+  const which = only && others.length === 0 ? only.name : `one of ${names(apps)}`;
+  const at = only && others.length === 0 ? `apps.${only.name}` : 'that app under apps';
+  return `if ${which} runs on ${platform} too, add "${platform}": {} to ${at} in ${CONFIG_FILE}, then run ${CLI} up --platform ${platform}; otherwise run ${CLI} up, which brings up ${config.apps[0]?.name ?? ''}`;
+}
+
+/** Whether an app of `apps` runs on `platform`: a phone app on its own, and on the other when it has a block for it. */
+export function runsOn({ web, baseApp, platformApps }: ProjectApp, platform: ProjectPlatform): boolean {
+  if (platform === WEB_PLATFORM) return web !== null;
+  return baseApp?.platform === platform || platformApps[platform] !== undefined;
 }
 
 /** The apps of `apps` that can run on `platform`; a phone app can't where its bundler's platforms leave it out. */
@@ -678,12 +689,18 @@ export function forApp(config: ProjectConfig, name: string, platform?: ProjectPl
   const app = config.apps.find(a => a.name === name);
   if (!app) {
     const has = config.apps.length > 0 ? `its apps are ${names(config.apps)}` : 'it has no apps';
-    const fix = config.apps.length > 0 ? plainUp(config) : `run ${CLI} up`;
+    const fix = config.apps.length > 0 ? upInstead(config, platform) : `run ${CLI} up`;
     throw new NoSuchApp(`${config.file} lists no app ${name}; ${has}`, fix);
   }
   if (platform !== undefined && !runsOn(app, platform)) {
+    if (app.baseApp && platform !== WEB_PLATFORM) {
+      throw new NoSuchApp(
+        `${name} in ${config.file} is for ${app.baseApp.platform} only, not for ${platform}`,
+        addPlatform(config, [app], platform),
+      );
+    }
     const kind = app.web ? 'a website, so it runs in a browser and' : 'a phone app, so it runs on ios or android and';
-    throw new NoSuchApp(`${name} in ${config.file} is ${kind} not on ${platform}`, plainUp(config));
+    throw new NoSuchApp(`${name} in ${config.file} is ${kind} not on ${platform}`, upInstead(config, platform));
   }
   return viewOfApp(config, app, platform);
 }
@@ -696,20 +713,38 @@ export function forPlatform(config: ProjectConfig, platform: ProjectPlatform): P
   if (config.apps.length === 0) return onPlatform(config, platform);
   const [app, ...others] = appsOn(config, platform);
   if (app && others.length === 0) return viewOfApp(config, app, platform);
-  const kind = platform === WEB_PLATFORM ? 'website' : 'phone app';
+  if (app) {
+    throw new NoSuchApp(
+      `${platform} fits several apps in ${config.file}, ${names([app, ...others])}, so nothing was started`,
+      plainUp(config),
+    );
+  }
+  const phones = platform === WEB_PLATFORM ? [] : config.apps.filter(a => a.baseApp !== null);
+  if (phones.length > 0) {
+    throw new NoSuchApp(
+      `${config.file} lists no app for ${platform}, so nothing was started: ${names(phones)} ${phones.length === 1 ? 'is' : 'are'} for ${platform === 'ios' ? 'android' : 'ios'} only`,
+      addPlatform(config, phones, platform),
+    );
+  }
   throw new NoSuchApp(
-    app
-      ? `--platform ${platform} fits several apps in ${config.file}, ${names([app, ...others])}, so nothing was started`
-      : `${config.file} lists no ${kind}, only ${names(config.apps)}, so nothing was started for ${platform}`,
+    `${config.file} lists no ${platform === WEB_PLATFORM ? 'website' : 'phone app'}, only ${names(config.apps)}, so nothing was started for ${platform}`,
     plainUp(config),
   );
+}
+
+/**
+ * The config as a lane up for `platform` has it, `name` being the app its record has there. A config with `app` and
+ * `web` has one app for each platform, whatever the record says; with `apps` and no name, it is the only one that fits.
+ */
+export function forLaneApp(config: ProjectConfig, platform: ProjectPlatform, name: string | undefined): PlatformConfig {
+  return config.apps.length === 0 || name === undefined ? forPlatform(config, platform) : forApp(config, name, platform);
 }
 
 function onPlatform(config: ProjectConfig, platform: ProjectPlatform): PlatformConfig {
   const services = servicesFor(config, [platform]);
   if (platform === WEB_PLATFORM) {
     if (!config.web) {
-      throw new UsageError(
+      throw new NoSuchApp(
         `${config.file} declares no web app`,
         `add a web block naming the service that serves it, or run ${CLI} up --platform ${config.baseApp?.platform ?? 'ios'}`,
       );
@@ -717,14 +752,14 @@ function onPlatform(config: ProjectConfig, platform: ProjectPlatform): PlatformC
     return { ...config, platform, app: null, services };
   }
   if (!config.baseApp) {
-    throw new UsageError(
+    throw new NoSuchApp(
       `${config.file} declares no mobile app, only a web app`,
       `run ${CLI} up --platform ${WEB_PLATFORM}, or add an app block for ${platform}`,
     );
   }
   const { bundler } = config.baseApp;
   if (bundler !== null && !services.some(s => s.name === bundler)) {
-    throw new UsageError(
+    throw new NoSuchApp(
       `the app loads its JavaScript from ${bundler}, and ${bundler}'s platforms in ${config.file} leave out ${platform}`,
       `add "${platform}" to services.${bundler}.platforms, or run ${CLI} up --platform ${config.baseApp.platform}`,
     );
@@ -748,7 +783,8 @@ export function besideLaneApps<C extends ProjectConfig>(config: C, apps: LaneApp
  * run. Its resources, shared services, hooks and preconditions stay.
  */
 export function withoutApp(config: ProjectConfig): ProjectConfig {
-  return { ...config, appName: null, platform: null, app: null, web: null, services: [] };
+  const ofFirst = config.apps.length > 0 ? { baseApp: null, platformApps: {} } : {};
+  return { ...config, ...ofFirst, appName: null, platform: null, app: null, web: null, services: [] };
 }
 
 /**
@@ -756,16 +792,21 @@ export function withoutApp(config: ProjectConfig): ProjectConfig {
  * project's data alone for a lane `up --no-app` made (`platform` null). With `apps`, it is for the app the lane's record
  * names there, and the project's data alone once the config lists that app no more: another app's values would be wrong.
  */
-export function loadLaneConfig(file: string, platform: ProjectPlatform | null | undefined, apps?: LaneApps): ProjectConfig {
+export function loadLaneConfig(
+  file: string,
+  platform: ProjectPlatform | null | undefined,
+  apps: LaneApps | undefined,
+): ProjectConfig {
   const loaded = loadProjectConfig(file);
   if (platform === null) return withoutApp(loaded);
-  if (platform === undefined || !declaredPlatforms(loaded).includes(platform)) return loaded;
-  if (loaded.apps.length === 0) return forPlatform(loaded, platform);
-  const fits = appsOn(loaded, platform);
-  const name = apps?.[platform] ?? (fits.length === 1 ? fits[0]?.name : undefined);
-  if (name === undefined) return loaded;
-  const app = loaded.apps.find(a => a.name === name && runsOn(a, platform));
-  return app ? besideLaneApps(viewOfApp(loaded, app, platform), apps) : withoutApp(loaded);
+  if (platform === undefined) return loaded;
+  if (loaded.apps.length === 0) return declaredPlatforms(loaded).includes(platform) ? forPlatform(loaded, platform) : loaded;
+  try {
+    return besideLaneApps(forLaneApp(loaded, platform, apps?.[platform]), apps);
+  } catch (error) {
+    if (error instanceof NoSuchApp) return withoutApp(loaded);
+    throw error;
+  }
 }
 
 export function parseProjectConfig(raw: unknown, file: string): PlatformConfig {

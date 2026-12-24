@@ -655,12 +655,12 @@ test('shared services normalize with their folder and timeout, and resources and
       ['web', ['pg', 'redis']],
     ],
   );
-  for (const view of [forPlatform(loaded, 'web'), forPlatform(loaded, 'android'), loadLaneConfig(file, 'web')]) {
+  for (const view of [forPlatform(loaded, 'web'), forPlatform(loaded, 'android'), loadLaneConfig(file, 'web', undefined)]) {
     assert.deepEqual(view.shared, loaded.shared);
     assert.deepEqual(view.resources, loaded.resources);
   }
   assert.deepEqual(
-    loadLaneConfig(file, 'web').services.map(s => [s.name, s.needs]),
+    loadLaneConfig(file, 'web', undefined).services.map(s => [s.name, s.needs]),
     [['web', ['pg', 'redis']]],
   );
 });
@@ -753,17 +753,46 @@ test("each app of apps gets its own hooks in place of the project's, its own bun
   );
 });
 
+test('a native app of apps gets no bundler from beside it, whatever platforms that bundler is for', () => {
+  const native = { ...APP, platform: 'android', launch: 'hook', hooks: { launch: 'open' } };
+  const services = { api: API, metro: { ...METRO, platforms: ['ios'] } };
+  const parsed = parseProjectConfig({ apps: { courier: native, rider: APP }, services }, '/project/agentlane.json');
+  const seen = ['courier', 'rider'].map(name => {
+    const view = forApp(parsed, name);
+    return [view.app?.bundler, view.services.map(s => s.name)];
+  });
+  assert.deepEqual(seen, [
+    [null, ['api']],
+    ['metro', ['api', 'metro']],
+  ]);
+  const named = { ...native, platform: 'ios', bundler: 'metro' };
+  const hooked = parseProjectConfig({ apps: { courier: named }, services }, '/project/agentlane.json');
+  assert.equal(hooked.app?.bundler, 'metro');
+});
+
 test('a platform means the only app that can run there, and several are refused by name', () => {
   const parsed = parseProjectConfig(FLEET, '/project/agentlane.json');
   assert.equal(forPlatform(parsed, 'web').appName, 'shop');
   assert.throws(
     () => forPlatform(parsed, 'ios'),
-    (error: unknown) => error instanceof UsageError && /several apps in .*, rider, driver, and kiosk/.test(error.message),
+    (error: unknown) => error instanceof UsageError && /several apps in .*, rider and kiosk/.test(error.message),
   );
-  const services = { ...FLEET.services, 'rider-metro': { ...METRO, platforms: ['ios'] } };
   const { rider, driver } = FLEET.apps;
-  const split = parseProjectConfig({ ...FLEET, apps: { rider, driver }, services }, '/project/agentlane.json');
-  assert.equal(forPlatform(split, 'android').appName, 'driver', "rider's bundler leaves android out");
+  const on = (apps: object, platform: 'ios' | 'android', services: object = FLEET.services) =>
+    forPlatform(parseProjectConfig({ ...FLEET, apps, services }, '/project/agentlane.json'), platform).appName;
+  assert.deepEqual([on({ rider, driver }, 'ios'), on({ rider, driver }, 'android')], ['rider', 'driver']);
+  assert.throws(
+    () => on({ rider }, 'android'),
+    (error: unknown) =>
+      error instanceof UsageError &&
+      error.message.includes('rider is for ios only') &&
+      error.fix.includes('add "android": {} to apps.rider in agentlane.json'),
+  );
+  const both = { ...rider, android: {} };
+  assert.equal(on({ rider: both }, 'android'), 'rider', 'an empty block did not let the app run there');
+  assert.throws(() => on({ rider: both, driver }, 'android'), /several apps in .*, rider and driver/);
+  const iosMetro = { ...FLEET.services, 'rider-metro': { ...METRO, platforms: ['ios'] } };
+  assert.equal(on({ rider: both, driver }, 'android', iosMetro), 'driver', "rider's bundler leaves android out");
 });
 
 test("a lane's config is for the app its record names, and has no app's values once that app is gone", t => {

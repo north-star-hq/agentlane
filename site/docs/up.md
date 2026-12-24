@@ -161,7 +161,7 @@ An env file that git ignores isn't in a fresh worktree. When another worktree ha
 
 ## Choosing a platform
 
-`--platform` picks `ios`, `android` or `web`. Without it, `up` uses `app.platform` from the config, or `web` when the config declares only a web app. In a config with [`apps`](config.md#apps), `up` opens the first app listed, and `--platform` the only app that can run there. When several can, `up` starts nothing and names them. A lane can hold a device and a browser at once: `up --platform web` after `up --platform ios` keeps the simulator and adds the browser.
+`--platform` picks `ios`, `android` or `web`. Without it, `up` uses `app.platform` from the config, or `web` when the config declares only a web app. In a config with [`apps`](config.md#apps), `up` opens the first app listed, and `--platform` the only app that can run there. When several can, `up` starts nothing and names them. When none can, it says which line in the config lets one. A lane can hold a device and a browser at once: `up --platform web` after `up --platform ios` keeps the simulator and adds the browser.
 
 ```sh
 npx agentlane up --platform android

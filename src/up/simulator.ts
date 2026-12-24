@@ -20,7 +20,7 @@ import {
 } from '../devices/slim.ts';
 import type { SimTools } from '../devices/tools.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
-import { findProjectConfig, loadProjectConfig, type ProjectConfig } from '../project/config.ts';
+import { findProjectConfig, loadProjectConfig, runsOn, type ProjectConfig } from '../project/config.ts';
 import { DEVICE_MEMORY_MB } from '../registry/config.ts';
 import type { DeviceMemory } from '../registry/memory.ts';
 import { NotClaimed } from '../registry/refusal.ts';
@@ -92,9 +92,9 @@ export interface SlimSource {
   config: ProjectConfig | null;
 }
 
-/** The bundle id on iOS of the app this view is for, whatever platform it is on, else of the first phone app of `apps`. */
+/** The bundle id on iOS of the app this view is for, whatever platform it is on, else of the first app of `apps` for iOS. */
 function iosBundleId(config: ProjectConfig | null): string | null {
-  const phone = config?.baseApp ? config : config?.apps.find(app => app.baseApp !== null);
+  const phone = config?.baseApp ? config : config?.apps.find(app => runsOn(app, 'ios'));
   return phone?.platformApps.ios?.bundleId ?? phone?.baseApp?.bundleId ?? null;
 }
 

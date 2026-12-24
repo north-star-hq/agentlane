@@ -64,11 +64,11 @@ const device = {
     },
   },
 } as const;
-const platformApp = (platform: string, replaced: string) =>
+const platformApp = (platform: string, replaced: string, also = '') =>
   ({
     type: 'object',
     additionalProperties: false,
-    description: `What differs on ${platform}: these replace ${replaced} when \`up\` runs for ${platform}.`,
+    description: `What differs on ${platform}: these replace ${replaced} when \`up\` runs for ${platform}.${also}`,
     properties: { bundleId, output, device },
   }) as const;
 const host = {
@@ -126,6 +126,9 @@ const appFields = (replaced: string) =>
     ios: platformApp('iOS', replaced),
     android: platformApp('Android', replaced),
   }) as const;
+const OWN_PLATFORM_FIELDS = "the app's bundleId, output and device";
+const blockMeans = (platform: string) =>
+  ` An app for the other platform runs on ${platform} only with this block, which is empty (\`{}\`) when nothing differs.`;
 const webFields = {
   service: {
     type: 'string',
@@ -213,7 +216,20 @@ export const projectSchema = {
       description: 'A phone app of `apps`: the fields of `app`, with hooks and a build cache of its own.',
       required: appRequired,
       properties: {
-        ...appFields("the app's bundleId, output and device"),
+        ...appFields(OWN_PLATFORM_FIELDS),
+        platform: {
+          enum: PLATFORMS,
+          description:
+            'The platform the app is for. It runs on the other one too when it has an `ios` or `android` block for it.',
+        },
+        bundler: {
+          type: 'string',
+          pattern: SERVICE_NAME_PATTERN,
+          description:
+            'The service the app loads its JavaScript from. Default: the only service of type metro, and none when `launch` is hook.',
+        },
+        ios: platformApp('iOS', OWN_PLATFORM_FIELDS, blockMeans('iOS')),
+        android: platformApp('Android', OWN_PLATFORM_FIELDS, blockMeans('Android')),
         hooks: { $ref: '#/$defs/phoneAppHooks' },
         buildCache: {
           $ref: '#/properties/buildCache',

@@ -33,8 +33,11 @@ export interface WakeHandle {
   park: LanePark;
 }
 
-/** Brings a parked lane back: its device, its services, its app and its browser, as `park` says it had them. */
-export type LaneWaker = (lane: Lane, park: LanePark) => Promise<void>;
+/**
+ * Brings a parked lane back: its device, its services, its app and its browser, as `park` says it had them. It says what
+ * the config no longer lets it bring back, and wakes the lane with the rest.
+ */
+export type LaneWaker = (lane: Lane, park: LanePark, say: (line: string) => void) => Promise<void>;
 
 function openRegistry(entry: LaneEntry): Registry {
   return Registry.open({
@@ -117,6 +120,7 @@ function oneAtATime<T>(work: () => Promise<T>): Promise<T> {
 /**
  * Makes sure a lane is awake before a call on it runs, the call having been recorded before `park` was read: waits out
  * a park or wake another call runs, and wakes the lane with `wake` if it is parked. Returns the lane as it is then.
+ * `say` gets what the caller has to be told of a lane that came back without something, and `log` the progress.
  */
 export async function enterLane(
   entry: LaneEntry,
@@ -124,6 +128,7 @@ export async function enterLane(
   park: LanePark | null,
   wake: LaneWaker | undefined,
   log: (line: string) => void = () => undefined,
+  say: (line: string) => void = log,
 ): Promise<Lane> {
   if (!park) return lane;
   if (!wake) {
@@ -139,7 +144,7 @@ export async function enterLane(
     log(`lane ${lane.id} was parked${since}; bringing back ${describeRestarts(handle.park.restarts)}`);
     let failure: unknown = null;
     try {
-      await oneAtATime(() => wake(lane, handle.park));
+      await oneAtATime(() => wake(lane, handle.park, say));
     } catch (error) {
       failure = error;
     }
