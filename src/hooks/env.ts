@@ -26,6 +26,8 @@ export const EVIDENCE_ENV = envName('EVIDENCE');
  */
 export const ON_ENV = envName('ON');
 export const PLATFORM_ENV = envName('PLATFORM');
+/** The phone: a simulator's UDID or an emulator's adb serial. */
+export const DEVICE_ENV = envName('DEVICE');
 /** For a flow under `run`: the app id `up` installed on its phone. */
 export const APP_ID_ENV = envName('APP_ID');
 /**
@@ -90,7 +92,7 @@ export function laneVariables(
   vars[envName('WORKTREE')] = lane.worktree;
   if (config?.platform === WEB_PLATFORM) vars[PLATFORM_ENV] = WEB_PLATFORM;
   else if (lane.device) vars[PLATFORM_ENV] = lane.device.platform;
-  if (lane.device) vars[envName('DEVICE')] = lane.device.serial ?? lane.device.id;
+  if (lane.device) vars[DEVICE_ENV] = lane.device.serial ?? lane.device.id;
   for (const p of lane.ports) vars[portVariable(p.service)] = String(p.port);
   for (const type of BUILT_IN_SERVICE_TYPES) {
     const ofType = lane.ports.filter(p => p.type === type);

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -41,6 +42,9 @@ const PHONES = {
 
 /** What Gradle's device tasks get for a serial, and answer that they didn't find. */
 const NO_SERIAL = `none - name the Android phone with ${CLI} exec --on android`;
+
+/** What stands in AGENTLANE_DEVICE for a command that named none of the lane's phones. */
+const NO_DEVICE = `none - name the phone with ${CLI} exec --on ios or --on android`;
 
 /** A project's own test script, which names no phone: what it sees, and a Maestro and an adb call. */
 const E2E = `echo "on=\${AGENTLANE_ON-none} platform=\${AGENTLANE_PLATFORM-none} device=\${AGENTLANE_DEVICE-none} serial=\${ANDROID_SERIAL-none} lane=$AGENTLANE_LANE api=$AGENTLANE_API_PORT db=$DATABASE_URL"
@@ -110,6 +114,38 @@ async function withPhones(t: TestContext): Promise<Phones> {
   };
 }
 
+/** Has the emulator `serial` answer whether it has booted only once `answer` is called; `asked` resolves when that is first asked. */
+function holdUp(w: World, serial: string): { asked: Promise<void>; answer: () => void } {
+  const phone = w.emulators.get(serial);
+  assert.ok(phone);
+  const { promise: asked, resolve: ask } = Promise.withResolvers<undefined>();
+  const { promise: booted, resolve } = Promise.withResolvers<boolean>();
+  phone.bootCompleted = () => {
+    ask(undefined);
+    return booted;
+  };
+  return {
+    asked,
+    answer: () => {
+      resolve(true);
+    },
+  };
+}
+
+/** The shell command of an `exec` in a process of its own, as a command under `exec` or a hook runs it. */
+function execWithin(w: World, args: readonly string[], script: string): string {
+  const plan: ExecRunPlan = {
+    envAdded: { AGENTLANE_MAESTRO: path.join(w.root, 'maestro') },
+    cwd: w.project,
+    devices: path.join(w.root, 'devices'),
+    avds: path.join(w.root, 'avds'),
+    args: [...args, '--', 'sh', '-c', script],
+  };
+  const file = path.join(w.root, `plan-${createHash('sha256').update(JSON.stringify(plan)).digest('hex').slice(0, 12)}.json`);
+  fs.writeFileSync(file, JSON.stringify(plan));
+  return `'${process.execPath}' '${RUNNER}' '${file}'`;
+}
+
 test('a script that names no phone reaches the one exec named, and none when exec named none of several', LIMIT, async t => {
   const { w, lane, ios, android, udid, serial, exec, reached } = await withPhones(t);
   const own = `lane=${lane.id} api=${String(lane.ports.find(p => p.service === 'api')?.port)} db=file:${lane.id}.db`;
@@ -144,7 +180,7 @@ test('a script that names no phone reaches the one exec named, and none when exe
   const open = await exec(...script);
   assert.equal(open.code, 0, open.said);
   assert.deepEqual(log(), [
-    `on=none platform=none device=none serial=${NO_SERIAL} ${own}`,
+    `on=none platform=none device=${NO_DEVICE} serial=${NO_SERIAL} ${own}`,
     `agentlane: maestro needs a name here: lane ${lane.id} has ios and android; nothing was read or changed`,
     'to fix: say which one:',
     "  node_modules/.bin/agentlane exec --on ios -- sh -c 'sh ./e2e.sh > e2e.log'",
@@ -167,29 +203,22 @@ test('a script that names no phone reaches the one exec named, and none when exe
     `adb ${serial} shell true`,
     'adb none devices',
   ]);
+  const unnamed =
+    'maestro --udid "$AGENTLANE_DEVICE" test a.yaml; adb -s "$AGENTLANE_DEVICE" shell true; adb -s $AGENTLANE_DEVICE shell true';
+  await exec('--', 'sh', '-c', `(${unnamed}) 2> unnamed.log`);
+  assert.deepEqual(reached(), []);
+  assert.equal(w.read('unnamed.log').match(/(maestro|adb) needs a name here/g)?.length, 3, w.read('unnamed.log'));
   const foreign = 'maestro --udid OTHER test a.yaml; adb -s emulator-5554 shell true; adb -e shell true; adb kill-server';
   await exec('--', 'sh', '-c', `(${foreign}) 2> foreign.log`);
   assert.deepEqual(reached(), [], "a command reached a phone the lane doesn't hold");
   assert.match(w.read('foreign.log'), /maestro was told to use OTHER, and lane \w+ has ios \(.*\) and android \(emulator-\d+\);/);
 
-  const inner = ([args, log]: readonly [string[], string]) => {
-    const plan: ExecRunPlan = {
-      envAdded: { AGENTLANE_MAESTRO: path.join(w.root, 'maestro') },
-      cwd: w.project,
-      devices: path.join(w.root, 'devices'),
-      avds: path.join(w.root, 'avds'),
-      args: [...args, '--', 'sh', '-c', `sh ./e2e.sh > ${log}`],
-    };
-    const file = path.join(w.root, `${log}.json`);
-    fs.writeFileSync(file, JSON.stringify(plan));
-    return `'${process.execPath}' '${RUNNER}' '${file}'`;
-  };
   const calls = (
     [
       [[], 'e2e.log'],
       [['--on', 'ios'], 'other.log'],
     ] as const
-  ).map(([args, log]) => inner([[...args], log]));
+  ).map(([args, log]) => execWithin(w, args, `sh ./e2e.sh > ${log}`));
   const nested = await exec('--on', 'android', '--', 'sh', '-c', calls.join(' && '));
   assert.equal(nested.code, 0, nested.said);
   assert.equal(log()[0], `on=android platform=android device=${serial} serial=${serial} ${own}`);
@@ -219,6 +248,65 @@ test('a script that names no phone reaches the one exec named, and none when exe
     readScreens(w.state, lane.id).map(s => s.row.id),
     before,
   );
+});
+
+test(
+  'of two Android phones a command under exec --on reaches its own alone, also through a nested exec, and none once that is given back',
+  LIMIT,
+  async t => {
+    const { w, lane, serial, deps, exec, reached } = await withPhones(t);
+    const added = await up(deps, { ...OPTIONS, platform: 'android', on: 'pixel' });
+    assert.equal(added.doctor.ok, true, failures(added));
+    const pixel = screenOf(w, lane.id, 'pixel').row.device?.serial ?? '';
+    const nested = execWithin(w, ['--platform', 'android'], 'maestro test a.yaml');
+    const both = await exec('--on', 'pixel,android', '--', 'sh', '-c', `${nested} 2>/dev/null`);
+    assert.equal(both.code, 0, both.said);
+    const phonesOf = (calls: string[]) => calls.map(call => call.split(' ').slice(0, 2).join(' ')).sort();
+    assert.deepEqual(phonesOf(reached()), [`maestro ${serial}`, `maestro ${pixel}`].sort());
+
+    const script = `adb -s ${serial} shell a; adb -e shell b; ANDROID_SERIAL=${serial} adb shell c; adb -s ${pixel} shell d; env -u ANDROID_SERIAL adb shell e; adb devices`;
+    await exec('--on', 'pixel', '--', 'sh', '-c', `(${script}) 2> adb.log`);
+    assert.deepEqual(reached(), [`adb ${pixel} -s ${pixel} shell d`, `adb ${pixel} shell e`, `adb ${pixel} devices`]);
+    assert.match(
+      w.read('adb.log'),
+      new RegExp(`adb was told to use ${serial}, and this command is for pixel of lane .*\\nto fix: [^]* exec --on android -- `),
+    );
+
+    const { asked, answer } = holdUp(w, serial);
+    const given = exec('--on', 'pixel,android', '--', 'sh', '-c', 'touch "ran-$AGENTLANE_ON"');
+    await asked;
+    const inside = exec('--on', 'pixel', '--', 'sh', '-c', `touch at-pixel; ${untilGate('go')}; ${nested} 2> nested.log`);
+    await until(() => fs.existsSync(path.join(w.project, 'at-pixel')), 20_000);
+    assert.equal((await registry(w, 'release', ['--on', 'pixel'])).code, 0);
+    answer();
+    const ended = await given;
+    assert.match(
+      ended.said,
+      /pixel: .*gave pixel back while exec prepared the command[^]*pixel did not run \(exit 3\) and android exited 0$/,
+    );
+    assert.deepEqual(
+      ['pixel', 'android'].map(on => fs.existsSync(path.join(w.project, `ran-${on}`))),
+      [false, true],
+    );
+    reached();
+    fs.writeFileSync(path.join(w.project, 'go'), '');
+    assert.equal((await inside).code, 3);
+    assert.match(w.read('nested.log'), /runs inside a command for pixel of lane \w+, which the lane has given back since/);
+    assert.deepEqual(reached(), [], 'a nested exec went to the phone that is left');
+  },
+);
+
+test('exec sets no rules on an emulator that was given back while it waited for it to answer', LIMIT, async t => {
+  const { w, serial, exec } = await withPhones(t);
+  const rules = w.emulators.get(serial)?.reverseRules;
+  rules?.clear();
+  const { asked, answer } = holdUp(w, serial);
+  const running = exec('--', 'true');
+  await asked;
+  assert.equal((await registry(w, 'release', ['--on', 'android'])).code, 0);
+  answer();
+  assert.equal((await running).code, 0);
+  assert.equal(rules?.size, 0);
 });
 
 test(
@@ -298,6 +386,26 @@ for (const [how, stop, code] of [
   });
 }
 
+test('the commands of both names end once nobody reads their output', LIMIT, async t => {
+  const { w, deps } = await withPhones(t);
+  const plan: ExecRunPlan = {
+    env: deps.env,
+    cwd: w.project,
+    devices: path.join(w.root, 'devices'),
+    avds: path.join(w.root, 'avds'),
+    args: ['--on', 'ios,android', '--', 'sh', '-c', 'while :; do echo tick; sleep 0.05; done'],
+  };
+  const file = path.join(w.root, 'plan.json');
+  fs.writeFileSync(file, JSON.stringify(plan));
+  const exec = spawn(process.execPath, [RUNNER, file], { cwd: w.project, stdio: ['ignore', 'pipe', 'pipe'] });
+  t.after(() => exec.kill('SIGKILL'));
+  let said = '';
+  exec.stderr.on('data', (chunk: Buffer) => (said += chunk.toString()));
+  exec.stdout.once('data', () => exec.stdout.destroy());
+  assert.equal(await new Promise(resolve => exec.once('close', resolve)), 141, said);
+  assert.match(said, /ios exited 141 and android exited 141\n$/);
+});
+
 test('exec keeps the network of the phone it named, and of each it could reach when it named none', LIMIT, async t => {
   const { w, serial, exec } = await withPhones(t);
   const adb = w.emulators.get(serial);
@@ -354,6 +462,15 @@ test("another worktree's server stops the command for every name, and nothing ru
 test('a phone that was put away still makes a command name one, and naming it brings it back', LIMIT, async t => {
   const { w, lane, exec, reached } = await withPhones(t);
   await parkIdle(w, lane.id);
+  for (const args of [
+    ['--on', 'andriod'],
+    ['--on', 'all'],
+    ['--devices', '2'],
+  ]) {
+    const typo = await exec(...args, '--', 'true');
+    assert.equal(typo.code, 2, typo.said);
+    assert.equal(screenOf(w, lane.id, 'android').state, 'put away', `${args.join(' ')} woke the lane`);
+  }
   const settings = path.join(w.state, 'config.json');
   const roomy = fs.readFileSync(settings, 'utf8');
   fs.writeFileSync(settings, JSON.stringify({ ...(JSON.parse(roomy) as object), memoryBudgetGB: 5 }));
@@ -394,13 +511,17 @@ test('exec --devices borrows for the phone it named, and needs a name in a lane 
   assert.equal(two.code, 2, two.said);
   assert.equal(fs.existsSync(path.join(w.project, 'ran')), false);
 
-  const script = 'printf %s "$AGENTLANE_DEVICES" > devices.out; maestro --udid "${AGENTLANE_DEVICES#*,}" test a.yaml';
+  const script =
+    'printf %s "$AGENTLANE_DEVICES" > devices.out; maestro --udid "${AGENTLANE_DEVICES#*,}" test a.yaml; adb -s "${AGENTLANE_DEVICES#*,}" shell true';
   const lent = await exec('--devices', '2', '--on', 'android', '--', 'sh', '-c', script);
   assert.equal(lent.code, 0, lent.said);
   const [own, borrowed, ...rest] = w.read('devices.out').split(',');
   assert.deepEqual([own, rest], [serial, []]);
   assert.match(borrowed ?? '', /^emulator-\d+$/);
-  assert.match(reached().join('\n'), new RegExp(`^maestro ${String(borrowed)} test `));
+  assert.match(
+    reached().join('\n'),
+    new RegExp(`^maestro ${String(borrowed)} test .*\\nadb \\S+ -s ${String(borrowed)} shell true$`),
+  );
 });
 
 test('exec --on brings no lane up, and a command in a lane with one phone sees what it always did', LIMIT, async t => {
@@ -488,13 +609,37 @@ test('of several browsers the driver CLIs need a name, and the project gets the 
   assert.match(open, /exec --on web -- .*\n {2}\S+ exec --on seller -- [^]*exited 2\n$/);
   const seller = screenOf(w, lane.id, 'seller').row;
   const named = await run(['--on', 'seller'], 'seller.log');
-  const other = path.join(laneDir(w.state, seller.id), 'browser', 'signin.json');
+  const theirSignIn = path.join(laneDir(w.state, seller.id), 'browser', 'signin.json');
   const theirs = seller.browser;
   assert.ok(
-    named.startsWith(`seller ${String(theirs?.session)} ${String(theirs?.session)} ${other} ${String(theirs?.debugPort)} `),
+    named.startsWith(`seller ${String(theirs?.session)} ${String(theirs?.session)} ${theirSignIn} ${String(theirs?.debugPort)} `),
     named,
   );
   assert.doesNotMatch(named, /needs a name/);
+
+  const third = Registry.open({ dir: w.state, processes, ports, devices, clock });
+  try {
+    await third.addScreen(lane, { name: 'admin', browser: { driver: 'agent-browser' } });
+  } finally {
+    third.close();
+  }
+  await run(['--on', 'seller'], 'seller.log');
+  const envOf = async (env: NodeJS.ProcessEnv, ...args: string[]) => {
+    const code = await runUpCommand('exec', [...args, '--', 'sh', '-c', 'env > all.env'], { ...w.deps(), env }, () => undefined);
+    assert.equal(code, 0, w.lines.join('\n'));
+    const all = w.read('all.env').split('\n');
+    return Object.fromEntries(all.map(line => line.split(/=(.*)/s).slice(0, 2) as [string, string]));
+  };
+  const outer = await envOf(w.deps().env, '--on', 'seller');
+  const inner = await envOf(outer, '--on', 'admin');
+  const plain = await envOf(w.deps().env, '--on', 'admin');
+  const steady = (all: Record<string, string>) => ({ ...all, AGENTLANE_RUN: '', SHLVL: '', _: '' });
+  assert.deepEqual(steady(inner), steady(plain), "something of the outer exec's browser reached the inner one's command");
+  const other = await run(['--on', 'admin'], 'admin.log');
+  assert.match(
+    other,
+    /playwright-cli doesn't drive admin of lane \w+, whose driver is agent-browser;[^]*exec --on seller -- [^]*exited 2\n$/,
+  );
 
   const again = Registry.open({ dir: w.state, processes, ports, devices, clock });
   try {

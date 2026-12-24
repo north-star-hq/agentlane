@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
+import { CLI } from '../../src/name.ts';
 import { systemProcesses } from '../../src/processes.ts';
 import { tcpProbe } from '../../src/registry/ports.ts';
 import { readRegistryStatus } from '../../src/registry/registry.ts';
@@ -282,6 +283,8 @@ test('a parked lane whose phone app was renamed comes back with the rest, says w
   assert.equal(phone.doctor.ok, true, failures(phone));
   w.write(listing('courier'));
 
+  const named = (...names: string[]) =>
+    `none - name the phone with ${CLI} exec ${names.map(name => `--on ${name}`).join(' or ')}`;
   const wake = async (device: string, on: string[] = []) => {
     await parkIdle(w, lane.id);
     const lines: string[] = [];
@@ -293,16 +296,16 @@ test('a parked lane whose phone app was renamed comes back with the rest, says w
   };
   const gone =
     /came back without driver: .* lists no app driver; .*\nto fix: run \S+ release --on driver, .* keeps the lane; then run \S+ up --platform ios, which brings up courier/;
-  assert.match(await wake(''), gone);
+  assert.match(await wake(named('driver')), gone);
   const services_ = w.processes().map(p => p.service);
   assert.deepEqual(services_.sort(), ['api', 'site']);
   const plain = await up(w.deps(), OPTIONS);
   assert.equal(plain.doctor.ok, true, failures(plain));
-  assert.match(await wake(''), gone);
+  assert.match(await wake(named('driver')), gone);
 
   const courier = await up(w.deps(), { ...OPTIONS, platform: 'ios' });
   assert.equal(courier.doctor.ok, true, failures(courier));
-  assert.match(await wake(''), gone, 'of two phones a command that named none got one');
+  assert.match(await wake(named('driver', 'courier')), gone, 'of two phones a command that named none got one');
   assert.match(await wake(courier.lane.device?.id ?? 'no phone', ['--on', 'courier']), gone);
   const released = await registry(w, 'release', ['--on', 'driver']);
   assert.equal(released.code, 0, released.said);

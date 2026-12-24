@@ -51,6 +51,39 @@ for arg in "$@"; do
 done
 `;
 
+/**
+ * Shell that finds whether the phone `named` is `mine`: the `device` itself, or one lent to the command under
+ * `exec --devices` whose loan, a file in `loans`, is live. `ours` is all of them.
+ */
+export const READ_LENT = `ours="$device"
+loan="\${${LOAN_ENV}:-}"
+if [ -z "$named" ] || [ "$named" = "$device" ]; then loan=''; fi
+case "$loan" in
+  ''|*[!0-9a-f]*) ;;
+  *)
+    if [ -f "$loans/$loan" ] && { read -r holder; read -r since; read -r lent; } < "$loans/$loan"; then
+      case "$holder" in
+        ''|*[!0-9]*) ;;
+        *)
+          now=$(LC_ALL=C TZ=UTC ps -o stat=,lstart= -p "$holder" 2>/dev/null | tr -s ' ')
+          now="\${now# }"
+          now="\${now% }"
+          case "$now" in
+            ''|Z*) ;;
+            *) if [ "\${now#* }" = "$since" ]; then ours="$lent"; fi ;;
+          esac
+          ;;
+      esac
+    fi
+    ;;
+esac
+mine=''
+case "$named" in
+  *,*) ;;
+  *) case ",$ours," in *",$named,"*) mine=1 ;; esac ;;
+esac
+`;
+
 export interface LaneMaestro {
   /** Our Maestro build. */
   maestro: string;
@@ -88,34 +121,7 @@ device=${shellQuote(lane.device)}
 evidence=${shellQuote(lane.evidence)}
 runs=${shellQuote(lane.runs)}
 loans=${shellQuote(lane.loans)}
-${READ_MAESTRO_ARGUMENTS}ours="$device"
-loan="\${${LOAN_ENV}:-}"
-if [ -z "$named" ] || [ "$named" = "$device" ]; then loan=''; fi
-case "$loan" in
-  ''|*[!0-9a-f]*) ;;
-  *)
-    if [ -f "$loans/$loan" ] && { read -r holder; read -r since; read -r lent; } < "$loans/$loan"; then
-      case "$holder" in
-        ''|*[!0-9]*) ;;
-        *)
-          now=$(LC_ALL=C TZ=UTC ps -o stat=,lstart= -p "$holder" 2>/dev/null | tr -s ' ')
-          now="\${now# }"
-          now="\${now% }"
-          case "$now" in
-            ''|Z*) ;;
-            *) if [ "\${now#* }" = "$since" ]; then ours="$lent"; fi ;;
-          esac
-          ;;
-      esac
-    fi
-    ;;
-esac
-mine=''
-case "$named" in
-  *,*) ;;
-  *) case ",$ours," in *",$named,"*) mine=1 ;; esac ;;
-esac
-if [ -n "$named" ] && [ -z "$mine" ]; then
+${READ_MAESTRO_ARGUMENTS}${READ_LENT}if [ -n "$named" ] && [ -z "$mine" ]; then
   if [ "$ours" != "$device" ]; then
     echo "${TOOL}: this maestro drives lane ${laneId}'s ${lane.platform === 'ios' ? 'simulators' : 'emulators'} in ${DEVICES_ENV}, $ours, not $named. Name one of them with --udid, or drop --udid/--device for the lane's own." >&2
     exit 2
@@ -271,6 +277,8 @@ export interface MaestroPlace {
   evidence: string;
   /** What the lane calls the phone, in a lane whose calls need names. */
   on: string | null;
+  /** The `adb` that goes first on PATH, in place of the SDK's for an emulator and of the one that fails for a simulator. */
+  adb?: string | null;
 }
 
 /**
@@ -284,7 +292,7 @@ export async function maestroVariables(
   deps: Pick<EnvDeps, 'env' | 'toolchain' | 'log'>,
   config: ProjectConfig | null,
   lane: Lane,
-  { row, dir, bin, evidence, on }: MaestroPlace,
+  { row, dir, bin, evidence, on, adb: ownAdb = null }: MaestroPlace,
   configProblem: string | null = null,
 ): Promise<Record<string, string>> {
   const base = deps.env.PATH ?? '/usr/bin:/bin';
@@ -295,7 +303,8 @@ export async function maestroVariables(
   if ('refusal' in target) {
     fs.mkdirSync(bin, { recursive: true, mode: 0o700 });
     writeExecutable(path.join(bin, 'maestro'), refusingMaestro(lane.id, target.refusal));
-    fs.rmSync(path.join(bin, 'adb'), { force: true });
+    if (ownAdb === null) fs.rmSync(path.join(bin, 'adb'), { force: true });
+    else writeExecutable(path.join(bin, 'adb'), ownAdb);
     return { PATH: [bin, ...(adb === null ? [] : [adb]), base].join(path.delimiter), ...emulatorSerial(lane) };
   }
   const { device, platform } = target;
@@ -306,7 +315,7 @@ export async function maestroVariables(
     path.join(bin, 'maestro'),
     maestroShim({ maestro, device, platform, laneId: lane.id, evidence, runs, loans: loansDir(dir), on }),
   );
-  if (platform === 'ios') writeExecutable(path.join(bin, 'adb'), NO_ADB);
+  if (ownAdb !== null || platform === 'ios') writeExecutable(path.join(bin, 'adb'), ownAdb ?? NO_ADB);
   else fs.rmSync(path.join(bin, 'adb'), { force: true });
   return {
     PATH: [bin, path.join(javaHome, 'bin'), ...(adb === null ? [] : [adb]), base].join(path.delimiter),

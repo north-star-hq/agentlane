@@ -110,3 +110,24 @@ export function liveHolder(file: string, table: ProcessTable): ProcessIdentity |
   if (starts && starts.get(holder.pid) !== holder.start) return undefined;
   return holder;
 }
+
+const running = new Map<string, Promise<void>>();
+
+/**
+ * Runs `work` once no other call of this process runs one for `file`. A lock can't tell calls of one process apart: its
+ * holder is the process, and gets it again.
+ */
+export async function oneCallAtATime<T>(file: string, work: () => Promise<T>): Promise<T> {
+  const before = running.get(file) ?? Promise.resolve();
+  const mine = before.then(work);
+  const settled = mine.then(
+    () => undefined,
+    () => undefined,
+  );
+  running.set(file, settled);
+  try {
+    return await mine;
+  } finally {
+    if (running.get(file) === settled) running.delete(file);
+  }
+}

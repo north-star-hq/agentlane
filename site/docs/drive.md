@@ -25,7 +25,7 @@ Each phone has a driver of its own, so you can read one while a flow runs on the
 
 ### Several at once
 
-Names with commas make the same call on each at the same time, and three screens take about as long as the slowest one. Each answer stands under its name, in the order you gave. When one fails, the others still answer, and the command exits with an error that says which failed. With `--json` the answers are in `answers`, and `failed` lists the names.
+Names with commas make the same call on each at the same time, and three screens take about as long as the slowest one. Each answer stands under its name, in the order you gave. When one fails, the others still answer, the first line says which failed, and the exit code isn't 0. With `--json` the answers are in `answers`, and `failed` lists the names.
 
 `look` and `screenshot` also take `--on all`. Everything that acts on a phone, such as `run` and `device`, needs its names spelled out.
 

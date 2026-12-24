@@ -2,7 +2,7 @@ import { adbTools } from '../devices/adb.ts';
 import { CLI, TOOL } from '../name.ts';
 import { NoSuchApp, type ProjectPlatform } from '../project/config.ts';
 import { identityOf } from '../processes.ts';
-import { WEB_PLATFORM } from '../project/schema.ts';
+import { PROJECT_PLATFORMS, WEB_PLATFORM } from '../project/schema.ts';
 import { listed } from '../registry/format.ts';
 import type { LanePark } from '../registry/parks.ts';
 import { stateDir } from '../registry/paths.ts';
@@ -140,7 +140,7 @@ export interface Back {
  *
  * One of the two that can't come back fails the wake when the call is for it alone, or for none in particular. Otherwise it
  * is left out and said to be, and only waited for when the call is for it among others. It is also left out, once it has
- * its place, by a call for none in a lane that has others beside its own. `placed` is called once it has its phone or browser.
+ * its place, by a call for none in a lane that has others beside its own. The caller says so of one it asked for. `placed` is called once it has its phone or browser.
  */
 export async function bringBackOwn(
   deps: EnvDeps,
@@ -175,7 +175,7 @@ export async function bringBackOwn(
       const alone = asked === undefined ? !others || error instanceof Refusal : asked.length === 1 && asked.includes(platform);
       if (alone) throw error;
       back.failed.set(platform, error);
-      say(leftOwn(lane, platform, error));
+      if (asked?.includes(platform) !== true) say(leftOwn(lane, platform, error));
     }
     stampOfWake = readUpRecord(dir)?.appStamp;
   }
@@ -207,13 +207,14 @@ export async function bringBackRest(deps: EnvDeps, lane: Lane, park: LanePark, s
   }
 }
 
+/** What a call hears of the lane's own phone or browser that didn't come back, which leaves the rest of the lane up. */
+export function leftOwn(lane: Lane, platform: ProjectPlatform, error: unknown): string {
+  return `lane ${lane.id} came back without ${platform}: ${whyNot(error)}\nto fix: ${CLI} up --platform ${platform}   (tries again; the rest of the lane is up)`;
+}
+
 /** Tells the caller of a phone that came back without the sign-in it had. */
 function tellSignedOut({ signedOut }: UpResult, say: Say): void {
   if (signedOut !== undefined) say(signedOut);
-}
-
-function leftOwn(lane: Lane, platform: ProjectPlatform, error: unknown): string {
-  return `lane ${lane.id} came back without ${platform}: ${whyNot(error)}\nto fix: ${CLI} up --platform ${platform}   (tries again; the rest of the lane is up)`;
 }
 
 function withoutApp(lane: Lane, platform: ProjectPlatform, { problem, fix }: NoSuchApp): string {
@@ -313,7 +314,7 @@ export async function bringBackBeside(
 }
 
 /** Throws what the first of `ends` that failed threw, once all have ended. */
-function failWith(ends: readonly PromiseSettledResult<unknown>[]): void {
+export function failWith(ends: readonly PromiseSettledResult<unknown>[]): void {
   const failed = ends.find(end => end.status === 'rejected');
   if (failed) throw failed.reason;
 }
@@ -335,7 +336,12 @@ export function upWaker(deps: EnvDeps): LaneWaker {
     let failed = false;
     const own = async (placed: () => void): Promise<Back | null> => {
       try {
-        return await bringBackOwn(deps, lane, park, say, { asked, others, placed });
+        const back = await bringBackOwn(deps, lane, park, say, { asked, others, placed });
+        for (const platform of PROJECT_PLATFORMS) {
+          const error = back.failed.get(platform);
+          if (error !== undefined && asked?.includes(platform)) say(leftOwn(lane, platform, error));
+        }
+        return back;
       } catch (error) {
         failed = true;
         throw error;

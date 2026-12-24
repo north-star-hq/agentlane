@@ -36,7 +36,7 @@ import { describeOwner, resolveOwner, sessionChain } from '../registry/owner.ts'
 import { stateDir } from '../registry/paths.ts';
 import { NotClaimed, Refusal, UsageError } from '../registry/refusal.ts';
 import { readLane, readScreens, Registry } from '../registry/registry.ts';
-import type { LaneScreen } from '../registry/screens.ts';
+import { sameScreen, type LaneScreen } from '../registry/screens.ts';
 import { keepTouching, laneHasEnded, recordCall, TOUCH_WAIT_MS, touchLane } from '../registry/touch.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import type { LanePark } from '../registry/parks.ts';
@@ -59,10 +59,11 @@ import {
   type Lending,
 } from './exec-devices.ts';
 import { laneForCommand, type CommandLane } from './exec-lane.ts';
-import { aimsOf, execCall, type ExecCall } from './exec-aim.ts';
+import { aimsOf, execCall, settledByOuter, type ExecCall } from './exec-aim.ts';
 import { byLine, forEachName, namedDeps, type Ended, type Output, type Together } from './exec-several.ts';
-import { browserVariablesFor, noSerial, phoneVariables } from './exec-tools.ts';
+import { browserVariablesFor, phoneVariables, withoutOuter } from './exec-tools.ts';
 import { insideBringUp, throughDoor, type Door, type LaneSeat } from './exec-up.ts';
+import { noPhoneVariables } from './no-phone.ts';
 import { insideRun, RUN_ENV, RunCheck, webUrlVariable } from './run-check.ts';
 import { untrustedReason, upAppFile } from './up-app.ts';
 import { upForRow } from './up-command.ts';
@@ -99,7 +100,7 @@ function deviceConfig(config: ProjectConfig | null, lane: Lane, app: string | nu
   const platform = lane.device?.platform;
   if (!config || !platform) return null;
   const own = file ?? config.file;
-  if (config.platform === platform && config.file === own) return asMobile(config);
+  if (config.platform === platform && config.file === own && config.apps.length === 0) return asMobile(config);
   try {
     return asMobile(loadLaneConfig(own, platform, app));
   } catch {
@@ -182,6 +183,10 @@ function laneNow(deps: EnvDeps, state: string, ref: LaneRef, action: string): La
   }
 }
 
+function sameDevice(now: ClaimedDevice | null | undefined, device: ClaimedDevice): boolean {
+  return now?.id === device.id && now.serial === device.serial;
+}
+
 /**
  * Whether the lane still holds `device` as it did, by id and serial; false, saying it `left` the device as the command
  * left it, when the registry can't be read.
@@ -205,7 +210,7 @@ function holdsDevice(
       );
       return false;
     }
-    return held?.device?.id === device.id && held.device.serial === device.serial;
+    return sameDevice(held?.device, device);
   };
 }
 
@@ -302,9 +307,9 @@ async function restoreLocationAfterCommand(
 /**
  * The command's ANDROID_SERIAL when it gets an emulator: that one's, as its hooks get, unless the command is an exec run
  * inside a live loan of the lane's and the caller's names one of the loan's emulators, as a shard's does. A command that
- * gets no emulator in a lane with an Android phone gets a serial that no phone has and that says to name the phone: with
- * none, Gradle's device tasks run on every emulator there is. In a lane without, it gets none from its caller either,
- * whose exec may have been for one.
+ * gets no emulator in a lane with several phones or an Android one gets a serial that no phone has: with none, Gradle's
+ * device tasks run on every emulator there is. In any other lane whose calls need names it gets none from its caller, whose
+ * exec may have been for one.
  */
 function withAndroidSerial(
   env: NodeJS.ProcessEnv,
@@ -313,8 +318,8 @@ function withAndroidSerial(
   outer: Inherited | null,
 ): NodeJS.ProcessEnv {
   if (lane.device?.platform !== 'android') {
-    const android = bin === null ? [] : screens.filter(s => s.platform === 'android');
-    if (android.length > 0) return { ...env, ANDROID_SERIAL: noSerial(android) };
+    const { ANDROID_SERIAL } = bin === null ? {} : noPhoneVariables(screens, lane);
+    if (ANDROID_SERIAL !== undefined) return { ...env, ANDROID_SERIAL };
     return names ? without(env, ['ANDROID_SERIAL']) : env;
   }
   const asked = caller.ANDROID_SERIAL;
@@ -391,6 +396,7 @@ export interface ExecOptions {
 interface Held {
   lane: Lane;
   park: LanePark | null;
+  screens: LaneScreen[];
 }
 
 function takeHeldLane(deps: EnvDeps, seat: LaneSeat): Held | null {
@@ -405,7 +411,7 @@ function takeHeldLane(deps: EnvDeps, seat: LaneSeat): Held | null {
     const lane = registry.takeBack(seat.owner, seat.worktree);
     if (!lane) return null;
     recordCall(seat.state, { id: lane.id, token: lane.token }, deps.clock.now());
-    return { lane, park: registry.parkOf(lane.id) };
+    return { lane, park: registry.parkOf(lane.id), screens: registry.screens(lane.id) };
   } finally {
     registry.close();
   }
@@ -454,33 +460,43 @@ async function execute(deps: EnvDeps, argv: readonly string[], options: ExecOpti
   const seat: LaneSeat = { state, owner, worktree: folder.worktree };
   let held = takeHeldLane(deps, seat);
   const { devices, door, on = [] } = options;
-  if (devices !== undefined && on.length === 0) refuseDevicesBefore(door?.platform, held?.lane ?? null, deps.cwd);
+  const platform = door?.platform;
+  const named = { on, platform, devices };
+  const call = execCall(argv, devices, deps.env, deps.cwd);
+  const inside = insideBringUp(deps, seat);
+  const aimedAt = ({ lane, screens }: Pick<Held, 'lane' | 'screens'>) => {
+    return { stateDir: state, lane, screens, inside, underExec: insideRun(deps, lane) !== null };
+  };
+  if (devices !== undefined && on.length === 0) refuseDevicesBefore(platform, held?.lane ?? null, deps.cwd);
+  const settled = held !== null && settledByOuter(aimedAt(held), named, deps.env, call);
   if (door) {
-    const result = await throughDoor(deps, seat, held?.lane ?? null, { ...door, needsLane: on.length > 0 });
+    const asks = { ...door, platform: settled ? undefined : platform, needsLane: on.length > 0 };
+    const result = await throughDoor(deps, seat, held?.lane ?? null, asks);
     if (result.kind === 'exit') return result.code;
     if (result.changed) held = takeHeldLane(deps, seat);
     if (result.inside && held?.park?.state === 'waking') held = { ...held, park: null };
   }
   if (!held) {
-    const platform = PROJECT_PLATFORMS.find(p => on.includes(p));
+    const wanted = PROJECT_PLATFORMS.find(p => on.includes(p));
     throw new NotClaimed(
       `${describeOwner(owner)} holds no lane in ${folder.worktree}`,
-      `${CLI} up${platform === undefined ? '' : ` --platform ${platform}`}${on.length === 0 ? '' : '   (--on takes a phone or browser the lane has), then call again'}`,
+      `${CLI} up${wanted === undefined ? '' : ` --platform ${wanted}`}${on.length === 0 ? '' : '   (--on takes a phone or browser the lane has), then call again'}`,
     );
   }
-  const inside = insideBringUp(deps, seat);
   const unwritten = unwrittenConfig(readUpRecord(laneDir(state, held.lane.id)), deps.system);
   if (unwritten?.madeLane && !inside) throw new NotClaimed(`${unwritten.found}, and the command did not run`, unwritten.fix);
+  let { screens } = held;
+  let aims = aimsOf(aimedAt(held), named, deps.env, call);
   const entry = { stateDir: state, processes: deps.processes, clock: deps.clock };
   const tell = (line: string) => {
     deps.log(`${TOOL} exec: ${line}`);
   };
-  const asked = door?.platform === undefined ? on : [door.platform];
-  const lane = await enterLane(entry, held.lane, held.park, upWaker(deps), tell, tell, asked.length > 0 ? asked : undefined);
-  const screens = readScreens(state, lane.id);
-  const call = execCall(argv, devices, deps.env, deps.cwd);
-  const platform = door?.platform;
-  const aims = aimsOf({ stateDir: state, lane, screens, inside }, { on, platform, devices }, deps.env, call);
+  const asked = aims.screens.length > 0 ? aims.screens.map(s => s.name) : undefined;
+  const lane = await enterLane(entry, held.lane, held.park, upWaker(deps), tell, tell, asked);
+  if (held.park) {
+    screens = readScreens(state, lane.id);
+    aims = aimsOf(aimedAt({ lane, screens }), named, deps.env, call);
+  }
   const record = readUpRecord(laneDir(state, lane.id));
   const entered = { caller, state, lane, record, screens, inside, unwritten, argv, call, devices, platform };
   const aimed = (own: EnvDeps, screen: LaneScreen, together: Together | null): Promise<Ended> =>
@@ -559,6 +575,7 @@ async function execFor(deps: EnvDeps, entered: Entered, aim: Aim, together: Toge
   const screens = entered.screens.map(s => (s.row.id === aim.screen?.row.id && s.name === aim.screen.name ? aim.screen : s));
   const seen = laneForCommand(state, entered.lane, record, screens, { named: aim.screen, platform: entered.platform });
   const { lane, phone, kept, browser: site, names } = seen;
+  const callers = withoutOuter(deps.env, state, seen);
   const on = aim.told ? (aim.screen?.name ?? null) : null;
   if (devices !== undefined) refuseDevicesOn(lane, seen.platform);
   const registry = { dir: state, processes: deps.processes, clock: deps.clock };
@@ -587,7 +604,9 @@ async function execFor(deps: EnvDeps, entered: Entered, aim: Aim, together: Toge
       answered: false,
     };
   });
-  let env = laneEnvironment(deps.env, lane, config, dir, await phoneVariables(deps, config, seen, problem));
+  const tools = await phoneVariables({ ...deps, env: callers }, config, seen, problem);
+  let env = laneEnvironment(callers, lane, config, dir, tools);
+  if (seen.openPhones.length > 0) env = { ...env, ...noPhoneVariables(screens, lane) };
   if (seen.openPhones.length > 1 && !aim.screen) env = without(env, [envName('PLATFORM')]);
   if (!phone) env = without(env, [RUNNER_TOKEN_ENV]);
   if (on !== null && aim.screen) env = { ...env, [ON_ENV]: on, [envName('PLATFORM')]: aim.screen.platform };
@@ -596,7 +615,9 @@ async function execFor(deps: EnvDeps, entered: Entered, aim: Aim, together: Toge
     phones.map(kept =>
       kept.aimed(async () => {
         if (!kept.network) return;
-        kept.answered = await restoreDeviceNetwork(deps, kept.network, 'since the last command', 'before the command');
+        const { device } = kept.network;
+        const stillHeld = () => sameDevice(readLane(state, kept.ref, deps.lockWaitMs ?? BORROW_WAIT_MS)?.device, device);
+        kept.answered = await restoreDeviceNetwork(deps, kept.network, 'since the last command', 'before the command', stillHeld);
       }),
     ),
   );
@@ -608,7 +629,7 @@ async function execFor(deps: EnvDeps, entered: Entered, aim: Aim, together: Toge
           lane: site,
           config,
           url: webUrl(config, lane),
-          env: deps.env,
+          env: callers,
           laneEnv: env,
           cwd: config?.dir ?? deps.cwd,
           log: line => {
@@ -616,7 +637,7 @@ async function execFor(deps: EnvDeps, entered: Entered, aim: Aim, together: Toge
           },
         })
       : null;
-  if (browser) env = { ...env, ...browserVariablesFor(seen, browser) };
+  if (browser) env = { ...env, ...browserVariablesFor(seen, browser, aim.screen) };
   if (outerRun !== null) env = { ...env, [RUN_ENV]: outerRun };
   if (check) env = await check.begin(env, webUrlVariable(config, lane, env));
 
@@ -678,6 +699,11 @@ async function execFor(deps: EnvDeps, entered: Entered, aim: Aim, together: Toge
     env = withAndroidSerial(env, deps.env, seen, outer);
     const lent = lending?.kind === 'lent' && lending.loan !== null ? `giving back the borrowed ${deviceNoun(lane)}s` : null;
     await together?.ready();
+    const lost = aim.screen && lostMeanwhile(state, entered.lane, aim.screen, deps.lockWaitMs ?? BORROW_WAIT_MS);
+    if (lost) {
+      await check?.end(EXIT_NOT_CLAIMED, false, true);
+      throw lost;
+    }
     commandStart = phones.find(p => p.location)?.location?.sim.now() ?? null;
     ending = await run(deps, caller, command, args, env, { before: lent, output: together?.output ?? null });
   } finally {
@@ -735,11 +761,28 @@ async function execForEnded(
  */
 function refuseLostDevice(before: Lane, now: Lane | null): void {
   const device = before.device;
-  if (!device || (now?.device?.id === device.id && now.device.serial === device.serial)) return;
+  if (!device || sameDevice(now?.device, device)) return;
   const noun = deviceNoun(before);
   throw new NotClaimed(
     `lane ${before.id} no longer holds its ${noun} ${device.serial ?? device.name}, which it gave back while exec prepared the borrowed ${noun}s, so exec gave those back too and the command did not run`,
     `run the command under ${CLI} exec again, which brings the lane up first`,
+  );
+}
+
+const EXIT_NOT_CLAIMED = 3;
+
+/**
+ * Why the command for `screen` can't start any more; null while the lane still has it as it was when exec prepared the
+ * command. Meanwhile it may have been given back or put away, and its id or its emulator's serial can name another lane's.
+ */
+function lostMeanwhile(state: string, lane: Lane, screen: LaneScreen, lockWaitMs: number): NotClaimed | null {
+  const { name, row } = screen;
+  const now = readScreens(state, lane.id, lockWaitMs).find(s => s.row.id === row.id && s.name === name);
+  const still = now?.state === 'running' && sameScreen(now, screen);
+  if (still && now.row.device?.serial === row.device?.serial) return null;
+  return new NotClaimed(
+    `lane ${lane.id} gave ${name} back while exec prepared the command for it, so that command did not run`,
+    addCommand(state, lane, name),
   );
 }
 
@@ -907,14 +950,26 @@ function run(
 }
 
 /**
- * Passes on what the command writes, a line at a time; what it returns waits for the end of it, and gives up on a process
- * outside the command's session that still has the output open.
+ * Passes on what the command writes, a line at a time. Once nobody reads it any more, the command's own next write fails,
+ * as for a command that writes there itself. What this returns waits for the end of the output, and gives up on a process
+ * outside the command's session that still has it open.
  */
 function passOn({ stdout, stderr }: ChildProcess, output: Output): () => Promise<void> {
   const streams = [stdout, stderr].flatMap(stream => (stream ? [stream] : []));
   const ends = streams.map(stream => new Promise(resolve => stream.once('close', resolve)));
   if (stdout) byLine(stdout, output.stdout);
   if (stderr) byLine(stderr, output.stderr);
+  for (const [stream, unread] of [
+    [stdout, output.unread.stdout],
+    [stderr, output.unread.stderr],
+  ] as const) {
+    const cut = () => stream?.destroy();
+    if (unread.aborted) cut();
+    unread.addEventListener('abort', cut);
+    stream?.once('close', () => {
+      unread.removeEventListener('abort', cut);
+    });
+  }
   return async () => {
     const gaveUp = sleep(OUTPUT_WAIT_MS, undefined, { ref: false });
     await Promise.race([Promise.all(ends), gaveUp]);

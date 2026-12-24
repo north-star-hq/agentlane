@@ -1,14 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Clock } from '../clock.ts';
-import { readHolder, tryLock, unlock } from '../driver/lock.ts';
+import { oneCallAtATime, readHolder, tryLock, unlock } from '../driver/lock.ts';
 import { identityOf, type ProcessIdentity, type ProcessTable } from '../processes.ts';
 import { stateDir } from '../registry/paths.ts';
 import type { ServiceSystem } from '../services/system.ts';
 
 const POLL_MS = 250;
-
-const running = new Map<string, Promise<void>>();
 
 export interface TurnDeps {
   processes: ProcessTable;
@@ -26,19 +24,8 @@ export type OnWait = (pid: number | undefined, waitedMs: number) => void;
  * Runs `work` while no other call, of this process or another, runs one under the same `file`, which marks whose turn it
  * is. A mark left by a process that died counts for nothing.
  */
-export async function inTurn<T>(deps: TurnDeps, file: string, work: () => Promise<T>, onWait?: OnWait): Promise<T> {
-  const before = running.get(file) ?? Promise.resolve();
-  const mine = before.then(() => alone(deps, file, work, onWait));
-  const settled = mine.then(
-    () => undefined,
-    () => undefined,
-  );
-  running.set(file, settled);
-  try {
-    return await mine;
-  } finally {
-    if (running.get(file) === settled) running.delete(file);
-  }
+export function inTurn<T>(deps: TurnDeps, file: string, work: () => Promise<T>, onWait?: OnWait): Promise<T> {
+  return oneCallAtATime(file, () => alone(deps, file, work, onWait));
 }
 
 /** One write at a time to the settings every simulator of the Mac shares, whichever lane's phone or borrowed one it is for. */

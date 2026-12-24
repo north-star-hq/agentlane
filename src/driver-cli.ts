@@ -322,17 +322,21 @@ function failedAnswer(error: unknown): Answer {
   };
 }
 
-/** Prints every answer under its name, in the order named, and says which failed. */
+/** Says which of several failed, before every answer under its name, in the order named: a reader may see only the start. */
 function printSeveral(deps: DriverCliDeps, command: string, json: boolean, answers: readonly Answer[]): number {
   const failed = answers.filter(({ code }) => code !== 0);
   const names = (some: readonly Answer[]) => some.map(({ name }) => name);
+  const [first] = failed;
+  const summary = first ? `${TOOL}: ${severalFailed(command, names(failed), names(answers))}\n` : '';
   if (json) {
     const all = answers.map(({ name, code, text, json: answer }) => ({ on: name, ok: code === 0, ...(answer ?? { text }) }));
+    if (first) deps.stderr(summary);
     deps.stdout(`${JSON.stringify({ ok: failed.length === 0, failed: names(failed), answers: all }, null, 2)}\n`);
-  } else deps.stdout(answers.map(({ text }) => (text.endsWith('\n') ? text : `${text}\n`)).join('\n'));
-  const [first] = failed;
+  } else {
+    const texts = answers.map(({ text }) => (text.endsWith('\n') ? text : `${text}\n`));
+    deps.stdout([...(first ? [summary] : []), ...texts].join('\n'));
+  }
   if (!first) return 0;
-  deps.stderr(`${TOOL}: ${severalFailed(command, names(failed), names(answers))}\n`);
   const unknown = failed.find(answer => answer.unknown !== undefined);
   if (unknown) throw unknown.unknown;
   return failed.every(({ code }) => code === first.code) ? first.code : EXIT_FAILED;

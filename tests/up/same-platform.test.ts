@@ -305,3 +305,46 @@ test('what claim --keep leaves on is on in a second phone too', async t => {
   assert.deepEqual([first.includes('push'), first.includes('icloud')], [false, true]);
   assert.deepEqual(off(await ok(w, 'up', '--platform', 'ios', '--on', 'small')), first);
 });
+
+test('with two iPhones no command or hook leaves Gradle to run on the emulators of other lanes', async t => {
+  const w = world(t);
+  const seen = (file: string) => `printf '%s\\n' "\${ANDROID_SERIAL-unset}" >> ${file}`;
+  w.write({ ...PROJECT, hooks: { ...PROJECT.hooks, signin: seen('hooks.serial') } });
+  await ok(w, 'up');
+  assert.equal(w.read('hooks.serial'), 'unset\n', 'a lane with one iPhone sees something new');
+  await ok(w, 'up', '--platform', 'ios', '--on', 'large', '--signin');
+  await ok(w, 'exec', '--', 'sh', '-c', seen('exec.serial'));
+  await ok(w, 'exec', '--on', 'large', '--', 'sh', '-c', seen('exec.serial'));
+  const none = 'none - this lane has no Android phone';
+  assert.equal(w.read('hooks.serial'), `unset\n${none}\n`);
+  assert.equal(w.read('exec.serial'), `${none}\n${none}\n`);
+  await ok(w, 'up', '--platform', 'android');
+  await ok(w, 'up');
+  const last = w.read('hooks.serial').trim().split('\n').at(-1);
+  assert.match(last ?? '', /^none - name the Android phone with .* exec --on android$/);
+});
+
+test("an unnamed exec keeps each emulator on its own app's bundler", async t => {
+  const w = world(t);
+  const app = (name: string, bundler: string) => ({
+    platform: 'android',
+    bundleId: `com.example.${name}`,
+    launch: 'bundler-pin',
+    bundler,
+    output: `build/${name}.apk`,
+    hooks: { build: `mkdir -p build && printf com.example.${name} > build/${name}.apk` },
+  });
+  const { metro } = CONFIG.services;
+  w.write({
+    apps: { rider: app('rider', 'metro'), driver: app('driver', 'metro2') },
+    services: { metro, metro2: { ...metro, start: 'AGENTLANE_METRO_PORT="$AGENTLANE_METRO2_PORT" exec node metro.mjs' } },
+  });
+  await ok(w, 'up', '--on', 'rider');
+  await ok(w, 'up', '--on', 'driver');
+  const rules = async (name: string) =>
+    w.emulators.get((await phones(w))[name]?.row.device?.serial ?? '')?.reverseRules ?? new Map<number, number>();
+  const [rider, driver] = [new Map(await rules('rider')), new Map(await rules('driver'))];
+  assert.notDeepEqual(rider, driver);
+  await ok(w, 'exec', '--', 'true');
+  assert.deepEqual([await rules('rider'), await rules('driver')], [rider, driver]);
+});

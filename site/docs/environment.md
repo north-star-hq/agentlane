@@ -30,7 +30,7 @@ A lane's commands never take a variable a resource exports from the caller's env
 | ------------------------- | ------------------------------- | --------------------------------------------------------------------------------- |
 | `AGENTLANE_EXPORTS`       | A resource's `create`           | The file to write `NAME=value` lines to.                                          |
 | `AGENTLANE_STORAGE_STATE` | The `signin` hook, and `exec` on a browser lane | The file of the lane's saved login, in Playwright's storage-state format. For a [second browser](browsers.md#two-signed-in-users) on the same website it holds no sign-in until you save one there. |
-| `AGENTLANE_ON`            | The hooks `up` runs: `setup`, `build`, `launch` and `signin`, and a command under `exec --on` | The name of the phone or browser the hook or command runs for, such as `ios`, `web` or an app of `apps`, as `--on` takes it. An `agentlane exec` in either runs its command for that one. |
+| `AGENTLANE_ON`            | The hooks `up` runs: `setup`, `build`, `launch` and `signin`, and a command under `exec --on` | The name of the phone or browser the hook or command runs for, such as `ios`, `web` or an app of `apps`, as `--on` takes it. An `agentlane exec` in either runs its command for that one, and refuses once the lane has given it back. |
 | `AGENTLANE_ON`, `AGENTLANE_PLATFORM`, `AGENTLANE_APP_ID` | A flow under `agentlane run`, which reads them as `${AGENTLANE_ON}` and so on | The name of the phone the flow runs on, `ios` or `android`, and the id of the app there. See [One user on each phone](drive.md#one-user-on-each-phone). |
 | `AGENTLANE_EXEC_CALL`     | `exec` in a lane with several phones or browsers, when it named none | How to run the command again with a name, which the lane's `maestro`, `adb` and browser CLIs print when they refuse. A command whose words may hold a secret is cut to its program. |
 | `AGENTLANE_LAUNCH_ARGS`   | The `launch` hook               | The launch arguments that dial the lane's services, such as `-apiBaseUrl http://localhost:41201`. |
@@ -55,10 +55,12 @@ A lane can hold [several phones and browsers](lanes.md#several-phones-and-browse
 | ----------- | --------------------- |
 | `--on <name>` of a phone | `AGENTLANE_ON`, and `AGENTLANE_PLATFORM`, `AGENTLANE_DEVICE` and, for an emulator, `ANDROID_SERIAL` and `AGENTLANE_EMULATOR_PORT` of that phone. |
 | `--on <name>` of a browser | `AGENTLANE_ON`, `AGENTLANE_PLATFORM` as `web`, and the variables [below](#on-a-browser-lane) for that browser. |
-| no name, several phones | None of those of a phone, also when the caller had them set, but for `ANDROID_SERIAL`. |
+| no name, several phones | None of those of a phone, also when the caller had them set. `AGENTLANE_DEVICE` and `ANDROID_SERIAL` hold a text in place of an id. |
 | no name, several browsers | Of the first browser `AGENTLANE_STORAGE_STATE`, `PLAYWRIGHT_TEST_BASE_URL` and `PLAYWRIGHT_BROWSERS_PATH`, which the project's own Playwright tests use, and none of the others. |
 
-In a lane with an Android phone, a command that isn't for one, such as one under `--on ios`, gets an `ANDROID_SERIAL` that no phone has. `adb` and Gradle's device tasks fail on it, and its text says to name the phone with `--on`. With the variable unset, Gradle's connected tests would run on every emulator on the machine.
+In a lane with several phones, a command that is for none of them gets an `AGENTLANE_DEVICE` that no phone has: `none - name the phone with`, and the `exec --on` to use. A script that falls back on another phone when the variable is unset, as `"${AGENTLANE_DEVICE:-booted}"` does, then fails and reaches no other lane's. To tell such a value from an id, look for `none` at its start.
+
+A command that isn't for an Android phone, such as one under `--on ios`, gets an `ANDROID_SERIAL` of the same kind, and so do the hooks of an iPhone or a browser there. `adb` and Gradle's device tasks fail on it. With the variable unset, Gradle's connected tests would run on every emulator on the machine.
 
 A lane's only phone needs no name beside several browsers, and its only browser needs none beside several phones. [A command for one phone or browser](up.md#a-command-for-one-phone-or-browser) shows how to use the names.
 

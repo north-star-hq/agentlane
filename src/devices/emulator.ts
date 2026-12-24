@@ -36,9 +36,9 @@ export const EMULATOR_FLAGS = ['-no-window', '-no-audio', '-no-boot-anim'] as co
 
 const BOOT_TIMEOUT_MS = 300_000;
 /**
- * How old a start on the GPU is when silence from its Android means a hang: twice the 75 s the slowest healthy one took to
- * answer adb, on a Mac at a load of 380. It leaves as long again of BOOT_TIMEOUT_MS for a start without agentlane's
- * settings, which took up to 125 s there.
+ * How old a start with agentlane's settings is when silence from its Android means a hang: twice the 75 s the slowest
+ * healthy one on the GPU took to answer adb, on a Mac at a load of 380. It leaves as long again of BOOT_TIMEOUT_MS for a
+ * start without them, which took up to 125 s there.
  */
 const HUNG_AFTER_MS = 150_000;
 /** How long a claim listens to an emulator it finds running, whose Android may have answered with no claim there to hear it. */
@@ -324,8 +324,8 @@ interface EmulatorChild {
 /** Why a start with agentlane's settings gives way to one with fewer of them. */
 interface Failure {
   why: string;
-  /** It never answered, which says nothing about which setting it was; an exit is quick enough to try them in turn. */
-  hung: boolean;
+  /** What to try next. */
+  next: StartSettings;
 }
 
 const SETTINGS = ['gpu', 'smallMemory'] as const satisfies readonly (keyof StartSettings)[];
@@ -338,6 +338,7 @@ const SETTING_TEXT = {
     now: 'without it',
     costs: 'uses more processor time',
     later: 'without the GPU',
+    again: 'without the GPU',
     tries: 'the GPU',
   },
   smallMemory: {
@@ -346,6 +347,7 @@ const SETTING_TEXT = {
     now: "with the emulator's own memory",
     costs: "takes about 2 GB more of the Mac's memory",
     later: 'with their own memory',
+    again: "with the emulator's own memory, which is more",
     tries: 'the smaller memory',
   },
 } as const satisfies Record<keyof StartSettings, object>;
@@ -358,9 +360,11 @@ function flagsOf(settings: StartSettings): string {
   return startFlags(settings).join(' ');
 }
 
-/** What to try once a start with `tried` has failed: an exit costs seconds, so the GPU gets a try of its own. */
-function fewerThan(tried: StartSettings, { hung }: Failure): StartSettings {
-  return { gpu: tried.gpu && tried.smallMemory && !hung, smallMemory: false };
+const NO_SETTINGS: StartSettings = { gpu: false, smallMemory: false };
+
+/** What to try once a start with `tried` has exited, which costs seconds, so the GPU gets a try of its own. */
+function afterExit(tried: StartSettings): StartSettings {
+  return { gpu: tried.gpu && tried.smallMemory, smallMemory: false };
 }
 
 /** One caller's wait for an emulator to boot. */
@@ -483,17 +487,27 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
     }
   };
 
-  /** Has later starts go without the settings, and says for how long, or why they won't. */
+  const forgetting = (settings: readonly (keyof StartSettings)[]): string => {
+    const files = settings.map(withoutFile);
+    return `the Android emulator is updated or ${listed(files)} ${files.length > 1 ? 'are' : 'is'} deleted`;
+  };
+
+  /** Has later starts go without the settings, and says for how long, or why they won't. A failure noted earlier stands. */
   const remember = (settings: readonly (keyof StartSettings)[], why: string): string => {
     const text = settings.map(s => SETTING_TEXT[s]);
     try {
       const record = `${JSON.stringify({ emulator: emulatorVersion(), why }, null, 2)}\n`;
-      for (const setting of settings) fs.writeFileSync(withoutFile(setting), record, { mode: 0o600 });
+      for (const setting of settings.filter(uses)) fs.writeFileSync(withoutFile(setting), record, { mode: 0o600 });
     } catch (error) {
       return `The next emulator here tries ${listed(text.map(t => t.tries))} again, because that could not be written down (${(error as Error).message})`;
     }
-    const files = settings.map(withoutFile);
-    return `Emulators here start ${listed(text.map(t => t.later))} until the Android emulator is updated or ${listed(files)} ${files.length > 1 ? 'are' : 'is'} deleted`;
+    return `Emulators here start ${listed(text.map(t => t.later))} until ${forgetting(settings)}`;
+  };
+
+  /** Why starts here go without the setting. */
+  const whyWithout = (setting: keyof StartSettings): string => {
+    const { why } = JSON.parse(fs.readFileSync(withoutFile(setting), 'utf8')) as { why?: unknown };
+    return typeof why === 'string' ? why : 'an earlier start failed';
   };
 
   const logOf = (id: string): string => path.join(options.logDir, `${id}.log`);
@@ -551,9 +565,9 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
   };
 
   /**
-   * Waits for the emulator to boot, and resolves to null once it has. A watched start that exited, or hung and was killed,
-   * resolves to its failure, for a start with fewer of agentlane's settings. Rejects when the emulator was stopped or is out
-   * of time.
+   * Waits for the emulator to boot, and resolves to null once it has. A watched start that exited, or was killed because it
+   * hung or was found unbooted with a setting that has failed here, resolves to its failure, for a start with fewer of
+   * agentlane's settings. Rejects when the emulator was stopped or is out of time.
    */
   const booted = async (
     boot: Boot,
@@ -567,6 +581,11 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
     let child = started;
     let watched = toWatch;
     let shared = toWatch?.shared ? toWatch : null;
+    const unfailed: StartSettings = {
+      gpu: settings.gpu && uses('gpu'),
+      smallMemory: settings.smallMemory && uses('smallMemory'),
+    };
+    const failedHere = started === null && usedIn(unfailed).length < usedIn(settings).length;
     for (;;) {
       assertHeld(boot);
       if (shared) {
@@ -578,7 +597,7 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
         const why = `emulator ${id} exited before it booted (${child.exited})`;
         if (watched !== null && !child.toldToStop) {
           starts.forget(id);
-          return { why, hung: false };
+          return { why, next: afterExit(settings) };
         }
         throw new DeviceBackendError(`${why}; its log, ${logOf(id)}:\n${tail(logOf(id))}`);
       }
@@ -588,19 +607,27 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
         return null;
       }
       const time = waited() - from;
+      if (failedHere && watched !== null && (done !== null || time >= LISTEN_MS) && starts.take(id, watched)) {
+        await kill(id, watched, child);
+        return { why: `emulator ${id} had not booted ${seconds(age + time)} after it started`, next: unfailed };
+      }
       if (watched !== null && !watched.answered) {
         if (done !== null) {
           watched = starts.write(id, { ...watched, answered: true });
           shared = watched.shared ? watched : null;
         } else if (age + time >= HUNG_AFTER_MS && (child !== null || time >= LISTEN_MS) && starts.take(id, watched)) {
           await kill(id, watched, child);
-          return { why: `emulator ${id} did not answer adb in the ${seconds(age + time)} after it started`, hung: true };
+          return { why: `emulator ${id} did not answer adb in the ${seconds(age + time)} after it started`, next: NO_SETTINGS };
         }
       }
       if (waited() >= BOOT_TIMEOUT_MS) {
         const late = `emulator ${id} did not finish booting as ${serial} within ${seconds(time)}`;
-        const later = watched === null ? '' : `. ${remember(usedIn(settings), late)}`;
-        throw new DeviceBackendError(`${late}; its log is ${logOf(id)}${later}`);
+        const failed = watched === null ? [] : usedIn(settings);
+        const later = failed.length === 0 ? '' : `. ${remember(failed, late)}`;
+        const next = failed.some(uses) ? '' : listed(failed.map(s => SETTING_TEXT[s].again));
+        throw new DeviceBackendError(
+          `${late}; its log is ${logOf(id)}${later}${next === '' ? '' : `. The next claim starts it again ${next}`}`,
+        );
       }
       if (!boot.saidSlow && waited() >= SLOW_BOOT_MS) {
         boot.saidSlow = true;
@@ -636,9 +663,8 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
     asked = tried,
   ): Promise<void> => {
     const { id } = boot;
-    const { why } = failure;
+    const { why, next } = failure;
     if (!stopped(id)) throw new DeviceBackendError(`${why}, and another process runs ${id} now`);
-    const next = fewerThan(tried, failure);
     let again: Failure | null;
     try {
       again = await startWith(boot, next);
@@ -786,7 +812,7 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
       if (!runs && live.has(id)) backend.shutdown(id);
       const boot: Boot = { id, consolePort, serial, waited: awakeTimer(clock), watch, saidSlow: false };
       const settings = runs
-        ? (now?.settings ?? { gpu: false, smallMemory: false })
+        ? (now?.settings ?? NO_SETTINGS)
         : { gpu: uses('gpu'), smallMemory: watch.stock !== true && uses('smallMemory') };
       let failure: Failure | null;
       if (runs) {
@@ -799,6 +825,13 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
     },
 
     slims: onMac,
+
+    startsWithout() {
+      const settings = onMac ? SETTINGS.filter(s => !uses(s)) : [];
+      if (settings.length === 0) return null;
+      const reasons = [...new Set(settings.map(whyWithout))];
+      return `emulators on this Mac start ${listed(settings.map(s => SETTING_TEXT[s].later))} until ${forgetting(settings)}, because ${listed(reasons)}`;
+    },
 
     measure(id): DeviceMemory | null {
       const now = onMac ? processOf(id) : null;

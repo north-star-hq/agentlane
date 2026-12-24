@@ -97,6 +97,12 @@ export function describePackages(plan: EmulatorPlan, off: readonly string[]): st
   ].join('; ');
 }
 
+/** What to say of how emulators start on this machine; nothing where they start as agentlane means them to. */
+export function startNote(backend: DeviceBackend | undefined): string[] {
+  const without = backend?.startsWithout?.() ?? null;
+  return without === null ? [] : [without];
+}
+
 /** The packages of every app the project has for Android. */
 function androidPackages(config: ProjectConfig | null): string[] {
   const phones = config ? [config, ...config.apps] : [];

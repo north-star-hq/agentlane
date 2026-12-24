@@ -9,7 +9,7 @@ import { CLI, envName, TOOL } from '../name.ts';
 import { ownIdentity, systemProcesses, type ProcessTable } from '../processes.ts';
 import { DriverError, messageOf } from './errors.ts';
 import { runCommand, tail } from './exec.ts';
-import { tryLock, unlock } from './lock.ts';
+import { oneCallAtATime, tryLock, unlock } from './lock.ts';
 import { MAESTRO_RELEASE, type MaestroRelease } from './release.ts';
 import {
   compareVersions,
@@ -373,6 +373,11 @@ export async function ensureMaestro(options: InstallOptions): Promise<Installed>
   const release = options.release ?? MAESTRO_RELEASE;
   const ready = installedMaestro(options.env, release);
   if (ready && options.from === undefined) return ready;
+  const lock = lockOf(path.dirname(maestroHome(options.env, release)), release.version);
+  return oneCallAtATime(lock, () => installMaestro(options, release, lock));
+}
+
+async function installMaestro(options: InstallOptions, release: MaestroRelease, lock: string): Promise<Installed> {
   const started = Date.now();
   const log = options.log ?? (() => undefined);
   const jdk = await findJdk17(options.env, options.searchJdk17);
@@ -382,7 +387,6 @@ export async function ensureMaestro(options: InstallOptions): Promise<Installed>
 
   const processes = options.processes ?? systemProcesses;
   const me = ownIdentity(processes);
-  const lock = lockOf(base, release.version);
   const deadline = Date.now() + (options.lockWaitMs ?? INSTALL_LOCK_WAIT_MS);
   let announced = false;
   for (;;) {
