@@ -186,6 +186,7 @@ The Android phone gets the app installed, launched and signed in. It uses the la
 - **Your hooks.** Each hook runs for one phone, and gets that phone's `AGENTLANE_DEVICE`, `AGENTLANE_PLATFORM` and `ANDROID_SERIAL`, and its name in [`AGENTLANE_ON`](environment.md#only-in-some-commands).
 - **No room.** When the pool or the memory budget is full, `up` refuses at once and says what uses the room. It doesn't wait, and the lane and its other phone stay as they were.
 - **A step that fails.** The phone that was joining stays in the lane, and the next `up --platform android` goes on from there. The first phone and the servers aren't touched. `release --on android` gives the new one back.
+- **Two of one platform.** Give the second a name, and a type if you want another size: [two sizes side by side](devices.md#two-phones-of-one-platform).
 - **Two at once.** Two calls may bring up a phone each at the same time. One starts the servers and makes the data, and the other waits for that and uses them.
 
 Lines about one phone start with its name once the lane has another. [What a lane holds](lanes.md#several-phones-and-browsers) says how they live and end together, and [`doctor`](doctor.md#a-lane-with-several-phones) checks them all.

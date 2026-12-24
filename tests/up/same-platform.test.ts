@@ -3,11 +3,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { systemProcesses } from '../../src/processes.ts';
+import { tcpProbe } from '../../src/registry/ports.ts';
 import { readRegistryStatus, readScreens } from '../../src/registry/registry.ts';
 import type { LaneScreen } from '../../src/registry/screens.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
+import { up } from '../../src/up/up.ts';
 import type { FakeDevices } from '../support/fakes.ts';
-import { BUNDLE, CONFIG, listener, parkIdle, registry, world, type World } from '../support/up-world.ts';
+import { BUNDLE, CONFIG, OPTIONS, parkIdle, registry, until, world, type World } from '../support/up-world.ts';
 
 const SMALL = 'iPhone SE (3rd generation)';
 
@@ -86,10 +88,10 @@ test('a small iPhone beside a large one keeps its size, whatever the config asks
 
   await ok(w, 'up', '--on', 'small');
   assert.equal(await type('small'), SMALL);
-  const other = await call(w, ['up', '--on', 'small', '--device-type', 'iPhone Air']);
-  assert.equal(other.code, 2, other.said);
+  const wide = await call(w, ['up', '--on', 'small', '--device-type', 'iPhone Air']);
+  assert.equal(wide.code, 2, wide.said);
   assert.match(
-    other.said,
+    wide.said,
     /small is agentlane-pool-\w+ \(iPhone SE .*not the iPhone Air .*nothing was changed\n.*--on <name> --device-type 'iPhone Air'/,
   );
   const unnamed = await call(w, ['up', '--platform', 'ios', '--device-type', SMALL]);
@@ -98,6 +100,12 @@ test('a small iPhone beside a large one keeps its size, whatever the config asks
   const small = (await phones(w)).small?.row.device?.id ?? '';
   await parkIdle(w, await lane(w));
   (w.deps().devices.ios as FakeDevices).delete(small);
+  const other = { owner: process.ppid };
+  w.write({ ...PROJECT, app: { ...PROJECT.app, device: { type: 'iPhone Air', strict: true } } });
+  assert.equal((await call(w, ['up'], other)).code, 0);
+  const theirs = readRegistryStatus({ dir: w.state, processes: systemProcesses }).lanes.find(l => l.device !== null);
+  assert.equal((await registry(w, 'release', ['--lane', theirs?.id ?? '', '--force'])).code, 0);
+  w.write({ ...PROJECT, app: { ...PROJECT.app, device: { type: 'iPhone 17 Pro', strict: true } } });
   settings(w, { poolSize: 2 });
   await ok(w, 'exec', '--', 'true');
   const back = await phones(w);
@@ -212,12 +220,19 @@ test('of two phones added at once, one is signed in, and each comes back from a 
 
 test('one build serves both phones, also without a build cache, until the code it is made from changes', async t => {
   const w = world(t);
-  w.write(UNCACHED);
-  const both = await Promise.all([
-    call(w, ['up', '--platform', 'ios', '--on', 'left']),
-    call(w, ['up', '--platform', 'ios', '--on', 'right']),
+  const gate = path.join(w.root, 'gate');
+  const build = `${PROJECT.hooks.build}; while [ ! -e '${gate}' ]; do sleep 0.05; done`;
+  w.write({ ...UNCACHED, hooks: { ...PROJECT.hooks, build } });
+  const lines: string[] = [];
+  const told = { log: (line: string) => lines.push(line) };
+  const starts = Promise.all([
+    up(w.deps(told), { ...OPTIONS, platform: 'ios', on: 'left' }),
+    up(w.deps(told), { ...OPTIONS, platform: 'ios', on: 'right' }),
   ]);
-  for (const { code, said } of both) assert.equal(code, 0, said);
+  starts.catch(() => undefined);
+  await until(() => ran(w, 'build').length === 2 || lines.some(l => l.includes('which is building the app')), 30_000);
+  fs.writeFileSync(gate, '');
+  for (const { doctor } of await starts) assert.equal(doctor.ok, true, lines.join('\n'));
   assert.equal(ran(w, 'build').length, 1, hooks(w).join('\n'));
   await ok(w, 'up', '--platform', 'ios', '--on', 'third');
   assert.equal(ran(w, 'build').length, 1);
@@ -249,12 +264,10 @@ test('two emulators have a serial and ports of their own, also once one of them 
   assert.ok(first);
   const calls = first.calls.length;
   avds.shutdown(names[1] ?? '');
-  const holder = await listener(Number(serial('small').slice('emulator-'.length)));
-  try {
-    await ok(w, 'up', '--on', 'small');
-  } finally {
-    holder.kill();
-  }
+  const taken = Number(serial('small').slice('emulator-'.length));
+  const ports = { listening: async (asked: readonly number[]) => new Set([...(await tcpProbe.listening(asked)), taken]) };
+  const again = await call(w, ['up', '--on', 'small'], { ports });
+  assert.equal(again.code, 0, again.said);
   const after = await phones(w);
   assert.equal(serial('android', after), serial('android'), "starting one emulator again moved the other's port");
   assert.equal([serial('android'), serial('small')].includes(serial('small', after)), false);
