@@ -249,8 +249,12 @@ async function bringBackPhone(deps: EnvDeps, row: Lane, park: LanePark, say: Say
   let after: LanePark;
   try {
     const { platform = 'android', deviceType, runtime } = device ?? {};
-    const { prepare, stock } = slimEmulator(deps.devices.android, serial => adbTools(deps, serial), { state });
-    const request = { name, device: { platform, deviceType, runtime, prepare, stock }, action: 'bring back' };
+    const { prepare, stock, settle } = slimEmulator(deps.devices.android, serial => adbTools(deps, serial), { state });
+    const asBefore = async (lane: Lane) => {
+      await settle?.(lane);
+      return [];
+    };
+    const request = { name, device: { platform, deviceType, runtime, prepare, stock, settle: asBefore }, action: 'bring back' };
     const { screen, notes } = await registry.addScreen(row, request);
     for (const note of notes) deps.log(`${TOOL}: ${note}`);
     back = screen.row;
