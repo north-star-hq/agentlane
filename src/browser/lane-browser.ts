@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Clock } from '../clock.ts';
 import { DriverError, messageOf } from '../driver/errors.ts';
-import { CLI } from '../name.ts';
 import { laneEnvironment, webUrl } from '../hooks/env.ts';
 import type { ProjectConfig } from '../project/config.ts';
 import { loadLaneConfig } from '../project/config.ts';
@@ -89,7 +88,7 @@ export async function browserOfLane(
   const record = readUpRecord(dir);
   const config = ((): ProjectConfig | null => {
     try {
-      return record ? loadLaneConfig(record.config, record.platform) : null;
+      return record ? loadLaneConfig(record.config, record.platform, record.apps) : null;
     } catch {
       return null;
     }
@@ -268,6 +267,7 @@ export async function browserChecks(
   stateDir: string,
   lane: LaneInfo & { browser: ClaimedBrowser },
   env: NodeJS.ProcessEnv,
+  up: string,
 ): Promise<BrowserCheck[]> {
   const { browser } = lane;
   const state = tools.state(browser.driver, env);
@@ -296,7 +296,7 @@ export async function browserChecks(
         running.length > 0
           ? `a browser runs on the lane's profile (${describeProcesses(running.slice(0, 1))}), but nothing answers on its debugging port ${String(browser.debugPort)}`
           : `the lane's browser is not running: nothing answers on its debugging port ${String(browser.debugPort)}`,
-      fix: `${CLI} up (it opens the web app in the lane's browser)`,
+      fix: `${up} (it opens the web app in the lane's browser)`,
     });
     return checks;
   }
@@ -317,7 +317,7 @@ export async function browserChecks(
       : `${version} answers on debugging port ${String(browser.debugPort)}, but no browser runs on this lane's profile ${paths.profile}: that port is another browser's`,
     fix: ours
       ? ''
-      : `stop what listens on ${String(browser.debugPort)} (lsof -nP -iTCP:${String(browser.debugPort)} -sTCP:LISTEN), then ${CLI} up`,
+      : `stop what listens on ${String(browser.debugPort)} (lsof -nP -iTCP:${String(browser.debugPort)} -sTCP:LISTEN), then ${up}`,
   });
   return checks;
 }

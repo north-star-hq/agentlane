@@ -1,7 +1,7 @@
 ---
 title: "agentlane.json"
 short: "The config file, field by field."
-summary: "`agentlane.json` says what a lane of the project holds: the mobile app, the web app, the services and their ports, per-lane resources, hooks, preconditions, capture hygiene, the build cache and the driver. `up`, `doctor` and `restart` read it from the current folder or the ones above it, and `agentlane schema` prints its JSON Schema."
+summary: "`agentlane.json` says what a lane of the project holds: the mobile app, the web app or several apps by name, the services and their ports, per-lane resources, hooks, preconditions, capture hygiene, the build cache and the driver. `up`, `doctor` and `restart` read it from the current folder or the ones above it, and `agentlane schema` prints its JSON Schema."
 ---
 
 The `setup` skill writes this file for you. This page is for reading it and changing it by hand. The site builds each field table from the JSON Schema in the package, so the tables match the version they document.
@@ -37,6 +37,61 @@ The web app: the service that serves it and the page to open. `up --platform web
 The lane's own browser. [Browsers for web apps](browsers.md) explains the drivers.
 
 <!-- generated: config browser -->
+
+## apps
+
+The project's apps by name, for a project with several on one backend, such as a shop and its admin site, or a rider app and a driver app. A project uses `app` and `web`, or `apps`, never both.
+
+agentlane 0.8.0 and older refuse a config with `apps`. Update agentlane in every project on the Mac before you add it, not only in this one: any project's agentlane can clean up a lane that was left behind, and an older one that can't read the config skips its `teardown` hook, so the lane's data stays.
+
+```json title="agentlane.json"
+{
+  "apps": {
+    "shop": { "service": "shop" },
+    "admin": { "service": "admin", "hooks": { "signin": "node scripts/admin-login.mjs" } },
+    "driver": {
+      "platform": "ios",
+      "bundleId": "com.example.driver",
+      "scheme": "driver",
+      "launch": "dev-client",
+      "output": "driver/build/Driver.app",
+      "hooks": { "build": "driver/scripts/build-ios.sh", "signin": "node scripts/driver-login.mjs" }
+    }
+  },
+  "services": {
+    "api": { "type": "api", "start": "pnpm --filter api dev", "ready": { "kind": "http", "path": "/health" } },
+    "shop": { "type": "web", "start": "pnpm --filter shop dev", "ready": { "kind": "http", "path": "/" }, "platforms": ["web"] },
+    "admin": { "type": "web", "start": "pnpm --filter admin dev", "ready": { "kind": "http", "path": "/" }, "platforms": ["web"] },
+    "metro": { "type": "metro", "start": "pnpm --filter driver start", "ready": { "kind": "http", "path": "/status" } }
+  },
+  "hooks": {
+    "setup": "pnpm install",
+    "signin": "node scripts/customer-login.mjs"
+  }
+}
+```
+
+An app with a `platform` is a phone app, and one without is a website:
+
+- **A phone app** takes the fields of [`app`](#app), and these:
+
+<!-- generated: config apps-phone -->
+
+- **A website** takes the fields of [`web`](#web), and this:
+
+<!-- generated: config apps-website -->
+
+**Names.** A name is lowercase letters, digits and dashes, and starts with a letter. No app can be called `ios`, `android`, `web` or `all`.
+
+**Platforms.** A phone app runs on its own `platform`. It runs on the other one too when it has an `ios` or `android` block for it, with the fields that differ there. Write `"android": {}` when nothing differs there. An app moved here from `app` needs that block to keep running on both.
+
+**Which app `up` opens.** `up` opens the first app listed, here the shop. `up --platform ios` opens the only app that can run there, here the driver app. `up --platform web` fits both the shop and the admin site, so it starts nothing and names them.
+
+**Hooks.** An app's own `build`, `launch` or `signin` runs in place of the project's hook of that name. Here `admin` and `driver` sign in with their own scripts, and `shop` with the project's. `setup` and `teardown` belong to the project and run once per lane.
+
+**Services.** Everything outside `apps` belongs to the project. Each app gets all the services, except those whose `platforms` leave its platform out and the bundlers only other apps use. So `metro` runs for `driver` alone, and `shop` gets `api`, `shop` and `admin`. With several services of type `metro` or `web`, each app names its own in `bundler` or `service`. A phone app with `launch` set to `hook`, such as a native one, has no bundler unless it names one.
+
+**Changing the list.** A lane remembers which app it opened on each platform. When that app is renamed or removed, a parked lane still comes back with its data, its services, its phone and its other app. The call says which app is gone and which command opens one that is there.
 
 ## services
 

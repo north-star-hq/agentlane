@@ -247,7 +247,7 @@ function errorResult(text: string): ToolResult {
 export function createToolHandler(context: ToolContext): (name: string, args: Record<string, unknown>) => Promise<ToolResult> {
   let owner: Owner | undefined;
   let toucher: LaneToucher | undefined;
-  return async (name, args) => {
+  const call = async (name: string, args: Record<string, unknown>, say: (line: string) => void): Promise<ToolResult> => {
     try {
       owner ??= resolveOwner(context.env, context.processes);
       const screen = name === 'look' || name === 'screenshot';
@@ -262,8 +262,13 @@ export function createToolHandler(context: ToolContext): (name: string, args: Re
       };
       const resolved = resolveCallerLane(caller);
       const { stateDir } = resolved;
-      const lane = await enterLane({ stateDir, processes: context.processes }, resolved.lane, resolved.park, context.wake, line =>
-        process.stderr.write(`${TOOL}: ${line}\n`),
+      const lane = await enterLane(
+        { stateDir, processes: context.processes },
+        resolved.lane,
+        resolved.park,
+        context.wake,
+        line => process.stderr.write(`${TOOL}: ${line}\n`),
+        say,
       );
       if (screen && hasBrowser(lane) && (asked || lane.device === null)) {
         toucher ??= new LaneToucher({ dir: stateDir, processes: context.processes }, context.touchRetryMs);
@@ -289,5 +294,10 @@ export function createToolHandler(context: ToolContext): (name: string, args: Re
       }
       return errorResult(`${TOOL}: ${messageOf(error)}`);
     }
+  };
+  return async (name, args) => {
+    const notes: string[] = [];
+    const result = await call(name, args, note => notes.push(note));
+    return { ...result, content: [...notes.map(text => ({ type: 'text' as const, text })), ...result.content] };
   };
 }

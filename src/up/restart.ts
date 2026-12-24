@@ -5,6 +5,7 @@ import { commandWith } from '../printed.ts';
 import type { ServiceConfig } from '../project/config.ts';
 import { findProjectConfig, loadLaneConfig } from '../project/config.ts';
 import { identityOf } from '../processes.ts';
+import { listed } from '../registry/format.ts';
 import { describeOwner, resolveOwner } from '../registry/owner.ts';
 import { stateDir } from '../registry/paths.ts';
 import { NotClaimed, UsageError } from '../registry/refusal.ts';
@@ -95,7 +96,7 @@ export async function restart(deps: EnvDeps, names: readonly string[], worktree?
         `write one at the project's root; '${CLI} schema' prints its JSON Schema`,
       );
     }
-    const config = loadLaneConfig(file, configPlatform(record, lane));
+    const config = loadLaneConfig(file, configPlatform(record, lane), record?.apps);
     const platforms = record ? upPlatforms(record) : config.platform === null ? [] : [config.platform];
     if (platforms.length === 0) {
       throw new UsageError(
@@ -104,23 +105,35 @@ export async function restart(deps: EnvDeps, names: readonly string[], worktree?
       );
     }
     const own = servicesOfPlatforms(config, platforms);
+    const restartOwn =
+      own.length > 0
+        ? `${CLI} restart ${own.map(s => s.name).join(' | ')}`
+        : `nothing to restart: lane ${lane.id} runs no service`;
 
     const targets: Target[] = [...new Set(names)].map(name => {
       const service = own.find(s => s.name === name);
       if (!service) {
         const other = config.allServices.find(s => s.name === name);
+        const users = config.apps.flatMap(app => (app.baseApp?.bundler === name ? [app.name] : []));
+        const runsHere = other?.platforms?.some(p => platforms.includes(p)) ?? true;
+        if (other && runsHere) {
+          throw new UsageError(
+            `'${name}' is the bundler of ${listed(users)}, and lane ${lane.id} was not brought up for ${users.length === 1 ? 'it' : 'them'}`,
+            restartOwn,
+          );
+        }
         throw new UsageError(
           other
             ? `'${name}' runs only for ${other.platforms?.join(', ') ?? ''}, and lane ${lane.id} was brought up for ${platforms.join(', ')}`
             : `'${name}' is not a service in ${config.file}`,
-          `${CLI} restart ${own.map(s => s.name).join(' | ') || '(the config names no services)'}`,
+          restartOwn,
         );
       }
       const port = claimedPort(lane, name);
       if (port === undefined) {
         throw new UsageError(
           `lane ${lane.id} has no port for ${name}: ${config.file} named it after this lane was made`,
-          `${CLI} release, then ${CLI} up, to claim a port for it`,
+          `${CLI} up   (it claims a port for ${name}, starts it, and keeps the lane's data)`,
         );
       }
       const recorded = recordedProcess(lane, name);

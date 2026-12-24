@@ -8,7 +8,7 @@ import { evidenceDir } from '../hooks/env.ts';
 import type { Platform } from '../devices/backend.ts';
 import { CONFIG_FILE } from '../name.ts';
 import { commandIn } from '../printed.ts';
-import type { LaunchMode, ProjectPlatform } from '../project/config.ts';
+import type { LaneApps, LaunchMode, ProjectConfig, ProjectPlatform } from '../project/config.ts';
 import type { ProcessIdentity } from '../processes.ts';
 import { lanesRoot } from '../registry/paths.ts';
 import { notedTie } from '../registry/screens.ts';
@@ -35,6 +35,8 @@ export interface UpRecord {
    * lane, and what brings a parked lane back starts those again without a phone or browser.
    */
   released?: ProjectPlatform[];
+  /** With a config that has `apps`: the app `up` last brought up on each platform, by its name there. */
+  apps?: LaneApps;
   /** The mobile app's; null for a web lane. */
   bundleId: string | null;
   launch: LaunchMode | null;
@@ -71,7 +73,7 @@ export interface Unready {
  * lane's: `lane` is the lane's id and `platform` this one's platform. It is never in an `up.json`: agentlane 0.8.0 and
  * earlier end such a row as a lane, and run the project's teardown hook for a lane with an `up.json`.
  */
-export interface OnRecord extends Omit<UpRecord, 'unwritten' | 'platforms' | 'released'> {
+export interface OnRecord extends Omit<UpRecord, 'unwritten' | 'platforms' | 'released' | 'apps'> {
   /** The name `--on` takes. */
   name: string;
   platform: ProjectPlatform;
@@ -81,6 +83,16 @@ export interface OnRecord extends Omit<UpRecord, 'unwritten' | 'platforms' | 're
 
 function sameProcess(a: ProcessIdentity, b: ProcessIdentity): boolean {
   return a.pid === b.pid && a.start === b.start;
+}
+
+/** The record's apps once an `up` for `config` runs in the lane: its app, or none without a name, in its platform's place. */
+export function upApps(
+  previous: UpRecord | null,
+  { appName, platform }: Pick<ProjectConfig, 'appName' | 'platform'>,
+): Pick<UpRecord, 'apps'> {
+  const others = Object.entries(previous?.apps ?? {}).filter(([p]) => p !== platform);
+  const apps: LaneApps = Object.fromEntries(platform === null || appName === null ? others : [...others, [platform, appName]]);
+  return Object.keys(apps).length > 0 ? { apps } : {};
 }
 
 /** The record's unready platforms as an `up` for `platform` starts in `by`'s process. */
@@ -271,6 +283,12 @@ export function readOnRecord(dir: string): OnRecord | null {
 /** What `up` recorded for the row of this folder, a lane's own or one beside it. */
 export function readRowRecord(dir: string): UpRecord | OnRecord | null {
   return readUpRecord(dir) ?? readOnRecord(dir);
+}
+
+/** The app of the config's `apps` a row's record is for, by its platform. */
+export function recordedApps(record: UpRecord | OnRecord): LaneApps | undefined {
+  if (!('appName' in record)) return record.apps;
+  return record.appName === null ? undefined : { [record.platform]: record.appName };
 }
 
 /** Every platform `up` brought the lane up for; none for a lane with the project's data only, or one `up` never ran for. */

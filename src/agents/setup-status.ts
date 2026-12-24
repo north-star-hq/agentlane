@@ -64,11 +64,11 @@ function fixOf(part: SetupPart, finish: string, instead: string): string {
 }
 
 /** The files the config's own commands run to make and reset a lane's data, which are no part of the app. */
-function laneScripts({ dir, hooks, resources, shared }: ProjectConfig, top: string): Set<string> {
+function laneScripts({ dir, hooks, apps, resources, shared }: ProjectConfig, top: string): Set<string> {
   const commands = [
     ...resources.flatMap(({ cwd, create, teardown }) => [create, teardown].map(run => ({ cwd, run }))),
     ...shared.flatMap(({ cwd, start, stop, ready }) => [start, stop, ready].map(run => ({ cwd, run }))),
-    ...Object.values(hooks).map(run => ({ cwd: dir, run })),
+    ...[hooks, ...apps.map(app => app.hooks)].flatMap(own => Object.values(own)).map(run => ({ cwd: dir, run })),
   ];
   return new Set(
     commands.flatMap(({ cwd, run }) => run.split(/[\s;&|()"']+/).map(word => path.relative(top, path.resolve(cwd, word)))),
@@ -110,6 +110,13 @@ function dataAgainstNone(project: Project, key: string): Judged | null {
 }
 
 function signedIn({ config }: Project): Evidence {
+  const named = (signsIn: boolean) =>
+    config.apps.filter(app => (app.hooks.signin !== undefined) === signsIn).map(app => app.name);
+  const [signedIn, others] = [named(true), named(false)];
+  if (signedIn.length > 0 && others.length > 0)
+    return {
+      finished: `a signin hook signs each lane in to ${listed(signedIn)}, and ${listed(others)} ${others.length === 1 ? 'has' : 'have'} none`,
+    };
   return config.hooks.signin === undefined
     ? { missing: 'no signin hook signs a lane in' }
     : { finished: 'the signin hook signs each lane in' };

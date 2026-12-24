@@ -9,14 +9,23 @@ import { realEvidenceSystem } from '../evidence/device.ts';
 import { stopRecordings } from '../evidence/evidence.ts';
 import { endingVariables, laneEnvironment, laneVariables, resourceVariables } from '../hooks/env.ts';
 import { runHook } from '../hooks/run.ts';
-import { loadLaneConfig, loadProjectConfig, type ProjectConfig } from '../project/config.ts';
+import { loadLaneConfig, type ProjectConfig } from '../project/config.ts';
 import { identityOf } from '../processes.ts';
 import { ownerPin } from '../registry/owner.ts';
 import { readBeside, readLane } from '../registry/registry.ts';
 import type { LaneScreen } from '../registry/screens.ts';
 import type { ClaimedBrowser, LaneInfo } from '../registry/types.ts';
 import { describeStop, stopService } from '../services/services.ts';
-import { laneDir, hookLog, noteEnding, readRowRecord, readUpRecord, type OnRecord, type UpRecord } from './lane-files.ts';
+import {
+  laneDir,
+  hookLog,
+  noteEnding,
+  readRowRecord,
+  readUpRecord,
+  recordedApps,
+  type OnRecord,
+  type UpRecord,
+} from './lane-files.ts';
 import { leftServers } from './lane-services.ts';
 import type { EnvDeps } from './deps.ts';
 import { stopExpoBuild } from './expo-build.ts';
@@ -94,8 +103,8 @@ export async function stopRecordedProcesses(
 
 /** The names in an app's defaults that `up` writes its dials under, which don't depend on the lane's ports. */
 function dialKeys(config: ProjectConfig, lane: LaneInfo): string[] {
-  const ports = config.services.map(s => ({ service: s.name, type: s.type, port: 0 }));
-  return dialDefaults(dialArguments(config, { ...lane, ports })).map(d => d.key);
+  const ports = config.allServices.map(s => ({ service: s.name, type: s.type, port: 0 }));
+  return dialDefaults(dialArguments({ ...config, services: config.allServices }, { ...lane, ports })).map(d => d.key);
 }
 
 /**
@@ -120,7 +129,8 @@ export async function clearDeviceState(
         result.notes.push(
           cleared.changed ? `cleared the bundler pin of ${record.bundleId}` : `${record.bundleId} had no bundler pin`,
         );
-        const keys = 'unwritten' in record ? [] : dialKeys(loadProjectConfig(record.config), lane);
+        const config = 'unwritten' in record ? null : loadLaneConfig(record.config, lane.device?.platform, recordedApps(record));
+        const keys = config ? dialKeys(config, lane) : [];
         const dials = await clearDialDefaults(deps.sim, udid, record.bundleId, keys);
         if (dials.length > 0) result.notes.push(`cleared ${dials.join(', ')} from the defaults of ${record.bundleId}`);
       } else {
@@ -212,7 +222,7 @@ export async function tearDownLane(deps: TeardownDeps, stateDir: string, lane: L
   if (record && !record.unwritten) {
     let teardown: { command: string; cwd: string; env: NodeJS.ProcessEnv } | null = null;
     try {
-      const config = loadLaneConfig(record.config, record.platform);
+      const config = loadLaneConfig(record.config, record.platform, record.apps);
       if (config.hooks.teardown) {
         teardown = {
           command: config.hooks.teardown,

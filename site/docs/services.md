@@ -74,7 +74,7 @@ Both connect to `127.0.0.1` unless `host` says otherwise. A service that exits o
 
 ## Platforms
 
-`platforms` limits a service to the apps that need it. In the example above, Metro serves only the mobile app, so `up --platform web` doesn't start it, and `doctor` and `restart` for the web leave it out. Leave `platforms` out to run a service for every platform.
+`platforms` limits a service to the apps that need it. In the example above, Metro serves only the mobile app, so `up --platform web` doesn't start it, and `doctor` and `restart` for the web leave it out. Leave `platforms` out to run a service for every platform. In a config with [`apps`](config.md#apps), a bundler that only other apps use is left out too.
 
 ## Servers the lanes share
 

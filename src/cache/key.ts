@@ -18,6 +18,8 @@ const COMMAND_MAX_BUFFER = 256 * 1024 * 1024;
 export interface KeyOptions {
   root: string;
   inputs: CacheInput[];
+  /** Which app of the config's `apps` the build is of. */
+  app?: string;
   platform: string;
   variant: string;
   toolchain: string;
@@ -137,6 +139,7 @@ async function hashInput(root: string, input: CacheInput, options: KeyOptions): 
 export async function computeKey(options: KeyOptions): Promise<string> {
   const lines = [
     KEY_SCHEMA,
+    ...(options.app === undefined ? [] : [`app=${JSON.stringify(options.app)}`]),
     `platform=${JSON.stringify(options.platform)}`,
     `variant=${JSON.stringify(options.variant)}`,
     `toolchain=${JSON.stringify(options.toolchain)}`,

@@ -852,7 +852,7 @@ function laneAppConfig(stateDir: string, lane: Lane, platform: Platform): { conf
   if (!fs.existsSync(record.config)) {
     throw new DriverError(`${record.config}, which up read for lane ${lane.id}, is gone`, `${CLI} up`);
   }
-  const config = asMobile(loadLaneConfig(record.config, platform));
+  const config = asMobile(loadLaneConfig(record.config, platform, record.apps));
   if (config?.platform !== platform) throw new DriverError(`${record.config} no longer declares an ${name} app`, `${CLI} up`);
   if (config.app.bundleId !== record.bundleId) {
     throw new DriverError(

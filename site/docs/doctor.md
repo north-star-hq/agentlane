@@ -199,6 +199,8 @@ npx agentlane doctor --platform web
 npx agentlane doctor --platform android
 ```
 
+In a config with [`apps`](config.md#apps), the `config` line names the app it checked.
+
 A lane that holds the other platform's device fails the `lane` check, with the fix.
 
 A lane brought up with `up --no-app` gets the `config`, wiring, `lane`, hook locale, `resource` and `shared` lines only, since it has no device, browser, service or app to check.

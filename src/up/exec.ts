@@ -13,7 +13,7 @@ import { setHygieneLocation, stoppedByTestSession, type HygieneOptions } from '.
 import type { SimTools } from '../devices/tools.ts';
 import { APP_ENV, DEVICES_ENV, endingLane, laneEnvironment, LOAN_ENV, webUrl } from '../hooks/env.ts';
 import { CLI, TOOL } from '../name.ts';
-import type { MobileConfig, ProjectConfig, ProjectPlatform } from '../project/config.ts';
+import type { LaneApps, MobileConfig, ProjectConfig, ProjectPlatform } from '../project/config.ts';
 import { asMobile, findProjectConfig, loadLaneConfig } from '../project/config.ts';
 import type { ProcessInfo, Standing } from '../processes.ts';
 import { describeOwner, resolveOwner, sessionChain } from '../registry/owner.ts';
@@ -55,11 +55,12 @@ function withoutConfig(problem: string, log: (line: string) => void): { config: 
 function lenientConfig(
   file: string | null,
   platform: ProjectPlatform | null | undefined,
+  apps: LaneApps | undefined,
   log: (line: string) => void,
 ): { config: ProjectConfig | null; problem: string | null } {
   if (!file) return { config: null, problem: null };
   try {
-    return { config: loadLaneConfig(file, platform), problem: null };
+    return { config: loadLaneConfig(file, platform, apps), problem: null };
   } catch (error) {
     return withoutConfig((error as Error).message, log);
   }
@@ -69,12 +70,12 @@ function lenientConfig(
  * The config as `up` sees it for the platform of the lane's device, even on a lane `up` ran for the web after it; null
  * when it has no app for that platform.
  */
-function deviceConfig(config: ProjectConfig | null, lane: Lane): MobileConfig | null {
+function deviceConfig(config: ProjectConfig | null, lane: Lane, apps: LaneApps | undefined): MobileConfig | null {
   const platform = lane.device?.platform;
   if (!config || !platform) return null;
   if (config.platform === platform) return asMobile(config);
   try {
-    return asMobile(loadLaneConfig(config.file, platform));
+    return asMobile(loadLaneConfig(config.file, platform, apps));
   } catch {
     return null;
   }
@@ -415,10 +416,10 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   touchLane(site, ref, `exec: ${command}`);
   const { config, problem } = unwritten
     ? withoutConfig(inside ? unwritten.found : `${unwritten.found}. To fix: ${unwritten.fix}`, deps.log)
-    : lenientConfig(record?.config ?? findProjectConfig(deps.cwd), platform, deps.log);
+    : lenientConfig(record?.config ?? findProjectConfig(deps.cwd), platform, record?.apps, deps.log);
   const outerRun = insideRun(deps, lane);
   const check = outerRun !== null || inside ? null : new RunCheck(deps, lane, dir, config, argv);
-  const mobile = deviceConfig(config, lane);
+  const mobile = deviceConfig(config, lane, record?.apps);
   let env = laneEnvironment(deps.env, lane, config, dir, await driverVariables(deps, config, lane, dir, problem));
   const network = deviceNetwork(mobile, lane, dir);
   const location = deviceLocation(deps, mobile, lane, record);
