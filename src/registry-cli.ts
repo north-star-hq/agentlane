@@ -105,7 +105,8 @@ export const REGISTRY_HELP: UsageGroup<(typeof REGISTRY_COMMANDS)[number]> = {
                --services <list>     comma-separated name[:type]; default metro,api,web; 'none' for no ports
                --no-device           claim ports only
                --platform <name>     ios (default) or android; an Android lane always boots its emulator
-               --device-type <name>  default: the newest iPhone the runtime supports; on Android, pixel_8
+               --device-type <name>  default: the newest iPhone the runtime supports; on Android, pixel_8;
+                                     device types lists the names
                --runtime <name>      default: the newest installed iOS runtime; on Android, the newest
                                      installed Google APIs system image for this Mac's CPU
                --strict              take only the exact device type and runtime; without it, a full pool

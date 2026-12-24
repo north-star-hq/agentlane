@@ -13,15 +13,22 @@ export interface PageRead {
   url: string;
   title: string;
   tree: AriaNode[];
+  /** The name of the context the current tab is in, for a tab opened in one of its own; its sign-in isn't the browser's. */
+  context?: string;
 }
 
 /** What the toolkit asks of a lane's browser, through the driver's own CLI. */
 export interface BrowserControl {
   readonly driver: BrowserDriverName;
+  /** Whether the lane's own session is open; one a command opened under another name isn't it. */
   isOpen(): Promise<boolean>;
+  /** Every open session of the driver that belongs to this browser's folder: its own, and those a command opened. */
+  sessions(): Promise<string[]>;
   /** Navigates the lane's browser, starting it with the lane's profile when it isn't running. */
   open(url: string): Promise<void>;
   loadState(file: string): Promise<void>;
+  /** Writes how the browser is signed in to `file`, in Playwright's storage-state format. The browser is about to close. */
+  saveState(file: string): Promise<void>;
   read(): Promise<PageRead>;
   screenshot(file: string): Promise<void>;
   /** False when the driver keeps no trace of its own actions. */
@@ -33,22 +40,29 @@ export interface BrowserControl {
   videoStart(file: string): Promise<void>;
   videoStop(): Promise<void>;
   console(): Promise<string>;
+  /** Closes every session `sessions` lists. */
   close(): Promise<void>;
 }
 
 const CALL_MS = 60_000;
 
-/** The driver's CLI, and the `up` that opens the browser it drives again. */
+/** The driver's CLI, the name of the browser it drives in a lane whose commands need one, and the `up` that opens it again. */
 interface Driven {
   cli: string;
+  on: string | null;
   up: () => string;
 }
 
-function failed({ cli, up }: Driven, args: readonly string[], ran: Ran): DriverError {
+/** The command that runs the driver on this browser. */
+function driverCommand({ cli, on }: Driven): string {
+  return `${CLI} exec${on === null ? '' : ` --on ${on}`} -- ${cli}`;
+}
+
+function failed(driven: Driven, args: readonly string[], ran: Ran): DriverError {
   const said = tail(`${ran.stdout}\n${ran.stderr}`.trim(), 8);
   return new DriverError(
-    `${cli} ${args.join(' ')} ${ran.error ?? `exited ${String(ran.code)}`}${said ? `:\n${said}` : ''}`,
-    `${CLI} doctor names what is wrong with the lane's browser or its web app; when it reports ready, close the browser with ${CLI} exec -- ${cli} close, and ${up()} opens a new one`,
+    `${driven.cli} ${args.join(' ')} ${ran.error ?? `exited ${String(ran.code)}`}${said ? `:\n${said}` : ''}`,
+    `${CLI} doctor names what is wrong with the lane's browser or its web app; when it reports ready, close the browser with ${driverCommand(driven)} close, and ${driven.up()} opens a new one`,
   );
 }
 
@@ -114,35 +128,69 @@ function copyCompanions(traces: readonly string[], into: string): string[] {
 /** playwright-cli 1.64 keeps one trace per session, and refuses a second `tracing-start` with this. */
 const TRACE_RUNS = 'Tracing has already been started';
 
-export function playwrightControl(run: DriverRun, cwd: string, up: () => string): BrowserControl {
-  const driven = { cli: 'playwright-cli', up };
+/** How Playwright 1.64 refuses to start a browser on a profile that another of its sessions runs on. */
+const PROFILE_TAKEN = 'Browser is already in use';
+
+/** The context the current tab is in, which playwright-cli 1.64 names in its answers for a tab not in the browser's own. */
+function contextOf(stdout: string): string | undefined {
+  return /^- Isolated context: (.*)$/m.exec(stdout)?.[1]?.trim();
+}
+
+export function playwrightControl(
+  run: DriverRun,
+  cwd: string,
+  session: string,
+  up: () => string,
+  on: string | null = null,
+): BrowserControl {
+  const driven = { cli: 'playwright-cli', on, up };
   const call = (args: readonly string[], timeoutMs?: number) => ok(driven, run, args, timeoutMs);
   return {
     driver: 'playwright',
     tracesActions: true,
     async isOpen() {
+      return (await this.sessions()).includes(session);
+    },
+    async sessions() {
       const ran = await run(['--json', 'list'], CALL_MS);
-      if (ran.code !== 0) return false;
+      if (ran.code !== 0) return [];
       try {
         const listed = JSON.parse(ran.stdout) as { browsers?: { name?: string; status?: string }[] };
-        return (listed.browsers ?? []).some(b => b.status === 'open');
+        return (listed.browsers ?? []).flatMap(b => (b.status === 'open' && b.name !== undefined ? [b.name] : []));
       } catch {
-        return false;
+        return [];
       }
     },
     async open(url) {
-      if (await this.isOpen()) await call(['goto', url]);
-      else await call(['open', url], 120_000);
+      const open = await this.sessions();
+      if (!open.includes(session)) {
+        const ran = await run(['open', url], 120_000);
+        if (ran.code === 0 && ran.error === undefined) return;
+        const [other] = open;
+        if (other === undefined || !`${ran.stdout}\n${ran.stderr}`.includes(PROFILE_TAKEN))
+          throw failed(driven, ['open', url], ran);
+        throw new DriverError(
+          `the lane's browser can't start, because the playwright-cli session '${other}', which a command opened, runs on its profile`,
+          `${driverCommand(driven)} -s=${other} close, then ${up()}`,
+        );
+      }
+      if (contextOf((await call(['goto', url])).stdout) !== undefined) await call(['tab-new', url]);
     },
     async loadState(file) {
       await call(['state-load', file]);
     },
+    async saveState(file) {
+      await call(['tab-new', 'about:blank']);
+      await call(['state-save', file]);
+    },
     async read() {
       const ran = await call(['snapshot']);
+      const context = contextOf(ran.stdout.slice(0, ran.stdout.indexOf('```yaml')));
       return {
         url: pageField(ran.stdout, 'URL'),
         title: pageField(ran.stdout, 'Title'),
         tree: parseAriaSnapshot(yamlBlock(ran.stdout)),
+        ...(context === undefined ? {} : { context }),
       };
     },
     async screenshot(file) {
@@ -183,31 +231,37 @@ export function playwrightControl(run: DriverRun, cwd: string, up: () => string)
 }
 
 /** agent-browser's `--json session list`: the sessions whose daemon runs, by name. */
-function listsSession(stdout: string, session: string): boolean {
+function listedSessions(stdout: string): string[] {
   try {
     const listed = JSON.parse(stdout) as { data?: { sessions?: unknown } };
     const sessions = listed.data?.sessions;
-    return Array.isArray(sessions) && sessions.includes(session);
+    return Array.isArray(sessions) ? sessions.filter(name => typeof name === 'string') : [];
   } catch {
-    return false;
+    return [];
   }
 }
 
-export function agentBrowserControl(run: DriverRun, session: string, up: () => string): BrowserControl {
-  const driven = { cli: 'agent-browser', up };
+export function agentBrowserControl(run: DriverRun, session: string, up: () => string, on: string | null = null): BrowserControl {
+  const driven = { cli: 'agent-browser', on, up };
   const call = (args: readonly string[], timeoutMs?: number) => ok(driven, run, args, timeoutMs);
   return {
     driver: 'agent-browser',
     tracesActions: false,
     async isOpen() {
+      return (await this.sessions()).includes(session);
+    },
+    async sessions() {
       const ran = await run(['--json', 'session', 'list'], CALL_MS);
-      return ran.code === 0 && listsSession(ran.stdout, session);
+      return ran.code === 0 ? listedSessions(ran.stdout) : [];
     },
     async open(url) {
       await call(['open', url], 120_000);
     },
     async loadState(file) {
       await call(['state', 'load', file]);
+    },
+    async saveState(file) {
+      await call(['state', 'save', file]);
     },
     async read() {
       const snapshot = await call(['snapshot']);
@@ -249,10 +303,10 @@ export function controlFor(
   shim: string,
   env: NodeJS.ProcessEnv,
   cwd: string,
+  session: string,
   up: () => string,
+  on: string | null,
 ): BrowserControl {
   const run: DriverRun = (args, timeoutMs) => runCommand(shim, args, { env, cwd, timeoutMs: timeoutMs ?? CALL_MS });
-  return driver === 'playwright'
-    ? playwrightControl(run, cwd, up)
-    : agentBrowserControl(run, env.AGENT_BROWSER_SESSION ?? '', up);
+  return driver === 'playwright' ? playwrightControl(run, cwd, session, up, on) : agentBrowserControl(run, session, up, on);
 }

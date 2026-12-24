@@ -205,8 +205,8 @@ test("a phone that an older agentlane's up dropped from up.json keeps its server
   assert.match(all.said, /^ok {4}service push: /m);
 });
 
-test('phones of two configs in one worktree share a lane: each is judged, and brought back, by its own', async t => {
-  const w = world(t);
+/** An `agentlane.json` in a folder of its own for each of two apps, each with a bundler of its own and the api shared. */
+function twoApps(w: World, own: (name: string) => { app?: object; hooks?: object } = () => ({})): (name: string) => string {
   const at = (name: string) => path.join(w.project, name);
   for (const name of ['rider', 'driver']) {
     fs.mkdirSync(at(name));
@@ -215,13 +215,24 @@ test('phones of two configs in one worktree share a lane: each is judged, and br
       ...CONFIG.services.metro,
       start: `AGENTLANE_METRO_PORT="$AGENTLANE_${name.toUpperCase()}_PORT" exec node metro.mjs`,
     };
+    const { app, hooks } = own(name);
     const config = {
-      app: { ...PHONES.app, bundler: name },
+      app: { ...PHONES.app, bundler: name, ...app },
       services: { [name]: metro, api: CONFIG.services.api },
-      hooks: { setup: 'mkdir -p node_modules', build: `echo "$AGENTLANE_ON by ${name}" >> ../builds.log; ${PHONES.hooks.build}` },
+      hooks: {
+        setup: 'mkdir -p node_modules',
+        build: `echo "$AGENTLANE_ON by ${name}" >> ../builds.log; ${PHONES.hooks.build}`,
+        ...hooks,
+      },
     };
     fs.writeFileSync(path.join(at(name), 'agentlane.json'), JSON.stringify(config));
   }
+  return at;
+}
+
+test('phones of two configs in one worktree share a lane: each is judged, and brought back, by its own', async t => {
+  const w = world(t);
+  const at = twoApps(w);
   const { lane } = await up(w.deps({ cwd: at('rider') }), { ...OPTIONS, platform: 'ios' });
   const joined = await up(w.deps({ cwd: at('driver') }), { ...OPTIONS, platform: 'android' });
   assert.equal(joined.lane.id, lane.id);
@@ -313,6 +324,10 @@ test("a phone whose up fails doesn't keep a parked lane's other phone and its se
   assert.match(woken.said, /came back without ios: .*\nto fix: .* up --platform ios /);
   const android = await call(w, 'doctor', ['--on', 'android']);
   assert.equal(android.code, 0, android.said);
+  await parkIdle(w, lane.id);
+  assert.equal((await call(w, 'up', ['--platform', 'ios'])).code, 1);
+  const again = await call(w, 'exec', ['--', 'true']);
+  assert.equal(again.code, 0, again.said);
 });
 
 test('up for the browser of a parked lane waits for no phone when none is free, and says how to get it back', async t => {

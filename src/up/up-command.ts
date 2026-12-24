@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { needsNames } from '../driver/choose.ts';
 import { CLI } from '../name.ts';
-import { commandIn, folderOfNext } from '../printed.ts';
+import { commandFrom, commandIn, folderOfNext } from '../printed.ts';
 import { findProjectConfig, loadProjectConfig, type PlatformConfig } from '../project/config.ts';
 import { PROJECT_PLATFORMS, WEB_PLATFORM } from '../project/schema.ts';
 import { readScreens } from '../registry/registry.ts';
@@ -63,6 +63,12 @@ function optionsFor(folder: string, wanted: readonly Wanted[], screens: readonly
   return options.includes('') ? '' : (options[0] ?? '');
 }
 
+/** The same for one a message is about, by its name in a lane whose calls need names. */
+function optionsForOne(folder: string, one: Wanted | undefined, screens: readonly LaneScreen[]): string {
+  if (one === undefined) return '';
+  return needsNames(screens) ? namingOptions(configIn(folder), one, screens) : optionsFor(folder, [one], screens);
+}
+
 function sameFolder(a: string, b: string): boolean {
   return fs.realpathSync(a) === fs.realpathSync(b);
 }
@@ -82,9 +88,14 @@ export function upForRow(stateDir: string, row: ScreenRow, part: RowPart, plain 
   const recorded = record ? configOf(record, one?.platform) : undefined;
   const stays = recorded === undefined || !fs.existsSync(recorded) || (found !== null && sameFolder(path.dirname(found), folder));
   const start = stays ? CLI : commandIn(folder);
-  if (one === undefined) return `${start} up${plain}`;
-  const options = needsNames(screens) ? namingOptions(configIn(folder), one, screens) : optionsFor(folder, [one], screens);
-  return `${start} up${options || plain}`;
+  return `${start} up${optionsForOne(folder, one, screens) || plain}`;
+}
+
+/** The same for a message that is read later, in whatever folder. */
+export function upForRowAnywhere(stateDir: string, row: ScreenRow, part: RowPart): string {
+  const folder = wakeFolder(stateDir, row);
+  const options = optionsForOne(folder, heldBy(stateDir, row, part), readScreens(stateDir, laneIdOf(stateDir, row)));
+  return `${commandFrom(folder)} up${options}`;
 }
 
 /**

@@ -73,6 +73,8 @@ export interface TemplateMaker {
 export interface DeviceBackend {
   readonly platform: Platform;
   resolveSpec(request: SpecRequest): DeviceSpec;
+  /** The names of the phones and tablets a device can be made as here, on the runtime asked for or else the newest. */
+  deviceTypes(request: Pick<SpecRequest, 'runtime'>): string[];
   list(): BackendDevice[];
   create(name: string, spec: DeviceSpec): string;
   delete(id: string, whenRunning?: WhenRunning): void;

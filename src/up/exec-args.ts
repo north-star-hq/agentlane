@@ -1,6 +1,7 @@
 import { parseArgs, type ParseArgsOptionsConfig } from 'node:util';
 
 export const EXEC_OPTIONS = {
+  on: { type: 'string', multiple: true },
   platform: { type: 'string' },
   'no-app': { type: 'boolean', default: false },
   devices: { type: 'string' },

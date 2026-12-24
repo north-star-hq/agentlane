@@ -20,6 +20,7 @@ import type { EnvDeps } from './deps.ts';
 import { laneDir } from './lane-files.ts';
 import { endLoan, liveLoan, loansDir, newLoanId, writeLoan } from './loans.ts';
 import { bootSimulator, measureSimulator, slimPlan, type SlimSource } from './simulator.ts';
+import { simulatorSettingsTurn } from './turns.ts';
 
 const NOUN: Readonly<Record<Platform, string>> = { ios: 'simulator', android: 'emulator' };
 
@@ -227,6 +228,7 @@ async function prepareSimulators(
   const plan = await borrowedPlan(sim, slim, own);
   // The keyboard step's `defaults write ... DevicePreferences -dict-add` reads the Simulator app's whole DevicePreferences
   // from the host's defaults and writes it back with one device's entry added, so two at once can drop each other's.
+  const settingsTurn = simulatorSettingsTurn(deps);
   let hygieneTurn: Promise<unknown> = Promise.resolve();
   const settled = await Promise.allSettled(
     devices.map(async device => {
@@ -242,7 +244,7 @@ async function prepareSimulators(
         throw new Error(`${device.name} did not boot (${firstLine(error)})`, { cause: error });
       }
       await countSimulator(deps, slim.state, sim, device.id);
-      const applying = hygieneTurn.then(() => applyHygiene(sim, device.id, hygiene));
+      const applying = hygieneTurn.then(() => applyHygiene(sim, device.id, { ...hygiene, settingsTurn }));
       hygieneTurn = applying.catch(() => undefined);
       try {
         await applying;

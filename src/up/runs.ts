@@ -34,6 +34,8 @@ export interface RunRecord {
   worktree: string;
   /** The folder the command ran in. */
   cwd: string;
+  /** The phone or browser of the lane the command was for, by name; absent when it named none. */
+  on?: string;
   /** The command and its arguments, with `[secret]` for each word that isn't known to be plain. */
   command: string[];
   /** The command's own exit code; null when it never started or `exec` was cut short. */

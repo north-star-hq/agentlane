@@ -9,8 +9,11 @@ import { aimsOfCommand } from '../plugin/aims.ts';
 import { splitCommands, type Word } from '../plugin/shell.ts';
 import type { ProjectConfig } from '../project/config.ts';
 import { hasPhoneApp } from '../project/config.ts';
+import { WEB_PLATFORM } from '../project/schema.ts';
 import { shellQuote } from '../registry/format.ts';
+import type { LaneScreen } from '../registry/screens.ts';
 import type { LaneInfo } from '../registry/types.ts';
+import { namedOption } from './aim.ts';
 import { SCRIPT_CHECK, type DoctorCheck } from './doctor.ts';
 import { inside, lanePackages, mayStartServer, type LanePackage, type PackageScript } from './lane-packages.ts';
 import { MAESTRO_VALUE_OPTIONS } from './maestro-env.ts';
@@ -74,10 +77,18 @@ interface Scope {
   inLane: boolean;
 }
 
+/** A phone of the lane: the name `--on` takes, and the ids a script can name it by. */
+interface Phone {
+  name: string;
+  platform: Platform;
+  ids: readonly string[];
+}
+
 /** What the scripts are judged against. */
 interface Site {
   config: ProjectConfig;
   lane: LaneInfo;
+  phones: readonly Phone[];
   vars: Readonly<Record<string, string>>;
   usualPorts: ReadonlyMap<number, string>;
   /** The folder doctor runs in, where the commands it prints run too. */
@@ -120,12 +131,21 @@ class ScriptReading {
   }
 
   private command(platform: Platform | null, verb: 'up' | 'exec', run: string | null): string {
-    const { config, lane } = this.site;
-    const held = lane.device?.platform;
-    const other = platform !== null && platform !== held;
-    const add = platform !== null && !hasPhoneApp(config) ? `add the app to ${CONFIG_FILE}, then ` : '';
-    const swap = other && held !== undefined ? `${CLI} release, then ` : '';
-    return `${add}run ${swap}${CLI} ${verb}${other ? ` --platform ${platform}` : ''}${run === null ? '' : ` -- ${run}`}`;
+    const add = platform !== null && !hasPhoneApp(this.site.config) ? `add the app to ${CONFIG_FILE}, then ` : '';
+    return `${add}run ${CLI} ${verb}${platform === null ? '' : this.aimedAt(platform, verb)}${run === null ? '' : ` -- ${run}`}`;
+  }
+
+  /** The option that aims a command at the lane's phone of `platform`: none where it needs none, and one that adds it where there is none. */
+  private aimedAt(platform: Platform, verb: 'up' | 'exec'): string {
+    const { phones } = this.site;
+    const phone = phones.find(p => p.platform === platform);
+    if (!phone) return ` --platform ${platform}`;
+    if (phones.length === 1) return '';
+    return verb === 'exec' ? ` --on ${phone.name}` : namedOption(phone);
+  }
+
+  private holds(device: string): boolean {
+    return this.site.phones.some(({ ids }) => ids.includes(device));
   }
 
   private relative(file: string): string {
@@ -256,10 +276,9 @@ class ScriptReading {
     } else if (!scope.inLane) this.needsExec = platform;
   }
 
-  /** Whether a device a script names is a simulator or emulator other than the lane's. `simulated` when it can be no phone. */
+  /** Whether a device a script names is a simulator or emulator the lane doesn't hold. `simulated` when it can be no phone. */
   private isAnother(device: string, simulated = false): boolean {
-    const own = this.site.lane.device;
-    return (simulated ? /^[^$]+$/ : SIMULATED).test(device) && ![own?.id, own?.serial, own?.name].includes(device);
+    return (simulated ? /^[^$]+$/ : SIMULATED).test(device) && !this.holds(device);
   }
 
   /** `expo run:ios` and the commands like it, which build the app and pick a simulator or emulator themselves. */
@@ -267,7 +286,7 @@ class ScriptReading {
     const [sub = ''] = args;
     if (program === 'xcodebuild' && args.some(arg => /^test(-without-building)?$/.test(arg))) {
       const [, named, name] = /Simulator.*,\s*((?:name|id)=([^,$]+))/.exec(optionValue(args, ['-destination']) ?? '') ?? [];
-      if (named === undefined || name === this.site.lane.device?.id) return;
+      if (named === undefined || (name !== undefined && this.holds(name))) return;
       const reaches = `runs xcodebuild's tests on the simulator ${named}, not on this lane's`;
       this.add(at, reaches, keeping(`id=${DEVICE}`, named), this.execCommand('ios'));
       return;
@@ -372,15 +391,26 @@ function warning(name: string, found: readonly Bypass[], also: readonly string[]
 /**
  * A warning for each package script that reaches a server or device outside the lane even under `exec`, for the project's
  * package and the workspace packages the lane's services run, and one line for those that only need `exec`. The commands
- * they print work from `from`, the folder doctor runs in.
+ * they print work from `from`, the folder doctor runs in. `screens` are the phones and browsers of the lane.
  */
-export function scriptChecks(env: NodeJS.ProcessEnv, from: string, config: ProjectConfig, lane: LaneInfo): DoctorCheck[] {
+export function scriptChecks(
+  env: NodeJS.ProcessEnv,
+  from: string,
+  config: ProjectConfig,
+  lane: LaneInfo,
+  screens: readonly LaneScreen[],
+): DoctorCheck[] {
   if (config.platform === null) return [];
   const { HOME } = env;
   const cwd = fs.realpathSync(from);
   const vars = { ...laneVariables(lane, config, null), ...(HOME === undefined ? {} : { HOME }) };
   const { packages, usualPorts } = lanePackages(config, lane.worktree);
-  const site: Site = { config, lane, vars, usualPorts, cwd };
+  const phones = screens.flatMap(({ name, platform, row: { device } }): Phone[] =>
+    platform === WEB_PLATFORM
+      ? []
+      : [{ name, platform, ids: device ? [device.id, device.name, device.serial ?? device.id] : [] }],
+  );
+  const site: Site = { config, lane, phones, vars, usualPorts, cwd };
   const around = new Map<string, { name: string; found: Bypass[]; also: string[] }>();
   const needExec = new Map<string, { run: string; also: string[] }>();
   for (const pkg of packages) {

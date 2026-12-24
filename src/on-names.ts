@@ -6,3 +6,8 @@ export const ALL_ON_NAME = 'all';
 
 /** Names nothing can be given: each platform's, which the platform itself answers to, and the one for all of them. */
 export const RESERVED_ON_NAMES: readonly string[] = ['ios', 'android', 'web', ALL_ON_NAME];
+
+/** The names an `--on` or the tools' `on` gives, separated by commas. */
+export function namesIn(on: string): string[] {
+  return on.split(',').map(name => name.trim());
+}

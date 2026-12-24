@@ -225,6 +225,7 @@ export class RunCheck {
   private readonly laneDir: string;
   private readonly services: ServicePort[];
   private readonly argv: readonly string[];
+  private readonly on: string | null;
   private readonly id: string;
   private readonly startedAt: number;
   private readonly tests: CommandTests;
@@ -235,8 +236,19 @@ export class RunCheck {
   private before: ServicesSeen = NOTHING_SEEN;
   private env: NodeJS.ProcessEnv = {};
 
-  /** Starts reading what `begin` waits for, so that reading runs beside the rest of what `exec` does first. */
-  constructor(deps: EnvDeps, lane: LaneInfo, laneDir: string, config: ProjectConfig | null, argv: readonly string[]) {
+  /**
+   * Starts reading what `begin` waits for, so that reading runs beside the rest of what `exec` does first. `on` is the name
+   * of the phone or browser the command is for, when it was given one.
+   */
+  constructor(
+    deps: EnvDeps,
+    lane: LaneInfo,
+    laneDir: string,
+    config: ProjectConfig | null,
+    argv: readonly string[],
+    on: string | null,
+  ) {
+    this.on = on;
     this.deps = deps;
     this.lane = lane;
     this.laneDir = laneDir;
@@ -418,6 +430,7 @@ export class RunCheck {
         lane: lane.id,
         worktree: lane.worktree,
         cwd: deps.cwd,
+        ...(this.on === null ? {} : { on: this.on }),
         command: withoutSecrets(this.argv, this.env, deps.cwd),
         commandExit,
         exit,

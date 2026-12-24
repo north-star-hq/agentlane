@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { lookAtPage } from '../../src/browser/aria.ts';
 import { agentBrowserControl, playwrightControl, type DriverRun } from '../../src/browser/control.ts';
 import { CLI } from '../../src/name.ts';
 
@@ -32,6 +33,61 @@ test("agent-browser's session is open when its JSON session list names it, as ag
   assert.equal(await agentBrowserControl(answering({}), session, UP).isOpen(), false);
 });
 
+test("up acts on Playwright's session of the lane's own name, whichever others are open, and names the one that holds the lane's profile", async () => {
+  const session = 'agentlane-1a2b3c4d';
+  const list = (names: string[]) => JSON.stringify({ browsers: names.map(name => ({ name, status: 'open' })) });
+  const goto = { 'goto http://localhost:1/': '### Page\n- Page URL: http://localhost:1/\n' };
+  const both = playwrightControl(answering({ '--json list': list(['other', session]), ...goto }), os.tmpdir(), session, UP);
+  assert.equal(await both.isOpen(), true);
+  await both.open('http://localhost:1/');
+  const closed = playwrightControl(
+    answering({ '--json list': list(['other']), 'open http://localhost:1/': '' }),
+    os.tmpdir(),
+    session,
+    UP,
+  );
+  assert.equal(await closed.isOpen(), false);
+  await closed.open('http://localhost:1/');
+
+  const taken: DriverRun = args =>
+    Promise.resolve({
+      code: args[0] === 'open' ? 1 : 0,
+      stdout: args[0] === 'open' ? '' : list(['other']),
+      stderr: 'Error: Browser is already in use for /lane/browser/profile, use --isolated',
+      signal: null,
+      error: undefined,
+    });
+  await assert.rejects(
+    playwrightControl(taken, os.tmpdir(), session, () => `${CLI} up --on seller`, 'seller').open('http://localhost:1/'),
+    /the playwright-cli session 'other', which a command opened, runs on its profile\nto fix: .*exec --on seller -- playwright-cli -s=other close, then .*up --on seller$/,
+  );
+});
+
+test("a tab with a sign-in of its own never gets the browser's, and look says which one it reads", async () => {
+  const session = 'agentlane-1a2b3c4d';
+  const url = 'http://localhost:1/';
+  const inContext = `### Page\n- Page URL: ${url}\n- Page Title: Shop\n- Isolated context: user-b\n### Snapshot\n\`\`\`yaml\n- heading "Hi" [ref=e1]\n\`\`\`\n`;
+  const calls: string[] = [];
+  const answers = answering({
+    '--json list': JSON.stringify({ browsers: [{ name: session, status: 'open' }] }),
+    [`goto ${url}`]: inContext,
+    [`tab-new ${url}`]: '',
+    snapshot: inContext,
+  });
+  const control = playwrightControl(
+    args => {
+      calls.push(args.join(' '));
+      return answers(args);
+    },
+    os.tmpdir(),
+    session,
+    UP,
+  );
+  await control.open(url);
+  assert.equal(calls.at(-1), `tab-new ${url}`, 'the sign-in up loads next would go to the tab of user-b');
+  assert.match(lookAtPage(await control.read()).text, /^Page: "Shop" at http:\/\/localhost:1\/, in a tab .*user-b/);
+});
+
 test("a stopped Playwright trace is kept with its network log, its stacks and the screencast frames it names, and no other trace's frames", async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentlane-trace-'));
   t.after(() => {
@@ -59,7 +115,7 @@ test("a stopped Playwright trace is kept with its network log, its stacks and th
     `- [Resources](${relative}/resources)`,
   ].join('\n');
   const into = path.join(root, 'claim', 'evidence', 'failed', 'trace');
-  const kept = await playwrightControl(answering({ 'tracing-stop': stopped }), project, UP).traceStop(into);
+  const kept = await playwrightControl(answering({ 'tracing-stop': stopped }), project, 'agentlane-1a2b3c4d', UP).traceStop(into);
   assert.deepEqual(kept.map(file => path.relative(into, file)).sort(), [
     'resources',
     'screencast/page@1-20.jpeg',
@@ -90,7 +146,7 @@ test('a trace start on a Playwright session that already traces ends that trace 
     }
     return Promise.resolve(said(1, '### Error\nError: Target page, context or browser has been closed\n'));
   };
-  const control = playwrightControl(run, os.tmpdir(), UP);
+  const control = playwrightControl(run, os.tmpdir(), 'agentlane-1a2b3c4d', UP);
   await control.traceStart();
   assert.deepEqual(calls, ['tracing-start', 'tracing-stop', 'tracing-start']);
   assert.equal(tracing, true);

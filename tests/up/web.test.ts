@@ -282,12 +282,12 @@ test('a parked lane whose phone app was renamed comes back with the rest, says w
   assert.equal(phone.doctor.ok, true, failures(phone));
   w.write(listing('courier'));
 
-  const wake = async (device: string) => {
+  const wake = async (device: string, on: string[] = []) => {
     await parkIdle(w, lane.id);
     const lines: string[] = [];
     const script = 'echo "$AGENTLANE_WEB_URL $AGENTLANE_DEVICE" > lane.out';
     const deps = { ...w.deps(), log: (line: string) => lines.push(line) };
-    assert.equal(await runUpCommand('exec', ['--', 'sh', '-c', script], deps, () => undefined), 0, lines.join('\n'));
+    assert.equal(await runUpCommand('exec', [...on, '--', 'sh', '-c', script], deps, () => undefined), 0, lines.join('\n'));
     assert.equal(w.read('lane.out').trim(), `http://localhost:${String(WEB)}/shop ${device}`.trim());
     return lines.join('\n');
   };
@@ -302,7 +302,8 @@ test('a parked lane whose phone app was renamed comes back with the rest, says w
 
   const courier = await up(w.deps(), { ...OPTIONS, platform: 'ios' });
   assert.equal(courier.doctor.ok, true, failures(courier));
-  assert.match(await wake(courier.lane.device?.id ?? 'no phone'), gone);
+  assert.match(await wake(''), gone, 'of two phones a command that named none got one');
+  assert.match(await wake(courier.lane.device?.id ?? 'no phone', ['--on', 'courier']), gone);
   const released = await registry(w, 'release', ['--on', 'driver']);
   assert.equal(released.code, 0, released.said);
   assert.doesNotMatch(await wake(courier.lane.device?.id ?? 'no phone'), /came back without/);

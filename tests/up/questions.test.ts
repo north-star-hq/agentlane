@@ -23,6 +23,7 @@ function counted(backend: DeviceBackend, events: string[]): DeviceBackend {
       events.push('runtimes');
       return backend.resolveSpec(request);
     },
+    deviceTypes: request => backend.deviceTypes(request),
     list: () => {
       events.push('device list');
       return backend.list();

@@ -166,6 +166,17 @@ export function deviceProfileName(profile: string): string {
     .join(' ');
 }
 
+const PROFILE_ID = /^[A-Za-z0-9_.-]+$/;
+const NOT_A_PHONE = /^(ai_glasses|automotive|desktop|tv|wearos|xr)_/;
+
+/** The profiles for phones and tablets in what `avdmanager list device -c` prints, one id a line. */
+export function phoneProfiles(printed: string): string[] {
+  return printed
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(id => PROFILE_ID.test(id) && !NOT_A_PHONE.test(id));
+}
+
 function installHint(abi: string): string {
   return `install one with: sdkmanager "system-images;android-36;google_apis;${abi}"`;
 }
@@ -189,7 +200,7 @@ export function resolveAndroidSpec(images: readonly SystemImage[], request: Spec
   }
   const given = request.deviceType?.trim();
   const profile = given === undefined || given === '' ? DEFAULT_DEVICE_PROFILE : given;
-  if (!/^[A-Za-z0-9_.-]+$/.test(profile)) {
+  if (!PROFILE_ID.test(profile)) {
     throw new UsageError(`'${profile}' is not an Android device profile id`, 'pass --device-type with an id such as pixel_8');
   }
   return {
@@ -548,11 +559,36 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
     );
   };
 
+  const avdmanager = (): { tool: string; java: string } => {
+    const tool = sdk().avdmanager;
+    if (!tool) {
+      throw new DeviceBackendError(
+        `avdmanager is not under ${sdk().root}/cmdline-tools; install the Android SDK Command-line Tools`,
+      );
+    }
+    const java = findJavaHome(options.env);
+    if (!java) throw new DeviceBackendError('avdmanager needs a JDK 17 or newer: brew install openjdk@17, or set JAVA_HOME');
+    return { tool, java };
+  };
+
   const backend: DeviceBackend = {
     platform: 'android',
 
     resolveSpec(request) {
       return resolveAndroidSpec(readSystemImages(sdk().root), request, hostAbi());
+    },
+
+    deviceTypes() {
+      const { tool, java } = avdmanager();
+      const listed = spawnSync(tool, ['list', 'device', '-c'], {
+        encoding: 'utf8',
+        timeout: 60_000,
+        env: { ...toolEnv(), JAVA_HOME: java },
+      });
+      if (listed.status !== 0) {
+        throw new DeviceBackendError(`avdmanager list device failed: ${listed.error?.message ?? listed.stderr.trim()}`);
+      }
+      return phoneProfiles(listed.stdout);
     },
 
     list(): BackendDevice[] {
@@ -574,14 +610,7 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
 
     create(name, spec) {
       assertPoolAvd(name);
-      const tool = sdk().avdmanager;
-      if (!tool) {
-        throw new DeviceBackendError(
-          `avdmanager is not under ${sdk().root}/cmdline-tools; install the Android SDK Command-line Tools`,
-        );
-      }
-      const java = findJavaHome(options.env);
-      if (!java) throw new DeviceBackendError('avdmanager needs a JDK 17 or newer: brew install openjdk@17, or set JAVA_HOME');
+      const { tool, java } = avdmanager();
       const made = spawnSync(tool, ['create', 'avd', '-n', name, '-k', spec.runtime, '-d', spec.deviceType], {
         input: 'no\n',
         encoding: 'utf8',

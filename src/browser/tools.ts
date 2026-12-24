@@ -13,8 +13,19 @@ import { realBrowserProcesses } from './stop.ts';
 export interface BrowserTools {
   install(driver: BrowserDriverName, env: NodeJS.ProcessEnv, log: (line: string) => void): Promise<InstalledDriver>;
   state(driver: BrowserDriverName, env: NodeJS.ProcessEnv): InstallState;
-  /** Drives a lane's browser; `up` gives the command that opens that browser again, for what a failure says to run. */
-  control(driver: BrowserDriverName, shim: string, env: NodeJS.ProcessEnv, cwd: string, up: () => string): BrowserControl;
+  /**
+   * Drives the session called `session`. `up` gives the command that opens its browser again, for what a failure says to
+   * run, and `on` names it in a lane whose commands need a name.
+   */
+  control(
+    driver: BrowserDriverName,
+    shim: string,
+    env: NodeJS.ProcessEnv,
+    cwd: string,
+    session: string,
+    up: () => string,
+    on: string | null,
+  ): BrowserControl;
   processes: BrowserProcessSystem;
   /** Answers GET on a URL without following redirects, or null when nothing answers. */
   probe(url: string): Promise<{ status: number; body: string } | null>;

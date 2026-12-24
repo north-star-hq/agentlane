@@ -1,3 +1,5 @@
+import { containsText } from '../driver/contains.ts';
+
 /** One element of a page's accessibility snapshot, as playwright-cli and agent-browser print it. */
 export interface AriaNode {
   role: string;
@@ -165,12 +167,23 @@ function findWithin(nodes: readonly AriaNode[], within: string): AriaNode | unde
   return undefined;
 }
 
+/** The first element of the page, in `within` when given, with `wanted` in its name or text, in words; null with none. */
+export function nodeShowing(tree: readonly AriaNode[], wanted: string, within?: string): string | null {
+  const from = within === undefined ? tree : [findWithin(tree, within)].filter(node => node !== undefined);
+  for (const node of from) {
+    if (containsText(node.name, wanted) || (node.text !== null && containsText(node.text, wanted))) return describe(node);
+    const inside = nodeShowing(node.children, wanted);
+    if (inside !== null) return inside;
+  }
+  return null;
+}
+
 /**
  * Renders a page the way `look` renders a device screen: one line per element, indented by nesting, refs where a
  * device read has ids. Unnamed containers without a ref are skipped and their children shown in their place.
  */
 export function lookAtPage(
-  page: { url: string; title: string; tree: readonly AriaNode[] },
+  page: { url: string; title: string; tree: readonly AriaNode[]; context?: string },
   options: BrowserLookOptions = {},
 ): BrowserLook {
   const notes: string[] = [];
@@ -196,6 +209,6 @@ export function lookAtPage(
     notes.push(
       options.interactiveOnly ? 'Nothing interactive is on the page.' : 'Nothing on the page has a role, a name or text.',
     );
-  const header = `Page: ${page.title === '' ? '(no title)' : quote(page.title)} at ${page.url}`;
+  const header = `Page: ${page.title === '' ? '(no title)' : quote(page.title)} at ${page.url}${page.context === undefined ? '' : `, in a tab with a sign-in of its own (context ${page.context})`}`;
   return { text: [header, ...notes, ...lines].join('\n'), lines, shown: lines.length, interactive };
 }

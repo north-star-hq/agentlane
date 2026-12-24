@@ -38,10 +38,10 @@ export interface WakeHandle {
 
 /**
  * Brings a parked lane back: its device, its services, its app and its browser, as `park` says it had them. It says what
- * the config no longer lets it bring back, and wakes the lane with the rest. `asked` names the phone or browser the call is
- * for: no other is waited for, and none of the others keeps the lane from waking.
+ * the config no longer lets it bring back, and wakes the lane with the rest. `asked` names the phones and browsers the call
+ * is for: no other is waited for, and none of the others keeps the lane from waking.
  */
-export type LaneWaker = (lane: Lane, park: LanePark, say: (line: string) => void, asked?: string) => Promise<void>;
+export type LaneWaker = (lane: Lane, park: LanePark, say: (line: string) => void, asked?: readonly string[]) => Promise<void>;
 
 function openRegistry(entry: LaneEntry): Registry {
   return Registry.open({
@@ -117,6 +117,7 @@ export function settleWake(entry: LaneEntry, handle: WakeHandle, failure: unknow
 
 let waking: Promise<unknown> = Promise.resolve();
 
+/** Wakes one lane at a time in this process; the phones and browsers of a lane come back side by side. */
 function oneAtATime<T>(work: () => Promise<T>): Promise<T> {
   const next = waking.then(work, work);
   waking = next.catch(() => undefined);
@@ -127,8 +128,8 @@ function oneAtATime<T>(work: () => Promise<T>): Promise<T> {
  * Makes sure a lane is awake before a call on it runs, the call having been recorded before `park` was read: waits out
  * a park or wake another call runs, and wakes the lane with `wake` if it is parked. Returns the lane as it is then. As
  * `takeLane`, it takes the row of a phone or browser beside the lane's own too, with that row's park. `say` gets what the
- * caller has to be told of a lane that came back without something, and `log` the progress. `asked` names the phone or
- * browser the call is for, where it is for one.
+ * caller has to be told of a lane that came back without something, and `log` the progress. `asked` names the phones
+ * and browsers the call is for, where it is for some.
  */
 export async function enterLane(
   entry: LaneEntry,
@@ -137,7 +138,7 @@ export async function enterLane(
   wake: LaneWaker | undefined,
   log: (line: string) => void = () => undefined,
   say: (line: string) => void = log,
-  asked?: string,
+  asked?: readonly string[],
 ): Promise<Lane> {
   if (!park) return lane;
   const up = upForParked(entry.stateDir, lane);
@@ -154,11 +155,12 @@ export async function enterLane(
     log(`${handle.what} was parked${since}; bringing back ${describeRestarts(handle.park.restarts)}`);
     let failure: unknown = null;
     try {
-      const bringBack = () => {
-        aimOn(null, plain => upForRow(entry.stateDir, lane, 'phone', plain));
-        return wake(lane, handle.park, say, asked);
-      };
-      await oneAtATime(() => oneCall(bringBack));
+      const bringBack = () =>
+        oneCall(() => {
+          aimOn(null, plain => upForRow(entry.stateDir, lane, 'phone', plain));
+          return wake(lane, handle.park, say, asked);
+        });
+      await (notedTie(entry.stateDir, lane.id) ? bringBack() : oneAtATime(bringBack));
     } catch (error) {
       failure = error;
     }

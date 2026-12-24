@@ -683,7 +683,16 @@ test(
     await until(() => command !== undefined && !alive(command), 10_000).catch(() => assert.fail('the command outlived exec'));
     await until(() => borrowed(w).every(d => d.borrow?.holder === 'gone'));
 
-    const registry = Registry.open({ dir: w.state, processes: systemProcesses, ports: tcpProbe, devices: w.deps().devices });
+    const lentPorts = new Set(lent.map(consolePortOf).flatMap(port => (port === null ? [] : [port, port + 1])));
+    const onlyThoseFree = {
+      listening: (ports: readonly number[]) => Promise.resolve(new Set(ports.filter(p => !lentPorts.has(p)))),
+    };
+    const registry = Registry.open({
+      dir: w.state,
+      processes: systemProcesses,
+      ports: onlyThoseFree,
+      devices: w.deps().devices,
+    });
     t.after(() => {
       registry.close();
     });
