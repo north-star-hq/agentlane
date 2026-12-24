@@ -140,6 +140,12 @@ for (const driver of ['playwright', 'agent-browser'] as const) {
     assert.deepEqual(signins(w, lane.id), ['web', 'seller']);
     assert.deepEqual({ cookie: cookie(first), url: first.url, pid: first.browserPid, port: first.port }, before);
     assert.equal(open(w, lane.id, 'web'), first);
+
+    const gone = await registry(w, 'release', ['--on', 'web']);
+    assert.equal(gone.code, 0, gone.said);
+    const leo = await signIn(w, lane.id, 'seller', 'leo');
+    for (let i = 0; i < 2; i++) assert.equal((await call(w, 'up', ['--on', 'seller'])).code, 0);
+    assert.equal(cookie(open(w, lane.id, 'seller')), leo, 'once the first browser was given back, the hook ran on the second');
   });
 
   test(`a parked lane's ${driver} browsers come back signed in as each was, and one given back takes only its own with it`, async t => {
@@ -185,6 +191,9 @@ for (const driver of ['playwright', 'agent-browser'] as const) {
       PWTEST_CLI_GLOBAL_CONFIG: otherConfig(w),
     });
     w.browser.installKind[driver] = 'missing';
+    fs.writeFileSync(paths.keptLogin, '{}');
+    const first = browser(w, lane.id, 'web').paths;
+    assert.equal(fs.existsSync(first.hookLogin), true);
     const back = await registry(w, 'release', ['--on', 'seller']);
     assert.equal(back.code, 0, back.said);
     assert.deepEqual([...w.browser.sessions.keys()], [kept.session], `${id} or a session opened beside it still runs`);
@@ -195,6 +204,9 @@ for (const driver of ['playwright', 'agent-browser'] as const) {
     const ended = await registry(w, 'release');
     assert.equal(ended.code, 0, ended.said);
     assert.deepEqual(w.browser.table, []);
+    for (const file of [first.profile, first.storageState, first.hookLogin]) {
+      assert.equal(fs.existsSync(file), false, `${file} outlived the lane`);
+    }
   });
 }
 
