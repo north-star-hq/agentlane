@@ -53,6 +53,7 @@ From then on say which one you mean: `--on <name>` on `look`, `run`, `screenshot
 - `look --on all` reads every screen at once, and `look --on seller --wait-for "Order received"` answers when the other side's action arrives. That is the proof that it arrived live; a reload would hide that it didn't.
 - `run <flow> --on ios,android` and `exec --on ios,android -- <command>` do the same on each at the same time. The data is shared, so give each its own test user (`--env ios:EMAIL=...`), and run tests that reset the data one after the other.
 - When an answer says a phone lost its data or came back at the start, sign in there again before you go on. Your steps from before are gone from that phone.
+- When an answer starts with "the last up of android failed", the app there may be old or signed out. Run the `up` it names before you trust what you see.
 - A lane can come back from parking without a phone, when the Mac has no room for it. `status` shows it as `not up`. Run the `up` the answer prints to get it back, or `release --on` it to go on without.
 
 `release --on seller` gives one back, and `release` ends them all. An Android emulator you won't need for a while holds several GB: `park --on android` frees them, and the next call that names it brings it back, in about half a minute, usually on the same screen.

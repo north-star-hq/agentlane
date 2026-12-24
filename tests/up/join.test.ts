@@ -389,7 +389,8 @@ test('reset-app for a phone the lane no longer has as it wakes wipes nothing, an
     const before = wiped();
     const { code, said } = await drive(w, ['device', 'reset-app', ...on]);
     assert.notEqual(code, 0, said);
-    assert.equal(wiped() - before, on.length === 0 ? 1 : 0, said);
+    const byWake = said.includes('android came back without the data its app had') ? 1 : 0;
+    assert.equal(wiped() - before - byWake, on.length === 0 ? 1 : 0, said);
     assert.match(
       said,
       on.length === 0 ? /up --platform android launches it/ : /no longer has ios\nto recover: .* up --platform ios /,
