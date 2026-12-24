@@ -350,7 +350,7 @@ export async function runEngine(config: EngineConfig, deps: EngineDeps = {}): Pr
       return { pid: process.pid, ok: false, error: messageOf(error) };
     }
     if (names.length < 2) return null;
-    const again = names.map(on => `  ${config.cli} ${asCommand(request, on)}`).join('\n');
+    const again = [...new Set(names)].map(on => `  ${config.cli} ${asCommand(request, on)}`).join('\n');
     return {
       pid: process.pid,
       ok: false,

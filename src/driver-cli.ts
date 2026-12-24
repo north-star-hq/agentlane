@@ -179,11 +179,11 @@ function stamp(): string {
 }
 
 /** The options that say whose lane a command is for and which of its phones and browsers. */
-const WHICH = { worktree: { type: 'string' }, on: { type: 'string' } } as const;
+const WHICH = { worktree: { type: 'string' }, on: { type: 'string', multiple: true } } as const;
 
 interface Which {
   worktree?: string | undefined;
-  on?: string | undefined;
+  on?: string[] | undefined;
 }
 
 function callerOf(deps: DriverCliDeps, command: string, args: readonly string[], which: Which, need: ScreenKind): Caller {
@@ -193,7 +193,7 @@ function callerOf(deps: DriverCliDeps, command: string, args: readonly string[],
     worktree: which.worktree,
     processes: deps.processes,
     need,
-    on: which.on === undefined ? [] : [which.on],
+    on: which.on ?? [],
     words: commandInWords(command, args),
   };
 }
@@ -677,7 +677,7 @@ async function evidence(args: string[], deps: DriverCliDeps): Promise<number> {
       const target = evidenceTarget(resolved, named);
       const verb = { video: { start: startVideo, stop: stopVideo }, trace: { start: startTrace, stop: stopTrace } }[what][action];
       kept = await verb(ctx, target);
-      const same = onIt() || (values.on !== undefined ? ` --on ${values.on}` : named ? ` --${target}` : '');
+      const same = onIt() || (values.on !== undefined ? ` --on ${values.on.join(' --on ')}` : named ? ` --${target}` : '');
       said =
         action === 'start'
           ? `Started the ${target} ${what === 'video' ? 'recording' : 'trace'}${what === 'video' ? ` into ${kept.path}` : ''}; ${CLI} evidence ${what} stop${same} keeps it.`

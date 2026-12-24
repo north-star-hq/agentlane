@@ -162,6 +162,10 @@ test('in a lane with two phones a call that names neither reaches neither, and o
         assert.ok(refused.err.includes(`agentlane ${typed.replace('NAME', name)}\n`), refused.err);
       }
     }
+    const both = await cli('run', '--on', 'ios', '--on', 'android', '--yaml', tap(SHEET));
+    assert.equal(both.code, 2);
+    assert.match(both.err, /run is for one at a time, not ios and android; nothing was read or changed/);
+    assert.deepEqual(reached(), { ios: [], android: [] });
     for (const [name, other] of [
       ['android', 'ios'],
       ['ios', 'android'],
@@ -297,6 +301,10 @@ test('a lane that gave back a phone needs no name, and one that gave back both i
       assert.match(said, /agentlane up --platform ios {3}\(/);
       assert.doesNotMatch(said, /release|claim/);
     }
+    fs.rmSync(path.join(laneDir(w.stateDir, ios.id), 'up.json'));
+    const neverUp = (await cli('look', '--device')).err;
+    assert.match(neverUp, /agentlane claim --boot {3}\(/);
+    assert.doesNotMatch(neverUp, /release/);
     assert.equal(
       fs.existsSync(enginePaths(w.stateDir, ios.id).steps),
       false,

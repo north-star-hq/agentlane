@@ -4,11 +4,12 @@ import { systemClock, type Clock } from '../clock.ts';
 import { CLI } from '../name.ts';
 import { aimAt, aimOn, commandIn, sameCallOn } from '../printed.ts';
 import type { ProcessTable } from '../processes.ts';
+import { listed } from '../registry/format.ts';
 import { describeOwner, ownerKey, resolveOwner, type Owner } from '../registry/owner.ts';
 import type { LanePark } from '../registry/parks.ts';
 import { databasePath, stateDir } from '../registry/paths.ts';
 import { tcpProbe } from '../registry/ports.ts';
-import { NotClaimed } from '../registry/refusal.ts';
+import { NotClaimed, UsageError } from '../registry/refusal.ts';
 import { Registry } from '../registry/registry.ts';
 import type { LaneScreen } from '../registry/screens.ts';
 import { recordCall } from '../registry/touch.ts';
@@ -17,7 +18,16 @@ import { resolveFolder } from '../registry-cli.ts';
 import { laneDir, readUpRecord } from '../up/lane-files.ts';
 import { enterLane, type LaneWaker } from '../up/wake.ts';
 import { addCommand } from './add-command.ts';
-import { chooseScreens, isPhone, needsNames, unchosen, type CallInWords, type Choice, type ScreenKind } from './choose.ts';
+import {
+  chooseScreens,
+  isPhone,
+  needsNames,
+  unchosen,
+  UNTOUCHED,
+  type CallInWords,
+  type Choice,
+  type ScreenKind,
+} from './choose.ts';
 
 export interface Caller {
   env: NodeJS.ProcessEnv;
@@ -144,11 +154,18 @@ export function screensFor(found: LaneOfCaller, caller: Caller): [LaneScreen, ..
   throw refusal(found, caller, choice);
 }
 
-/** The caller's lane and the one phone or browser its call is for, which what the call prints from here on is aimed at. */
+/**
+ * The caller's lane and the one phone or browser its call is for, which what the call prints from here on is aimed at. A
+ * call that names several is refused.
+ */
 export function resolveCallerLane(caller: Caller): CallerLane {
   const found = laneOfCaller(caller);
   const [screen, ...others] = screensFor(found, caller);
-  if (others.length > 0) throw refusal(found, caller, { kind: 'unnamed', fit: [screen, ...others] });
+  if (others.length > 0) {
+    const names = [screen, ...others].map(({ name }) => name);
+    const { what, again } = caller.words ?? ANY_CALL;
+    throw new UsageError(`${what} is for one at a time, not ${listed(names)}; ${UNTOUCHED}`, again(names));
+  }
   aimOn(needsNames(found.screens) ? screen.name : null);
   return { ...found, screen };
 }

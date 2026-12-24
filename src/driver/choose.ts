@@ -1,3 +1,4 @@
+import { CLI } from '../name.ts';
 import { ALL_ON_NAME } from '../on-names.ts';
 import { PROJECT_PLATFORMS } from '../project/schema.ts';
 import { listed } from '../registry/format.ts';
@@ -66,7 +67,7 @@ export function chooseScreens(screens: readonly LaneScreen[], { on, need }: Aske
   return one ? { kind: 'chosen', screens: [one, ...more] } : { kind: 'none' };
 }
 
-const UNTOUCHED = 'nothing was read or changed';
+export const UNTOUCHED = 'nothing was read or changed';
 
 function named(screens: readonly LaneScreen[]): string {
   return listed(screens.map(({ name, state }) => (state === 'put away' ? `${name} (put away)` : name)));
@@ -91,7 +92,8 @@ export function unchosen(
   { what, again }: CallInWords,
   add: (name: string | null) => string,
 ): UsageError {
-  const instead = (some: readonly LaneScreen[]) => (some.length > 0 ? again(some.map(screen => screen.name)) : add(null));
+  const instead = (some: readonly LaneScreen[]) =>
+    some.length > 0 ? again([...new Set(some.map(screen => screen.name))]) : add(null);
   const fit = lane.screens.filter(screen => fits(screen, lane.need));
   switch (choice.kind) {
     case 'unnamed':
@@ -100,6 +102,12 @@ export function unchosen(
         instead(choice.fit),
       );
     case 'several':
+      if (choice.fit.every(({ name }) => name === choice.name)) {
+        return new UsageError(
+          `lane ${lane.id} has ${String(choice.fit.length)} called ${choice.name}, which that name can't tell apart; ${UNTOUCHED}`,
+          `${CLI} status   (it lists them)`,
+        );
+      }
       return new UsageError(
         `lane ${lane.id} has more than one for '${choice.name}': ${named(choice.fit)}; ${UNTOUCHED}`,
         instead(choice.fit),
