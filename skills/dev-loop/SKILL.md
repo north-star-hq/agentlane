@@ -44,6 +44,7 @@ When what you check has two sides, open both in your lane: a buyer and a seller,
 - a second person in the same app: `up --platform web --on seller`, or `--platform ios`, with a name you pick;
 - another size: `up --platform ios --on small --device-type "iPhone SE (3rd generation)"` (`device types` lists the names);
 - another app of the project, when `agentlane.json` lists `apps`: `up --on admin`, and for a second person in it `up --on seller --app shop`.
+- several in one call, side by side, which is quicker than one after another: `up --on shop,admin`.
 
 A second one for the same app starts signed out, because it is there for someone else. Sign that person in through the app, or add `--signin` when the project's hook can sign in the one `AGENTLANE_ON` names.
 
