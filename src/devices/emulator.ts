@@ -355,6 +355,9 @@ const SETTING_TEXT = {
   },
 } as const satisfies Record<keyof StartSettings, object>;
 
+/** What a start with neither setting also goes without: the smaller adb packets. */
+const LINK_COST = 'can lose its adb connection under load';
+
 function usedIn(settings: StartSettings): (keyof StartSettings)[] {
   return SETTINGS.filter(s => settings[s]);
 }
@@ -682,10 +685,11 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
     }
     const blamed = usedIn(tried).filter(s => !next[s]);
     const dropped = usedIn(asked).filter(s => !next[s]);
-    const text = (settings: readonly (keyof StartSettings)[], key: 'had' | 'now' | 'costs') =>
+    const text = (settings: readonly (keyof StartSettings)[], key: 'had' | 'now') =>
       listed(settings.map(s => SETTING_TEXT[s][key]));
+    const costs = listed([...dropped.map(s => SETTING_TEXT[s].costs), ...(usedIn(next).length === 0 ? [LINK_COST] : [])]);
     tell?.(
-      `${why}. That start ${text(blamed, 'had')}, so ${id} was started again ${text(dropped, 'now')}, which ${text(dropped, 'costs')}. ${remember(blamed, why)}`,
+      `${why}. That start ${text(blamed, 'had')}, so ${id} was started again ${text(dropped, 'now')}, which ${costs}. ${remember(blamed, why)}`,
     );
   };
 
@@ -835,7 +839,8 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
       const settings = onMac ? SETTINGS.filter(s => !uses(s)) : [];
       if (settings.length === 0) return null;
       const reasons = [...new Set(settings.map(whyWithout))];
-      return `emulators on this Mac start ${listed(settings.map(s => SETTING_TEXT[s].later))} until ${forgetting(settings)}, because ${listed(reasons)}`;
+      const link = settings.length === SETTINGS.length ? ', where each can lose its adb connection under load,' : '';
+      return `emulators on this Mac start ${listed(settings.map(s => SETTING_TEXT[s].later))}${link} until ${forgetting(settings)}, because ${listed(reasons)}`;
     },
 
     measure(id): DeviceMemory | null {
