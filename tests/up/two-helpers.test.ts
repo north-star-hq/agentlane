@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { DeviceBackendError } from '../../src/devices/backend.ts';
 import { Unmet } from '../../src/up/preflight.ts';
+import { resolveOwner } from '../../src/registry/owner.ts';
+import { Registry } from '../../src/registry/registry.ts';
 import { up } from '../../src/up/up.ts';
 import type { FakeDevices } from '../support/fakes.ts';
 import { call, laneIds, lines, PHONES, phones, screenStates, servers } from '../support/two-phones.ts';
-import { failures, OPTIONS, until, world } from '../support/up-world.ts';
+import { failures, OPTIONS, registry, sleeper, until, world, type World } from '../support/up-world.ts';
 
 for (const joined of ['ios', 'web'] as const) {
   test(`an emulator that doesn't boot is given back alone once ${joined} has joined the lane its up made`, async t => {
@@ -70,3 +72,56 @@ test('an up refused before its build gives back its own phone alone once another
   assert.deepEqual(laneIds(w), [kept.lane.id]);
   assert.deepEqual(screenStates(w, kept.lane.id), ['ios running']);
 });
+
+/** Has another session claim a simulator for a folder of its own, and gives its id. */
+async function claimedElsewhere(t: TestContext, w: World): Promise<string> {
+  const session = sleeper();
+  t.after(() => session.kill('SIGKILL'));
+  const folder = path.join(w.root, 'theirs');
+  fs.mkdirSync(folder);
+  const { env, processes, ports, devices, clock, selfPid } = w.deps({ owner: session.pid ?? 0 });
+  const opened = Registry.open({ dir: w.state, processes, ports, devices, clock });
+  try {
+    const owner = resolveOwner(env, processes, selfPid);
+    const place = { owner, worktree: folder, projectRoot: folder, services: [], waitMs: 0 };
+    const { lane } = await opened.claim({ ...place, device: { platform: 'ios' } });
+    return lane.device?.id ?? '';
+  } finally {
+    opened.close();
+  }
+}
+
+for (const [step, joins] of [
+  ['setLocation', true],
+  ['launch', false],
+] as const) {
+  test(`an iPhone given back during ${step} gets no more of that up's commands or hooks, since another session has it by then`, async t => {
+    const w = world(t);
+    phones(w);
+    if (joins) await up(w.deps(), { ...OPTIONS, platform: 'android' });
+    let udid = '';
+    let from = 0;
+    const act = w.sim[step].bind(w.sim) as (...args: unknown[]) => Promise<void>;
+    w.sim[step] = async (...args: unknown[]) => {
+      await act(...args);
+      const given = await registry(w, 'release', ['--on', 'ios']);
+      assert.equal(given.code, 0, given.said);
+      udid = await claimedElsewhere(t, w);
+      from = w.sim.calls.length;
+    };
+    const ios = await call(w, 'up', ['--platform', 'ios']);
+    assert.equal(ios.code, 2, ios.said);
+    assert.match(
+      ios.said,
+      /lost agentlane-pool-\w+ while up was at work, since it was given back, so nothing more is done on it/,
+    );
+    assert.deepEqual(
+      w.sim.calls.slice(from).filter(c => c.includes(udid)),
+      [],
+    );
+    assert.deepEqual(
+      lines(w, 'hooks.log').filter(l => l.startsWith('signin ios')),
+      [],
+    );
+  });
+}

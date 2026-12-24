@@ -53,7 +53,7 @@ import {
 import type { HookRun } from '../hooks/run.ts';
 import { runHook } from '../hooks/run.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
-import { upAgain } from '../printed.ts';
+import { upAgain, upIt } from '../printed.ts';
 import { identityOf, type ProcessIdentity } from '../processes.ts';
 import type {
   HookName,
@@ -83,7 +83,7 @@ import { keepTouching, laneHasEnded, recordCall } from '../registry/touch.ts';
 import type { ClaimedDevice, Lane, LaneRef } from '../registry/types.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { explainInspection, inspectService } from '../services/services.ts';
-import { aimUp, goesOnOwnRow, seenFrom, type Aim } from './aim.ts';
+import { aimUp, goesOnOwnRow, seenFrom, upOptionsFor, type Aim } from './aim.ts';
 import {
   changeRowRecord,
   changeUpRecord,
@@ -286,6 +286,8 @@ interface Ctx {
   /** The folder of `row`. */
   dir: string;
   env: NodeJS.ProcessEnv;
+  /** The command that brings the phone or browser at work up again. */
+  again: () => string;
 }
 
 interface DeviceCtx extends Ctx {
@@ -315,6 +317,7 @@ async function hook(
   const log = hookLog(ctx.dir, name);
   say(ctx, `${name}: ${command}   (log: ${log})`);
   ctx.registry.touch(ctx.ref, `${ctx.command}: ${name}`);
+  requireHeld(ctx);
   const stopTouching = keepTouching(
     { dir: ctx.registry.dir, processes: ctx.deps.processes, clock: ctx.deps.clock },
     ctx.ref,
@@ -333,15 +336,57 @@ async function hook(
   }
 }
 
-/** Refuses to change a device the lane held as `up` began and has lost since: another lane may be using it by now. */
-function requireHeld(ctx: DeviceCtx): void {
-  const { command, registry, row } = ctx;
-  const held = deviceOf(row);
-  if (registry.touch(row, `${command}: device`).device?.id === held.id) return;
+/** What tells the phone or browser of `platform` on a row from another that takes its place there. */
+function heldOn({ device, browser }: Lane, platform: ProjectPlatform): string | number | undefined {
+  return platform === WEB_PLATFORM ? browser?.createdAt : device?.id;
+}
+
+/**
+ * Refuses to go on with a phone or browser the lane held as the work began and has lost since, as after `release --on`:
+ * another lane may be using it by now.
+ */
+function requireHeld(ctx: Ctx): void {
+  const { command, registry, ref, row, config, dir, again } = ctx;
+  const { platform } = config;
+  if (platform === null) return;
+  const now = registry.rowOf(row);
+  if (now && heldOn(now, platform) === heldOn(row, platform)) return;
+  registry.touch(ref, `${command}: device`);
+  const web = platform === WEB_PLATFORM;
+  const givenBack = now === null || (readUpRecord(dir)?.released ?? []).includes(platform);
+  const why = registry.parkOf(row.id) ? ', since it was put away' : givenBack ? ', since it was given back' : '';
   throw new UsageError(
-    `${registry.describeRow(row.id)} lost ${held.name} while ${command} was at work, so nothing more is done on it`,
-    `${CLI} up   (gives the lane a device again)`,
+    `${registry.describeRow(row.id)} lost ${web ? 'its browser' : (row.device?.name ?? 'its device')} while ${command} was at work${why}, so nothing more is done on it`,
+    `${again()}   (gives the lane a ${web ? 'browser' : 'device'} again)`,
   );
+}
+
+/** Why a step failed whose phone or browser the lane had lost by then, while the lane itself stays; null for any other failure. */
+function lostUnder(ctx: Ctx | null): unknown {
+  if (!ctx?.registry.rowOf(ctx.ref)) return null;
+  try {
+    requireHeld(ctx);
+    return null;
+  } catch (error) {
+    return error;
+  }
+}
+
+/** A phone's tools, each call of which first makes sure that the lane still holds that phone. */
+function whileHeld<T extends SimTools | AdbTools>(tools: T, check: () => void): T {
+  return new Proxy(tools, {
+    get(target, property) {
+      const value: unknown = Reflect.get(target, property, target);
+      if (typeof value !== 'function') return value;
+      const act = (value as (...args: unknown[]) => unknown).bind(target);
+      if (property === 'now' || property === 'sleep') return act;
+      return (...args: unknown[]) =>
+        Promise.resolve().then(() => {
+          check();
+          return act(...args);
+        });
+    },
+  });
 }
 
 function installer(target: Target): (app: string) => Promise<void> {
@@ -648,15 +693,20 @@ async function keepDeviceNetwork(ctx: DeviceCtx, wanted: ReadonlyMap<number, num
 
 const DETAILED_FINDINGS = new Set(['Xcode', 'simulator runtime', 'Android SDK', 'emulator image', 'Java 17']);
 
-function deviceTarget(deps: EnvDeps, config: MobileConfig, lane: Lane): Target {
-  const claimed = lane.device;
-  if (claimed?.platform !== config.platform) throw new Error(`lane ${lane.id} holds no ${config.platform} device`);
+/** The phone at work, which no step can reach once the lane has lost it. */
+function deviceTarget(ctx: Ctx): Target {
+  const { deps, config, row } = ctx;
+  const claimed = row.device;
+  const check = () => {
+    requireHeld(ctx);
+  };
+  if (claimed?.platform !== config.platform) throw new Error(`lane ${row.id} holds no ${config.platform ?? ''} device`);
   if (claimed.platform === 'android') {
-    if (claimed.serial === null) throw new Error(`lane ${lane.id}'s emulator ${claimed.name} has no adb serial`);
-    return { platform: 'android', adb: adbTools(deps, claimed.serial), serial: claimed.serial };
+    if (claimed.serial === null) throw new Error(`lane ${row.id}'s emulator ${claimed.name} has no adb serial`);
+    return { platform: 'android', adb: whileHeld(adbTools(deps, claimed.serial), check), serial: claimed.serial };
   }
   if (!deps.sim) throw new UsageError('this machine has no iOS simulators', 'run up on a Mac with Xcode installed');
-  return { platform: 'ios', sim: deps.sim, udid: claimed.id };
+  return { platform: 'ios', sim: whileHeld(deps.sim, check), udid: claimed.id };
 }
 
 /** What the lane's row `row` holds as its hooks and its launch see it: `lane` with that phone or browser alone. */
@@ -690,7 +740,7 @@ async function onLaneDevice<T>(deps: EnvDeps, row: Lane, config: MobileConfig, w
     const beside = readTie(state, row.id);
     const lane = beside ? readLane(state, { id: beside.lane }) : row;
     if (!lane) throw new Error(`lane ${beside?.lane ?? row.id} has ended`);
-    return await work({
+    const ctx: Ctx = {
       command: 'device reset-app',
       prefix: beside ? `${beside.name}: ` : '',
       deps,
@@ -698,8 +748,9 @@ async function onLaneDevice<T>(deps: EnvDeps, row: Lane, config: MobileConfig, w
       ref: { id: lane.id, token: lane.token },
       ...rowOnLane(lane, row, config, { name: beside?.name ?? config.platform, state, base: deps.env }),
       config,
-      target: deviceTarget(deps, config, row),
-    });
+      again: () => `${CLI} up${upIt()}`,
+    };
+    return await work({ ...ctx, config, target: deviceTarget(ctx) });
   } finally {
     registry.close();
   }
@@ -914,6 +965,7 @@ async function deviceSteps(
       'driver',
       async () => {
         registry.touch(ctx.ref, 'up: driver');
+        requireHeld(ctx);
         try {
           await deps.startDriver(row, stateDir(deps.env), (await deps.toolchain.findJava17(deps.env))?.home);
           return 'started; the first look is warm';
@@ -1061,6 +1113,7 @@ async function browserSteps(ctx: Ctx, run: Run, tools: BrowserTools, driverChang
     'browser',
     async () => {
       ctx.registry.touch(ctx.ref, 'up: browser');
+      requireHeld(ctx);
       const done = await openWebApp(browserCtx, deps.clock, driverChanged);
       const traced = !ctx.config.hooks.signin && (await startFailureTrace(done.browser));
       return { ...done, detail: `${done.detail}${traced ? TRACE_NOTE : ''}` };
@@ -1073,6 +1126,7 @@ async function browserSteps(ctx: Ctx, run: Run, tools: BrowserTools, driverChang
     async () => {
       fs.rmSync(opened.browser.setting.paths.storageState, { force: true });
       await hook(ctx, 'signin', opened.browser.vars);
+      requireHeld(ctx);
       const login = await signInBrowser(browserCtx, opened.browser);
       const traced = await startFailureTrace(opened.browser);
       return `the browser starts with the saved login, ${describeSavedLogin(login)}${traced ? TRACE_NOTE : ''}`;
@@ -1258,7 +1312,7 @@ function refuseAppLane(lane: Lane, record: UpRecord | null): void {
   ];
   throw new UsageError(
     `this folder's lane ${lane.id} ${what.join(' and ')}, and up --no-app brings up a lane with the project's data alone`,
-    `run the command under ${CLI} exec in this lane, which gives it the resources' values (${CLI} up creates any it lacks); or ${CLI} release, then ${CLI} up --no-app`,
+    `run the command under ${CLI} exec in this lane, which gives it the resources' values (${CLI} up creates any it lacks)`,
   );
 }
 
@@ -1561,6 +1615,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
   /** Why the lane, or the phone or browser asked for, could not be brought back at all, which leaves it parked. */
   let leftParked: unknown = null;
   let firstLane: { ctx: Ctx; own: boolean } | null = null;
+  let atWork: Ctx | null = null;
   const entry: LaneEntry = { stateDir: state, processes: deps.processes, clock: deps.clock };
   const tell = (line: string) => {
     deps.log(`${TOOL} up: ${line}`);
@@ -1677,13 +1732,18 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
 
     const { lane, row, previous } = placed;
     const own = row.id === lane.id;
-    const target = mobile ? deviceTarget(deps, mobile, row) : null;
     const dir = laneDir(state, lane.id);
     const rowDir = laneDir(state, row.id);
     pruneEndedLaneFiles(state, registry.keptLaneIds(deps.clock.now() - LANE_FILES_KEEP_MS), deps.clock.now(), deps.env);
     const ref: LaneRef = { id: lane.id, token: lane.token };
     const seen = (from: Lane) => rowOnLane(from, row, config, { name: upFor?.name ?? null, state, base: runEnv });
-    const ctx: Ctx = { command: 'up', prefix: run.prefix, deps, registry, ref, config, ...seen(lane) };
+    const again = () => {
+      const { name = '', platform = located.platform } = upFor ?? {};
+      return `${CLI} up${upOptionsFor(project(), { name, platform }, registry.screens(lane.id))}`;
+    };
+    const ctx: Ctx = { command: 'up', prefix: run.prefix, deps, registry, ref, config, ...seen(lane), again };
+    atWork = ctx;
+    const target = mobile ? deviceTarget(ctx) : null;
     const leftover =
       previous?.unwritten?.madeLane === true && lastUpFailed(previous, config.platform ?? WEB_PLATFORM, deps.system);
     const mine = placed.created || leftover;
@@ -1804,6 +1864,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     }
 
     const fresh = registry.touch(ref, 'up: doctor');
+    requireHeld(ctx);
     forgetDeviceStates();
     const setUp = setupStatus(ctx.config, state);
     const screens = registry.screens(lane.id);
@@ -1824,6 +1885,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
         }),
       report => (report.ok ? 'ready' : `${String(report.checks.filter(c => !c.ok).length)} check(s) failed`),
     );
+    requireHeld(ctx);
     const [asleep] = woken;
     if (asleep && own && aim && asleep.ref.id === lane.id) {
       await bringBackRest(given, lane, asleep.park, tell, aim.config.platform);
@@ -1854,7 +1916,8 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
           })
         : null,
     };
-  } catch (error) {
+  } catch (failure) {
+    const error = lostUnder(atWork) ?? failure;
     if (!first || first.written || firstLane === null) throw error;
     const { ctx, own } = firstLane;
     const left = await laneAfterFailure(ctx);
