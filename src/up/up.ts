@@ -97,7 +97,9 @@ import { keepTouching, laneHasEnded, recordCall } from '../registry/touch.ts';
 import type { ClaimedDevice, Lane, LaneRef } from '../registry/types.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { explainInspection, inspectService } from '../services/services.ts';
-import { aimUp, goesOnOwnRow, openedElsewhere, seenFrom, type Aim } from './aim.ts';
+import { aimUp, goesOnOwnRow, openedElsewhere, seenFrom, withoutItsPhone, type Aim } from './aim.ts';
+import { comeBack } from './coming-back.ts';
+import { laneAt } from './standing.ts';
 import {
   changeRowRecord,
   changeUpRecord,
@@ -2086,6 +2088,8 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
   const working = phoneNotes(state, upFor ? `up for ${upFor.name}` : 'up');
   /** Why the lane, or the phone or browser asked for, could not be brought back, which leaves it parked for the next call. */
   let leftParked: unknown = null;
+  /** Whether another call brings the lane's own phone back, or puts it away, which an `up` for a browser then goes without. */
+  let isPhoneOut = false;
   let firstLane: { ctx: Ctx; own: boolean } | null = null;
   let atWork: Ctx | null = null;
   let built: () => void = () => undefined;
@@ -2153,6 +2157,12 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       held = now && heldNow(registry, now);
       const there = held?.screens.find(s => s.name === aim?.name) ?? null;
       if (aim) aim = { ...aim, screen: there };
+      if (held && !mobile) {
+        const { screens } = held;
+        const plan = comeBack(laneAt(entry, { parked: false, screens }), { names: aim ? [aim.name] : [] });
+        isPhoneOut = screens.some((screen, at) => screen.own && isPhone(screen) && screen.row.device && !plan[at]?.gets);
+        if (isPhoneOut) working.done();
+      }
       const alone = there && (!there.own || there.park?.phone) ? there.park : null;
       const back = there && alone ? await takeLane(entry, parkRef(there.row, alone), tell) : null;
       if (back) woken.push(back);
@@ -2369,7 +2379,8 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     const rowDir = laneDir(state, row.id);
     pruneEndedLaneFiles(state, registry.keptLaneIds(deps.clock.now() - LANE_FILES_KEEP_MS), deps.clock.now(), deps.env);
     const ref: LaneRef = { id: lane.id, token: lane.token };
-    const seen = (from: Lane) => rowOnLane(from, row, config, { name: upFor?.name ?? null, state, base: runEnv });
+    const seen = (from: Lane) =>
+      rowOnLane(isPhoneOut ? withoutItsPhone(from) : from, row, config, { name: upFor?.name ?? null, state, base: runEnv });
     const again = (plain?: string) => upForRow(state, row, config.platform === WEB_PLATFORM ? 'browser' : 'phone', plain);
     aimOn(null, again);
     const ctx: Ctx = { command: 'up', prefix: run.prefix, deps, registry, ref, config, ...seen(lane), again: () => again() };

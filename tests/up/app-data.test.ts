@@ -46,8 +46,9 @@ const LOST = /came back without the data its app had, any sign-in included/;
 
 test('what up took off a phone is told by the first answer that goes through, whatever failed before it, and never said to be kept', async t => {
   const w = world(t);
-  const build = `[ ! -e "no-$AGENTLANE_ON" ] || exit 1; ${PROJECT.hooks.build}`;
-  w.write({ ...UNCACHED, hooks: { ...PROJECT.hooks, build } });
+  const gate = '[ ! -e "no-$AGENTLANE_ON" ] || exit 1; ';
+  const { build, signin } = PROJECT.hooks;
+  w.write({ ...UNCACHED, hooks: { ...PROJECT.hooks, build: gate + build, signin: gate + signin } });
   const broken = (name: string) => path.join(w.project, `no-${name}`);
   await ok(w, 'up');
   fs.writeFileSync(path.join(w.project, 'app.json'), '{"name":"changed"}\n');
@@ -63,7 +64,7 @@ test('what up took off a phone is told by the first answer that goes through, wh
   assert.equal((await elsewhere(w)).udid, buyers, "the test needs the first phone's simulator taken");
   fs.writeFileSync(broken('ios'), '');
   const onSeller = await ok(w, 'exec', '--on', 'seller', '--', 'true');
-  assert.match(onSeller, /came back without ios: the build hook exited 1/);
+  assert.match(onSeller, /came back without ios: the signin hook exited 1/);
   assert.doesNotMatch(onSeller, LOST, "a call for the seller's phone used up what the buyer's has to hear");
   const lost = new RegExp(`ios ${LOST.source}`);
   assert.match((await call(w, ['exec', '--', 'false'])).said, lost);

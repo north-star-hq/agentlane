@@ -16,6 +16,7 @@ import {
   type ProjectPlatform,
 } from '../project/config.ts';
 import { PROJECT_PLATFORMS, WEB_PLATFORM } from '../project/schema.ts';
+import { EMULATOR_SERVICE } from '../registry/config.ts';
 import { listed } from '../registry/format.ts';
 import { UsageError } from '../registry/refusal.ts';
 import { checkName, findScreen, type LaneScreen } from '../registry/screens.ts';
@@ -325,6 +326,11 @@ export function seenFrom<L extends LaneInfo>(
   if (own) return lane;
   const servers = lane.ports.filter(p => !NOT_SERVICES.includes(p.service));
   return { ...lane, device: row.device, browser: row.browser, ports: [...servers, ...row.ports] };
+}
+
+/** A lane, or a row of it, without its phone, as it is while that was put away. */
+export function withoutItsPhone<L extends LaneInfo>(row: L): L {
+  return { ...row, device: null, ports: row.ports.filter(({ service }) => service !== EMULATOR_SERVICE) };
 }
 
 /** Whether an `up` for `name` is for what the lane's own row holds, or will: see `Registry.addScreen`. */
