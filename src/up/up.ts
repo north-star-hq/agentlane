@@ -1002,9 +1002,9 @@ async function ownAppData(ctx: DeviceCtx, run: Run, apart: Apart): Promise<boole
       async () => {
         requireHeld(ctx);
         recordApp(ctx, null);
-        await clearAppData(target, bundleId, { scratch: dir, keepApp: !config.hooks.build });
+        return clearAppData(target, bundleId, { scratch: dir, keepApp: !config.hooks.build });
       },
-      () => `cleared what ${bundleId} had on ${deviceOf(row).name} from an earlier use`,
+      found => `${bundleId} starts with none on ${deviceOf(row).name}${found ? ', which had some from an earlier use' : ''}`,
     );
   }
   const data = { device, hands: registry.handsOf(device) };

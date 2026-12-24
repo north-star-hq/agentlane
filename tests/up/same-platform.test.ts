@@ -63,12 +63,14 @@ function signInByHand(w: World, udid: string, who: string): void {
   const app = phone.apps.get(BUNDLE);
   assert.ok(app, 'the app is not installed');
   app.defaults.set('session', who);
+  phone.defaultsOutside.set(BUNDLE, new Map([['token', who]]));
   phone.keychain.add(who);
 }
 
 function signedIn(w: World, udid: string): (string | undefined)[] {
   const phone = w.sim.get(udid);
-  return [phone.apps.get(BUNDLE)?.defaults.get('session'), ...phone.keychain];
+  const outside = phone.defaultsOutside.get(BUNDLE)?.values() ?? [];
+  return [phone.apps.get(BUNDLE)?.defaults.get('session'), ...outside, ...phone.keychain];
 }
 
 test('a small iPhone beside a large one keeps its size, whatever the config asks for and whichever simulator it comes back on', async t => {
@@ -164,8 +166,8 @@ test('a second phone for the same app is signed in as nobody unasked, though its
   signInByHand(w, udid, 'seller');
   assert.match(await ok(w, 'up', '--on', 'small'), /small keeps the data its app had/);
   await parkIdle(w, await lane(w));
-  assert.doesNotMatch(await ok(w, 'exec', '--', 'true'), /signed out/);
-  assert.deepEqual([(await phones(w)).small?.row.device?.id, ...signedIn(w, udid)], [udid, 'seller', 'seller']);
+  assert.doesNotMatch(await ok(w, 'exec', '--', 'true'), /came back without/);
+  assert.deepEqual([(await phones(w)).small?.row.device?.id, ...signedIn(w, udid)], [udid, 'seller', 'seller', 'seller']);
 
   assert.equal(ran(w, 'signin').length, signins + 1, 'waking signs the first phone in, and only that one');
 
@@ -181,7 +183,7 @@ test('a second phone for the same app is signed in as nobody unasked, though its
   assert.ok(their, 'the other lane did not get the phone');
   assert.equal((await registry(w, 'release', ['--lane', their.id, '--force'])).code, 0);
   const woken = await ok(w, 'exec', '--', 'true');
-  assert.match(woken, /small came back signed out, without the data its app had/);
+  assert.match(woken, /small came back without the data its app had/);
   assert.deepEqual(signedIn(w, udid), [undefined]);
 
   await ok(w, 'up', '--on', 'small', '--signin');

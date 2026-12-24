@@ -397,6 +397,14 @@ export function createXcrunTools(options: XcrunToolsOptions = {}): SimTools {
       if (result.code !== 0 && !result.stderr.includes('does not exist')) throw new DeviceCommandError('xcrun', args, result);
     },
 
+    async deleteAppDefaults(udid, bundleId) {
+      const args = ['simctl', 'spawn', udid, 'defaults', 'delete', bundleId];
+      const result = await exec('xcrun', args);
+      if (result.code !== 0 && !/does not exist|not found/.test(result.stderr)) {
+        throw new DeviceCommandError('xcrun', args, result);
+      }
+    },
+
     readPlistString,
 
     async writePlistString(file, key, value) {

@@ -176,7 +176,7 @@ async function bringBackNamed(deps: EnvDeps, lane: Pick<Lane, 'id' | 'worktree'>
 function sayLost(name: string, { signedOut }: UpResult, say: Say): void {
   if (!signedOut?.fresh) return;
   say(
-    `${name} came back signed out, without the data its app had: another lane has used its device since, or it got another one`,
+    `${name} came back without the data its app had, any sign-in included: another lane has used its device since, or it got another one`,
   );
 }
 

@@ -302,7 +302,7 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
 /** What a phone the signin hook did not run on is left as, and how to have it run there. */
 function describeSignedOut(name: string, { fresh, hook }: SignedOut): string[] {
   const how = `${CLI} up --on ${name} --signin   (runs the signin hook here, with ${ON_ENV}=${name})`;
-  if (!hook) return fresh ? [`${name} starts signed out, with no data in its app; sign in there by hand`] : [];
+  if (!hook) return fresh ? [`${name} starts with no data in its app, as a phone nobody has used`] : [];
   return [
     fresh
       ? `${name} starts signed out: the signin hook ran for the lane's other phone, and here it could sign in the same person. Sign in by hand, or: ${how}`

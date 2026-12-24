@@ -52,14 +52,19 @@ export function hasOwnData({ data }: Apart, device: string, registry: Pick<Regis
 type On = { platform: 'ios'; sim: SimTools; udid: string } | { platform: 'android'; adb: AdbTools; serial: string };
 
 /**
- * Takes an app's data off a pool device, whoever left it there. On a simulator that means removing the app and every
- * keychain item, which outlasts it; with `keepApp`, for a project whose build `up` can't install, the app goes back in.
+ * Takes an app's data off a pool device, whoever left it there, and says whether the app was on it. On a simulator that
+ * means removing the app, and the defaults written for it from outside and every keychain item, which both outlast it. With
+ * `keepApp`, for a project whose build `up` can't install, the app goes back in.
  */
-export async function clearAppData(on: On, bundleId: string, { scratch, keepApp }: { scratch: string; keepApp: boolean }) {
+export async function clearAppData(
+  on: On,
+  bundleId: string,
+  { scratch, keepApp }: { scratch: string; keepApp: boolean },
+): Promise<boolean> {
   if (on.platform === 'android') {
-    if (!(await on.adb.appInstalled(bundleId))) return;
+    if (!(await on.adb.appInstalled(bundleId))) return false;
     await on.adb.clearData(bundleId);
-    return;
+    return true;
   }
   const { sim, udid } = on;
   const installed = await sim.appContainer(udid, bundleId);
@@ -75,5 +80,7 @@ export async function clearAppData(on: On, bundleId: string, { scratch, keepApp 
       fs.rmSync(path.dirname(kept), { recursive: true, force: true });
     }
   }
+  await sim.deleteAppDefaults(udid, bundleId);
   await sim.resetKeychain(udid);
+  return installed !== undefined;
 }

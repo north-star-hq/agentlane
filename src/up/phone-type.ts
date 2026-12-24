@@ -7,6 +7,9 @@ import type { LaneScreen } from '../registry/screens.ts';
 import type { ClaimedDevice } from '../registry/types.ts';
 import type { Aim } from './aim.ts';
 
+/** How simctl's own identifiers of device types begin, which resolve beside the names. */
+const SIMCTL_ID = 'com.apple.coresimulator.';
+
 type Phone = Pick<ClaimedDevice, 'platform' | 'name' | 'deviceType' | 'deviceTypeName' | 'runtime' | 'runtimeName'>;
 
 /** The phone a lane has by a name, or the one it gave back when it was put away. */
@@ -29,12 +32,12 @@ export function refuseOtherType(name: string, phone: Phone | null, asked: Device
 /** What `--device-type` names on this machine, refused with the names there are when it names none. */
 function specOf(backend: DeviceBackend, asked: string, runtime: string | undefined): DeviceSpec {
   const wanted = asked.trim().toLowerCase();
-  const known = wanted === '' || backend.platform === 'android' ? backend.deviceTypes({ runtime }) : null;
-  const type = known === null ? asked : known.find(name => name.toLowerCase() === wanted);
+  const known = backend.deviceTypes({ runtime });
+  const type = wanted.startsWith(SIMCTL_ID) ? asked : known.find(name => name.toLowerCase() === wanted);
   if (type === undefined) {
     throw new UsageError(
       `this machine can't make a phone of the type '${asked}'; nothing was changed`,
-      `pass --device-type with one of: ${(known ?? []).join(', ')}`,
+      `pass --device-type with one of: ${known.join(', ')}`,
     );
   }
   return backend.resolveSpec({ deviceType: type, runtime });
