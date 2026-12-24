@@ -1045,7 +1045,11 @@
           "watch",
           "system-downloads",
           "apple-intelligence",
-          "ad-attribution"
+          "ad-attribution",
+          "speech",
+          "assistant",
+          "photos",
+          "text-intelligence"
         ]
       },
       "uniqueItems": true
@@ -1053,7 +1057,7 @@
     "simulator": {
       "type": "object",
       "additionalProperties": false,
-      "description": "How the lanes' iOS simulators run. agentlane turns off the background services an app being tested doesn't need, which cuts a simulator's memory to about a quarter. It keeps on what the built app shows it uses; `up` and `doctor` list what is off.",
+      "description": "How the lanes' simulators and emulators run. agentlane turns off the iOS background services and the preinstalled Android apps that an app being tested doesn't need, and gives Android less memory, so more of them fit on one Mac. It keeps on what the built app shows it uses; `up` and `doctor` list what is off.",
       "properties": {
         "keep": {
           "oneOf": [
@@ -1065,7 +1069,7 @@
             }
           ],
           "default": [],
-          "description": "The features to keep on as well, such as [\"push\"], or \"all\" to run every service, as Apple ships the simulator. A change takes effect at the next `up`, which restarts the simulator when it needs to."
+          "description": "The features to keep on as well, such as [\"push\"], or \"all\" to run a simulator with every service, as Apple ships it, and an emulator with its own memory and every app. A name of the other platform does nothing. A change takes effect at the next `up`, which restarts the device when it needs to."
         }
       }
     },

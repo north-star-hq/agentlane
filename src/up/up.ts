@@ -149,6 +149,7 @@ import { androidBuildEnvironment, projectFindings, toolchainFindings, Unmet } fr
 import { clearDeviceState, type Teardown } from './release.ts';
 import { createResources, tearDownEndedResources } from './resources.ts';
 import { startSharedForLane, type SharedStarted } from './shared.ts';
+import { appUses, describePackages, emulatorPlan, fitEmulator, startsStock } from './emulator.ts';
 import {
   bootSimulator,
   describeServices,
@@ -778,6 +779,18 @@ async function backgroundServices(ctx: DeviceCtx, { sim, udid }: Extract<Target,
   ].join('; ');
 }
 
+/** Says which preinstalled apps the emulator goes without, having turned on those the installed app uses and the rest off. */
+async function preinstalledApps(ctx: DeviceCtx, { adb }: Extract<Target, { platform: 'android' }>): Promise<string> {
+  const { deps, config, row, registry } = ctx;
+  registry.touch(ctx.ref, 'up: background services');
+  const source = { state: stateDir(deps.env), lane: row.id, config };
+  const plan = emulatorPlan(source, await appUses(adb, config.app.bundleId), deps.devices.android);
+  const { turnedOn, off } = await fitEmulator(adb, plan, () => {
+    requireHeld(ctx);
+  });
+  return [...(turnedOn.length === 0 ? [] : [`turned ${listed(turnedOn)} on`]), describePackages(plan, off)].join('; ');
+}
+
 interface Booted {
   ok: true;
   detail: string;
@@ -821,13 +834,11 @@ async function deviceSteps(
     }
   }
 
-  if (target.platform === 'ios') {
-    await run.step(
-      'background services',
-      () => backgroundServices(ctx, target),
-      detail => detail,
-    );
-  }
+  await run.step(
+    'background services',
+    () => (target.platform === 'ios' ? backgroundServices(ctx, target) : preinstalledApps(ctx, target)),
+    detail => detail,
+  );
 
   if (!first) sayUnfinished(ctx);
   await servers();
@@ -1179,6 +1190,7 @@ async function place(
     deviceType: mobile.app.device.type,
     runtime: mobile.app.device.runtime,
     strict: mobile.app.device.strict,
+    stock: (row: Lane) => startsStock({ state: registry.dir, lane: row.id, config: mobile }),
   };
   const browser = web && { driver: web.browser.driver };
   const request = {

@@ -1,3 +1,5 @@
+import type { DeviceMemory } from '../registry/memory.ts';
+
 export type Platform = 'ios' | 'android';
 
 export const PLATFORM_NAME: Readonly<Record<Platform, string>> = { ios: 'iOS', android: 'Android' };
@@ -81,10 +83,16 @@ export interface DeviceBackend {
   boot(id: string, consolePort?: number, tell?: (note: string) => void, watch?: BootWatch): Promise<void>;
   /** Absent for a backend whose new devices always go through a full first boot. */
   readonly templates?: TemplateMaker;
+  /** Whether emulators start here with less memory, and so do without the preinstalled apps a lane has no need of. */
+  readonly slims?: boolean;
+  /** What a running emulator counts for in the memory budget; null for its platform's figure. */
+  measure?(id: string): DeviceMemory | null;
 }
 
-/** A caller's side of a boot, while it waits for it. */
+/** A caller's side of a boot: what it asks of it, and what it hears while it waits. */
 export interface BootWatch {
+  /** Has an emulator start with the memory the emulator would give it; one that runs with less starts again. */
+  stock?: boolean;
   /** Hears, as it happens and once, that the boot is taking a while. */
   slow?(note: string): void;
   /** Whether the lane the device boots for still holds it; a lane that has ended gets no more of the boot. */

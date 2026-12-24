@@ -1,6 +1,7 @@
 import { BROWSER_DRIVERS, DEFAULT_BROWSER_DRIVER } from '../browser/kinds.ts';
 import { buildCacheSchema } from '../cache/config.ts';
 import { FEATURES } from '../devices/slim.ts';
+import { ANDROID_FEATURES } from '../devices/slim-android.ts';
 import { CONFIG_FILE, ENV_PREFIX, envName, TOOL } from '../name.ts';
 import { ON_NAME_PATTERN } from '../on-names.ts';
 
@@ -495,16 +496,16 @@ export const projectSchema = {
         guide: setupPart("open: no agent has written the project's run skill, which says how to check the app."),
       },
     },
-    features: { type: 'array', items: { enum: FEATURES }, uniqueItems: true },
+    features: { type: 'array', items: { enum: [...new Set([...FEATURES, ...ANDROID_FEATURES])] }, uniqueItems: true },
     simulator: {
       type: 'object',
       additionalProperties: false,
-      description: `How the lanes' iOS simulators run. ${TOOL} turns off the background services an app being tested doesn't need, which cuts a simulator's memory to about a quarter. It keeps on what the built app shows it uses; \`up\` and \`doctor\` list what is off.`,
+      description: `How the lanes' simulators and emulators run. ${TOOL} turns off the iOS background services and the preinstalled Android apps that an app being tested doesn't need, and gives Android less memory, so more of them fit on one Mac. It keeps on what the built app shows it uses; \`up\` and \`doctor\` list what is off.`,
       properties: {
         keep: {
           oneOf: [{ const: 'all' }, { $ref: '#/$defs/features' }],
           default: [],
-          description: `The features to keep on as well, such as ["push"], or "all" to run every service, as Apple ships the simulator. A change takes effect at the next \`up\`, which restarts the simulator when it needs to.`,
+          description: `The features to keep on as well, such as ["push"], or "all" to run a simulator with every service, as Apple ships it, and an emulator with its own memory and every app. A name of the other platform does nothing. A change takes effect at the next \`up\`, which restarts the device when it needs to.`,
         },
       },
     },

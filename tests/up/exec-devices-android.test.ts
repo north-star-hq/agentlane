@@ -284,7 +284,7 @@ test(
           setRegistryConfig(s.w, { memoryBudgetGB: 4 });
           return Promise.resolve({});
         },
-        () => 'because the memory budget allows no more emulators: 3.4 GB of 4 GB in use',
+        () => 'because the memory budget allows no more emulators: 4.5 GB of 4.5 GB in use',
       ],
       [
         'ports',

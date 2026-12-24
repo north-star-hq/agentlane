@@ -532,6 +532,7 @@ test('up --platform android installs the APK on the claimed emulator, reverses t
       'build preconditions',
       'boot',
       'build',
+      'background services',
       'service metro',
       'service api',
       'device network',

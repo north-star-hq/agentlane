@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { laneVariables } from '../src/hooks/env.ts';
-import { DEFAULT_CONFIG, HOUR_MS, parseConfig, withProjectBlocks } from '../src/registry/config.ts';
+import { DEFAULT_CONFIG, DEVICE_MEMORY_MB, HOUR_MS, parseConfig, withProjectBlocks } from '../src/registry/config.ts';
 import type { Owner } from '../src/registry/owner.ts';
 import { UsageError } from '../src/registry/refusal.ts';
 import type { LaneRequest } from '../src/registry/types.ts';
@@ -222,7 +222,7 @@ test("an idle emulator lane is never taken over; once parked, its emulator boots
 });
 
 test('simulators and emulators share one memory budget, and each kind keeps its own count', async () => {
-  const w = world({ memoryBudgetMb: 8000, emulatorPoolSize: 1 });
+  const w = world({ memoryBudgetMb: 9000, emulatorPoolSize: 1 });
   try {
     const sim = await w.registry().claim(w.request(w.procs.owner(), w.folder('sim')));
     const emuOwner = w.procs.owner();
@@ -230,7 +230,7 @@ test('simulators and emulators share one memory budget, and each kind keeps its 
     assert.ok(sim.lane.device && emu.lane.device);
     await assert.rejects(w.registry().claim(w.request(w.procs.owner(), w.folder('sim2'))), (error: Error) => {
       assert.match(error.message, /no pool simulator is free/);
-      assert.match(error.message, /7\.4 GB of the 8 GB memory budget in use/);
+      assert.match(error.message, /8\.5 GB of the 9 GB memory budget in use/);
       assert.match(error.message, new RegExp(emu.lane.worktree));
       return true;
     });
@@ -251,7 +251,7 @@ test('simulators and emulators share one memory budget, and each kind keeps its 
 });
 
 test('when memory is what is short, an idle lane of the other kind is never taken over, and parking it makes the room', async () => {
-  const w = world({ memoryBudgetMb: 4000 });
+  const w = world({ memoryBudgetMb: DEVICE_MEMORY_MB.android });
   try {
     const sim = await w.registry().claim(w.request(w.procs.owner(), w.folder('sim')));
     await w.clock.advance(3 * HOUR_MS);
@@ -354,6 +354,8 @@ test("the 'emulator' service name is reserved, and port blocks may not overlap t
   const base = parseConfig({ emulatorPoolSize: 2, memoryBudgetGB: 12.5 }, 'config.json');
   assert.deepEqual([base.emulatorPoolSize, base.memoryBudgetMb], [2, 12500]);
   assert.throws(() => parseConfig({ memoryBudgetGB: 2 }, 'config.json'), /at least 4/);
+  const smallest = parseConfig({ memoryBudgetGB: 4 }, 'config.json').memoryBudgetMb;
+  assert.ok(smallest >= DEVICE_MEMORY_MB.android, 'the smallest budget a config may set has no room for one emulator');
   assert.throws(() => withProjectBlocks(base, { admin: { first: 5500, last: 5560 } }, 'agentlane.json'), /emulator/);
 });
 

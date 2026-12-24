@@ -113,6 +113,10 @@ When `up` prints `waiting for <worktree>'s build of <key>`, another worktree is 
 
 A call that works in a simulator you made and never answers in a lane, such as a push token, a contact list or a CloudKit request, can need a background service agentlane turned off. `doctor`'s `background services` line lists what is off. Add the feature's name to `simulator.keep` in `agentlane.json` and run `up`. [Background services](devices.md#background-services) has the names. To rule the services out, set `"keep": "all"` and run `up` again.
 
+## A link or a voice feature does nothing on an emulator
+
+A lane's emulator runs without some preinstalled Google apps, so a `tel:` or `sms:` link, speech recognition or text to speech can find nothing to answer it. `doctor`'s `background services` line lists what is off. Add the feature's name to `simulator.keep` in `agentlane.json` and run `up`. [Lighter emulators](devices.md#lighter-emulators) has the names. To rule out the emulator's smaller memory as well, set `"keep": "all"` and run `up` again.
+
 ## Simulators use far more memory than the budget counts
 
 Look at one iOS process in Activity Monitor. When small ones, such as `cfprefsd`, take around 90 MB each, the iOS runtime has lost its shared library cache, which can happen after a macOS or Xcode update, and every simulator on it needs several times its usual memory. `xcrun simctl runtime dyld_shared_cache update --all` builds the caches again.

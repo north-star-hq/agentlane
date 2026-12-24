@@ -4,27 +4,50 @@ import path from 'node:path';
 import type { Clock } from '../clock.ts';
 import { runningStartTimes, startMs, systemProcesses, type ProcessIdentity } from '../processes.ts';
 
-/** Without a window the emulator draws on the processor unless it is told to use the Mac's GPU. */
-export const MAC_GPU_FLAGS = ['-gpu', 'host'] as const;
+/** What agentlane starts an emulator with on a Mac, where the emulator would choose otherwise. */
+export interface StartSettings {
+  /** Without a window the emulator draws on the processor unless it is told to use the Mac's GPU. */
+  gpu: boolean;
+  /** The emulator raises its own `-memory` to 2560 MB for Android 16, so the smaller figure goes to its QEMU. */
+  smallMemory: boolean;
+}
 
-/** An emulator started on the Mac's GPU that no claim has seen boot yet. */
-export interface GpuStart extends ProcessIdentity {
+/** What Android gets of the Mac's memory under `smallMemory`. */
+export const SMALL_MEMORY_MB = 1536;
+
+const GPU_FLAGS = ['-gpu', 'host'] as const;
+const SMALL_MEMORY_FLAGS = ['-qemu', '-m', String(SMALL_MEMORY_MB)] as const;
+
+/** The emulator passes all that follows `-qemu` on, so that comes last. */
+export function startFlags({ gpu, smallMemory }: StartSettings): string[] {
+  return [...(gpu ? GPU_FLAGS : []), ...(smallMemory ? SMALL_MEMORY_FLAGS : [])];
+}
+
+/** What an emulator was started with, from its command line. */
+export function settingsOf(command: string): StartSettings {
+  const args = ` ${command.trim().split(/\s+/).join(' ')} `;
+  const has = (flags: readonly string[]) => args.includes(` ${flags.join(' ')} `);
+  return { gpu: has(GPU_FLAGS), smallMemory: has(SMALL_MEMORY_FLAGS) };
+}
+
+/** An emulator started with either of the settings that no claim has seen boot yet. */
+export interface WatchedStart extends ProcessIdentity {
   /** Whether a claim has heard its Android answer adb. */
   answered: boolean;
   /** Whether its file holds it, so that other claims know of it too. */
   shared: boolean;
 }
 
-/** The starts on the GPU that have not booted, a file each beside the emulators' logs, for whichever claim waits next. */
-export interface GpuStarts {
+/** The starts with those settings that have not booted, a file each beside the emulators' logs, for whichever claim waits next. */
+export interface WatchedStarts {
   /** The start as the claims share it; null when there is none, or while a claim that still runs is ending it. */
-  read(id: string): GpuStart | null;
-  write(id: string, start: Omit<GpuStart, 'shared'>): GpuStart;
+  read(id: string): WatchedStart | null;
+  write(id: string, start: Omit<WatchedStart, 'shared'>): WatchedStart;
   /**
    * Takes the start away from every other claim that waits for it; false when another took it first, or heard it answer.
    * Its file stays, under this process's name, so that the next claim finds it when this one dies before `ended`.
    */
-  take(id: string, start: GpuStart): boolean;
+  take(id: string, start: WatchedStart): boolean;
   /** Forgets a start this process took, whose emulator has stopped. */
   ended(id: string): void;
   /** Gives back a start this process took and couldn't end. */
@@ -40,7 +63,7 @@ function takerIsGone(file: string): boolean {
   return running !== undefined && (now === undefined || startMs(now) !== Number(start));
 }
 
-export function gpuStarts(dir: string): GpuStarts {
+export function watchedStarts(dir: string): WatchedStarts {
   const fileOf = (id: string): string => path.join(dir, `${id}.starting.json`);
   let began: number | undefined;
   const takenBy = (id: string): string => {
@@ -56,7 +79,7 @@ export function gpuStarts(dir: string): GpuStarts {
       return [];
     }
   };
-  const startIn = (file: string): GpuStart | null => {
+  const startIn = (file: string): WatchedStart | null => {
     try {
       const { pid, start, answered } = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
       if (typeof pid !== 'number' || pid <= 1 || typeof start !== 'string') return null;
@@ -116,12 +139,13 @@ export function gpuStarts(dir: string): GpuStarts {
   };
 }
 
-/** Whether the start's process still runs: the same pid, started at the same time, for this AVD and on the GPU. */
+/** Whether the start's process still runs: the same pid, started at the same time, for this AVD and with either setting. */
 export function stillRuns(id: string, start: ProcessIdentity): boolean {
   const info = systemProcesses.info(start.pid);
   if (info?.start !== start.start) return false;
   const args = info.command.split(/\s+/);
-  return args[args.indexOf('-avd') + 1] === id && args[args.indexOf(MAC_GPU_FLAGS[0]) + 1] === MAC_GPU_FLAGS[1];
+  const { gpu, smallMemory } = settingsOf(info.command);
+  return args[args.indexOf('-avd') + 1] === id && (gpu || smallMemory);
 }
 
 /** When the Mac last woke from sleep, in milliseconds since the epoch, 0 when it hasn't slept; null when it can't be read. */

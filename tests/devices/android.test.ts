@@ -1,13 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import {
-  createAdbTools,
-  deviceCommand,
-  parseNightMode,
-  parsePackagePaths,
-  parseResolvedActivity,
-  parseReverseList,
-} from '../../src/devices/adb.ts';
+import { createAdbTools, deviceCommand, parseNightMode, parseResolvedActivity, parseReverseList } from '../../src/devices/adb.ts';
 import {
   applyAndroidHygiene,
   checkAndroidHygiene,
@@ -16,6 +9,7 @@ import {
   launchAndroidApp,
   launchAndroidDevClient,
 } from '../../src/devices/android.ts';
+import { parsePackages } from '../../src/devices/common.ts';
 import { HygieneError } from '../../src/devices/hygiene.ts';
 import type { Exec } from '../../src/devices/xcrun.ts';
 import { FakeAdb } from './fake-adb.ts';
@@ -32,7 +26,7 @@ test('adb output parsers read what an API 36 emulator prints', () => {
   assert.equal(parseNightMode('Night mode: no\n'), 'light');
   assert.equal(parseNightMode('Night mode: yes'), 'dark');
   assert.equal(parseNightMode('No shell command implementation.'), undefined);
-  assert.deepEqual(parsePackagePaths('package:/data/app/~~x/com.example-1/base.apk\npackage:/data/app/~~x/split_a.apk\n'), [
+  assert.deepEqual(parsePackages('package:/data/app/~~x/com.example-1/base.apk\npackage:/data/app/~~x/split_a.apk\n'), [
     '/data/app/~~x/com.example-1/base.apk',
     '/data/app/~~x/split_a.apk',
   ]);

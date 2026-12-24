@@ -5,6 +5,7 @@ import type { DeviceBackend, Platform } from '../devices/backend.ts';
 import { applyHygiene, type HygieneOptions } from '../devices/hygiene.ts';
 import { ensureSchemeApproval, type SchemeApprovalReport } from '../devices/launch.ts';
 import { runningAlso, type SlimPlan } from '../devices/slim.ts';
+import type { EmulatorPlan } from '../devices/slim-android.ts';
 import type { SimTools } from '../devices/tools.ts';
 import { DEVICES_ENV, LOAN_ENV } from '../hooks/env.ts';
 import { CLI, TOOL } from '../name.ts';
@@ -13,11 +14,13 @@ import type { ProjectPlatform } from '../project/config.ts';
 import { findProjectConfig, loadProjectConfig } from '../project/config.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
 import { consolePortOf, emulatorPorts } from '../registry/config.ts';
+import type { DeviceMemory } from '../registry/memory.ts';
 import { Refusal, UsageError } from '../registry/refusal.ts';
 import { Registry } from '../registry/registry.ts';
 import type { ClaimedDevice, Lane } from '../registry/types.ts';
 import type { EnvDeps } from './deps.ts';
 import { laneDir } from './lane-files.ts';
+import { emulatorPlan, fitEmulator, offNow } from './emulator.ts';
 import { endLoan, liveLoan, loansDir, newLoanId, writeLoan } from './loans.ts';
 import { bootSimulator, measureSimulator, slimPlan, type SlimSource } from './simulator.ts';
 
@@ -109,7 +112,7 @@ export interface DeviceSetup {
   hygiene: HygieneOptions;
   /** On a simulator, the app's URL scheme to approve before boot, and the app it opens; null when there is none to approve. */
   approval: { scheme: string; bundleId: string } | null;
-  /** Where to read what this lane's app needs, for the background services a borrowed simulator goes without. */
+  /** Where to read what this lane's app needs, for what a borrowed device goes without. */
   slim: SlimSource;
   /** On an emulator, the adb reverse rules up sets on the lane's own, device port to Mac port; empty on a simulator. */
   reverse: ReadonlyMap<number, number>;
@@ -183,14 +186,13 @@ export function firstLine(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).split('\n')[0] ?? '';
 }
 
-/** Records what a borrowed simulator counts for in the memory budget. When it can't, the stock figure stands. */
-async function countSimulator(deps: EnvDeps, state: string, sim: SimTools, udid: string): Promise<void> {
-  const memory = await measureSimulator(sim, udid);
+/** Records what a borrowed device counts for in the memory budget. When it can't, its platform's figure stands. */
+function countBorrowed(deps: EnvDeps, state: string, id: string, memory: DeviceMemory | null): void {
   if (memory === null) return;
   try {
     const registry = openRegistry(deps, state, deps.lockWaitMs ?? BORROW_WAIT_MS);
     try {
-      registry.countDevice(udid, memory);
+      registry.countDevice(id, memory);
     } finally {
       registry.close();
     }
@@ -241,7 +243,7 @@ async function prepareSimulators(
       } catch (error) {
         throw new Error(`${device.name} did not boot (${firstLine(error)})`, { cause: error });
       }
-      await countSimulator(deps, slim.state, sim, device.id);
+      countBorrowed(deps, slim.state, device.id, await measureSimulator(sim, device.id));
       const applying = hygieneTurn.then(() => applyHygiene(sim, device.id, hygiene));
       hygieneTurn = applying.catch(() => undefined);
       try {
@@ -254,6 +256,22 @@ async function prepareSimulators(
   return settled.map(s => (s.status === 'fulfilled' ? null : firstLine(s.reason)));
 }
 
+/** What an emulator borrowed beside `own` goes without: nothing `own` has on, which is all the lane's app needs. */
+async function borrowedEmulatorPlan(
+  deps: EnvDeps,
+  backend: DeviceBackend,
+  slim: SlimSource,
+  own: ClaimedDevice,
+): Promise<EmulatorPlan> {
+  const plan = emulatorPlan(slim, [], backend);
+  try {
+    const off = own.serial === null ? [] : offNow(await adbTools(deps, own.serial).packages());
+    return { ...plan, off: new Set(off.filter(pkg => plan.off.has(pkg))) };
+  } catch {
+    return { ...plan, off: new Set() };
+  }
+}
+
 /**
  * Boots each emulator on the console port lent with it, as the registry boots a lane's own, then sets the lane's adb
  * reverse rules on it and applies the hygiene; the reason each one is unfit, or null for one ready.
@@ -261,9 +279,11 @@ async function prepareSimulators(
 async function prepareEmulators(
   deps: EnvDeps,
   backend: DeviceBackend,
+  own: ClaimedDevice,
   devices: readonly ClaimedDevice[],
   setup: DeviceSetup,
 ): Promise<(string | null)[]> {
+  const plan = await borrowedEmulatorPlan(deps, backend, setup.slim, own);
   const settled = await Promise.allSettled(
     devices.map(async device => {
       const port = consolePortOf(device.serial);
@@ -272,12 +292,14 @@ async function prepareEmulators(
         const say = (note: string) => {
           deps.log(`${TOOL} exec: ${note}`);
         };
-        await backend.boot(device.id, port, say, { slow: say });
+        await backend.boot(device.id, port, say, { slow: say, stock: plan.full === 'kept' });
       } catch (error) {
         throw new Error(`${labelOf(device)} did not boot (${firstLine(error)})`, { cause: error });
       }
+      countBorrowed(deps, setup.slim.state, device.id, backend.measure?.(device.id) ?? null);
       const adb = adbTools(deps, device.serial);
       try {
+        await fitEmulator(adb, plan, staysLent);
         if (setup.reverse.size > 0) await ensureReverse(adb, setup.reverse);
         await applyAndroidHygiene(adb, setup.hygiene);
       } catch (error) {
@@ -298,7 +320,7 @@ function preparer(
     return sim ? (devices, setup) => prepareSimulators(deps, sim, own, devices, setup) : null;
   }
   const backend = deps.devices.android;
-  return backend ? (devices, setup) => prepareEmulators(deps, backend, devices, setup) : null;
+  return backend ? (devices, setup) => prepareEmulators(deps, backend, own, devices, setup) : null;
 }
 
 const NO_TOOLS: Readonly<Record<Platform, string>> = {
