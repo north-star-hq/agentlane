@@ -893,19 +893,25 @@ test('a call, a hold and a session that comes back count for every phone of a la
     const older = (sql: string, ...args: (string | number | null)[]) => {
       asAnOlderVersion(w, db => db.prepare(sql).run(...args));
     };
-    const hold = (reason: string, until: number) => {
+    const hold = (since: number) => {
       older(
-        `INSERT INTO holds (claim_id, owner_key, reason, since, until) VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT (claim_id) DO UPDATE SET reason = excluded.reason, until = excluded.until`,
-        ...[s.lane.id, ownerKey(s.owner), reason, w.clock.now(), until],
+        `INSERT INTO holds (claim_id, owner_key, reason, since, until) VALUES (?, ?, 'demo', ?, ?)
+           ON CONFLICT (claim_id) DO UPDATE SET since = excluded.since, until = excluded.until`,
+        ...[s.lane.id, ownerKey(s.owner), since, since + MINUTE_MS],
       );
     };
+    const withSession = readRegistry(w.dir, db => db.prepare('SELECT id FROM claims WHERE owner_session IS NOT NULL').all());
+    assert.deepEqual(
+      withSession.map(r => r.id),
+      [s.lane.id],
+      'an older version would give a session that comes back a phone of its lane as the lane',
+    );
     await w.clock.advance(20 * MINUTE_MS);
     older('UPDATE claims SET last_used_at = ? WHERE id = ?', w.clock.now(), s.lane.id);
     const asLane = { idle: 0, held: false, owner: pid, gone: false };
     assert.deepEqual(judgedAlone(s), Array(4).fill(asLane), 'a call counts for one phone');
-    hold('demo', w.clock.now() + 1);
-    hold('demo', w.clock.now() + MINUTE_MS);
+    hold(w.clock.now() - 2 * MINUTE_MS);
+    hold(w.clock.now());
     await w.registry().addScreen(refOf(s.lane), { name: 'buyer', browser: { driver: 'playwright' } });
     assert.deepEqual(judgedAlone(s), Array(5).fill({ ...asLane, held: true }), 'a hold keeps one phone');
     older('DELETE FROM holds WHERE claim_id = ?', s.lane.id);
