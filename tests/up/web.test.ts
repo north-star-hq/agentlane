@@ -302,11 +302,23 @@ test('a parked lane whose phone app was renamed comes back with the rest, says w
   assert.match(await wake(named('driver')), gone);
   const called: string[] = [];
   const onGone = { ...w.deps(), log: (line: string) => called.push(line) };
-  assert.equal(await runUpCommand('exec', ['--on', 'driver', '--', 'true'], onGone, () => undefined), 1);
-  assert.match(called.join('\n'), /could not bring driver .* back: .* lists no app driver; /);
-  assert.equal(called.join('\n').split('to fix: ').length, 2, 'it says one thing to do');
-  const services_ = w.processes().map(p => p.service);
-  assert.deepEqual(services_.sort(), ['api', 'site']);
+  assert.deepEqual(
+    w
+      .processes()
+      .map(p => p.service)
+      .sort(),
+    ['api', 'site'],
+  );
+  assert.equal(await runUpCommand('exec', ['--on', 'driver', '--', 'true'], onGone, () => undefined), 0, called.join('\n'));
+  assert.match(called.join('\n'), / lists no app driver; [^]*release --on driver/);
+  assert.equal(called.join('\n').split('release --on driver').length, 2, 'it says one thing to do');
+  assert.deepEqual(
+    w
+      .processes()
+      .map(p => p.service)
+      .sort(),
+    ['api', 'metro', 'site'],
+  );
   const plain = await up(w.deps(), OPTIONS);
   assert.equal(plain.doctor.ok, true, failures(plain));
   assert.match(await wake(named('driver')), gone);

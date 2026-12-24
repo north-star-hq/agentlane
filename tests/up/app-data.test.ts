@@ -77,6 +77,52 @@ test('what up took off a phone is told by the first answer that goes through, wh
   assert.match(await ok(w, 'up', '--platform', 'ios', '--on', 'ios'), lost);
   assert.doesNotMatch(await ok(w, 'up', '--platform', 'ios', '--on', 'ios'), LOST);
   assert.deepEqual([await idOf(w, 'seller'), signedIn(w, sellers)[0]], [sellers, 'seller']);
+
+  await parkIdle(w, await lane(w));
+  (w.deps().devices.ios as FakeDevices).delete(sellers);
+  assert.match(
+    await ok(w, 'exec', '--on', 'ios', '--', 'true'),
+    new RegExp(`seller ${LOST.source}.*\\n.*up --on seller --signin`),
+  );
+  const signed = await ok(w, 'up', '--on', 'seller', '--signin');
+  assert.match(signed, new RegExp(`seller ${LOST.source}.*; the signin hook has signed it in again`));
+  assert.doesNotMatch(signed, /--signin/, 'it asks for the hook that has just run');
+});
+
+test('of two calls at once on two phones of a parked lane, the one on the phone that lost its data hears it, whichever woke the lane', async t => {
+  const w = world(t);
+  w.write({ ...PROJECT, hooks: { setup: PROJECT.hooks.setup, build: PROJECT.hooks.build } });
+  await ok(w, 'up');
+  await ok(w, 'up', '--platform', 'ios', '--on', 'seller');
+  for (const [first, second] of [
+    ['seller', 'ios'],
+    ['ios', 'seller'],
+  ] as const) {
+    const lost = await idOf(w, second);
+    signInByHand(w, lost, second);
+    await parkIdle(w, await lane(w));
+    (w.deps().devices.ios as FakeDevices).delete(lost);
+    const waking = ok(w, 'exec', '--on', first, '--', 'true');
+    const waiting = ok(w, 'exec', '--on', second, '--', 'true');
+    await waking;
+    assert.match(await waiting, new RegExp(`${second} ${LOST.source}`), `${first} first`);
+    assert.doesNotMatch(await ok(w, 'exec', '--on', second, '--', 'true'), LOST, 'it was said twice');
+  }
+});
+
+test('a phone cleared by an up that then failed is told signed out only if nobody signed in there since', async t => {
+  const w = world(t);
+  w.write(PROJECT);
+  await ok(w, 'up');
+  const server = w.read('server.mjs');
+  fs.writeFileSync(path.join(w.project, 'server.mjs'), 'process.exit(1);\n');
+  process.kill(w.processes().find(({ service }) => service === 'api')?.pid ?? 0, 'SIGKILL');
+  assert.equal((await call(w, ['up', '--platform', 'ios', '--on', 'seller'])).code, 1);
+  fs.writeFileSync(path.join(w.project, 'server.mjs'), server);
+  signInByHand(w, await idOf(w, 'seller'), 'seller');
+  const said = await ok(w, 'up', '--on', 'seller');
+  assert.match(said, /seller started signed out, .*\n.*unless somebody has signed in there since/);
+  assert.equal(signedIn(w, await idOf(w, 'seller'))[0], 'seller');
 });
 
 test('a phone claimed by hand that wakes on a simulator somebody else is signed in on says so, and the next up signs that person out', async t => {
@@ -104,6 +150,24 @@ test('a phone claimed by hand that wakes on a simulator somebody else is signed 
   assert.deepEqual(signedIn(w, strangers), [undefined]);
 });
 
+test('a phone claimed by hand that is alone in its lane again starts with no data too on a simulator somebody else is signed in on', async t => {
+  const w = world(t);
+  w.write(PROJECT);
+  assert.equal((await registry(w, 'claim')).code, 0);
+  const mine = await idOf(w, 'ios');
+  await ok(w, 'up', '--platform', 'ios', '--on', 'seller');
+  assert.equal((await registry(w, 'release', ['--on', 'seller'])).code, 0);
+  const { udid: strangers, end } = await elsewhere(w);
+  signInByHand(w, strangers, 'stranger');
+  await end();
+  await parkIdle(w, await lane(w));
+  (w.deps().devices.ios as FakeDevices).delete(mine);
+  assert.match(await ok(w, 'exec', '--', 'true'), /Somebody else may be signed in .*up.* starts its app with no data/);
+  assert.equal(await idOf(w, 'ios'), strangers, "the test needs the phone on the stranger's simulator");
+  await ok(w, 'up', '--platform', 'ios');
+  assert.deepEqual(signedIn(w, strangers), [undefined]);
+});
+
 test('two phones brought up in one call both start with no data, and one the lane had before keeps its own', async t => {
   const w = world(t);
   w.write(PROJECT);
@@ -122,6 +186,39 @@ test('two phones brought up in one call both start with no data, and one the lan
   assert.equal((await registry(w, 'release', ['--on', 'seller'])).code, 0);
   await ok(w, 'up', '--platform', 'ios', '--on', 'buyer,seller');
   assert.deepEqual([signedIn(w, sellers)[0], signedIn(w, await idOf(w, 'seller'))[0]], ['buyer', undefined]);
+});
+
+test("a lane's only phone that lost its simulator while parked starts with no data when the call that brings it back adds a second one", async t => {
+  const w = world(t);
+  w.write({ ...PROJECT, hooks: { setup: PROJECT.hooks.setup, build: PROJECT.hooks.build } });
+  await ok(w, 'up');
+  const mine = await idOf(w, 'ios');
+  const { udid: strangers, end } = await elsewhere(w);
+  signInByHand(w, strangers, 'stranger');
+  await end();
+  await parkIdle(w, await lane(w));
+  (w.deps().devices.ios as FakeDevices).delete(mine);
+  const said = await ok(w, 'up', '--platform', 'ios', '--on', 'ios,seller');
+  assert.equal(await idOf(w, 'ios'), strangers, "the test needs the phone on the stranger's simulator");
+  assert.deepEqual(signedIn(w, strangers), [undefined], 'it kept what a stranger left there');
+  assert.equal(said.split('came back without the data').length, 2, said);
+});
+
+test('a phone whose up failed before its app was in still starts with no data once its pair is complete', async t => {
+  const w = world(t);
+  w.write({ ...PROJECT, hooks: { ...PROJECT.hooks, setup: 'test ! -f broken && mkdir -p node_modules' } });
+  await ok(w, 'up');
+  const strangers = await idOf(w, 'ios');
+  signInByHand(w, strangers, 'stranger');
+  assert.equal((await registry(w, 'release')).code, 0);
+  settings(w, { poolSize: 1 });
+  fs.writeFileSync(path.join(w.project, 'broken'), '');
+  assert.equal((await call(w, ['up', '--platform', 'ios', '--on', 'buyer,seller', '--timeout', '1'])).code, 1);
+  assert.equal(await idOf(w, 'buyer'), strangers, "the test needs the buyer on the stranger's simulator");
+  fs.rmSync(path.join(w.project, 'broken'));
+  settings(w, { poolSize: 5 });
+  await ok(w, 'up', '--platform', 'ios', '--on', 'buyer,seller');
+  assert.deepEqual(signedIn(w, strangers), [undefined]);
 });
 
 test('a phone signed in under agentlane 0.8.0 keeps its sign-in once the lane gets a second one', async t => {

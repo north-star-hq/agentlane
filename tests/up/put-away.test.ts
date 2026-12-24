@@ -469,7 +469,7 @@ test('a call that names the phone while another process puts it away waits for t
   assert.deepEqual([avds.all().length, screen().state, screen().park], [1, 'running', null]);
 });
 
-test("a command and an up for the browser go on while another call still brings the lane's phone back, and a hook of that call drives the phone", async t => {
+test("a command and an up for the browser go on, without the phone, while another call still brings the lane's phone back, and a hook of that call drives the phone", async t => {
   const build = `if [ -e slow.log ]; then env > hook.env; ${untilGo('waits.log', 'go.log')}; fi; ${WITH_WEB.hooks.build}`;
   const config = { ...WITH_WEB, hooks: { build }, preconditions: [], buildCache: undefined };
   const { w, screen, exec } = await withPhones(t, ['android', 'web'], config);
@@ -477,6 +477,7 @@ test("a command and an up for the browser go on while another call still brings 
   loseLinks(w);
   fs.writeFileSync(path.join(w.project, 'slow.log'), '');
   let back = false;
+  let browsing: Promise<{ code: number; said: string }> | undefined;
   const android = call(w, 'up', ['--platform', 'android']).finally(() => (back = true));
   try {
     await until(() => has(w, 'waits.log') || back, 60_000);
@@ -486,8 +487,10 @@ test("a command and an up for the browser go on while another call still brings 
       assert.ok(ended, `${what} waited for the phone`);
       return ended;
     };
-    const command = await finished('the command', exec('--on', 'web', '--', 'touch', 'web.log'));
-    assert.equal(command.code, 0, command.said);
+    const script = `echo "[$ANDROID_SERIAL]" > web.log; ${untilGo('open.log', 'done.log')}`;
+    browsing = exec('--on', 'web', '--', 'sh', '-c', script);
+    await finished('the command', Promise.race([until(() => has(w, 'open.log'), 60_000).then(() => true), browsing]));
+    assert.equal(w.read('web.log').trim(), '[]', 'it was given a phone that was still coming back');
     const web = await finished('the up', call(w, 'up', ['--platform', 'web']));
     assert.equal(web.code, 0, web.said);
 
@@ -522,12 +525,54 @@ test("a command and an up for the browser go on while another call still brings 
       0,
       said.join(''),
     );
+    for (const args of [
+      ['exec', '--', 'true'],
+      ['exec', '--on', 'android', '--', 'true'],
+      ['restart', 'api'],
+    ]) {
+      const [command = '', ...rest] = args;
+      const within: string[] = [];
+      const running = runUpCommand(command, rest, w.deps({ env }), text => within.push(text)).then(code => ({ code }));
+      assert.equal((await finished(`the hook's ${args.join(' ')}`, running)).code, 0, within.join(''));
+    }
     assert.equal(back, false);
-  } finally {
     fs.writeFileSync(path.join(w.project, 'go.log'), '');
-    await android;
+    assert.equal((await android).code, 0);
+    const parked = await registry(w, 'park', ['--on', 'android']);
+    assert.equal(parked.code, 0, `a command for the browser kept the phone: ${parked.said}`);
+  } finally {
+    for (const file of ['go.log', 'done.log']) fs.writeFileSync(path.join(w.project, file), '');
+    await Promise.all([android, browsing]);
   }
-  assert.equal((await android).code, 0);
+  assert.equal((await browsing).code, 0);
+});
+
+test('a phone put away comes back with the servers only it needs, also once its app has left the config', async t => {
+  const push = { ...WITH_WEB.services.site, platforms: ['android'], start: 'PORT="$AGENTLANE_PUSH_PORT" exec node server.mjs' };
+  const { services, hooks } = BOTH;
+  const kitchen = { platform: 'android', bundleId: BUNDLE, launch: 'bundler-pin', output: 'build/app.apk' };
+  const config = { hooks: { setup: hooks.setup, build: hooks.build }, services: { ...services, push } };
+  const rider = { ...CONFIG.app, platform: 'ios' };
+  const { w, lane, screen, adb, exec } = await withPhones(t, ['ios', 'android'], { ...config, apps: { rider, kitchen } });
+  const running = () =>
+    w
+      .processes()
+      .map(p => p.service)
+      .sort();
+  const [starts, all] = [adb().starts.length, running()];
+  assert.deepEqual(all, ['api', 'metro', 'push']);
+  for (const apps of [{ rider, kitchen }, { rider }]) {
+    assert.equal((await registry(w, 'park', ['--on', 'kitchen'])).code, 0);
+    loseLinks(w);
+    await parkIdle(w, lane);
+    w.write({ ...config, apps });
+    assert.equal((await exec('--on', 'rider', '--', 'true')).code, 0);
+    assert.deepEqual(running(), ['api', 'metro']);
+    const back = await exec('--on', 'kitchen', '--', 'true');
+    assert.equal(back.code, 0, back.said);
+    if (!('kitchen' in apps)) assert.match(back.said, /lists no app kitchen[^]*release --on kitchen/);
+    assert.deepEqual([screen().state, adb().starts.length, running()], ['running', starts, all]);
+  }
 });
 
 test('two calls at once on a phone another lane had meanwhile both hear what was lost', async t => {

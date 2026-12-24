@@ -12,6 +12,7 @@ import { recordCall } from '../registry/touch.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { aimUp, openedElsewhere } from './aim.ts';
 import { showSameApp } from './apart.ts';
+import { onceEach } from './app-data.ts';
 import type { EnvDeps } from './deps.ts';
 import { insideBringUp } from './exec-up.ts';
 import { refuseTypeForSeveral, withType } from './phone-type.ts';
@@ -41,9 +42,11 @@ interface Found {
   failure: Error | null;
   /** Why there was no room for one of those the call names, by its name, in a lane that others came back to. */
   noRoom: ReadonlyMap<string, Refusal>;
+  /** What the call was told of those that came back. */
+  heard: ReadonlySet<string>;
 }
 
-const NOT_PARKED: Pick<Found, 'failure' | 'noRoom'> = { failure: null, noRoom: new Map() };
+const NOT_PARKED: Omit<Found, 'held'> = { failure: null, noRoom: new Map(), heard: new Set() };
 
 /** What `work` does with the registry of the caller's lane, by whose lane in which folder it is; null with no registry yet. */
 async function onRegistry<T>(
@@ -81,18 +84,23 @@ async function wakeLane(
     const inside = insideBringUp(deps, { state: registry.dir, owner, worktree });
     const entry = { stateDir: registry.dir, processes, clock, inside };
     const failed = new Map<string, unknown>();
-    const say = (line: string) => {
+    const log = (line: string) => {
       deps.log(`${TOOL} up: ${line}`);
     };
+    const heard = new Set<string>();
     try {
-      await enterLane(entry, lane, registry.parkOf(lane.id), upWaker(deps), say, say, { ...call, inside, failed });
+      await enterLane(entry, lane, registry.parkOf(lane.id), upWaker(deps), log, onceEach(heard, log), {
+        ...call,
+        inside,
+        failed,
+      });
       const noRoom = new Map([...failed].flatMap(([name, why]) => (why instanceof Refusal ? [[name, why] as const] : [])));
-      return { held: true, failure: null, noRoom };
+      return { held: true, failure: null, noRoom, heard };
     } catch (error) {
       const failure = asError(error);
       const own = screens.find(s => s.own);
       if (own && screens.length > 1) failedOn(failure, own.name);
-      return { held: true, failure, noRoom: new Map() };
+      return { held: true, failure, noRoom: new Map(), heard };
     }
   });
   if (!found) check([]);
@@ -144,7 +152,7 @@ export async function upTogether<T>(
       return { names, paired: names.filter((_, at) => paired[at]) };
     });
   }
-  const { held, failure, noRoom } = found;
+  const { held, failure, noRoom, heard } = found;
   const turns = setupTurns(targets.length);
   const ends = await sideBySide(
     targets.map((target, at) => (next: () => void) => {
@@ -154,7 +162,9 @@ export async function upTogether<T>(
       const run = () =>
         cause
           ? Promise.reject(cause)
-          : up(deps, { ...options, ...target, ...begun, among: turns[at], pairedBeside: paired[at] ? had : undefined });
+          : up(deps, { ...options, ...target, ...begun, among: turns[at], pairedBeside: paired[at] ? had : undefined }).then(
+              result => withoutHeard(result, heard),
+            );
       return oneUp(optionsOf(target), () => end({ ...target, name }, run));
     }),
   );
@@ -166,6 +176,13 @@ export async function upTogether<T>(
     if (ended.status === 'rejected') throw ended.reason;
     return ended.value;
   });
+}
+
+/** What an `up` answers, without the loss of data that the call `heard` of as the lane came back. */
+function withoutHeard({ signedOut, ...result }: UpResult, heard: ReadonlySet<string>): UpResult {
+  const loss = (said: string) => said.split('\n')[0];
+  const isNews = signedOut !== undefined && ![...heard].some(said => loss(said) === loss(signedOut));
+  return isNews ? { ...result, signedOut } : result;
 }
 
 function asError(error: unknown): Error {
