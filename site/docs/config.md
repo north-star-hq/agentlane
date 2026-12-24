@@ -85,13 +85,13 @@ An app with a `platform` is a phone app, and one without is a website:
 
 **Platforms.** A phone app runs on its own `platform`. It runs on the other one too when it has an `ios` or `android` block for it, with the fields that differ there. Write `"android": {}` when nothing differs there. An app moved here from `app` needs that block to keep running on both.
 
-**Which app `up` opens.** `up` opens the first app listed, here the shop. `up --platform ios` opens the only app that can run there, here the driver app. `up --platform web` fits both the shop and the admin site, so it starts nothing and names them.
+**Which app `up` opens.** `up` opens the first app listed, here the shop. `up --platform ios` opens the only app that can run there, here the driver app. `up --platform web` fits both the shop and the admin site, so it starts nothing and names them. `up --on admin` opens the one you name. In the lane each goes by its app's name, so a plain `up` here gives a browser called `shop`, and `release --on shop` gives that one back.
 
-**Hooks.** An app's own `build`, `launch` or `signin` runs in place of the project's hook of that name. Here `admin` and `driver` sign in with their own scripts, and `shop` with the project's. `setup` and `teardown` belong to the project and run once per lane.
+**Hooks.** An app's own `build`, `launch` or `signin` runs in place of the project's hook of that name. Here `admin` and `driver` sign in with their own scripts, and `shop` with the project's. `setup` and `teardown` belong to the project: `setup` runs on every `up`, whichever app it opens, and `teardown` once, when the lane ends.
 
 **Services.** Everything outside `apps` belongs to the project. Each app gets all the services, except those whose `platforms` leave its platform out and the bundlers only other apps use. So `metro` runs for `driver` alone, and `shop` gets `api`, `shop` and `admin`. With several services of type `metro` or `web`, each app names its own in `bundler` or `service`. A phone app with `launch` set to `hook`, such as a native one, has no bundler unless it names one.
 
-**Changing the list.** A lane remembers which app it opened on each platform. When that app is renamed or removed, a parked lane still comes back with its data, its services, its phone and its other app. The call says which app is gone and which command opens one that is there.
+**Changing the list.** A lane remembers which app each phone and browser is for. When one of those apps is renamed or removed, a parked lane still comes back with its data, its services and its other apps. The call says which app is gone, how to give its phone or browser back, and which command opens one that is there.
 
 ## services
 

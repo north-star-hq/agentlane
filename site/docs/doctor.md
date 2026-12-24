@@ -18,7 +18,7 @@ npx agentlane doctor
 | `database`, `sign-in`, `verification skill` | Always pass. Each says where that part of setup stands, and warns while it's open or in doubt. [What is left to set up](#what-is-left-to-set-up) has more. |
 | `wiring <agent>`                 | Each wired agent's skills, MCP server and hooks are as `init` writes them.                            |
 | `hooks <agent>`                  | Each wired agent's hooks reach this project's toolkit: from the mark the hook left when it last ran, or by running the guard hook on a harmless command. |
-| `lane`                           | This session holds a lane in this folder, with the platform's device or browser.                      |
+| `lane`                           | This session holds a lane in this folder, with a phone of the platform you ask for.                   |
 | Toolchain                        | Xcode, the simulator runtime, Java 17, the hook locale and the pinned Maestro are there, as the platform needs. |
 | `resource <name>`                | Each resource was created for this lane and exported its values.                                      |
 | `shared <name>`                  | Each [shared service](shared.md) the lane needs answers its `ready`. When it fails, the fix is `up`, which starts it. |
@@ -190,18 +190,37 @@ The last line names every script that runs plain `maestro` or `adb`. Those need 
 
 Past six warnings, it prints five and names the rest. `--json` has every one.
 
-## Checking the other platform
+## A lane with several phones
 
-`doctor` checks the platform `up` last ran for, else the config's. In a project with a mobile app and a web app, `--platform` checks the other:
+`doctor` checks every phone and browser the lane has, and its servers once. Each line about one starts with its name, and a problem on any of them makes the lane not ready:
+
+```text
+ok    ios: app running: com.example.shop is running
+FAIL  android: app installed: com.example.shop is not installed
+        fix: npx agentlane up --platform android
+ok    service api: pid 40638 is running; listening on 41200; GET http://127.0.0.1:41200/health returned 200
+```
+
+`--on` checks one of them, with the servers and the data it uses:
+
+```sh
+npx agentlane doctor --on android
+```
+
+One that was [put away](lanes.md#parking) while the lane is up is a warning, with the command that brings it back. So is a lane that gave its last phone back: its servers and data are still there.
+
+## Checking one platform
+
+`--platform` checks one platform, also before the lane has it:
 
 ```sh
 npx agentlane doctor --platform web
 npx agentlane doctor --platform android
 ```
 
-In a config with [`apps`](config.md#apps), the `config` line names the app it checked.
+In a config with [`apps`](config.md#apps), the `config` line names each app it checked.
 
-A lane that holds the other platform's device fails the `lane` check, with the fix.
+A lane with phones but none of that platform fails the `lane` check. The fix is the `up` that [adds one](up.md#a-second-phone-in-the-same-lane) and keeps the rest.
 
 A lane brought up with `up --no-app` gets the `config`, wiring, `lane`, hook locale, `resource` and `shared` lines only, since it has no device, browser, service or app to check.
 

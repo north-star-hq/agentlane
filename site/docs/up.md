@@ -11,6 +11,7 @@ summary: "Run `agentlane up` to get a working app on free ports. Run it again to
 | A web or Expo project with no `agentlane.json`, running for the first time | [`npx agentlane up`](#in-a-project-with-no-config-yet) |
 | A browser and the services for the web app | `npx agentlane up --platform web` |
 | An iPhone simulator or an Android emulator | `npx agentlane up --platform ios` or `--platform android` |
+| Android beside an iPhone that is running, or the other way round | [`npx agentlane up --platform android`](#a-second-phone-in-the-same-lane) in the same folder |
 | Just the database for an integration test | `npx agentlane up --no-app` |
 | The Playwright suite in a configured web project | `npx agentlane exec --platform web -- npx playwright test` |
 
@@ -161,7 +162,7 @@ An env file that git ignores isn't in a fresh worktree. When another worktree ha
 
 ## Choosing a platform
 
-`--platform` picks `ios`, `android` or `web`. Without it, `up` uses `app.platform` from the config, or `web` when the config declares only a web app. In a config with [`apps`](config.md#apps), `up` opens the first app listed, and `--platform` the only app that can run there. When several can, `up` starts nothing and names them. When none can, it says which line in the config lets one. A lane can hold a device and a browser at once: `up --platform web` after `up --platform ios` keeps the simulator and adds the browser.
+`--platform` picks `ios`, `android` or `web`. Without it, `up` uses `app.platform` from the config, or `web` when the config declares only a web app. In a config with [`apps`](config.md#apps), `up` opens the first app listed, and `--platform` the only app that can run there. When several can, `up` starts nothing and names them. When none can, it says which line in the config lets one. What the lane has already stays: `up --platform web` after `up --platform ios` keeps the simulator and adds the browser.
 
 ```sh
 npx agentlane up --platform android
@@ -169,6 +170,25 @@ npx agentlane up --platform web
 ```
 
 A service limited by `platforms`, such as Metro for the mobile app, is left out of a web `up`.
+
+## A second phone in the same lane
+
+With an iPhone running, ask for Android in the same folder:
+
+```sh
+npx agentlane up                       # the iPhone
+npx agentlane up --platform android    # an Android phone beside it
+```
+
+The Android phone gets the app installed, launched and signed in. It uses the lane's servers and data, so what you add on one phone shows on the other. The iPhone keeps running, no healthy server restarts and no resource's `create` runs again. Your `setup` hook does run, as on every `up`, since a platform may need an install of its own. `--no-setup` skips it.
+
+- **Names.** A phone goes by its platform, `ios` or `android`, and the browser is `web`. In a project with [`apps`](config.md#apps) each goes by its app's name. To give one another name, pass it with the platform: `up --platform ios --on tablet`. `up --on tablet` brings that one up again later. A name the lane doesn't have is refused unless you say what it is, since it may be a typo.
+- **Your hooks.** Each hook runs for one phone, and gets that phone's `AGENTLANE_DEVICE`, `AGENTLANE_PLATFORM` and `ANDROID_SERIAL`, and its name in [`AGENTLANE_ON`](environment.md#only-in-some-commands).
+- **No room.** When the pool or the memory budget is full, `up` refuses at once and says what uses the room. It doesn't wait, and the lane and its other phone stay as they were.
+- **A step that fails.** The phone that was joining stays in the lane, and the next `up --platform android` goes on from there. The first phone and the servers aren't touched. `release --on android` gives the new one back.
+- **Two at once.** Two calls may bring up a phone each at the same time. One starts the servers and makes the data, and the other waits for that and uses them.
+
+Lines about one phone start with its name once the lane has another. [What a lane holds](lanes.md#several-phones-and-browsers) says how they live and end together, and [`doctor`](doctor.md#a-lane-with-several-phones) checks them all.
 
 ## Running it again
 
@@ -190,7 +210,7 @@ npx agentlane exec -- pnpm test
 It runs the preflight with only the checks that need no device or browser, the preconditions that name no platform, setup, the `shared` step with the shared services the resources need, the resources, and doctor. It claims no device, browser or port, and builds, starts and launches nothing. The commands then run under `exec`, which gives them the resources' values.
 
 - A project that declares no resources is refused, since there is no data to bring up.
-- `--no-app` can't be used with `--platform`, `--no-cache`, `--refresh-cache` or `--timeout`, since it builds nothing and waits for no simulator.
+- `--no-app` can't be used with `--platform`, `--on`, `--no-cache`, `--refresh-cache` or `--timeout`, since it builds nothing and waits for no simulator.
 - In a folder whose lane already has the app, `--no-app` is refused, and `exec`, with or without `--no-app`, gives the command the resources' values there.
 - A plain `up` later in the same folder adds the app to the lane, with the same data.
 

@@ -1387,7 +1387,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
   const seat: LaneSeat = { state, owner, worktree: folder.worktree };
   const waking = options.waking === true;
   let held = heldLane(deps, seat, waking);
-  attempt.dir = held && laneDir(state, held.lane.id);
+  attempt.dir = held && options.on === undefined ? laneDir(state, held.lane.id) : null;
   const withApp = options.app !== false;
   const mayWorkOut = withApp && !waking;
   const missing = findProjectConfig(start) === null;

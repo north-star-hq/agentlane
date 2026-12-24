@@ -155,6 +155,8 @@ test('a phone that fails to join leaves the lane and its first phone as they wer
     assert.equal(screen(w, lane, 'ios').row.device?.id, phone, `${after}: the first phone was touched`);
     const one = await call(w, 'doctor', ['--on', 'ios']);
     assert.equal(one.code, 0, `${after}: ${one.said}`);
+    const ran = await call(w, 'exec', ['--platform', 'ios', '--', 'true']);
+    assert.deepEqual([ran.code, ran.said], [0, ''], `${after}: exec no longer counts the first phone as up`);
   };
   const settings = path.join(w.state, 'config.json');
   const roomy = fs.readFileSync(settings, 'utf8');
@@ -189,6 +191,9 @@ test('a phone that fails to join leaves the lane and its first phone as they wer
   }
   const joined = await call(w, 'up', ['--platform', 'android']);
   assert.equal(joined.code, 0, joined.said);
+  const misnamed = await call(w, 'up', ['--platform', 'ios', '--on', 'android']);
+  assert.equal(misnamed.code, 2, misnamed.said);
+  await same('a name of another phone');
   const back = await registry(w, 'release', ['--on', 'android']);
   assert.equal(back.code, 0, back.said);
   await same('giving android back');
