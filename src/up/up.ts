@@ -158,7 +158,7 @@ import {
 } from './simulator.ts';
 import { inTurn } from './turns.ts';
 import { LANE_WAIT_MS, settleWake, takeLane, type LaneEntry, type WakeHandle } from './wake.ts';
-import { bringBackBeside, bringBackOwn } from './waker.ts';
+import { bringBackBeside, bringBackOwn, bringBackRest } from './waker.ts';
 
 /** How long `up` queues for a pool device when not told otherwise. */
 export const UP_WAIT_MS = 600_000;
@@ -655,7 +655,7 @@ function rowOnLane(
   lane: Lane,
   row: Lane,
   config: ProjectConfig,
-  { name, state, base }: { name: string; state: string; base: NodeJS.ProcessEnv },
+  { name, state, base }: { name: string | null; state: string; base: NodeJS.ProcessEnv },
 ): Pick<Ctx, 'lane' | 'row' | 'dir' | 'env'> {
   const own = row.id === lane.id;
   const seen = seenFrom(lane, { own, row });
@@ -664,7 +664,7 @@ function rowOnLane(
     lane: seen,
     row: own ? seen : { ...seen, id: row.id, token: row.token },
     dir,
-    env: laneEnvironment(base, seen, config, laneDir(state, lane.id), { [ON_ENV]: name }, dir),
+    env: laneEnvironment(base, seen, config, laneDir(state, lane.id), name === null ? {} : { [ON_ENV]: name }, dir),
   };
 }
 
@@ -777,9 +777,9 @@ interface Booted {
 type Booting = Promise<Booted | { ok: false; error: unknown }>;
 
 /** One write at a time to the settings every simulator of the Mac shares, whichever lane's `up` makes it. */
-function simulatorSettingsTurn({ env, processes, clock }: EnvDeps): (write: () => Promise<void>) => Promise<void> {
+function simulatorSettingsTurn({ env, processes, system, clock }: EnvDeps): (write: () => Promise<void>) => Promise<void> {
   const file = path.join(stateDir(env), 'simulator-settings.lock');
-  return write => inTurn({ processes, clock, me: identityOf(processes, process.pid) }, file, write);
+  return write => inTurn({ processes, system, clock, me: identityOf(processes, process.pid) }, file, write);
 }
 
 async function deviceSteps(
@@ -1099,6 +1099,13 @@ function describeResources(made: { created: string[]; kept: string[] }): string 
   return parts.filter(p => p !== '').join('; ');
 }
 
+/** Ends a lane this run made, unless another call has given it a phone or browser since, one that isn't `mine`. */
+function releaseUnshared(registry: Registry, ref: LaneRef, owner: Owner, mine: LaneScreen | null = null): boolean {
+  if (registry.screens(ref.id).some(s => s.name !== mine?.name)) return false;
+  registry.release(ref, owner);
+  return true;
+}
+
 /** What an `up` has from the registry: the lane, and the row of it that holds the phone or browser it is for. */
 interface Placed {
   lane: Lane;
@@ -1198,7 +1205,7 @@ async function place(
     const told = [...notes, ...added.notes];
     return { lane, row, created, added: added.created ? screen : null, notes: told, replacedDriver: added.replacedDriver };
   } catch (error) {
-    if (created) registry.release(ref, owner);
+    if (created) releaseUnshared(registry, ref, owner);
     throw error;
   } finally {
     made(null);
@@ -1322,7 +1329,7 @@ export async function up(deps: EnvDeps, options: UpOptions): Promise<UpResult> {
     const say = (line: string) => {
       deps.log(`${TOOL} up: ${line}`);
     };
-    await bringBackBeside(deps, lane, say, except);
+    await bringBackBeside(deps, lane, say, { except });
   }
   deps.passBy?.();
   return result;
@@ -1350,15 +1357,16 @@ interface Whole extends LaneServices {
 
 /** Has one `up` of the lane at a time work on what is the lane's: its setup, shared services, resources and services. */
 function lanesTurn(deps: EnvDeps, me: ProcessIdentity | undefined, dir: string, lane: Lane, run: Run) {
+  const { processes, system, clock } = deps;
   let told = false;
   return <T>(work: () => Promise<T>): Promise<T> =>
-    inTurn({ processes: deps.processes, clock: deps.clock, me }, path.join(dir, 'servers.lock'), work, (pid, waited) => {
+    inTurn({ processes, system, clock, me }, path.join(dir, 'servers.lock'), work, (pid, waited) => {
       const who = `another up of this lane (pid ${String(pid ?? 'unknown')})`;
       if (waited >= LANE_WAIT_MS) {
         throw new Refusal(
           'lane-busy',
           `${who} has been starting lane ${lane.id}'s servers and data for ${formatAge(waited)}`,
-          [{ who, folder: lane.worktree, since: formatTime(deps.clock.now() - waited) }],
+          [{ who, folder: lane.worktree, since: formatTime(clock.now() - waited) }],
           [`${upAgain()}   (once it has ended)`, `kill ${String(pid ?? '<pid>')}   (only if that process is hung)`],
         );
       }
@@ -1398,9 +1406,8 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     );
   }
   const { on, platform, app } = options;
-  const aimed = () =>
-    app === false ? null : aimUp(located, { on, platform, app: app === true ? undefined : app }, held?.screens ?? []);
-  let aim = aimed();
+  const asked = { on, platform, app: typeof app === 'string' ? app : undefined };
+  let aim = withApp ? aimUp(located, asked, held?.screens ?? []) : null;
   /** The lane's folder and that of the row this up is for, null while the lane has none. */
   const rowDirNow = () => {
     if (!held) return null;
@@ -1500,8 +1507,8 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       }
       const now = registry.rowOf(lane);
       held = now && { lane: now, screens: registry.screens(now.id) };
-      aim = aimed();
-      const there = aim?.screen;
+      const there = held?.screens.find(s => s.name === aim?.name) ?? null;
+      if (aim) aim = { ...aim, screen: there };
       const back = there && !there.own && registry.parkOf(there.row.id) ? await takeLane(entry, there.row) : null;
       if (back) woken.push(back);
     }
@@ -1513,7 +1520,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
         async () => {
           const stop = deps.onCancel?.(() => {
             registry.cancelPending();
-            if (made.lane) registry.release(made.lane, owner);
+            if (made.lane) releaseUnshared(registry, made.lane, owner);
           });
           try {
             const wanted = { owner, worktree: folder.worktree, projectRoot: folder.projectRoot, waitMs: options.waitMs };
@@ -1581,7 +1588,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     attempt.dir = rowDir;
     pruneEndedLaneFiles(state, registry.keptLaneIds(deps.clock.now() - LANE_FILES_KEEP_MS), deps.clock.now(), deps.env);
     const ref: LaneRef = { id: lane.id, token: lane.token };
-    const seen = (from: Lane) => rowOnLane(from, row, config, { name: upFor?.name ?? '', state, base: runEnv });
+    const seen = (from: Lane) => rowOnLane(from, row, config, { name: upFor?.name ?? null, state, base: runEnv });
     const ctx: Ctx = { command: 'up', prefix: run.prefix, deps, registry, ref, config, ...seen(lane) };
     const mine = placed.created || (leftover && lastUpFailed(previous, config.platform ?? WEB_PLATFORM, deps.system));
     if (first) firstLane = { ctx, own: mine };
@@ -1698,7 +1705,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     forgetDeviceStates();
     const setUp = setupStatus(ctx.config, state);
     const screens = registry.screens(lane.id);
-    const mineNow = screens.find(s => s.row.id === row.id && s.platform === upFor?.platform);
+    const brought = upFor && { ...upFor, own, row: own ? fresh : (registry.rowOf(row) ?? row), state: 'running' as const };
     const doctor = await run.step(
       'doctor',
       () =>
@@ -1709,7 +1716,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
           lane: fresh,
           ownerState: 'alive',
           folder: folder.worktree,
-          checked: mineNow ? [checkedOf({ stateDir: state, located: project(), lane: fresh, screens }, mineNow, ctx.config)] : [],
+          checked: brought ? [checkedOf({ stateDir: state, located: project(), lane: fresh, screens }, brought, ctx.config)] : [],
           services: laneServices(project(), laneUpFor(readUpRecord(dir))),
           readyEnv: checkVars,
         }),
@@ -1717,7 +1724,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     );
     const [asleep] = woken;
     if (asleep && own && aim && asleep.ref.id === lane.id) {
-      await bringBackOwn(given, lane, asleep.park, tell, aim.config.platform);
+      await bringBackRest(given, lane, asleep.park, tell, aim.config.platform);
     }
     const shown = seen(fresh).lane;
     return {
@@ -1760,7 +1767,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
 
 /** Whether a parked lane has a phone or browser of its own to bring back. */
 function hasOwn(record: UpRecord | null, park: LanePark): boolean {
-  return record === null ? park.restarts.device !== null : ownPlatforms(record).length > 0;
+  return park.restarts.device !== null || ownPlatforms(record).length > 0;
 }
 
 type Facts = Pick<UpRecord, 'pinned' | 'reversed' | 'installed' | 'app' | 'appStamp' | 'appNotFound'>;
@@ -1829,21 +1836,25 @@ function withBeside(known: UpRecord | null, up: UpFor, at: { lane: string; confi
   return next;
 }
 
-/** After a refusal before any build, gives back what this run got: the lane it made, or the phone or browser it added to one. */
+/**
+ * After a refusal before any build, gives back what this run got: the lane it made, unless another call has added to it
+ * since, or its phone or browser alone.
+ */
 function undoClaim(ctx: Ctx, { created, added }: Placed, owner: Owner): void {
-  const { registry, ref } = ctx;
-  if (created) {
-    registry.release(ref, owner);
+  const { registry, ref, row, config } = ctx;
+  const got = registry.screens(ref.id).find(s => s.row.id === row.id && s.platform === config.platform) ?? null;
+  if (created && releaseUnshared(registry, ref, owner, got)) {
     say(ctx, `released lane ${ref.id}, which this run made, so the refusal leaves nothing behind`);
     return;
   }
-  if (!added || !registry.releaseScreen(ref, added, owner, null)) return;
+  const mine = created || added ? got : null;
+  if (!mine || !registry.releaseScreen(ref, mine, owner, null)) return;
   const dir = laneDir(registry.dir, ref.id);
-  if (added.own) noteGivenBack(dir, added.platform, ctx.deps.clock.now());
+  if (mine.own) noteGivenBack(dir, mine.platform, ctx.deps.clock.now());
   else {
     changeRowRecord(dir, record =>
-      'beside' in record ? { ...record, beside: (record.beside ?? []).filter(up => up.name !== added.name) } : record,
+      'beside' in record ? { ...record, beside: (record.beside ?? []).filter(up => up.name !== mine.name) } : record,
     );
   }
-  say(ctx, `gave ${added.name} back, which this run added, so the refusal leaves the lane as it was`);
+  say(ctx, `gave ${mine.name} back, which this run added, so the refusal leaves the rest of the lane as it was`);
 }

@@ -1,5 +1,6 @@
 import { CLI, TOOL } from '../name.ts';
 import { NoSuchApp, type ProjectPlatform } from '../project/config.ts';
+import { identityOf } from '../processes.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
 import { listed } from '../registry/format.ts';
 import type { LanePark } from '../registry/parks.ts';
@@ -12,6 +13,7 @@ import { namedOption } from './aim.ts';
 import { goneFix } from './checked.ts';
 import type { EnvDeps } from './deps.ts';
 import { changeUpRecord, laneDir, ownPlatforms, readUpRecord, wakeFolder, withoutPhone, type AppStamp } from './lane-files.ts';
+import { firstLine } from './exec-devices.ts';
 import { deadHolder } from './park.ts';
 import { slimDevice } from './simulator.ts';
 import { up, UP_WAIT_MS, type UpOptions } from './up.ts';
@@ -87,7 +89,8 @@ function ownToBringBack(deps: EnvDeps, lane: Lane, { restarts }: LanePark, say: 
     const registry = openRegistry(deps);
     try {
       const screen = registry.screens(lane.id).find(s => s.own && s.platform === held.platform);
-      if (screen) registry.releaseScreen(lane, screen, lane.owner, null);
+      const wakesIt = identityOf(deps.processes, process.pid) ?? null;
+      if (screen) registry.releaseScreen(lane, screen, lane.owner, wakesIt);
     } finally {
       registry.close();
     }
@@ -95,14 +98,16 @@ function ownToBringBack(deps: EnvDeps, lane: Lane, { restarts }: LanePark, say: 
   return own.filter(p => p === WEB_PLATFORM || p === kept);
 }
 
+const ofWake = (folder: string) =>
+  ({ setup: false, cacheMode: 'use', waitMs: UP_WAIT_MS, worktree: folder, waking: true }) satisfies UpOptions;
+
 /**
  * Brings back what a parked lane's own row had: its phone and browser with their apps, its services and shared services,
  * through the steps `up` takes minus setup and resource creation. A lane with the project's data only gets the shared
- * services its resources need, and one `up` never ran for its device, booted if it was. A platform the config has no app
- * for any more is left out, and said to be: its device and services come back without an app. `except` is a platform an
- * `up` has brought back already, which leaves only the rest.
+ * services its resources need, and a phone `up` never ran for comes back as it was, booted if it was. A platform the
+ * config has no app for any more is left out, and said to be: its device and services come back without an app.
  */
-export async function bringBackOwn(deps: EnvDeps, lane: Lane, park: LanePark, say: Say, except?: ProjectPlatform): Promise<void> {
+export async function bringBackOwn(deps: EnvDeps, lane: Lane, park: LanePark, say: Say): Promise<void> {
   const state = stateDir(deps.env);
   const dir = laneDir(state, lane.id);
   const { device } = park.restarts;
@@ -111,14 +116,12 @@ export async function bringBackOwn(deps: EnvDeps, lane: Lane, park: LanePark, sa
     return;
   }
   const folder = wakeFolder(state, lane);
-  const wake: UpOptions = { setup: false, cacheMode: 'use', waitMs: UP_WAIT_MS, worktree: folder, waking: true };
-  const own = ownToBringBack(deps, lane, park, say);
-  const platforms = own.filter(platform => platform !== except);
+  const platforms = ownToBringBack(deps, lane, park, say);
   const gone = new Map<ProjectPlatform, NoSuchApp>();
-  let stampOfWake: AppStamp | undefined = except === undefined ? undefined : readUpRecord(dir)?.appStamp;
+  let stampOfWake: AppStamp | undefined;
   for (const platform of platforms) {
     try {
-      await up({ ...deps, cwd: folder }, { ...wake, on: platform, stampOfWake });
+      await up({ ...deps, cwd: folder }, { ...ofWake(folder), on: platform, stampOfWake });
     } catch (error) {
       if (!(error instanceof NoSuchApp)) throw error;
       gone.set(platform, error);
@@ -126,30 +129,48 @@ export async function bringBackOwn(deps: EnvDeps, lane: Lane, park: LanePark, sa
     }
     stampOfWake = readUpRecord(dir)?.appStamp;
   }
-  if (except === undefined && (gone.size > 0 || platforms.length === 0)) {
-    await up({ ...deps, cwd: folder }, { ...wake, app: false, stampOfWake });
+  if (gone.size > 0 || platforms.length === 0) {
+    await up({ ...deps, cwd: folder }, { ...ofWake(folder), app: false, stampOfWake });
   }
-  if (device && gone.has(device.platform)) await claimDevice(deps, lane, device);
-  for (const [platform, { problem, fix }] of gone) {
-    const without = platform === WEB_PLATFORM ? 'its browser' : `its app on ${platform}`;
-    say(`lane ${lane.id} came back without ${without}: ${problem}\nto fix: ${fix}`);
+  if (device && (gone.has(device.platform) || !platforms.includes(device.platform))) await claimDevice(deps, lane, device);
+  for (const [platform, error] of gone) say(withoutApp(lane, platform, error));
+}
+
+/**
+ * After an `up` for one of the two on a parked lane's own row, its phone and its browser, brings back the other too. When
+ * that can't come back, the caller hears why and what to run, and keeps what its `up` brought up.
+ */
+export async function bringBackRest(deps: EnvDeps, lane: Lane, park: LanePark, say: Say, done: ProjectPlatform): Promise<void> {
+  const state = stateDir(deps.env);
+  const folder = wakeFolder(state, lane);
+  const stampOfWake = readUpRecord(laneDir(state, lane.id))?.appStamp;
+  for (const platform of ownToBringBack(deps, lane, park, say)) {
+    if (platform === done) continue;
+    try {
+      await up({ ...deps, cwd: folder }, { ...ofWake(folder), on: platform, stampOfWake });
+    } catch (error) {
+      if (error instanceof NoSuchApp) say(withoutApp(lane, platform, error));
+      else
+        say(
+          `lane ${lane.id} came back without ${platform}: ${whyNot(error)}\nto fix: ${CLI} up --platform ${platform}   (tries again; the rest of the lane is up)`,
+        );
+    }
   }
+}
+
+function withoutApp(lane: Lane, platform: ProjectPlatform, { problem, fix }: NoSuchApp): string {
+  const without = platform === WEB_PLATFORM ? 'its browser' : `its app on ${platform}`;
+  return `lane ${lane.id} came back without ${without}: ${problem}\nto fix: ${fix}`;
 }
 
 /** Brings back one phone or browser beside a lane's own, on the lane's servers, which run already. */
 async function bringBackNamed(deps: EnvDeps, lane: Pick<Lane, 'id' | 'worktree'>, name: string): Promise<void> {
   const folder = wakeFolder(stateDir(deps.env), lane);
-  await up(
-    { ...deps, cwd: folder },
-    { setup: false, cacheMode: 'use', waitMs: UP_WAIT_MS, worktree: folder, waking: true, on: name },
-  );
+  await up({ ...deps, cwd: folder }, { ...ofWake(folder), on: name });
 }
 
-const firstLine = (text: string) => text.split('\n')[0] ?? text;
-
 function whyNot(error: unknown): string {
-  if (error instanceof Refusal) return error.summary;
-  return firstLine(error instanceof Error ? error.message : String(error));
+  return error instanceof Refusal ? error.summary : firstLine(error);
 }
 
 /** What a call hears of a phone or browser of its lane that didn't come back, which leaves the rest of the lane up. */
@@ -162,34 +183,48 @@ function leftAway(lane: Lane, screen: LaneScreen, error: unknown): string {
   return `lane ${lane.id} came back without ${name}, which stays put away: ${whyNot(error)}\nto fix: ${fix}${CLI} up${namedOption(screen)}   (tries again; the rest of the lane is up)`;
 }
 
+/** The lane's first phone and first browser, the ones a call goes to that names none: its own, or without one the oldest beside. */
+function firstOfEach(screens: readonly LaneScreen[]): LaneScreen[] {
+  const first = (web: boolean) => screens.find(s => (s.platform === WEB_PLATFORM) === web);
+  return [first(false), first(true)].filter(s => s !== undefined);
+}
+
 /**
- * Brings back the phones and browsers beside the lane's own that were put away, all but `except`. None waits for room but
- * the lane's first phone, and one that can't come back stays put away and is said to: the lane goes on without it.
+ * Brings back the phones and browsers beside the lane's own that were put away, all but `except`. One that can't come back
+ * stays put away and is said to: the lane goes on without it. With `whole`, for a wake of the lane, its first phone and
+ * its first browser come back or the wake fails, as those on its own row do, unless the config has no app for them.
  */
-export async function bringBackBeside(deps: EnvDeps, lane: Lane, say: Say, except?: string): Promise<void> {
+export async function bringBackBeside(
+  deps: EnvDeps,
+  lane: Lane,
+  say: Say,
+  { except, whole = false }: { except?: string; whole?: boolean } = {},
+): Promise<void> {
   const state = stateDir(deps.env);
   const entry: LaneEntry = { stateDir: state, processes: deps.processes, clock: deps.clock };
   const registry = openRegistry(deps);
-  let away: LaneScreen[];
+  let screens: LaneScreen[];
   try {
-    away = registry
-      .screens(lane.id)
-      .filter(s => !s.own && s.name !== except && s.park !== null)
-      .filter(({ park }) => park?.state === 'parked' || deadHolder(park, deps.processes) !== null);
+    screens = registry.screens(lane.id);
   } finally {
     registry.close();
   }
-  for (const screen of away) {
+  const needed = whole ? firstOfEach(screens) : [];
+  for (const screen of screens) {
+    const { own, name, park } = screen;
+    if (own || name === except || park === null) continue;
+    if (park.state !== 'parked' && deadHolder(park, deps.processes) === null) continue;
     const handle = await takeLane(entry, screen.row);
     if (!handle) continue;
-    let failure: unknown = null;
     try {
-      await bringBackNamed(deps, lane, screen.name);
+      await bringBackNamed(deps, lane, name);
     } catch (error) {
-      failure = error;
+      settleWake(entry, handle, error);
+      if (needed.includes(screen) && !(error instanceof NoSuchApp)) throw error;
       say(leftAway(lane, screen, error));
+      continue;
     }
-    settleWake(entry, handle, failure);
+    settleWake(entry, handle, null);
   }
 }
 
@@ -202,6 +237,6 @@ export function upWaker(deps: EnvDeps): LaneWaker {
       return;
     }
     await bringBackOwn(deps, lane, park, say);
-    await bringBackBeside(deps, lane, say);
+    await bringBackBeside(deps, lane, say, { whole: true });
   };
 }

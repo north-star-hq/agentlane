@@ -1,5 +1,6 @@
 import { CLI } from '../name.ts';
 import { NoSuchApp, viewFor, type PlatformConfig, type ProjectConfig } from '../project/config.ts';
+import { WEB_PLATFORM } from '../project/schema.ts';
 import type { LaneScreen } from '../registry/screens.ts';
 import type { LaneInfo } from '../registry/types.ts';
 import { seenFrom, upOptionsFor } from './aim.ts';
@@ -48,11 +49,15 @@ export function goneFix(error: NoSuchApp, { name, own }: Pick<LaneScreen, 'name'
 
 /**
  * Every phone and browser `up` brought the lane up for and it still has, or should: its own first. One the lane's own row
- * should hold and doesn't is among them.
+ * should hold and doesn't is among them, but not a phone that agentlane 0.8.0 or earlier replaced there with one of the
+ * other platform, which it left in the record.
  */
 export function laneChecked(view: LaneView, record: UpRecord | null): Checked[] {
   const row = view.screens.find(s => s.own)?.row;
-  const own = ownPlatforms(record).map(platform => ({
+  const recorded = ownPlatforms(record);
+  const held = recorded.find(platform => platform === view.lane.device?.platform);
+  const kept = recorded.filter(platform => platform === WEB_PLATFORM || held === undefined || platform === held);
+  const own = kept.map(platform => ({
     name: platform,
     platform,
     app: null,

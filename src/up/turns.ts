@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { Clock } from '../clock.ts';
 import { tryLock, unlock } from '../driver/lock.ts';
 import type { ProcessIdentity, ProcessTable } from '../processes.ts';
+import type { ServiceSystem } from '../services/system.ts';
 
 const POLL_MS = 250;
 
@@ -10,6 +11,8 @@ const running = new Map<string, Promise<void>>();
 
 export interface TurnDeps {
   processes: ProcessTable;
+  /** Tells a process that was killed from one that runs, also while its parent hasn't collected it. */
+  system: Pick<ServiceSystem, 'running'>;
   clock: Clock;
   /** This process, or undefined when it can't be read, which leaves only this process's own calls to take turns. */
   me: ProcessIdentity | undefined;
@@ -38,12 +41,13 @@ export async function inTurn<T>(deps: TurnDeps, file: string, work: () => Promis
 }
 
 async function alone<T>(deps: TurnDeps, file: string, work: () => Promise<T>, onWait?: OnWait): Promise<T> {
-  const { processes, clock, me } = deps;
+  const { processes, system, clock, me } = deps;
+  const table: ProcessTable = { ...processes, startTimes: pids => system.running(pids) };
   if (!me) return work();
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const started = clock.now();
   for (;;) {
-    const attempt = tryLock(file, me, processes);
+    const attempt = tryLock(file, me, table);
     if (attempt.acquired) break;
     onWait?.(attempt.holder?.pid, clock.now() - started);
     await clock.sleep(POLL_MS);

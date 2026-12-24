@@ -3,11 +3,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { systemProcesses } from '../../src/processes.ts';
-import { readRegistryStatus, readScreens } from '../../src/registry/registry.ts';
+import { readRegistryStatus, readScreens, Registry } from '../../src/registry/registry.ts';
 import { findScreen, type LaneScreen } from '../../src/registry/screens.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import { laneDir, readOnRecord, readUpRecord, writeUpRecord } from '../../src/up/lane-files.ts';
+import type { Lane } from '../../src/registry/types.ts';
 import { up } from '../../src/up/up.ts';
+import { settleWake, takeLane } from '../../src/up/wake.ts';
 import type { FakeDevices } from '../support/fakes.ts';
 import { BUNDLE, CONFIG, failures, OPTIONS, parkIdle, registry, world, type World } from '../support/up-world.ts';
 
@@ -221,6 +223,22 @@ test('two ups at once in one lane bring up a phone each, and start the servers a
   );
 });
 
+/** What a wake by 0.8.0 of a lane it brought up for both leaves: the lane parked, with an iPhone in Android's place. */
+async function wakeAsBefore(w: World, lane: Lane): Promise<void> {
+  const { processes, ports, devices, clock } = w.deps();
+  const entry = { stateDir: w.state, processes, clock };
+  const handle = await takeLane(entry, lane);
+  assert.ok(handle);
+  const { owner, worktree, projectRoot } = lane;
+  const opened = Registry.open({ dir: w.state, processes, ports, devices, clock });
+  try {
+    await opened.claim({ owner, worktree, projectRoot, services: [], device: { platform: 'ios' }, waitMs: 0 });
+  } finally {
+    opened.close();
+  }
+  settleWake(entry, handle, new Error('the lane holds an iOS simulator, and up is running for android'));
+}
+
 const exec = (w: World, script: string) => call(w, 'exec', ['--', 'sh', '-c', script]);
 
 test('a parked lane comes back with both phones; one with no room stays put away, the call says so, and naming it tries again', async t => {
@@ -286,32 +304,37 @@ test('asking a parked iPhone lane for Android brings the iPhone back and adds An
   }
 });
 
-test('a lane 0.8.0 left up for both platforms with one phone wakes with that phone, and says how to add the other', async t => {
-  const w = world(t);
-  phones(w);
-  const { lane } = await up(w.deps(), { ...OPTIONS, platform: 'android' });
-  const dir = laneDir(w.state, lane.id);
-  const record = readUpRecord(dir);
-  assert.ok(record);
-  writeUpRecord(dir, { ...record, platforms: ['ios', 'android'] });
-  await parkIdle(w, lane.id);
+for (const tried of [false, true]) {
+  test(`a lane 0.8.0 left up for both platforms with one phone${tried ? ', and tried to wake,' : ''} wakes with that phone, and says how to add the other`, async t => {
+    const w = world(t);
+    phones(w);
+    const { lane } = await up(w.deps(), { ...OPTIONS, platform: 'android' });
+    const dir = laneDir(w.state, lane.id);
+    const record = readUpRecord(dir);
+    assert.ok(record);
+    writeUpRecord(dir, { ...record, platforms: ['ios', 'android'] });
+    const awake = await call(w, 'doctor');
+    assert.equal(awake.code, 0, awake.said);
+    await parkIdle(w, lane.id);
+    if (tried) await wakeAsBefore(w, lane);
 
-  const woken = await exec(w, 'echo "$AGENTLANE_PLATFORM" > platform.log');
-  assert.equal(woken.code, 0, woken.said);
-  assert.match(woken.said, /came back with android and without ios, .*\nto fix: .* up --platform ios/);
-  assert.equal(w.read('platform.log').trim(), 'android');
-  assert.deepEqual(
-    readScreens(w.state, lane.id).map(s => s.name),
-    ['android'],
-  );
-  await parkIdle(w, lane.id);
-  const later = await exec(w, 'true');
-  assert.equal(later.code, 0, later.said);
-  assert.doesNotMatch(later.said, /without ios/);
-  const both = await call(w, 'up', ['--platform', 'ios']);
-  assert.equal(both.code, 0, both.said);
-  assert.deepEqual(lines(w, 'data.log'), [`create ${lane.id}`]);
-});
+    const woken = await exec(w, 'echo "$AGENTLANE_PLATFORM" > platform.log');
+    assert.equal(woken.code, 0, woken.said);
+    assert.match(woken.said, /came back with android and without ios, .*\nto fix: .* up --platform ios/);
+    assert.equal(w.read('platform.log').trim(), 'android');
+    assert.deepEqual(
+      readScreens(w.state, lane.id).map(s => s.name),
+      ['android'],
+    );
+    await parkIdle(w, lane.id);
+    const later = await exec(w, 'true');
+    assert.equal(later.code, 0, later.said);
+    assert.doesNotMatch(later.said, /without ios/);
+    const both = await call(w, 'up', ['--platform', 'ios']);
+    assert.equal(both.code, 0, both.said);
+    assert.deepEqual(lines(w, 'data.log'), [`create ${lane.id}`]);
+  });
+}
 
 test('a phone given back stays away when the lane wakes, whatever was added since, and doctor never says to release the lane', async t => {
   const w = world(t);
