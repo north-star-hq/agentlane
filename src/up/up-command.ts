@@ -8,13 +8,11 @@ import { PROJECT_PLATFORMS, WEB_PLATFORM } from '../project/schema.ts';
 import { readScreens } from '../registry/registry.ts';
 import { notedTie, type LaneScreen } from '../registry/screens.ts';
 import type { LaneInfo } from '../registry/types.ts';
-import { namingOptions, upOptionsFor } from './aim.ts';
+import { namingOptions, upOptionsFor, type Known } from './aim.ts';
 import { configOf, laneDir, laneUpFor, readRowRecord, readUpRecord, wakeFolder } from './lane-files.ts';
 
 /** The row that holds a phone or browser: a lane's own, or one beside it. */
 type ScreenRow = Pick<LaneInfo, 'id' | 'worktree' | 'device'>;
-
-type Wanted = Pick<LaneScreen, 'name' | 'platform'>;
 
 /** Which of a row's two an `up` is for: a lane's own row can hold a phone and a browser. */
 export type RowPart = 'phone' | 'browser';
@@ -32,13 +30,13 @@ function isPart({ platform }: Pick<LaneScreen, 'platform'>, part: RowPart): bool
 }
 
 /** The phone or browser the row holds, or held when the lane has it no more. */
-function heldBy(stateDir: string, row: ScreenRow, part: RowPart): Wanted | undefined {
+function heldBy(stateDir: string, row: ScreenRow, part: RowPart): Known | undefined {
   const now = readScreens(stateDir, laneIdOf(stateDir, row)).find(s => s.row.id === row.id && isPart(s, part));
   if (now) return now;
   const tie = notedTie(stateDir, row.id);
   if (tie) return laneUpFor(readUpRecord(laneDir(stateDir, tie.lane))).find(up => up.name === tie.name);
   const platform = part === 'browser' ? WEB_PLATFORM : row.device?.platform;
-  return platform && { name: platform, platform };
+  return platform && { name: platform, platform, app: null };
 }
 
 function configIn(folder: string): PlatformConfig | null {
@@ -54,7 +52,7 @@ function configIn(folder: string): PlatformConfig | null {
  * What follows `up`, run in `folder`, to bring one of `wanted` up again in the lane, and no other: nothing where a plain
  * `up` does. Without a config that can be read, `up` works one out, which can be for an iPhone.
  */
-function optionsFor(folder: string, wanted: readonly Wanted[], screens: readonly LaneScreen[]): string {
+function optionsFor(folder: string, wanted: readonly Known[], screens: readonly LaneScreen[]): string {
   const config = configIn(folder);
   const options = wanted.map(one => {
     if (config) return upOptionsFor(config, one, screens);
@@ -64,7 +62,7 @@ function optionsFor(folder: string, wanted: readonly Wanted[], screens: readonly
 }
 
 /** The same for one a message is about, by its name in a lane whose calls need names. */
-function optionsForOne(folder: string, one: Wanted | undefined, screens: readonly LaneScreen[]): string {
+function optionsForOne(folder: string, one: Known | undefined, screens: readonly LaneScreen[]): string {
   if (one === undefined) return '';
   return needsNames(screens) ? namingOptions(configIn(folder), one, screens) : optionsFor(folder, [one], screens);
 }
@@ -120,6 +118,8 @@ export function upNamed(stateDir: string, lane: Pick<LaneInfo, 'id' | 'worktree'
   const one = there ?? laneUpFor(readUpRecord(laneDir(stateDir, lane.id))).find(up => up.name === name);
   const platform = one?.platform ?? PROJECT_PLATFORMS.find(p => p === name);
   const folder = wakeFolder(stateDir, there?.row ?? lane, platform);
-  const options = platform ? namingOptions(configIn(folder), { name, platform }, screens) : ` --on ${name}`;
+  const options = platform
+    ? namingOptions(configIn(folder), { name, platform, app: one?.app ?? null }, screens)
+    : ` --on ${name}`;
   return `${commandIn(folder)} up${options}`;
 }

@@ -20,7 +20,8 @@ export const SITE = {
   platforms: ['web'],
 };
 
-const LOGIN = JSON.stringify({
+/** A sign-in as the signin hook of a website leaves it. */
+export const LOGIN = JSON.stringify({
   cookies: [
     { name: 'sid', value: 'x', domain: 'localhost', path: '/', expires: -1, httpOnly: true, secure: false, sameSite: 'Lax' },
   ],

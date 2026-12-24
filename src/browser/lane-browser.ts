@@ -7,7 +7,7 @@ import type { ProjectConfig } from '../project/config.ts';
 import { loadLaneConfig } from '../project/config.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
 import { seenFrom } from '../up/aim.ts';
-import { configOf, laneDir, readRowRecord } from '../up/lane-files.ts';
+import { configOf, laneDir, readOnRecord, readRowRecord } from '../up/lane-files.ts';
 import { readBeside, readLane, readTie, type Registry } from '../registry/registry.ts';
 import { upForRow } from '../up/up-command.ts';
 import type { ClaimedBrowser, LaneInfo, EndedBrowser } from '../registry/types.ts';
@@ -61,11 +61,11 @@ function marksOf(stateDir: string, lane: string, session: string): BrowserMarks 
  * The name of the browser on a lane's row, in a lane where it has a sign-in of its own to keep: every one beside the
  * lane's own, and the lane's own once another is beside it. Null for a lane's only browser.
  */
-function amongOthers(stateDir: string, row: string): Pick<BrowserSetting, 'on' | 'beside'> {
+function amongOthers(stateDir: string, row: string): Pick<BrowserSetting, 'on' | 'beside' | 'app'> {
   const tie = readTie(stateDir, row);
-  if (tie) return { on: tie.name, beside: true };
+  if (tie) return { on: tie.name, beside: true, app: readOnRecord(laneDir(stateDir, row))?.appName ?? null };
   const others = readBeside(stateDir, row).some(s => s.platform === WEB_PLATFORM);
-  return { on: others ? WEB_PLATFORM : null, beside: false };
+  return { on: others ? WEB_PLATFORM : null, beside: false, app: null };
 }
 
 /** Installs the lane's driver if it must, writes its wrapper and settings, and returns its variables and control. */

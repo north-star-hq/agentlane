@@ -25,7 +25,7 @@ import {
 } from '../devices/variant.ts';
 import { CLI } from '../name.ts';
 import type { MobileConfig, ProjectConfig, ProjectPlatform, ServiceConfig, SharedServiceConfig } from '../project/config.ts';
-import { asMobile } from '../project/config.ts';
+import { asMobile, isOthersBundler } from '../project/config.ts';
 import type { OwnerState } from '../registry/owner.ts';
 import { AGENTS, describeOwner, describeState } from '../registry/owner.ts';
 import { formatTime, listed } from '../registry/format.ts';
@@ -567,6 +567,11 @@ function givenBackCheck(lane: LaneInfo, givenBack: NonNullable<DoctorInput['give
   };
 }
 
+/** The phone whose app loads from `service`, whose own `up` starts it. */
+function loadingFrom(checked: readonly Checked[], { name }: ServiceConfig): Checked | undefined {
+  return checked.find(({ config }) => !('problem' in config) && config.app?.bundler === name);
+}
+
 export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<DoctorReport> {
   const { config, lane, checked } = input;
   const checks: DoctorCheck[] = [configCheck(input)];
@@ -581,7 +586,8 @@ export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<Docto
     return finish(lane, checks);
   }
   if (!config || !lane || input.lacking) return finish(lane, checks);
-  const up = checked[0]?.up ?? UP;
+  const usual = checked.find(c => !('problem' in c.config)) ?? checked[0];
+  const up = usual?.up ?? UP;
   const needs = input.needs ?? { ...config, others: [] };
   checks.push(...resourceChecks(config, needs, lane, up));
   checks.push(...(await sharedChecks(deps, config, needs, lane, input.readyEnv ?? {}, up)));
@@ -591,7 +597,12 @@ export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<Docto
   const found: { name: string; found: Found }[] = [];
   for (const one of checked) found.push({ name: one.name, found: await checksOf(deps, one) });
   checks.push(...found.flatMap(f => told(f.name, f.found.before)));
-  const services = await serviceChecks(deps, input.services, lane, up);
+  const services: DoctorCheck[] = [];
+  for (const service of input.services) {
+    const user =
+      usual && 'apps' in usual.config && isOthersBundler(usual.config, service.name) ? loadingFrom(checked, service) : null;
+    services.push(...(await serviceChecks(deps, [service], lane, user?.up ?? up)));
+  }
   checks.push(...services);
   for (const { lacks = [], name, up: again } of checked) {
     const lacking = await serviceChecks(deps, lacks, lane, again);

@@ -101,6 +101,7 @@ function mayReadElsewhere(cwd: string, env: NodeJS.ProcessEnv): boolean {
 const FOLDER_OPTION = '--worktree';
 const ON_OPTION = '--on';
 const PLATFORM_OPTION = '--platform';
+const APP_OPTION = '--app';
 
 /** The call's own options, without those of a command it runs. */
 function options([, ...rest]: readonly string[]): readonly string[] {
@@ -307,7 +308,8 @@ export function upAgain(): string {
   const [command, ...args] = started?.args ?? [];
   const one = calls.getStore()?.among;
   if (one) {
-    const rest = [FOLDER_OPTION, PLATFORM_OPTION, ON_OPTION].reduce<string[]>(withoutOption, command === 'up' ? args : []);
+    const own = [FOLDER_OPTION, PLATFORM_OPTION, ON_OPTION, APP_OPTION];
+    const rest = own.reduce<string[]>(withoutOption, command === 'up' ? args : []);
     return [CLI, 'up', ...[...one, ...rest].map(shellQuote)].join(' ');
   }
   const given =

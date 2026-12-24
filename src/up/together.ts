@@ -21,10 +21,13 @@ import { bringBackBeside, bringBackOwn, failWith } from './waker.ts';
 export interface UpTarget {
   platform?: ProjectPlatform | undefined;
   on?: string | undefined;
+  /** Which of the config's `apps` it is for; absent where its name or platform says so. */
+  app?: string | undefined;
 }
 
-function optionsOf({ platform, on }: UpTarget): string[] {
-  return [...(platform === undefined ? [] : ['--platform', platform]), ...(on === undefined ? [] : ['--on', on])];
+function optionsOf({ platform, on, app }: UpTarget): string[] {
+  const given = { '--platform': platform, '--on': on, '--app': app };
+  return Object.entries(given).flatMap(([option, value]) => (value === undefined ? [] : [option, value]));
 }
 
 /** The caller's lane as an `up` for several finds it. */
@@ -75,17 +78,19 @@ function wakerFor(deps: EnvDeps, names: readonly string[]): LaneWaker {
   };
 }
 
-/** Brings the caller's lane back when it is parked, with all it had, once `check` has passed what it has. */
+/**
+ * Brings the caller's lane back when it is parked, with all it had, once `check` has passed what it has and said which of
+ * it, by name, the `up`s are for.
+ */
 async function wakeLane(
   deps: EnvDeps,
   start: string,
-  names: readonly string[],
-  check: (screens: readonly LaneScreen[]) => void,
+  check: (screens: readonly LaneScreen[]) => readonly string[],
 ): Promise<Found> {
   const found = await onRegistry(deps, start, async (registry, owner, worktree) => {
     const lane = registry.takeBack(owner, worktree);
     const screens = lane ? registry.screens(lane.id) : [];
-    check(screens);
+    const names = check(screens);
     if (!lane) return { held: false, failure: null };
     const { processes, clock } = deps;
     recordCall(registry.dir, lane, clock.now());
@@ -117,11 +122,13 @@ export async function upTogether<T>(
   deps: EnvDeps,
   options: Omit<UpOptions, 'platform' | 'on' | 'app'>,
   targets: readonly UpTarget[],
-  end: (target: UpTarget, run: () => Promise<UpResult>) => Promise<T>,
+  end: (target: UpTarget & { name?: string | undefined }, run: () => Promise<UpResult>) => Promise<T>,
 ): Promise<T[]> {
   const start = options.worktree ?? deps.cwd;
   const known = findProjectConfig(start) !== null;
   let found: Found = { held: true, failure: null };
+  /** The names they go by, as the lane is now. */
+  let names: string[] = [];
   const { deviceType: asked } = options;
   const refuseType = (platformOf: (target: UpTarget) => ProjectPlatform | undefined) => {
     if (asked === undefined) return;
@@ -131,23 +138,25 @@ export async function upTogether<T>(
   refuseType(({ platform }) => platform);
   if (known) {
     const located = locateConfig(start);
-    const names = targets.flatMap(({ on, platform }) => on ?? platform ?? []);
-    found = await wakeLane(deps, start, names, screens => {
+    found = await wakeLane(deps, start, screens => {
       const aims = new Map(targets.map(target => [target, aimUp(located, target, screens)]));
       refuseType(target => aims.get(target)?.config.platform);
       for (const aim of asked === undefined ? [] : aims.values()) {
         const { platform } = aim.config;
         withType(aim, platform === WEB_PLATFORM ? undefined : deps.devices[platform], { asked });
       }
+      names = [...aims.values()].map(aim => aim.name);
+      return names;
     });
   }
   const { held, failure } = found;
   const turns = setupTurns(targets.length);
   const ends = await sideBySide(
     targets.map((target, at) => (next: () => void) => {
+      const name = names.indexOf(names[at] ?? '') === at ? names[at] : undefined;
       const begun = known ? { placed: next, waits: next } : {};
       const run = () => (failure ? Promise.reject(failure) : up(deps, { ...options, ...target, ...begun, among: turns[at] }));
-      return oneUp(optionsOf(target), () => end(target, run));
+      return oneUp(optionsOf(target), () => end({ ...target, name }, run));
     }),
   );
   if (!held) {

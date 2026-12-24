@@ -149,8 +149,8 @@ export async function restart(deps: EnvDeps, names: readonly string[], worktree?
         const runsHere = other?.platforms?.some(p => platforms.includes(p)) ?? true;
         if (other && runsHere) {
           throw new UsageError(
-            `'${name}' is the bundler of ${listed(users)}, and lane ${lane.id} was not brought up for ${users.length === 1 ? 'it' : 'them'}`,
-            restartOwn,
+            `'${name}' is the bundler of ${listed(users)}, and lane ${lane.id} has no phone up for ${users.length === 1 ? 'it' : 'them'}`,
+            `${restartOwn}; or ${CLI} up --on ${users[0] ?? ''}   (opens ${users[0] ?? ''}, and starts ${name})`,
           );
         }
         throw new UsageError(
