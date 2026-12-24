@@ -52,6 +52,7 @@ From then on say which one you mean: `--on <name>` on `look`, `run`, `screenshot
 - `look --on all` reads every screen at once, and `look --on buyer --wait-for "Accepted"` answers when the other side's action arrives. That is the proof that it arrived live; a reload would hide that it didn't.
 - `run <flow> --on ios,android` and `exec --on ios,android -- <command>` do the same on each at the same time. The data is shared, so give each its own test user (`--env ios:EMAIL=...`), and run tests that reset the data one after the other.
 - When an answer says a phone lost its data or came back at the start, sign in there again before you go on. Your steps from before are gone from that phone.
+- A lane can come back from parking without a phone, when the Mac has no room for it. `status` shows it as `not up`. Run the `up` the answer prints to get it back, or `release --on` it to go on without.
 
 `release --on seller` gives one back, and `release` ends them all. An Android emulator you won't need for a while holds several GB: `park --on android` frees them, and the next call that names it brings it back, in about half a minute, usually on the same screen.
 
@@ -71,7 +72,7 @@ Orchestrators name the folder each agent works in, and the agent runs `up` there
 
 A project's run skill (`.agents/skills/run/SKILL.md`, which the toolkit's `init` mirrors into `.claude/skills/run/` for Claude Code) is read cold, mid-task, by an agent that has never seen the app, in whichever agent the reader works. With the repo's real commands and handles, each toolkit command written as `node_modules/.bin/agentlane …` from the project root, for each app the project has, it covers:
 
-- **Launch:** in a fresh worktree, the project's install command first, since `node_modules/.bin/agentlane` exists only after it; then `node_modules/.bin/agentlane up` (with `--platform` where there are several apps) and anything the project adds (a sign-in seam, seed data), how to tell it's ready, and `release`.
+- **Launch:** in a fresh worktree, the project's install command first, since `node_modules/.bin/agentlane` exists only after it; then `node_modules/.bin/agentlane up` (with `--platform`, or `--on <app>`, where there are several apps) and anything the project adds (a sign-in seam, seed data), how to tell it's ready, and `release`.
 - **Doctor:** `node_modules/.bin/agentlane doctor`, plus any check only the project knows (the right account, a feature flag).
 - **Drive:** how to act on the app the way a user does, preferring stable handles (testIDs, accessible names and roles, routes, deep links) over coordinates and refs.
 - **Evidence:** what proves a behavior, how to run that proof, and where its files land.
