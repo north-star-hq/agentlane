@@ -1219,8 +1219,9 @@ function describeSignIn(
 
 /**
  * Has the app on a phone start with no data but its own. What is on a pool device may be another lane's, or that of another
- * of the lane's people, signed in as somebody. A lane's only phone, as long as it has had no other, takes its device as it
- * is. While the data is cleared the phone can't be given back, and it is left alone once the lane has lost it all the same.
+ * of the lane's people, signed in as somebody. A lane's only phone, as long as it has had no other, is cleared only on a
+ * device the pool has just given it: the one it has held all along may have been signed in under an earlier agentlane, which
+ * kept no note of that. While the data is cleared the phone can't be given back, and it is left alone once the lane has lost it all the same.
  * That it was cleared stays noted until an `up` ends ready; `returning` says whether the phone had an app of its own before.
  * Returns whether it cleared any.
  */
@@ -2381,7 +2382,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
                   const previous = await noting(placed.lane)(() => Promise.resolve(noteStarting(placed)));
                   const got = before?.device?.id !== placed.row.device?.id;
                   const clears = company || (paired && got);
-                  if (mobile && clears && registry.dataOn(placed.row.id).of === "another's") {
+                  if (mobile && (clears || got) && registry.dataOn(placed.row.id).of === "another's") {
                     changeDataNote(laneDir(state, placed.row.id), note => ({ ...note, owed: true }));
                   }
                   return { ...placed, company: clears, previous };

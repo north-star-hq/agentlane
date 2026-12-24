@@ -1293,8 +1293,9 @@ export class Registry {
             const boots = request.boot === true || held.platform === 'android';
             const work = held.platform === request.device.platform ? request.device : {};
             await this.ready(held, work, boots, result.lane, result.created, caller, me, keeper, progress);
-            if (result.given && request.device.settlesData !== true) {
-              this.settleData(result.lane, request.device, progress.made === device?.name);
+            const isNew = progress.made === device?.name;
+            if (result.given && (request.device.settlesData !== true || (isNew && request.device.clears !== true))) {
+              this.settleData(result.lane, request.device, isNew);
             }
           }
           const { notes, found, replacedDriver } = progress;
