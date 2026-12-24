@@ -13,6 +13,7 @@ import { laneDir } from '../../src/up/lane-files.ts';
 import { readRuns } from '../../src/up/runs.ts';
 import { up } from '../../src/up/up.ts';
 import type { ExecRunPlan } from '../support/exec-runner.ts';
+import { untilGate } from '../support/fakes.ts';
 import { pidsIn, signalGroupOf } from '../support/signals.ts';
 import { alive, CONFIG, failures, listener, OPTIONS, parkIdle, registry, until, world, type World } from '../support/up-world.ts';
 
@@ -308,6 +309,21 @@ test('exec keeps the network of the phone it named, and of each it could reach w
   adb.reverseRules.clear();
   await exec('--on', 'ios', '--', 'true');
   assert.equal(adb.reverseRules.size, 0, 'a command for the iPhone changed the Android phone');
+
+  const duringOne = async (tag: string, during: () => void | Promise<unknown>) => {
+    await exec('--on', 'android', '--', 'true');
+    const running = exec('--on', 'android', '--', 'sh', '-c', `touch at-${tag}; ${untilGate(`go-${tag}`)}`);
+    await until(() => fs.existsSync(path.join(w.project, `at-${tag}`)), 20_000);
+    await during();
+    adb.reverseRules.clear();
+    fs.writeFileSync(path.join(w.project, `go-${tag}`), '');
+    return running;
+  };
+  await duringOne('reset', () => undefined);
+  assert.deepEqual(adb.reverseRules, rules, 'rules lost while the command ran stayed lost');
+  const given = await duringOne('released', () => registry(w, 'release', ['--on', 'android']));
+  assert.equal(given.code, 0, given.said);
+  assert.equal(adb.reverseRules.size, 0, 'exec set rules on an emulator the lane gave back');
 });
 
 test("another worktree's server stops the command for every name, and nothing runs", LIMIT, async t => {
