@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,11 +8,11 @@ import type { Clock } from '../clock.ts';
 import { systemClock } from '../clock.ts';
 import type { BackendDevice, DeviceBackend, DeviceSpec, DeviceTemplate, Platform } from '../devices/backend.ts';
 import { DEVICE_NOUN, TemplateUnfit } from '../devices/backend.ts';
-import { readHolder, tryLock, unlock } from '../driver/lock.ts';
+import { liveHolder, readHolder, tryLock, unlock } from '../driver/lock.ts';
 import { CLI, TOOL } from '../name.ts';
 import { commandIn } from '../printed.ts';
 import type { ProcessIdentity, ProcessTable } from '../processes.ts';
-import { ownIdentity } from '../processes.ts';
+import { identityOf, ownIdentity } from '../processes.ts';
 import type { RegistryConfig } from './config.ts';
 import {
   consolePortOf,
@@ -23,6 +24,7 @@ import {
   loadConfig,
   poolCap,
 } from './config.ts';
+import { endingBy } from './ending.ts';
 import { formatAge, formatTime } from './format.ts';
 import type { DeviceLease, DeviceWork, LeaseOutcome } from './leases.ts';
 import {
@@ -226,9 +228,9 @@ export interface RegistryOptions {
   /**
    * Called when a claim that will wait for a pool device begins to, and again whenever what it waits on changes; a
    * claim that gives up at once, with no time left to wait, is not called. Called once more when the lane's emulator is
-   * taking a while to boot.
+   * taking a while to boot. A call that waits TURN_SAY_MS for another at the same phone or browser says so once.
    */
-  onWait?: (wait: PoolWait | SlowBoot) => void;
+  onWait?: (wait: PoolWait | SlowBoot | TurnWait) => void;
 }
 
 /** What a claim waiting for a pool device waits on: who holds the pool, and the pool's counts. */
@@ -245,9 +247,15 @@ export interface SlowBoot {
   slowBoot: string;
 }
 
-/** The lines a claim prints when it begins to wait for a pool device, or finds that its emulator is slow to boot. */
-export function describeWait(wait: PoolWait | SlowBoot): string {
+/** What a call says of another call it waits for, which is at the same phone or browser of its lane. */
+export interface TurnWait {
+  turn: string;
+}
+
+/** The lines a call prints when it begins to wait for a pool device or another call, or finds its emulator slow to boot. */
+export function describeWait(wait: PoolWait | SlowBoot | TurnWait): string {
   if ('slowBoot' in wait) return wait.slowBoot;
+  if ('turn' in wait) return wait.turn;
   const ahead = wait.queuedAhead;
   const why =
     ahead > 0
@@ -463,18 +471,13 @@ const NOUN: Readonly<Record<Platform, string>> = { ios: 'simulator', android: 'e
 /** The phone a call asked for by name was put away after the call looked, so it has to be brought back first. */
 class PutAwayMeanwhile extends Error {}
 
-/** Another call is putting the phone or browser away, or bringing it back. */
-class PhoneBusy extends Refusal {}
+/** Another call is putting the phone or browser away, or bringing it back; `wait` says so to a call that waits for it. */
+class PhoneBusy extends Refusal {
+  readonly wait: string;
 
-/** A release ended nothing, since lane `lane` got `screens` after the caller cleaned up the others: clean these up too. */
-export class AddedMeanwhile extends Error {
-  readonly lane: string;
-  readonly screens: readonly LaneScreen[];
-
-  constructor(lane: string, screens: readonly LaneScreen[]) {
-    super(`lane ${lane} got ${screens.map(s => s.name).join(', ')} while it was being released`);
-    this.lane = lane;
-    this.screens = screens;
+  constructor(wait: string, ...refusal: ConstructorParameters<typeof Refusal>) {
+    super(...refusal);
+    this.wait = wait;
   }
 }
 
@@ -528,12 +531,84 @@ const DEFAULT_LOCK_WAIT_MS = 120_000;
 /** How long a call that adds or gives back a phone or browser waits on another at the same one, and how often it looks. */
 const TURN_WAIT_MS = 10 * 60_000;
 const TURN_POLL_MS = 200;
+/** How long such a call waits before it says what it waits for. */
+const TURN_SAY_MS = 2000;
+const TURN_FILE = /^adding-(.+)\.lock$/;
 
 const unsettled = new Map<string, Settlement[]>();
 /** What the claims under way in this process have taken, by registry and process identity as `processKey` writes them. */
 const claimsUnderWay = new Map<string, Set<Taken>>();
 /** The locks calls of this process hold in `inTurn`, by file and process identity: a lock file lets its own process in. */
 const turnsHere = new Set<string>();
+
+/** A turn of `inTurn` while its work runs, and the last call made inside it at the same phone or browser. */
+interface Turn {
+  open: boolean;
+  last: Promise<unknown>;
+}
+
+/** The turns the call that is running has, by the keys of `turnsHere`. */
+const turnsOfCall = new AsyncLocalStorage<ReadonlyMap<string, Turn>>();
+
+async function withTurn<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const turn: Turn = { open: true, last: Promise.resolve() };
+  try {
+    return await turnsOfCall.run(new Map([...(turnsOfCall.getStore() ?? []), [key, turn]]), work);
+  } finally {
+    turn.open = false;
+    await turn.last;
+  }
+}
+
+function turnKey(file: string, me: ProcessIdentity): string {
+  return `${file}\0${String(me.pid)}\0${me.start}`;
+}
+
+/** Hands `say` the first line it is given once TURN_SAY_MS have passed, and none after it. */
+function sayOnce(say: (wait: TurnWait) => void): (line: string) => void {
+  const began = Date.now();
+  let said = false;
+  return line => {
+    if (said || Date.now() - began < TURN_SAY_MS) return;
+    said = true;
+    say({ turn: line });
+  };
+}
+
+/**
+ * Waits until no call is adding a phone or browser to lane `laneId` or giving one back, once `noteEnding` keeps another
+ * from beginning. Returns a line for each it stopped waiting for after TURN_WAIT_MS.
+ */
+export async function untilTurnsEnd(
+  dir: string,
+  laneId: string,
+  processes: ProcessTable,
+  onWait: (wait: TurnWait) => void = () => undefined,
+): Promise<string[]> {
+  const folder = path.join(lanesRoot(dir), laneId);
+  const me = identityOf(processes, process.pid);
+  const until = Date.now() + TURN_WAIT_MS;
+  const say = sayOnce(onWait);
+  for (;;) {
+    const at = (fs.existsSync(folder) ? fs.readdirSync(folder) : []).flatMap(found => {
+      const file = path.join(folder, found);
+      const name = TURN_FILE.exec(found)?.[1];
+      if (name === undefined || (me && turnsOfCall.getStore()?.get(turnKey(file, me))?.open)) return [];
+      const holder = liveHolder(file, processes);
+      return holder ? [{ name, pid: String(holder.pid) }] : [];
+    });
+    const [first] = at;
+    if (!first) return [];
+    if (Date.now() >= until) {
+      return at.map(
+        ({ name, pid }) =>
+          `pid ${pid} was still adding or giving back ${name} after ${formatAge(TURN_WAIT_MS)}, so it was cleaned up under that call`,
+      );
+    }
+    say(`waiting for pid ${first.pid}, which is adding or giving back ${first.name} of lane ${laneId}, before the lane ends`);
+    await new Promise(resolve => setTimeout(resolve, TURN_POLL_MS));
+  }
+}
 
 const unreadableKeepers = new WeakSet<ProcessTable>();
 
@@ -548,7 +623,7 @@ export class Registry {
   private readonly pollMs: number;
   private readonly onStep: (step: Step) => void;
   private readonly sweepSoon: (() => void) | null;
-  private readonly onWait: (wait: PoolWait | SlowBoot) => void;
+  private readonly onWait: (wait: PoolWait | SlowBoot | TurnWait) => void;
   private selfIdentity: ProcessIdentity | undefined;
   private keeperIdentity: ProcessIdentity | null | undefined;
 
@@ -832,7 +907,8 @@ export class Registry {
    * holds the room. A refusal changes nothing. Refused too are a name the lane has for another platform or twice, and a
    * `strict` request for another type than the phone of that name. A second call for the same name waits until the first
    * has its phone ready, and any call waits while another gives that phone back, puts it away or brings it back, for up to
-   * TURN_WAIT_MS each. Calls for different names run side by side, also in one process.
+   * TURN_WAIT_MS each. Calls for different names run side by side, also in one process. Refused at once while the whole
+   * lane is being ended.
    */
   async addScreen(ref: LaneRef, request: ScreenRequest): Promise<ScreenOutcome> {
     const platform: ProjectPlatform = request.device ? request.device.platform : 'web';
@@ -840,12 +916,14 @@ export class Registry {
     checkName(name, platform);
     const lane = this.laneRefOf(ref);
     const until = Date.now() + TURN_WAIT_MS;
+    const say = sayOnce(this.onWait);
     for (;;) {
       try {
-        const added = await this.inTurn(lane.id, name, () => this.addOnce(lane, request, platform));
+        const added = await this.inTurn(lane.id, name, () => this.addOnce(lane, request, platform), say);
         if (added) return added;
       } catch (error) {
         if (!(error instanceof PhoneBusy) || Date.now() >= until) throw error;
+        say(error.wait);
         await new Promise(resolve => setTimeout(resolve, TURN_POLL_MS));
       }
     }
@@ -930,10 +1008,12 @@ export class Registry {
 
   private rowBusy(name: string, lane: string, park: LanePark, worktree: string): PhoneBusy {
     const doing = park.state === 'waking' ? 'brought back' : 'put away';
+    const pid = String(park.holder?.pid ?? 'unknown');
     return new PhoneBusy(
+      `waiting for pid ${pid}: ${name} of lane ${lane} is being ${doing}`,
       'lane-busy',
       `${name} of lane ${lane} is being ${doing} by another call; nothing was changed`,
-      [{ who: `pid ${String(park.holder?.pid ?? 'unknown')}`, folder: worktree, since: formatTime(park.since) }],
+      [{ who: `pid ${pid}`, folder: worktree, since: formatTime(park.since) }],
       [`${CLI} status   (${name}, and the process at it; run the same command again once it is done)`],
     );
   }
@@ -941,25 +1021,62 @@ export class Registry {
   /**
    * Runs `work`, which adds or gives back `name` of lane `laneId`, once no other call is at the same name, in this process
    * or another: so two calls make one phone, and none gives back what another is still preparing. A process that ended
-   * partway holds nobody up. Refused after TURN_WAIT_MS, with nothing changed.
+   * partway holds nobody up. A call made inside `work` at the same name has the turn already, and those made there at once
+   * go one after the other. Refused after TURN_WAIT_MS, and at once while the whole lane is being ended, with nothing
+   * changed. `say` takes what it waits for.
    */
-  async inTurn<T>(laneId: string, name: string, work: () => Promise<T>): Promise<T> {
+  async inTurn<T>(laneId: string, name: string, work: () => Promise<T>, say = sayOnce(this.onWait)): Promise<T> {
     const me = this.self();
     const file = path.join(lanesRoot(this.dir), laneId, `adding-${name}.lock`);
-    const key = `${file}\0${String(me.pid)}\0${me.start}`;
+    const key = turnKey(file, me);
+    this.refuseEnding(laneId);
+    const outer = turnsOfCall.getStore()?.get(key);
+    if (outer?.open) {
+      const mine = outer.last.then(() => withTurn(key, work));
+      outer.last = mine.catch(() => undefined);
+      return mine;
+    }
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     const until = Date.now() + TURN_WAIT_MS;
     while (turnsHere.has(key) || !tryLock(file, me, this.processes).acquired) {
       if (Date.now() >= until) throw this.stillAtIt(laneId, name, file);
+      const pid = readHolder(file)?.pid;
+      if (pid !== undefined) say(`waiting for pid ${String(pid)}, which is adding or giving back ${name} of lane ${laneId}`);
       await new Promise(resolve => setTimeout(resolve, TURN_POLL_MS));
+      this.refuseEnding(laneId);
     }
     turnsHere.add(key);
     try {
-      return await work();
+      this.refuseEnding(laneId);
+      return await withTurn(key, work);
     } finally {
       turnsHere.delete(key);
       unlock(file, me);
     }
+  }
+
+  /**
+   * Refuses while a process ends the whole lane. That process notes it before it looks for calls that hold a turn, and a
+   * call looks here once it holds one: so each either is waited for, or changes nothing.
+   */
+  private refuseEnding(laneId: string): void {
+    const ending = endingBy(path.join(lanesRoot(this.dir), laneId), { running: pids => this.processes.startTimes(pids) });
+    const row = ending ? this.store.db.prepare('SELECT worktree FROM claims WHERE id = ?').get(laneId) : undefined;
+    if (!ending || !row) return;
+    const worktree = text(row, 'worktree');
+    throw new Refusal(
+      'lane-busy',
+      `lane ${laneId} is being ended by another call, with every phone and browser it has; nothing was changed`,
+      [
+        {
+          who: `pid ${String(ending.by.pid)}`,
+          folder: worktree,
+          since: formatTime(ending.since),
+          detail: 'it is ending the lane',
+        },
+      ],
+      [`${commandIn(worktree)} up   (again once it has ended; it claims a new lane)`],
+    );
   }
 
   private stillAtIt(laneId: string, name: string, file: string): Refusal {
@@ -2569,24 +2686,15 @@ export class Registry {
     if (needed.length > 0 && !laneActive(readPark(db, laneId))) markNeedsUnneeded(db, needed, this.clock.now());
   }
 
-  /**
-   * Ends `rows`, each lane's with every row beside its own, and leases their phones to this process to shut down. With
-   * `undone`, as `heldAs` tells what the caller has cleaned up, it ends nothing while a lane has a phone or browser
-   * besides its own that is not among them, as one added meanwhile: see `AddedMeanwhile`.
-   */
+  /** Ends `rows`, each lane's with every row beside its own, and leases their phones to this process to shut down. */
   private endAndLease(
     rows: readonly Row[],
     reason: EndReason,
     by: Caller,
     me: ProcessIdentity,
     keeper: ProcessIdentity | null,
-    undone?: ReadonlySet<string>,
   ): { ended: EndedLane[]; leases: DeviceLease[] } {
     const db = this.store.db;
-    for (const lane of undone ? rows.map(row => text(row, 'id')) : []) {
-      const added = screensOf(db, lane).filter(s => !s.own && undone?.has(heldAs(s)) !== true);
-      if (added.length > 0) throw new AddedMeanwhile(lane, added);
-    }
     const now = this.clock.now();
     const leases: DeviceLease[] = [];
     const endRow = (row: Row): EndedLane => {
@@ -3133,8 +3241,8 @@ export class Registry {
     return ended;
   }
 
-  /** Ends the owner's lane in `worktree`, or every lane it has when null; `undone` as for `endAndLease`. */
-  releaseOwn(owner: Owner, worktree: string | null, notes: string[] = [], undone?: ReadonlySet<string>): EndedLane[] {
+  /** Ends the owner's lane in `worktree`, or every lane it has when null. */
+  releaseOwn(owner: Owner, worktree: string | null, notes: string[] = []): EndedLane[] {
     const caller = this.caller(owner, worktree ?? '');
     return this.releasing(
       notes,
@@ -3145,12 +3253,12 @@ export class Registry {
           worktree === null
             ? db.prepare('SELECT * FROM claims WHERE owner_key = ? ORDER BY created_at').all(caller.key)
             : db.prepare('SELECT * FROM claims WHERE owner_key = ? AND worktree = ?').all(caller.key, worktree);
-        return this.endAndLease(rows, 'released', caller, me, keeper, undone);
+        return this.endAndLease(rows, 'released', caller, me, keeper);
       },
     );
   }
 
-  releaseById(id: string, by: Owner, force: boolean, notes: string[] = [], undone?: ReadonlySet<string>): EndedLane {
+  releaseById(id: string, by: Owner, force: boolean, notes: string[] = []): EndedLane {
     const caller = this.caller(by, '');
     const [ended] = this.releasing(
       notes,
@@ -3161,10 +3269,10 @@ export class Registry {
         const tie = tieOf(this.store.db, id);
         if (tie) throw this.notALane(id, tie, row);
         caller.worktree = text(row, 'worktree');
-        if (text(row, 'owner_key') === caller.key) return this.endAndLease([row], 'released', caller, me, keeper, undone);
+        if (text(row, 'owner_key') === caller.key) return this.endAndLease([row], 'released', caller, me, keeper);
         const state = ownerState(this.verdictFor(row, verdicts), worktreeState(text(row, 'worktree')));
-        if (isProven(state)) return this.endAndLease([row], state, caller, me, keeper, undone);
-        if (force) return this.endAndLease([row], 'forced', caller, me, keeper, undone);
+        if (isProven(state)) return this.endAndLease([row], state, caller, me, keeper);
+        if (force) return this.endAndLease([row], 'forced', caller, me, keeper);
         const now = this.clock.now();
         const forced = `${CLI} release --lane ${id} --force`;
         if (state === 'cant-tell') {

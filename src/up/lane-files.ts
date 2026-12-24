@@ -15,6 +15,8 @@ import { notedTie } from '../registry/screens.ts';
 import type { ServiceSystem } from '../services/system.ts';
 import { HISTORY_KEEP_MS } from '../registry/registry.ts';
 
+export { isEnding, noteEnding } from '../registry/ending.ts';
+
 export const LANE_FILES_KEEP_MS = HISTORY_KEEP_MS;
 
 export interface UpRecord {
@@ -144,26 +146,6 @@ export function lastUpFailed(record: UpRecord, platform: ProjectPlatform, system
 /** Whether a process an `up` noted runs; one that was killed doesn't, also while its parent hasn't collected it. */
 export function stillRuns(system: Pick<ServiceSystem, 'running'>, { pid, start }: ProcessIdentity): boolean {
   return system.running([pid])?.get(pid) === start;
-}
-
-const endingFile = (dir: string) => path.join(dir, 'ending.json');
-
-/** Notes that `by` has begun to end the lane of this folder, whose processes it stops before the lane itself goes. */
-export function noteEnding(dir: string, by: ProcessIdentity | undefined): void {
-  try {
-    if (by) fs.writeFileSync(endingFile(dir), JSON.stringify(by), { mode: 0o600 });
-  } catch {
-    return;
-  }
-}
-
-/** Whether a process that began to end the lane of this folder is still at it. */
-export function isEnding(dir: string, system: Pick<ServiceSystem, 'running'>): boolean {
-  try {
-    return stillRuns(system, JSON.parse(fs.readFileSync(endingFile(dir), 'utf8')) as ProcessIdentity);
-  } catch {
-    return false;
-  }
 }
 
 /** What tells a build apart from another written to the same path: its size and latest change. */

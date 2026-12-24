@@ -9,7 +9,7 @@ import { NotClaimed } from '../registry/refusal.ts';
 import type { Platform } from '../devices/backend.ts';
 import { tcpProbe } from '../registry/ports.ts';
 import { Registry } from '../registry/registry.ts';
-import { describeRow, notedTie, type LaneScreen } from '../registry/screens.ts';
+import { describeRow, notedTie, runnerToken, type LaneScreen } from '../registry/screens.ts';
 import type { Lane } from '../registry/types.ts';
 import { isEnding, laneDir } from '../up/lane-files.ts';
 import { addCommand } from './add-command.ts';
@@ -220,6 +220,7 @@ async function startEngine(target: EngineTarget, paths: EnginePaths): Promise<vo
   const config: EngineConfig = {
     laneId: target.lane.id,
     token: target.lane.token,
+    runnerToken: runnerToken(target.stateDir, target.lane),
     phone: phoneOf(target),
     cli: commandFrom(target.lane.worktree),
     platform: device.platform,

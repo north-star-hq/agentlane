@@ -12,8 +12,8 @@ import { runHook } from '../hooks/run.ts';
 import { loadLaneConfig, type ProjectConfig } from '../project/config.ts';
 import { identityOf } from '../processes.ts';
 import { ownerPin } from '../registry/owner.ts';
-import { readBeside, readLane } from '../registry/registry.ts';
-import { heldAs, type LaneScreen } from '../registry/screens.ts';
+import { readBeside, readLane, untilTurnsEnd, type TurnWait } from '../registry/registry.ts';
+import type { LaneScreen } from '../registry/screens.ts';
 import type { ClaimedBrowser, LaneInfo } from '../registry/types.ts';
 import { describeStop, stopService } from '../services/services.ts';
 import {
@@ -35,13 +35,14 @@ export interface Teardown {
   lane: string;
   notes: string[];
   problems: string[];
-  /** The phones and browsers besides the lane's own that were cleaned up, as `heldAs` tells each. */
-  undone?: string[];
   /** Its browser could not be proven stopped, so it may still run. */
   browserLeft?: boolean;
 }
 
-export type TeardownDeps = Pick<EnvDeps, 'env' | 'sim' | 'system' | 'clock' | 'processes' | 'adb' | 'browser' | 'evidence'>;
+export type TeardownDeps = Pick<EnvDeps, 'env' | 'sim' | 'system' | 'clock' | 'processes' | 'adb' | 'browser' | 'evidence'> & {
+  /** Told once when the end of a lane waits for a call that is adding or giving back one of its phones or browsers. */
+  onWait?: (wait: TurnWait) => void;
+};
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -198,20 +199,28 @@ export async function tearDownScreen(
   } catch (error) {
     into.problems.push(message(error));
   }
-  return { lane: laneId, ...namedLines(name, laneId, row.id, into), undone: [heldAs(screen)], browserLeft };
+  return { lane: laneId, ...namedLines(name, laneId, row.id, into), browserLeft };
 }
 
-/** Undoes all a lane has started, on each of its phones and browsers, and runs the project's teardown hook once. */
-export async function tearDownLane(deps: TeardownDeps, stateDir: string, lane: LaneInfo & { token?: string }): Promise<Teardown> {
-  const undoneOf: string[] = [];
-  const result: Teardown = { lane: lane.id, notes: [], problems: [], undone: undoneOf };
-  const dir = laneDir(stateDir, lane.id);
+/**
+ * Undoes all a lane has started, on each of its phones and browsers, and runs the project's teardown hook once. From here
+ * on no phone or browser can be added to the lane, and one that a call is still preparing is waited for first.
+ */
+export async function tearDownLane(
+  deps: TeardownDeps,
+  stateDir: string,
+  asked: LaneInfo & { token?: string },
+): Promise<Teardown> {
+  const result: Teardown = { lane: asked.id, notes: [], problems: [] };
+  const dir = laneDir(stateDir, asked.id);
   noteEnding(dir, identityOf(deps.processes, process.pid));
+  result.problems.push(...(await untilTurnsEnd(stateDir, asked.id, deps.processes, deps.onWait)));
+  const { device, browser, ports } = readLane(stateDir, asked) ?? asked;
+  const lane = { ...asked, device, browser, ports };
   for (const screen of readBeside(stateDir, lane.id)) {
     const undone = await tearDownScreen(deps, stateDir, lane.id, screen);
     result.notes.push(...undone.notes);
     result.problems.push(...undone.problems);
-    undoneOf.push(...(undone.undone ?? []));
   }
   await stopDriver(deps, stateDir, lane.id, result);
   const record = readUpRecord(dir);

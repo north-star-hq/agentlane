@@ -13,15 +13,19 @@ import { ENGINE_PROTOCOL, enginePaths, engineProtocol, FLOWS_PROTOCOL } from '..
 import { laneEvidence } from '../../src/evidence/evidence.ts';
 import { createToolHandler, type ToolResult } from '../../src/mcp/tools.ts';
 import { systemProcesses } from '../../src/processes.ts';
+import { loadProjectConfig } from '../../src/project/config.ts';
 import { tcpProbe } from '../../src/registry/ports.ts';
 import type { Lane } from '../../src/registry/types.ts';
 import { runRegistryCommand } from '../../src/registry-cli.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
 import { laneDir, writeOnRecord, writeUpRecord, type UpRecord } from '../../src/up/lane-files.ts';
+import { driverVariables } from '../../src/up/maestro-env.ts';
 import { FakeAdb } from '../devices/fake-adb.ts';
 import { FakeSim } from '../devices/fake.ts';
+import { tempDir } from '../support/fakes.ts';
 import { FakeRecorders } from '../support/fake-recorders.ts';
 import { driverWorld, until, type DriverWorld, type WorldOptions } from '../support/driver-world.ts';
+import { toolchain } from '../support/up-world.ts';
 
 const SETTINGS = 'com.apple.settings.general';
 const SHEET = 'home-open-sheet';
@@ -197,6 +201,29 @@ test('in a lane with two phones a call that names neither reaches neither, and o
     }
     const failed = await cli('run', '--on', 'android', '--yaml', tap('missing-thing'));
     assert.match(failed.err, /^android:\nRun failed/);
+  }));
+
+test("each phone's Maestro has a runner token of its own, the same under exec as in the driver, and the first keeps the lane's", () =>
+  withPhones(async ({ w, ios, android, deps, cli }) => {
+    const file = path.join(tempDir('runner-token'), 'agentlane.json');
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ app: { platform: 'ios', bundleId: 'com.x', launch: 'hook' }, hooks: { launch: 'true' }, driver: {} }),
+    );
+    const tokens: Record<string, unknown> = {};
+    for (const [name, row] of Object.entries({ ios, android })) {
+      assert.equal((await cli('look', '--on', name)).code, 0);
+      const vars = await driverVariables(
+        { env: deps.env, toolchain: toolchain(), log: () => undefined },
+        loadProjectConfig(file),
+        row,
+        laneDir(w.stateDir, row.id),
+      );
+      tokens[name] = vars.MAESTRO_RUNNER_TOKEN;
+      assert.equal(w.spawns().at(-1)?.token, tokens[name], `exec could not drive the ${name} phone beside its driver`);
+    }
+    assert.equal(tokens.ios, ios.token, "an older version's driver on the lane's first phone would be refused");
+    assert.notEqual(tokens.android, tokens.ios, "one phone's Maestro could drive the other phone");
   }));
 
 test('each of two phones has its own recorded flow, screenshots and evidence, under its name', () =>

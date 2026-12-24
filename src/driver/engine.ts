@@ -28,6 +28,8 @@ export interface EngineConfig {
   /** The registry row that holds the phone: a lane's own, or one beside it. */
   laneId: string;
   token: string;
+  /** What binds the phone's iOS runner to this engine's Maestro. */
+  runnerToken: string;
   /** The phone's name, and the lane it belongs to. */
   phone: { name: string; lane: string };
   /** What starts a printed command for the lane's folder, in whatever folder the caller reads it. */
@@ -268,7 +270,7 @@ export async function runEngine(config: EngineConfig, deps: EngineDeps = {}): Pr
     cleanup,
     maestro: config.maestro,
     javaHome: config.javaHome,
-    token: config.token,
+    token: config.runnerToken,
     workDir: paths.work,
     env: config.env,
     logFd,
