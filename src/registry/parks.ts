@@ -120,6 +120,8 @@ export function mergeRestarts(earlier: ParkRestarts, later: ParkRestarts): ParkR
   };
 }
 
+const NOTHING = 'nothing';
+
 /** What a parked lane's next call brings back, in words. */
 export function describeRestarts(restarts: ParkRestarts): string {
   const { device } = restarts;
@@ -130,5 +132,16 @@ export function describeRestarts(restarts: ParkRestarts): string {
     ...(restarts.app ? [`the app ${restarts.app}`] : []),
     ...(restarts.browser ? [`the ${restarts.browser} browser`] : []),
   ];
-  return parts.length > 0 ? parts.join(', ') : 'nothing';
+  return parts.length > 0 ? parts.join(', ') : NOTHING;
+}
+
+/**
+ * What becomes of a parked lane, in words: what its next call brings back, and that `away`, the names of phones and
+ * browsers beside its own, come back when they are next used.
+ */
+export function describeParked(restarts: ParkRestarts, away: readonly string[] = []): string {
+  const back = `its next call brings back ${describeRestarts(restarts)}`;
+  if (away.length === 0) return back;
+  const others = `${away.join(' and ')} ${away.length === 1 ? 'is' : 'are'} put away until used by name`;
+  return describeRestarts(restarts) === NOTHING ? others : `${back}; ${others}`;
 }

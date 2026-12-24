@@ -13,7 +13,7 @@ import { loadLaneConfig, type ProjectConfig } from '../project/config.ts';
 import { identityOf } from '../processes.ts';
 import { ownerPin } from '../registry/owner.ts';
 import { readBeside, readLane } from '../registry/registry.ts';
-import type { LaneScreen } from '../registry/screens.ts';
+import { heldAs, type LaneScreen } from '../registry/screens.ts';
 import type { ClaimedBrowser, LaneInfo } from '../registry/types.ts';
 import { describeStop, stopService } from '../services/services.ts';
 import {
@@ -35,6 +35,10 @@ export interface Teardown {
   lane: string;
   notes: string[];
   problems: string[];
+  /** The phones and browsers besides the lane's own that were cleaned up, as `heldAs` tells each. */
+  undone?: string[];
+  /** Its browser could not be proven stopped, so it may still run. */
+  browserLeft?: boolean;
 }
 
 export type TeardownDeps = Pick<EnvDeps, 'env' | 'sim' | 'system' | 'clock' | 'processes' | 'adb' | 'browser' | 'evidence'>;
@@ -75,7 +79,7 @@ async function stopBrowser(
   lane: LaneInfo & { browser: ClaimedBrowser },
   control: BrowserControl | null,
   into: Teardown,
-): Promise<void> {
+): Promise<boolean> {
   const stopped = await stopLaneBrowser(
     deps.browser ?? realBrowserTools,
     stateDir,
@@ -86,6 +90,7 @@ async function stopBrowser(
   );
   into.notes.push(...stopped.notes);
   into.problems.push(...stopped.problems);
+  return stopped.problems.length === 0;
 }
 
 export async function stopRecordedProcesses(
@@ -172,10 +177,12 @@ export async function tearDownScreen(
   deps: TeardownDeps,
   stateDir: string,
   laneId: string,
-  { name, platform, row }: Pick<LaneScreen, 'name' | 'platform' | 'row'>,
+  screen: Pick<LaneScreen, 'name' | 'platform' | 'row' | 'park'>,
 ): Promise<Teardown> {
+  const { name, platform, row } = screen;
   const into: Teardown = { lane: laneId, notes: [], problems: [] };
   const onWeb = platform === 'web' && hasBrowser(row) ? row : null;
+  let browserLeft = onWeb !== null;
   try {
     if (platform !== 'web') await stopDriver(deps, stateDir, row.id, into);
     const control = onWeb ? await browserControl(deps, stateDir, onWeb, into) : null;
@@ -186,23 +193,25 @@ export async function tearDownScreen(
     );
     into.notes.push(...recordings.notes);
     into.problems.push(...recordings.problems);
-    if (onWeb) await stopBrowser(deps, stateDir, onWeb, control, into);
+    if (onWeb) browserLeft = !(await stopBrowser(deps, stateDir, onWeb, control, into));
     if (platform !== 'web') await clearDeviceState(deps, stateDir, row, readRowRecord(laneDir(stateDir, row.id)), into);
   } catch (error) {
     into.problems.push(message(error));
   }
-  return { lane: laneId, ...namedLines(name, laneId, row.id, into) };
+  return { lane: laneId, ...namedLines(name, laneId, row.id, into), undone: [heldAs(screen)], browserLeft };
 }
 
 /** Undoes all a lane has started, on each of its phones and browsers, and runs the project's teardown hook once. */
 export async function tearDownLane(deps: TeardownDeps, stateDir: string, lane: LaneInfo & { token?: string }): Promise<Teardown> {
-  const result: Teardown = { lane: lane.id, notes: [], problems: [] };
+  const undoneOf: string[] = [];
+  const result: Teardown = { lane: lane.id, notes: [], problems: [], undone: undoneOf };
   const dir = laneDir(stateDir, lane.id);
   noteEnding(dir, identityOf(deps.processes, process.pid));
   for (const screen of readBeside(stateDir, lane.id)) {
     const undone = await tearDownScreen(deps, stateDir, lane.id, screen);
     result.notes.push(...undone.notes);
     result.problems.push(...undone.problems);
+    undoneOf.push(...(undone.undone ?? []));
   }
   await stopDriver(deps, stateDir, lane.id, result);
   const record = readUpRecord(dir);

@@ -2,17 +2,16 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { CLI, TOOL } from '../name.ts';
 import { ALL_ON_NAME, ON_NAME_PATTERN, RESERVED_ON_NAMES } from '../on-names.ts';
 import type { ProjectPlatform } from '../project/config.ts';
-import { dropHold, readHold, writeHold } from './holds.ts';
-import { dropCheck, readCheck } from './owner-checks.ts';
 import type { LanePark } from './parks.ts';
 import { readPark } from './parks.ts';
-import { lanesRoot } from './paths.ts';
+import { LAST_CALL_FILE, lanesRoot } from './paths.ts';
 import { UsageError } from './refusal.ts';
-import { besideKey, loadLane } from './rows.ts';
+import { loadLane } from './rows.ts';
 import type { Row } from './store.ts';
-import { int, optInt, optText, text } from './store.ts';
+import { optText, text } from './store.ts';
 import type { Lane } from './types.ts';
 
 /** `put away`: it gave its phone back or stopped its browser, stays the lane's, and comes back when it is next used. */
@@ -115,16 +114,48 @@ export function screensOf(db: DatabaseSync, laneId: string): LaneScreen[] {
   return screens;
 }
 
+/**
+ * What tells this phone or browser of a lane from another that takes its place, in the same row or under the same name:
+ * the row, and the phone it runs on or gave back, or when its browser was made.
+ */
+export function heldAs({ row, park, platform }: Pick<LaneScreen, 'row' | 'park' | 'platform'>): string {
+  if (platform === 'web') return `${row.id} web ${String(row.browser?.createdAt)}`;
+  const away = park?.restarts.device;
+  return `${row.id} ${platform} ${row.device?.id ?? (away ? `put away ${away.id}` : 'none')}`;
+}
+
 export type FoundScreen = { kind: 'found'; screen: LaneScreen } | { kind: 'none' } | { kind: 'several'; screens: LaneScreen[] };
 
-/** The phone or browser `name` means: the one called that, or for a platform's name the only one of that platform. */
+/**
+ * The phone or browser `name` means: the one called that, or for a platform's name the only one of that platform. Two of
+ * one name, which only an older agentlane leaves, are `several`; `sharedName` says how to tell them apart.
+ */
 export function findScreen(screens: readonly LaneScreen[], name: string): FoundScreen {
-  const named = screens.find(s => s.name === name);
-  if (named) return { kind: 'found', screen: named };
+  const named = screens.filter(s => s.name === name);
+  if (named.length > 1) return { kind: 'several', screens: named };
+  if (named[0]) return { kind: 'found', screen: named[0] };
   const ofPlatform = screens.filter(s => s.platform === name);
   const [only] = ofPlatform;
   if (!only) return { kind: 'none' };
   return ofPlatform.length === 1 ? { kind: 'found', screen: only } : { kind: 'several', screens: ofPlatform };
+}
+
+/** The pool's name of a phone, also of the one it gave back when it was put away; null for a browser. */
+export function phoneName({ row, park, platform }: Pick<LaneScreen, 'row' | 'park' | 'platform'>): string | null {
+  return platform === 'web' ? null : (row.device?.name ?? park?.restarts.device?.name ?? null);
+}
+
+/**
+ * The refusal of a call by a name two phones of the lane have, so that it touches neither; null while `name` is not
+ * shared. An older agentlane makes the second, when it claims a phone for a lane that gave its own back.
+ */
+export function sharedName(lane: string, screens: readonly LaneScreen[], name: string): UsageError | null {
+  const phones = screens.filter(s => s.name === name).map(s => phoneName(s) ?? 'a phone');
+  if (phones.length < 2) return null;
+  return new UsageError(
+    `lane ${lane} has two phones called ${name}, ${phones.join(' and ')}, since an older ${TOOL} gave it one more; neither was touched`,
+    `give one back by its own name, which keeps the lane and its data: ${phones.map(p => `${CLI} release --on ${p}`).join(', or ')}`,
+  );
 }
 
 /** Refuses a name a phone or browser of `platform` can't be given. */
@@ -147,158 +178,38 @@ export function checkName(name: string, platform: ProjectPlatform): void {
   }
 }
 
-/** How far the registry's last use of a row may trail its lane's before the two are brought level. */
-const TRAIL_MS = 60_000;
-
-const ASTRAY = `SELECT DISTINCT o.id FROM lane_screens s
-  JOIN claims f ON f.id = s.claim_id
-  JOIN claims o ON o.id = s.lane_id
-  LEFT JOIN owner_checks fc ON fc.claim_id = f.id
-  LEFT JOIN owner_checks oc ON oc.claim_id = o.id AND oc.owner_key = o.owner_key
-  LEFT JOIN holds fh ON fh.claim_id = f.id AND fh.owner_key = f.owner_key
-  LEFT JOIN holds oh ON oh.claim_id = o.id AND oh.owner_key = o.owner_key
-  WHERE f.owner_key != o.owner_key || '#' || s.name OR f.owner_kind != o.owner_kind
-    OR f.owner_pid IS NOT o.owner_pid OR f.owner_start IS NOT o.owner_start
-    OR ABS(f.last_used_at - o.last_used_at) > ${String(TRAIL_MS)}
-    OR (fc.gone IS NOT NULL AND oc.gone IS NULL)
-    OR fh.until IS NOT oh.until OR fh.reason IS NOT oh.reason`;
-
-/**
- * The lanes with a row beside their own that doesn't have their owner, last use or hold, as after agentlane 0.8.0 or
- * earlier, which knows nothing of such rows, took a call on the lane, held it, or gave it back to its session.
- */
-export function astray(db: DatabaseSync): string[] {
-  return db
-    .prepare(ASTRAY)
-    .all()
-    .map(row => text(row, 'id'));
-}
-
-export function hasBeside(db: DatabaseSync, laneId: string): boolean {
-  return db.prepare('SELECT 1 FROM lane_screens WHERE lane_id = ? LIMIT 1').get(laneId) !== undefined;
-}
-
-/** Frees `key` in `worktree` for a row of a newer lane, by renaming a row left there by a lane that ended without it. */
-function moveAside(db: DatabaseSync, key: string, worktree: string, id: string): void {
-  db.prepare(`UPDATE claims SET owner_key = owner_key || '~' || id WHERE owner_key = ? AND worktree = ? AND id != ?`).run(
-    key,
-    worktree,
-    id,
-  );
-}
-
-/** The owner key of the row called `name` beside `lane`'s own, free for row `id` to take. */
-export function freeKey(db: DatabaseSync, lane: Row, name: string, id: string): string {
-  const key = besideKey(text(lane, 'owner_key'), name);
-  moveAside(db, key, text(lane, 'worktree'), id);
-  return key;
-}
-
-/**
- * Gives the rows beside the lane's own its owner, hold and last use, and the lane the latest use of any of them, so
- * whatever judges a row by itself, as an older agentlane's sweep does, judges it as the lane.
- */
-export function alignBeside(db: DatabaseSync, laneId: string): void {
-  const beside = besideRows(db, laneId);
-  const lane = beside.length > 0 ? db.prepare('SELECT * FROM claims WHERE id = ?').get(laneId) : undefined;
-  if (!lane) return;
-  const latest = [lane, ...beside].reduce((a, b) => (int(b, 'last_used_at') > int(a, 'last_used_at') ? b : a));
-  const laneKey = text(lane, 'owner_key');
-  const gone = readCheck(db, laneId, laneKey)?.gone ?? null;
-  const hold = readHold(db, laneId, laneKey, 0);
-  const use = db.prepare('UPDATE claims SET last_used_at = ?, last_action = ? WHERE id = ?');
-  const own = db.prepare('UPDATE claims SET owner_key = ?, owner_kind = ?, owner_pid = ?, owner_start = ? WHERE id = ?');
-  for (const row of beside) {
-    const id = text(row, 'id');
-    const key = freeKey(db, lane, text(row, 'on_name'), id);
-    own.run(key, text(lane, 'owner_kind'), optInt(lane, 'owner_pid'), optText(lane, 'owner_start'), id);
-    if (!gone) dropCheck(db, id);
-    if (hold) writeHold(db, id, key, hold);
-    else db.prepare('DELETE FROM holds WHERE claim_id = ?').run(id);
-  }
-  for (const row of [lane, ...beside]) use.run(int(latest, 'last_used_at'), text(latest, 'last_action'), text(row, 'id'));
-}
-
-/** Ends the hold on the lane and on the rows beside its own; true when the lane had one. */
-export function dropHolds(db: DatabaseSync, laneId: string, laneKey: string): boolean {
-  db.prepare('DELETE FROM holds WHERE claim_id IN (SELECT claim_id FROM lane_screens WHERE lane_id = ?)').run(laneId);
-  return dropHold(db, laneId, laneKey);
-}
-
-interface RowMark {
-  id: string;
-  /** `tagOf` the row's token. */
-  tag: string;
-}
-
-/** In a row's folder: the lane it stands beside, when it is not the lane's own, and the lane's other rows. */
-interface RowsFile {
-  version: 1;
-  of: Pick<ScreenTie, 'lane' | 'name'> | null;
-  rows: RowMark[];
-}
-
 /** What stands for a lane's token in a file: enough to tell the lane from a later one of the same id, and no way in. */
 export function tagOf(token: string): string {
   return createHash('sha256').update(token).digest('hex').slice(0, 16);
 }
 
-function rowsFile(stateDir: string, id: string): string {
-  return path.join(lanesRoot(stateDir), id, 'rows.json');
-}
-
-function writeRowsFile(stateDir: string, id: string, content: RowsFile): void {
-  const file = rowsFile(stateDir, id);
-  const tmp = `${file}.${String(process.pid)}.tmp`;
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(tmp, JSON.stringify(content), { mode: 0o600 });
-    fs.renameSync(tmp, file);
-  } catch {
-    fs.rmSync(tmp, { force: true });
-  }
-}
-
-function readRowsFile(stateDir: string, id: string): RowsFile | null {
-  try {
-    const raw = JSON.parse(fs.readFileSync(rowsFile(stateDir, id), 'utf8')) as Partial<RowsFile>;
-    return raw.version === 1 && Array.isArray(raw.rows) ? { version: 1, of: raw.of ?? null, rows: raw.rows } : null;
-  } catch {
-    return null;
-  }
+function tieFile(stateDir: string, id: string): string {
+  return path.join(lanesRoot(stateDir), id, 'of.json');
 }
 
 /**
- * Notes in the folder of each of the lane's rows which other rows it has, so a call on one is recorded for all of them
- * without the registry; a lane with one row has no such file.
+ * Notes in the folder of a new row beside a lane's own whose it is, which stays once the row has ended, and has it read
+ * the lane's last call as its own: the row has the lane's token, so agentlane 0.8.0 and earlier, which judge it as a lane,
+ * count every call on the lane for it.
  */
-export function noteRows(db: DatabaseSync, stateDir: string, laneId: string): void {
-  const beside = besideRows(db, laneId);
-  if (beside.length === 0) {
-    fs.rmSync(rowsFile(stateDir, laneId), { force: true });
+export function noteTie(stateDir: string, id: string, { lane, name }: Pick<ScreenTie, 'lane' | 'name'>): void {
+  const file = tieFile(stateDir, id);
+  const dir = path.dirname(file);
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, JSON.stringify({ version: 1, lane, name }), { mode: 0o600 });
+    fs.symlinkSync(path.join('..', lane, LAST_CALL_FILE), path.join(dir, LAST_CALL_FILE));
+  } catch {
     return;
   }
-  const lane = db.prepare('SELECT * FROM claims WHERE id = ?').get(laneId);
-  const all = [...(lane ? [lane] : []), ...beside];
-  const marks = all.map((row): RowMark => ({ id: text(row, 'id'), tag: tagOf(text(row, 'token')) }));
-  for (const row of all) {
-    const id = text(row, 'id');
-    const of = row === lane ? null : { lane: laneId, name: text(row, 'on_name') };
-    writeRowsFile(stateDir, id, { version: 1, of, rows: marks.filter(m => m.id !== id) });
-  }
-}
-
-/** Notes that a row beside a lane's own has ended: its folder still says whose it was. */
-export function noteRowEnded(stateDir: string, id: string, { lane, name }: ScreenTie): void {
-  writeRowsFile(stateDir, id, { version: 1, of: { lane, name }, rows: [] });
-}
-
-/** The lane's rows besides `id`, as noted in `id`'s folder. */
-export function otherRows(stateDir: string, id: string): RowMark[] {
-  return readRowsFile(stateDir, id)?.rows ?? [];
 }
 
 /** The lane and name of the row `id`, which may have ended, as noted in its folder; null for a lane's own row. */
 export function notedTie(stateDir: string, id: string): Pick<ScreenTie, 'lane' | 'name'> | null {
-  return readRowsFile(stateDir, id)?.of ?? null;
+  try {
+    const { lane, name } = JSON.parse(fs.readFileSync(tieFile(stateDir, id), 'utf8')) as Partial<ScreenTie>;
+    return typeof lane === 'string' && typeof name === 'string' ? { lane, name } : null;
+  } catch {
+    return null;
+  }
 }

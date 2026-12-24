@@ -19,11 +19,10 @@ import { formatAge, formatTime } from '../registry/format.ts';
 import type { ProvenState } from '../registry/owner.ts';
 import { describeHostSession, describeState, isProven, judgeProcess, ownerState, worktreeState } from '../registry/owner.ts';
 import { OWNER_CHECK_MS, REAP_RETRY_MS, RETURN_WINDOW_MS } from '../registry/owner-checks.ts';
-import { describeRestarts } from '../registry/parks.ts';
+import { describeParked } from '../registry/parks.ts';
 import { databasePath } from '../registry/paths.ts';
 import type { PortProbe } from '../registry/ports.ts';
 import { tcpProbe } from '../registry/ports.ts';
-import { Refusal } from '../registry/refusal.ts';
 import type { JudgedOwner, ParkCandidate, SweptLane } from '../registry/registry.ts';
 import { Registry } from '../registry/registry.ts';
 import { notedTie } from '../registry/screens.ts';
@@ -101,8 +100,8 @@ export interface SweepSite {
 }
 
 /** The time of the last call on any phone or browser of the lane. */
-function lastCall(dir: string, lane: Pick<SweptLane, 'ref' | 'lastUsedAt' | 'beside'>): number {
-  return Math.max(...[lane, ...lane.beside].map(row => laneLastCall(dir, { ...row.ref, lastUsedAt: row.lastUsedAt })));
+function lastCall(dir: string, { ref, lastUsedAt }: Pick<SweptLane, 'ref' | 'lastUsedAt'>): number {
+  return laneLastCall(dir, { ...ref, lastUsedAt });
 }
 
 function unused(dir: string, candidate: ParkCandidate, idleSince: number): boolean {
@@ -158,26 +157,13 @@ function reapDue(lane: SweptLane, now: number): boolean {
 }
 
 /**
- * Brings the phones and browsers beside each lane's own level with it, where a call by an older agentlane, which knows
- * only the lane's own, left them looking unused or without their owner. Left to a later pass while the registry is busy.
- */
-function bringLevel(registry: Registry): void {
-  try {
-    registry.alignRows();
-  } catch (error) {
-    if (!(error instanceof Refusal && error.code === 'registry-busy')) throw error;
-  }
-}
-
-/**
  * Whether the sweep has work: an owner no check or call has shown alive lately, a lane whose owner is gone to park or
  * end, a lane no hold keeps up to park, or one a park or wake left partway; a phone or browser an older agentlane left
  * behind as it ended its lane; a process holding devices outside the lanes, such as a run's borrowed simulators, that no
  * sweep has asked about lately; a service leader not seen running lately; a device recorder an ended lane left marked as
  * running; a shared service nothing has needed for SHARED_IDLE_MS, or whose failed stop is due again; or a template to
- * clean up after, or to make for new simulators now that nothing else boots devices. It first brings the phones and
- * browsers of a lane level where an older agentlane left them uneven. One read of the registry, plus the lane-folder
- * call record of each lane the registry has as unused and the lane folders' list; no process starts. With
+ * clean up after, or to make for new simulators now that nothing else boots devices. One read of the registry, plus the
+ * lane-folder call record of each lane the registry has as unused and the lane folders' list; no process starts. With
  * `runningSince`, the start of a sweep still running, only an owner check that fell due after that start counts, since
  * that sweep covers the rest and judges every device holder as it starts.
  */
@@ -193,7 +179,6 @@ export function sweepDue(site: SweepSite, runningSince?: number): boolean {
     ...(site.clock ? { clock: site.clock } : {}),
   });
   try {
-    bringLevel(registry);
     const idleSince = now - registry.config.parkMs;
     const folders = laneFolderIds(site.dir);
     const lanes = registry.sweepList();
@@ -201,7 +186,7 @@ export function sweepDue(site: SweepSite, runningSince?: number): boolean {
     if (runningSince !== undefined) {
       return lanes.some(l => unseen(site.dir, l, now) && !unseen(site.dir, l, runningSince));
     }
-    if (registry.leftBehind().length > 0) return true;
+    if (registry.leftBehind().some(({ park }) => !park?.holder || park.since <= now - PARK_RETRY_MS)) return true;
     const leased = registry.leasedSince();
     const gone = new Set(lanes.filter(l => l.gone).map(l => l.ref.id));
     if (lanes.some(l => (l.gone ? goneParkDue(l, now) || reapDue(l, now) : unseen(site.dir, l, now)))) return true;
@@ -364,16 +349,30 @@ function refreshLeaders(deps: SweepDeps, registry: Registry, say: (line: string)
     .map(l => ({ lane: l.lane, service: l.process.service, aliveAt: seen.at }));
 }
 
-/** Gives back the phones and browsers of lanes that an older agentlane ended without them. */
+/**
+ * Gives back the phones and browsers of lanes that an older agentlane ended without them, each cleaned up as a release
+ * would by one process alone; one that a process which has ended was at is taken over.
+ */
 async function takeBackLeft(deps: SweepDeps, registry: Registry): Promise<LeftBehind[]> {
   const taken: LeftBehind[] = [];
   const tools: TeardownDeps = { ...deps, sim: deps.sim ?? null, browser: deps.browser ?? realBrowserTools };
-  for (const { row, tie } of registry.leftBehind()) {
+  for (const { row, tie, park, reaper } of registry.leftBehind()) {
     const { lane, name } = tie;
-    const undone = await tearDownScreen(tools, deps.dir, lane, { ...tie, row });
-    const notes: string[] = [];
-    if (!registry.endLeft({ id: row.id, token: row.token }, notes)) continue;
-    taken.push({ lane, name, notes: [...undone.notes, ...notes], problems: undone.problems });
+    const ref = { id: row.id, token: row.token };
+    const attempt = attemptId();
+    const at = [park?.holder ?? null, reaper].filter(p => p !== null);
+    const table = at.length > 0 ? deps.processes.startTimes(at.map(p => p.pid)) : new Map<number, string>();
+    const dead = at.filter(p => isProven(judgeProcess(p, table)));
+    if (!registry.beginLeft(ref, attempt, dead)) continue;
+    try {
+      const undone = await tearDownScreen(tools, deps.dir, lane, { ...tie, row, park });
+      const notes: string[] = [];
+      if (!registry.endLeft(ref, attempt, notes)) continue;
+      taken.push({ lane, name, notes: [...undone.notes, ...notes], problems: undone.problems });
+    } catch (error) {
+      registry.giveUp(ref, attempt, [`giving it back stopped partway: ${messageOf(error)}`]);
+      throw error;
+    }
   }
   if (taken.length > 0) await stopEndedBrowsers(deps.browser ?? realBrowserTools, registry, deps.dir, deps.clock);
   return taken;
@@ -387,10 +386,6 @@ function untilEnd(lane: SweptLane, foundAt: number): string {
   const session = describeHostSession(lane.owner);
   const ends = `ends at ${formatTime(foundAt + RETURN_WINDOW_MS)}`;
   return session ? `${ends} unless ${session} comes back` : `${ends}; nothing can take it back`;
-}
-
-function putAway({ beside }: { beside?: string[] }): string {
-  return beside ? `; ${beside.join(' and ')} ${beside.length === 1 ? 'is' : 'are'} put away until used by name` : '';
 }
 
 async function reapLane(
@@ -482,7 +477,6 @@ export async function runSweep(deps: SweepDeps): Promise<SweepReport> {
       say(`pool devices: PROBLEM: taking back those of processes that ended stopped partway: ${messageOf(error)}`);
     }
     for (const line of report.recovered) say(`pool devices: ${line}`);
-    registry.alignRows();
     try {
       const left = await takeBackLeft(deps, registry);
       if (left.length > 0) report.leftBehind = left;
@@ -557,7 +551,7 @@ export async function runSweep(deps: SweepDeps): Promise<SweepReport> {
         const outcome = await parkLane(deps, registry, candidate, idleSince);
         report.outcomes.push(outcome);
         if (outcome.kind === 'parked') {
-          say(`parked lane ${outcome.lane}; its next call brings back ${describeRestarts(outcome.restarts)}${putAway(outcome)}`);
+          say(`parked lane ${outcome.lane}; ${describeParked(outcome.restarts, outcome.beside)}`);
           for (const line of outcome.notes) say(`lane ${outcome.lane}: ${line}`);
           for (const line of outcome.problems) problem(outcome.lane, line);
         } else say(`left lane ${outcome.lane} awake: ${outcome.reason}`);
@@ -572,7 +566,7 @@ export async function runSweep(deps: SweepDeps): Promise<SweepReport> {
       if (!reapDue(lane, now)) continue;
       const dead = [
         ...(reaper && isProven(judgeProcess(reaper, table)) ? [reaper] : []),
-        ...[deadHolder(lane.park, deps.processes)].filter((p): p is ProcessIdentity => p !== null),
+        ...[lane, ...lane.beside].map(row => deadHolder(row.park, deps.processes)).filter(p => p !== null),
       ];
       try {
         const outcome = await reapLane(deps, registry, lane, dead, failedStarts);

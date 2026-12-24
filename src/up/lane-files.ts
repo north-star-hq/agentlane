@@ -10,7 +10,7 @@ import { CONFIG_FILE } from '../name.ts';
 import { commandIn } from '../printed.ts';
 import type { LaneApps, LaunchMode, ProjectConfig, ProjectPlatform } from '../project/config.ts';
 import type { ProcessIdentity } from '../processes.ts';
-import { lanesRoot } from '../registry/paths.ts';
+import { LAST_CALL_FILE, lanesRoot } from '../registry/paths.ts';
 import { notedTie } from '../registry/screens.ts';
 import type { ServiceSystem } from '../services/system.ts';
 import { HISTORY_KEEP_MS } from '../registry/registry.ts';
@@ -243,7 +243,7 @@ export function laneDir(stateDir: string, laneId: string): string {
 }
 
 export function lastCallFile(dir: string): string {
-  return path.join(dir, 'last-call.json');
+  return path.join(dir, LAST_CALL_FILE);
 }
 
 export function serviceLog(dir: string, service: string): string {

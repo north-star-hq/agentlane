@@ -74,14 +74,14 @@ export function endedFromHistory(row: Row): EndedLane {
 
 /**
  * The owner key of a row beside a lane's own: the lane's key, `#` and the name `--on` takes. A `~` and the row's id follow
- * once a newer lane of the same owner and folder has taken that name.
+ * until `lane_screens` ties the row to its lane, and once a newer lane of the same owner and folder has taken that name.
  */
 const BESIDE_KEY = /^.*#[a-z][a-z0-9-]*(?:~[0-9a-f]{8})?$/s;
 /** `BESIDE_KEY` for SQL, near enough: no owner key of a lane has a `#` before a letter. */
 export const BESIDE_KEY_GLOB = '*#[a-z]*';
 
-export function besideKey(laneKey: string, name: string): string {
-  return `${laneKey}#${name}`;
+export function untiedKey(laneKey: string, name: string, id: string): string {
+  return `${laneKey}#${name}~${id}`;
 }
 
 /** Whether `row` stands beside a lane's own, as its owner key says. */

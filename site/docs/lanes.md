@@ -47,7 +47,9 @@ They live and end together:
 npx agentlane release --on android
 ```
 
-Only agentlane versions after 0.8.0 know about the names. An older version on the same Mac shows each phone as a lane of its own, and its guard blocks the lane's own session from any but the first. Its calls count only for the first, so the others can be put away after 30 minutes while it is in use. Its `release` leaves the others running until a newer version's next command, or until they have gone unused for 30 minutes. Update agentlane in every project on the machine before you use more than one phone in a lane.
+It takes the exact name, so the same command run again never gives back another phone. It is refused while a running `exec --devices` uses that phone with the ones it borrowed, and a browser that may still run stays with the lane until a later `release` has stopped it.
+
+Only agentlane versions after 0.8.0 know about the names. An older version on the same Mac shows each phone as a lane of its own, and its guard blocks the lane's own session from any but the first. Its calls and its `keep` count for them all. Its `release` leaves the others running until a newer version's next command, or until they have gone unused for 30 minutes. When it claims a phone for a lane that gave its own back, the lane can end up with two phones of one name: a call by that name then touches neither, and says how to give one back. Update agentlane in every project on the machine before you use more than one phone in a lane.
 
 If your databases live on a [shared server](shared.md), all worktrees of the repository can use one server while each lane gets a separate database. A lane whose resources or services name it in `needs` keeps it running while the lane is active, neither parked nor ended, and agentlane stops it 5 minutes after the last such lane parks or ends.
 

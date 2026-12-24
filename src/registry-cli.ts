@@ -37,12 +37,12 @@ import {
 } from './registry/prune.ts';
 import { NotClaimed, Refusal, UsageError } from './registry/refusal.ts';
 import type { Kept } from './registry/registry.ts';
-import { describeWait, readRegistryStatus, Registry } from './registry/registry.ts';
+import { AddedMeanwhile, describeWait, readRegistryStatus, Registry } from './registry/registry.ts';
 import type { LaneHold } from './registry/holds.ts';
 import { DEFAULT_HOLD_MS, parseHoldTime } from './registry/holds.ts';
 import { recordCall } from './registry/touch.ts';
-import { describeRestarts } from './registry/parks.ts';
-import { findScreen, type LaneScreen } from './registry/screens.ts';
+import { describeParked, describeRestarts } from './registry/parks.ts';
+import { phoneName, sharedName, type LaneScreen } from './registry/screens.ts';
 import { ALL_ON_NAME } from './on-names.ts';
 import type { SharedServiceStatus } from './registry/shared.ts';
 import { SHARED_IDLE_MS } from './registry/shared.ts';
@@ -52,6 +52,7 @@ import type {
   LaneOutcome,
   LaneStatus,
   EndedLane,
+  GivenBack,
   ParkStatus,
   PoolDeviceStatus,
   ScreenStatus,
@@ -290,13 +291,18 @@ function renderKept(kept: Kept, deps: CliDeps): void {
 
 export type SessionNames = (lane: LaneStatus) => string | null;
 
-function parkLines(park: ParkStatus, now: number): string[] {
+function parkLines(park: ParkStatus, now: number, screens: readonly ScreenStatus[] = []): string[] {
   const at = park.parkedAt ?? park.since;
   const head =
     park.state === 'parked'
-      ? `      parked       since ${formatTime(at)} (${formatAge(now - at)} ago); its next call brings back ${describeRestarts(park.restarts)}`
+      ? `      parked       since ${formatTime(at)} (${formatAge(now - at)} ago); ${describeParked(park.restarts, awayByName(screens))}`
       : `      ${park.state.padEnd(13)}since ${formatTime(park.since)}, by pid ${String(park.by ?? 'unknown')}`;
   return [head, ...park.problems.map(p => `      problem      ${p}`)];
+}
+
+/** The names of the phones and browsers that a call on the lane itself doesn't bring back, only one by their name. */
+function awayByName(screens: readonly ScreenStatus[]): string[] {
+  return screens.filter(s => !s.own && s.state === 'put away').map(s => s.name);
 }
 
 function goneLine(gone: LaneGone, c: LaneStatus, now: number): string {
@@ -337,10 +343,13 @@ function laneLines(c: LaneStatus, sessionName: SessionNames, now: number): strin
     `      started      ${formatTime(c.createdAt)}   idle ${formatAge(c.idleMs)}   last action: ${c.lastAction}`,
     ...(c.ownerGone ? [goneLine(c.ownerGone, c, now)] : []),
     ...(c.hold ? [holdLine(c.hold, now)] : []),
-    ...(c.park ? parkLines(c.park, now) : []),
+    ...(c.park ? parkLines(c.park, now, c.phonesAndBrowsers) : []),
   ];
-  if (c.phonesAndBrowsers) lines.push(...c.phonesAndBrowsers.map(screenLine));
-  else if (c.device) {
+  if (c.phonesAndBrowsers) {
+    lines.push(
+      ...c.phonesAndBrowsers.flatMap(s => [screenLine(s), ...s.problems.map(p => `      problem      ${s.name}: ${p}`)]),
+    );
+  } else if (c.device) {
     lines.push(
       `      device       ${c.device.name} (${c.device.deviceTypeName}, ${c.device.runtimeName}) ${c.device.serial ?? c.device.id}  ${c.deviceState ?? ''}`,
     );
@@ -684,6 +693,30 @@ function takeBackIn(deps: CliDeps, who: Owner, worktree: string): void {
   }
 }
 
+/** Ends what `teardowns` cleaned up, and cleans up in the same way what was added to a lane meanwhile, adding to them. */
+async function endLanes(
+  deps: CliDeps,
+  registry: Registry,
+  who: Owner,
+  target: ReleaseTarget,
+  teardowns: Teardown[],
+  notes: string[],
+): Promise<EndedLane[]> {
+  for (;;) {
+    const undone = new Set(teardowns.flatMap(t => t.undone ?? []));
+    try {
+      return target.id !== null
+        ? [registry.releaseById(target.id, who, target.force, notes, undone)]
+        : registry.releaseOwn(who, target.folder, notes, undone);
+    } catch (error) {
+      if (!(error instanceof AddedMeanwhile)) throw error;
+      for (const screen of error.screens) {
+        teardowns.push(await tearDownScreen(teardownDeps(deps), stateDir(deps.env), error.lane, screen));
+      }
+    }
+  }
+}
+
 async function releaseLanes(deps: CliDeps, who: Owner, target: ReleaseTarget, json: boolean): Promise<number> {
   if (target.folder !== null) takeBackIn(deps, who, target.folder);
   const teardowns = await tearDownTargets(deps, who, target);
@@ -693,10 +726,7 @@ async function releaseLanes(deps: CliDeps, who: Owner, target: ReleaseTarget, js
     if (target.id !== null && registry.pendingTeardowns().some(t => t.lane === target.id)) {
       return await pendingRelease(deps, registry, target, json);
     }
-    const ended =
-      target.id !== null
-        ? [registry.releaseById(target.id, who, target.force, notes)]
-        : registry.releaseOwn(who, target.folder, notes);
+    const ended = await endLanes(deps, registry, who, target, teardowns, notes);
     const at = now(deps);
     const released = new Set(ended.map(e => e.id));
     const own = (lane: string) => released.has(lane);
@@ -720,22 +750,22 @@ async function releaseLanes(deps: CliDeps, who: Owner, target: ReleaseTarget, js
   }
 }
 
-/** The phone or browser of the lane `name` means, or a refusal that says what the lane has. */
+/**
+ * The phone or browser of the lane called exactly `name`, or a refusal that says what the lane has: a platform's name
+ * doesn't find one called something else, so the same command again never gives back another. Of two that share a name,
+ * the pool's name of the phone tells which.
+ */
 function screenNamed(screens: readonly LaneScreen[], name: string, lane: string): LaneScreen {
-  const found = findScreen(screens, name);
-  if (found.kind === 'found') return found.screen;
-  const list = (some: readonly LaneScreen[]) => some.map(s => s.name).join(', ');
-  if (found.kind === 'several') {
-    throw new UsageError(
-      `lane ${lane} has several phones for ${name}: ${list(found.screens)}; nothing was released`,
-      `name one: ${CLI} release --on ${found.screens[0]?.name ?? name}`,
-    );
-  }
+  const shared = sharedName(lane, screens, name);
+  if (shared) throw shared;
+  const byPhone = screens.filter(s => phoneName(s) === name && sharedName(lane, screens, s.name) !== null);
+  const found = screens.find(s => s.name === name) ?? (byPhone.length === 1 ? byPhone[0] : undefined);
+  if (found) return found;
   const [first] = screens;
   throw new UsageError(
     `lane ${lane} has ${name === ALL_ON_NAME ? 'nothing' : 'no phone or browser'} called '${name}'; nothing was released`,
     first
-      ? `name one it has (${list(screens)}): ${CLI} release --on ${first.name}   (or ${CLI} release, which ends the lane with all of them)`
+      ? `name one it has (${screens.map(s => s.name).join(', ')}): ${CLI} release --on ${first.name}   (or ${CLI} release, which ends the lane with all of them)`
       : `the lane has no phone or browser; ${CLI} release ends the lane`,
   );
 }
@@ -750,41 +780,62 @@ async function releaseOne(deps: CliDeps, who: Owner, folder: string, name: strin
   try {
     const lane = registry.takeBack(who, folder);
     if (!lane) throw none();
-    const screen = screenNamed(registry.screens(lane.id), name, lane.id);
-    const dead = deadHolder(screen.park, deps.processes);
-    registry.refuseBusy({ id: lane.id, token: lane.token }, screen, dead);
-    const undone = await tearDownScreen(teardownDeps(deps), dir, lane.id, screen);
-    const notes: string[] = [];
-    const given = registry.releaseScreen({ id: lane.id, token: lane.token }, screen, who, dead, notes);
-    if (screen.own) {
-      if (given) noteGivenBack(laneDir(dir, lane.id), screen.platform, now(deps));
-      letEnginesStart(dir, lane.id, deps.processes);
-    }
-    const tools = teardownDeps(deps);
-    const all = merged([undone, ...(await stopEndedBrowsers(tools.browser, registry, dir, tools.clock))]);
-    const problems = all.filter(t => t.lane === lane.id).flatMap(t => t.problems);
-    if (json) deps.stdout(`${JSON.stringify({ released: [], givenBack: given, notes, teardowns: all }, null, 2)}\n`);
-    else {
-      printTeardowns(
-        deps,
-        all,
-        id => id === lane.id,
-        () => {
-          for (const note of notes) deps.stderr(`${TOOL}: ${note}\n`);
-          const left = registry.screens(lane.id).map(s => s.name);
-          const keeps = left.length > 0 ? `${left.join(', ')}, its servers and its data` : 'its servers and its data';
-          deps.stderr(
-            given
-              ? `${TOOL}: gave back ${screen.name}${given.device === null ? '' : `, ${given.device}`}; lane ${lane.id} keeps ${keeps}\n`
-              : `${TOOL}: lane ${lane.id} no longer has ${screen.name}; it keeps ${keeps}\n`,
-          );
-        },
-      );
-    }
-    return problems.length > 0 ? 1 : 0;
+    const ref = { id: lane.id, token: lane.token };
+    const named = () => screenNamed(registry.screens(lane.id), name, lane.id);
+    return await registry.inTurn(lane.id, named().name, async () => {
+      const screen = named();
+      const dead = deadHolder(screen.park, deps.processes);
+      registry.touch(ref, `release --on ${screen.name}`);
+      registry.refuseBusy(ref, screen, dead);
+      const tools = teardownDeps(deps);
+      const notes: string[] = [];
+      let given: GivenBack | null = null;
+      let undone: Teardown;
+      try {
+        undone = await tearDownScreen(tools, dir, lane.id, screen);
+        if (!undone.browserLeft) {
+          given = registry.releaseScreen(ref, screen, who, dead, notes, () => {
+            if (screen.own) noteGivenBack(laneDir(dir, lane.id), screen.platform, now(deps));
+          });
+        }
+      } finally {
+        letEnginesStart(dir, screen.row.id, deps.processes);
+      }
+      const all = merged([undone, ...(await stopEndedBrowsers(tools.browser, registry, dir, tools.clock))]);
+      const problems = all.filter(t => t.lane === lane.id).flatMap(t => t.problems);
+      if (json) deps.stdout(`${JSON.stringify({ released: [], givenBack: given, notes, teardowns: all }, null, 2)}\n`);
+      else {
+        printTeardowns(
+          deps,
+          all,
+          id => id === lane.id,
+          () => {
+            for (const note of notes) deps.stderr(`${TOOL}: ${note}\n`);
+            deps.stderr(`${TOOL}: ${givenBackLine(registry.screens(lane.id), screen, lane.id, given, undone.browserLeft)}\n`);
+          },
+        );
+      }
+      return problems.length > 0 ? 1 : 0;
+    });
   } finally {
     registry.close();
   }
+}
+
+function givenBackLine(
+  left: readonly LaneScreen[],
+  { name }: LaneScreen,
+  lane: string,
+  given: GivenBack | null,
+  browserLeft = false,
+): string {
+  if (browserLeft) {
+    return `${name} may still run, so lane ${lane} keeps it; ${CLI} release --on ${name} tries again, and ${CLI} release ends the lane`;
+  }
+  const names = left.map(s => s.name);
+  const keeps = names.length > 0 ? `${names.join(', ')}, its servers and its data` : 'its servers and its data';
+  if (!given) return `lane ${lane} no longer has that ${name}, so nothing was given back; it keeps ${keeps}`;
+  return `gave back ${name}${given.device === null ? '' : `, ${given.device}`}; lane ${lane} keeps ${keeps}`;
 }
 
 export function releaseEveryLaneOf(deps: CliDeps, who: Owner): Promise<number> {

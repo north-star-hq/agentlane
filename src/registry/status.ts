@@ -146,7 +146,7 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
       by: gone.reaper?.pid ?? null,
     };
   };
-  const screenStatus = ({ name, platform, app, state, row, park }: LaneScreen): ScreenStatus => {
+  const screenStatus = (lane: string, { name, platform, app, own, state, row, park }: LaneScreen): ScreenStatus => {
     const away = platform === 'web' ? null : (park?.restarts.device ?? null);
     const device: ClaimedDevice | null =
       platform === 'web'
@@ -163,11 +163,12 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
             serial: null,
           }));
     const deviceState = platform !== 'web' && row.device ? stateOf(row.device.platform, row.device.id) : null;
-    return { name, platform, app, state, device, deviceState, browser: platform === 'web' ? row.browser : null };
+    const problems = own ? [] : (park?.problems ?? []).map(p => p.replaceAll(`lane ${row.id}`, `lane ${lane}`));
+    return { name, platform, app, own, state, problems, device, deviceState, browser: platform === 'web' ? row.browser : null };
   };
   const phonesAndBrowsers = (id: string): Pick<LaneStatus, 'phonesAndBrowsers'> => {
     const screens = named ? screensOf(db, id) : [];
-    return screens.some(s => !s.own) ? { phonesAndBrowsers: screens.map(screenStatus) } : {};
+    return screens.some(s => !s.own) ? { phonesAndBrowsers: screens.map(s => screenStatus(id, s)) } : {};
   };
   report.lanes = lanes.map((lane): LaneStatus => {
     const owner = ownerState(judgeProcess(lane.owner.process, table), worktreeState(lane.worktree));
