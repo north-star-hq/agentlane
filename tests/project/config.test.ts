@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import {
   declaredPlatforms,
   findProjectConfig,
+  forApp,
   forPlatform,
   loadLaneConfig,
   loadProjectConfig,
@@ -273,6 +274,70 @@ test('an invalid config is refused with the path of the bad field and the schema
       '/app/bundler',
       '(cross-field rule)',
       /names no service/,
+    ],
+    [
+      'app beside apps',
+      config({ extra: { apps: { shop: {} } }, services: { metro: METRO, web: WEB } }),
+      '/apps',
+      '(cross-field rule)',
+      /can't stand beside app/,
+    ],
+    ['no app in apps', { apps: {} }, '/apps', '#/properties/apps/minProperties', /lists no app/],
+    [
+      'an app called by a name of --on',
+      { apps: { all: {} }, services: { web: WEB } },
+      '/apps/all',
+      '(cross-field rule)',
+      /no app can be called all/,
+    ],
+    [
+      'a website with a bundle id',
+      { apps: { shop: { service: 'web', bundleId: 'com.example.shop' } }, services: { web: WEB } },
+      '/apps/shop/bundleId',
+      '#/$defs/website/additionalProperties',
+      /shop has no platform, so it is a website/,
+    ],
+    [
+      'a phone app without its platform, said once and not for each field',
+      { apps: { rider: { bundleId: 'com.example.rider', launch: 'dev-client' } }, services: { metro: METRO } },
+      '/apps/rider/platform',
+      '#/$defs/website/additionalProperties',
+      /is missing, .* add "platform": "ios" or "android"/,
+    ],
+    [
+      'a phone app without launch',
+      { apps: { rider: { platform: 'ios', bundleId: 'com.example.rider' } }, services: { metro: METRO } },
+      '/apps/rider/launch',
+      '#/$defs/phoneApp/required',
+      /is required/,
+    ],
+    [
+      'a setup hook in an app',
+      { apps: { shop: { hooks: { setup: 'pnpm install' } } }, services: { web: WEB } },
+      '/apps/shop/hooks/setup',
+      '#/$defs/websiteHooks/additionalProperties',
+      /move it to the top-level hooks/,
+    ],
+    [
+      'an app launched by a hook that is nowhere',
+      { apps: { rider: { ...APP, launch: 'hook' } }, services: {} },
+      '/apps/rider/hooks/launch',
+      '(cross-field rule)',
+      /is required when apps\.rider\.launch is "hook", here or in the top-level hooks/,
+    ],
+    [
+      'an app that names none of two bundlers',
+      { apps: { rider: APP }, services: { a: METRO, b: METRO } },
+      '/apps/rider/bundler',
+      '(cross-field rule)',
+      /2 services have type metro; name one in apps\.rider\.bundler/,
+    ],
+    [
+      'a website that names none of two web services',
+      { apps: { shop: {} }, services: { shop: WEB, admin: WEB } },
+      '/apps/shop/service',
+      '(cross-field rule)',
+      /name it in apps\.shop\.service/,
     ],
   ];
   for (const [name, raw, where, rule, message] of cases) {
@@ -640,4 +705,80 @@ test('a shared service without start, stop or ready is refused naming the field'
     problemsOf(config({ extra: { shared: { pg: { ...PG, timeoutSeconds: 0 }, Bad: PG } } })).map(p => p.path),
     ['/shared/pg/timeoutSeconds', '/shared/Bad'],
   );
+});
+
+const FLEET = {
+  apps: {
+    rider: { ...APP, bundleId: 'com.example.rider', bundler: 'rider-metro', hooks: { build: 'build-rider' } },
+    driver: {
+      ...APP,
+      platform: 'android',
+      bundleId: 'com.example.driver',
+      bundler: 'driver-metro',
+      hooks: { signin: 'driver-in' },
+    },
+    kiosk: { ...APP, bundleId: 'com.example.kiosk', launch: 'hook', hooks: { launch: 'open-kiosk' } },
+    shop: { service: 'shop' },
+  },
+  services: {
+    'rider-metro': METRO,
+    'driver-metro': METRO,
+    api: API,
+    shop: { ...WEB, platforms: ['web'] },
+  },
+  hooks: { setup: 'install', build: 'build-any', signin: 'sign-in' },
+};
+
+test("each app of apps gets its own hooks in place of the project's, its own bundler, and no bundler only others use", () => {
+  const parsed = parseProjectConfig(FLEET, '/project/agentlane.json');
+  assert.equal(parsed.appName, 'rider', 'the first app listed is the one a plain up brings up');
+  const seen = Object.fromEntries(
+    parsed.apps.map(({ name }) => {
+      const { platform, app, web, services, hooks } = forApp(parsed, name);
+      return [name, [platform, app?.bundleId ?? web?.service, services.map(s => s.name), hooks]];
+    }),
+  );
+  const project = { setup: 'install', build: 'build-any', signin: 'sign-in' };
+  assert.deepEqual(seen, {
+    rider: ['ios', 'com.example.rider', ['rider-metro', 'api'], { ...project, build: 'build-rider' }],
+    driver: ['android', 'com.example.driver', ['driver-metro', 'api'], { ...project, signin: 'driver-in' }],
+    kiosk: ['ios', 'com.example.kiosk', ['api'], { ...project, launch: 'open-kiosk' }],
+    shop: ['web', 'shop', ['api', 'shop'], project],
+  });
+  const shared = { apps: { rider: APP, site: { service: 'metro' } }, services: { metro: METRO } };
+  assert.deepEqual(
+    forApp(parseProjectConfig(shared, '/project/agentlane.json'), 'site').services.map(s => s.name),
+    ['metro'],
+    'a website served by the bundler of a phone app lost its server',
+  );
+});
+
+test('a platform means the only app that can run there, and several are refused by name', () => {
+  const parsed = parseProjectConfig(FLEET, '/project/agentlane.json');
+  assert.equal(forPlatform(parsed, 'web').appName, 'shop');
+  assert.throws(
+    () => forPlatform(parsed, 'ios'),
+    (error: unknown) => error instanceof UsageError && /several apps in .*, rider, driver, and kiosk/.test(error.message),
+  );
+  const services = { ...FLEET.services, 'rider-metro': { ...METRO, platforms: ['ios'] } };
+  const { rider, driver } = FLEET.apps;
+  const split = parseProjectConfig({ ...FLEET, apps: { rider, driver }, services }, '/project/agentlane.json');
+  assert.equal(forPlatform(split, 'android').appName, 'driver', "rider's bundler leaves android out");
+});
+
+test("a lane's config is for the app its record names, and has no app's values once that app is gone", t => {
+  const dir = tempDir('config-apps');
+  t.after(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const file = path.join(dir, 'agentlane.json');
+  const sites = { shop: { service: 'shop' }, admin: { service: 'admin' } };
+  const services = { metro: METRO, shop: WEB, admin: WEB };
+  fs.writeFileSync(file, JSON.stringify({ apps: { ...sites, rider: APP }, services }));
+  assert.equal(loadLaneConfig(file, 'web', { web: 'admin' }).web?.service, 'admin');
+  const phone = loadLaneConfig(file, 'ios', { web: 'admin', ios: 'rider' });
+  assert.deepEqual([phone.app?.bundleId, phone.web?.service], ['com.example.app', 'admin']);
+  fs.writeFileSync(file, JSON.stringify({ apps: { shop: sites.shop }, services }));
+  const { web, services: left } = loadLaneConfig(file, 'web', { web: 'admin' });
+  assert.deepEqual([web, left], [null, []]);
 });

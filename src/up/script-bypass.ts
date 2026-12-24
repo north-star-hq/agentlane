@@ -8,6 +8,7 @@ import { CLI, CONFIG_FILE, envName, TOOL } from '../name.ts';
 import { aimsOfCommand } from '../plugin/aims.ts';
 import { splitCommands, type Word } from '../plugin/shell.ts';
 import type { ProjectConfig } from '../project/config.ts';
+import { hasPhoneApp } from '../project/config.ts';
 import { shellQuote } from '../registry/format.ts';
 import type { LaneInfo } from '../registry/types.ts';
 import { SCRIPT_CHECK, type DoctorCheck } from './doctor.ts';
@@ -122,7 +123,7 @@ class ScriptReading {
     const { config, lane } = this.site;
     const held = lane.device?.platform;
     const other = platform !== null && platform !== held;
-    const add = platform !== null && !config.baseApp ? `add the app to ${CONFIG_FILE}, then ` : '';
+    const add = platform !== null && !hasPhoneApp(config) ? `add the app to ${CONFIG_FILE}, then ` : '';
     const swap = other && held !== undefined ? `${CLI} release, then ` : '';
     return `${add}run ${swap}${CLI} ${verb}${other ? ` --platform ${platform}` : ''}${run === null ? '' : ` -- ${run}`}`;
   }
@@ -301,7 +302,7 @@ class ScriptReading {
             keeping(`-s ${DEVICE}`, picks),
             this.execCommand('android'),
           );
-        else if (!scope.inLane && this.site.config.baseApp) this.needsExec = 'android';
+        else if (!scope.inLane && hasPhoneApp(this.site.config)) this.needsExec = 'android';
       } else if (aim.kind === 'device' && aim.platform === 'android' && this.isAnother(aim.ref)) {
         const reaches = `aims adb at ${aim.ref}, not at this lane's emulator`;
         this.add(at, reaches, keeping(DEVICE, aim.ref), this.execCommand('android'));

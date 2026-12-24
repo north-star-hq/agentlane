@@ -8,7 +8,7 @@ import { evidenceDir } from '../hooks/env.ts';
 import type { Platform } from '../devices/backend.ts';
 import { CONFIG_FILE } from '../name.ts';
 import { commandIn } from '../printed.ts';
-import type { LaunchMode, ProjectPlatform } from '../project/config.ts';
+import type { LaneApps, LaunchMode, ProjectConfig, ProjectPlatform } from '../project/config.ts';
 import type { ProcessIdentity } from '../processes.ts';
 import { lanesRoot } from '../registry/paths.ts';
 import type { ServiceSystem } from '../services/system.ts';
@@ -29,6 +29,8 @@ export interface UpRecord {
   platform: ProjectPlatform | null;
   /** Every platform `up` brought this lane up for: a lane can hold a device and a browser at once, or neither. */
   platforms?: ProjectPlatform[];
+  /** With a config that has `apps`: the app `up` last brought up on each platform, by its name there. */
+  apps?: LaneApps;
   /** The mobile app's; null for a web lane. */
   bundleId: string | null;
   launch: LaunchMode | null;
@@ -62,6 +64,16 @@ export interface Unready {
 
 function sameProcess(a: ProcessIdentity, b: ProcessIdentity): boolean {
   return a.pid === b.pid && a.start === b.start;
+}
+
+/** The record's apps once an `up` for `config` runs in the lane: its app takes the place of the one on its platform. */
+export function upApps(
+  previous: UpRecord | null,
+  { appName, platform }: Pick<ProjectConfig, 'appName' | 'platform'>,
+): Pick<UpRecord, 'apps'> {
+  if (platform !== null && appName === null) return {};
+  const apps = { ...previous?.apps, ...(platform !== null && appName !== null ? { [platform]: appName } : {}) };
+  return Object.keys(apps).length > 0 ? { apps } : {};
 }
 
 /** The record's unready platforms as an `up` for `platform` starts in `by`'s process. */

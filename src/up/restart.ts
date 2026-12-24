@@ -5,6 +5,7 @@ import { commandWith } from '../printed.ts';
 import type { ServiceConfig } from '../project/config.ts';
 import { findProjectConfig, loadLaneConfig } from '../project/config.ts';
 import { identityOf } from '../processes.ts';
+import { listed } from '../registry/format.ts';
 import { describeOwner, resolveOwner } from '../registry/owner.ts';
 import { stateDir } from '../registry/paths.ts';
 import { NotClaimed, UsageError } from '../registry/refusal.ts';
@@ -95,7 +96,7 @@ export async function restart(deps: EnvDeps, names: readonly string[], worktree?
         `write one at the project's root; '${CLI} schema' prints its JSON Schema`,
       );
     }
-    const config = loadLaneConfig(file, configPlatform(record, lane));
+    const config = loadLaneConfig(file, configPlatform(record, lane), record?.apps);
     const platforms = record ? upPlatforms(record) : config.platform === null ? [] : [config.platform];
     if (platforms.length === 0) {
       throw new UsageError(
@@ -109,6 +110,14 @@ export async function restart(deps: EnvDeps, names: readonly string[], worktree?
       const service = own.find(s => s.name === name);
       if (!service) {
         const other = config.allServices.find(s => s.name === name);
+        const users = config.apps.flatMap(app => (app.baseApp?.bundler === name ? [app.name] : []));
+        const runsHere = other?.platforms?.some(p => platforms.includes(p)) ?? true;
+        if (other && runsHere) {
+          throw new UsageError(
+            `'${name}' is the bundler of ${listed(users)}, and lane ${lane.id} was not brought up for ${users.length === 1 ? 'it' : 'them'}`,
+            `${CLI} restart ${own.map(s => s.name).join(' | ')}`,
+          );
+        }
         throw new UsageError(
           other
             ? `'${name}' runs only for ${other.platforms?.join(', ') ?? ''}, and lane ${lane.id} was brought up for ${platforms.join(', ')}`

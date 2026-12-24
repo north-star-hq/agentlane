@@ -1,15 +1,19 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { systemClock } from '../../src/clock.ts';
 import { systemProcesses } from '../../src/processes.ts';
+import { databasePath } from '../../src/registry/paths.ts';
 import { tcpProbe } from '../../src/registry/ports.ts';
 import { readRegistryStatus } from '../../src/registry/registry.ts';
 import { UsageError } from '../../src/registry/refusal.ts';
 import { runRegistryCommand } from '../../src/registry-cli.ts';
 import { realServiceSystem } from '../../src/services/system.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
-import { laneDir, readUpRecord } from '../../src/up/lane-files.ts';
+import { laneDir, lastCallFile, readUpRecord } from '../../src/up/lane-files.ts';
+import { runSweep } from '../../src/up/sweep.ts';
 import { up } from '../../src/up/up.ts';
 import { alive, CONFIG, failures, OPTIONS, until, WEB, world, type World } from '../support/up-world.ts';
 
@@ -39,6 +43,33 @@ const WEB_ONLY = {
     { name: 'a web check', run: 'true', fix: 'none', platforms: ['web'] },
   ],
 };
+
+/** Parks the lane as the sweep does for one that had no call for half an hour. */
+async function parkIdle(w: World, id: string): Promise<void> {
+  const db = new DatabaseSync(databasePath(w.state), { timeout: 5000 });
+  try {
+    db.prepare('UPDATE claims SET last_used_at = ? WHERE id = ?').run(Date.now() - 31 * 60_000, id);
+  } finally {
+    db.close();
+  }
+  fs.rmSync(lastCallFile(laneDir(w.state, id)), { force: true });
+  const { env, devices } = w.deps();
+  const report = await runSweep({
+    dir: w.state,
+    env,
+    processes: systemProcesses,
+    system: realServiceSystem,
+    clock: systemClock,
+    devices,
+    ports: tcpProbe,
+    browser: w.browser,
+  });
+  assert.deepEqual(
+    report.outcomes.map(o => [o.kind, o.lane]),
+    [['parked', id]],
+    JSON.stringify(report),
+  );
+}
 
 function setUp(w: World, config: unknown = WEB_ONLY): void {
   fs.writeFileSync(path.join(w.project, 'site.mjs'), SITE_SERVER);
@@ -226,4 +257,66 @@ test('a service the config marks for the mobile platforms is neither claimed, st
     ['api', 'metro', 'site'],
   );
   assert.equal(await runUpCommand('restart', ['metro'], w.deps(), () => undefined), 0);
+});
+
+const SHOP_AND_ADMIN = {
+  apps: { shop: { service: 'site' }, admin: { service: 'site', path: '/admin' } },
+  services: { site: SITE },
+};
+
+test('with two websites a plain up opens the first and doctor agrees, while --platform web names both and makes no lane', async t => {
+  const w = world(t);
+  setUp(w, SHOP_AND_ADMIN);
+  const lines: string[] = [];
+  const deps = { ...w.deps(), log: (line: string) => lines.push(line) };
+  assert.equal(await runUpCommand('up', ['--platform', 'web'], deps, () => undefined), 2);
+  assert.match(lines.join('\n'), /shop and admin, so nothing was started\nto fix: run .* up with no --platform/);
+  assert.deepEqual(readRegistryStatus({ dir: w.state, processes: systemProcesses }).lanes, []);
+
+  const shop = await up(w.deps(), OPTIONS);
+  assert.equal(shop.doctor.ok, true, failures(shop));
+  assert.equal(shop.url, `http://localhost:${String(WEB)}/`);
+  const said: string[] = [];
+  assert.equal(await runUpCommand('doctor', [], w.deps(), text => said.push(text)), 0, said.join(''));
+  assert.match(said.join(''), /agentlane\.json, for its app shop/);
+});
+
+test('a lane up for the second website stays on it in exec and doctor, and after it parked', async t => {
+  const w = world(t);
+  setUp(w, SHOP_AND_ADMIN);
+  const { lane } = await up(w.deps(), { ...OPTIONS, app: 'admin' });
+  const admin = `http://localhost:${String(WEB)}/admin`;
+  const url = async () => {
+    assert.equal(
+      await runUpCommand('exec', ['--', 'sh', '-c', 'echo "$AGENTLANE_WEB_URL" > url.out'], w.deps(), () => undefined),
+      0,
+    );
+    return w.read('url.out').trim();
+  };
+  assert.equal(await url(), admin);
+  const said: string[] = [];
+  assert.equal(await runUpCommand('doctor', ['--platform', 'web'], w.deps(), text => said.push(text)), 0, said.join(''));
+  assert.match(said.join(''), /for its app admin/);
+  await parkIdle(w, lane.id);
+  assert.equal(await url(), admin);
+  assert.equal(readUpRecord(laneDir(w.state, lane.id))?.apps?.web, 'admin');
+});
+
+test("an app never gets another app's build from the cache, when both use the project's build cache", async t => {
+  const w = world(t);
+  const build = (name: string) =>
+    `mkdir -p build/Fake.app && printf ${name} > build/Fake.app/bundle-id && echo ${name} >> builds.log`;
+  const phone = (bundleId: string) => ({ ...CONFIG.app, bundleId, hooks: { build: build(bundleId) } });
+  const { setup, signin } = CONFIG.hooks;
+  const { services, buildCache } = CONFIG;
+  w.write({
+    apps: { rider: phone('com.example.rider'), driver: phone('com.example.driver') },
+    services,
+    buildCache,
+    hooks: { setup, signin },
+  });
+  await up(w.deps(), OPTIONS);
+  const driver = await up(w.deps(), { ...OPTIONS, app: 'driver' });
+  assert.equal(driver.doctor.ok, true, failures(driver));
+  assert.deepEqual(w.read('builds.log').trim().split('\n'), ['com.example.rider', 'com.example.driver']);
 });

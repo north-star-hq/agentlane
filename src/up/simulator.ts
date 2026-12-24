@@ -92,9 +92,10 @@ export interface SlimSource {
   config: ProjectConfig | null;
 }
 
-/** The app's bundle id on iOS, whatever platform the config is read for. */
+/** The bundle id on iOS of the app this view is for, whatever platform it is on, else of the first phone app of `apps`. */
 function iosBundleId(config: ProjectConfig | null): string | null {
-  return config?.platformApps.ios?.bundleId ?? config?.baseApp?.bundleId ?? null;
+  const phone = config?.baseApp ? config : config?.apps.find(app => app.baseApp !== null);
+  return phone?.platformApps.ios?.bundleId ?? phone?.baseApp?.bundleId ?? null;
 }
 
 /**

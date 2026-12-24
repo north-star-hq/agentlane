@@ -1,8 +1,7 @@
 import { BROWSER_DEBUG_SERVICE, BROWSER_STREAM_SERVICE } from '../browser/kinds.ts';
 import { CLI, TOOL } from '../name.ts';
 import type { ProjectConfig, ProjectPlatform, ServiceConfig, SharedServiceConfig } from '../project/config.ts';
-import { loadProjectConfig } from '../project/config.ts';
-import { PROJECT_PLATFORMS } from '../project/schema.ts';
+import { loadProjectConfig, servicesFor } from '../project/config.ts';
 import { EMULATOR_SERVICE } from '../registry/config.ts';
 import { readLane, type Registry } from '../registry/registry.ts';
 import type { LaneInfo, LaneRef, ServiceProcess } from '../registry/types.ts';
@@ -35,7 +34,7 @@ export interface LaneServices {
 
 /** The services a lane brought up for `platforms` runs: none for a lane brought up for no platform (`up --no-app`). */
 export function servicesOfPlatforms(config: ProjectConfig, platforms: readonly ProjectPlatform[]): ServiceConfig[] {
-  return config.allServices.filter(s => (s.platforms ?? PROJECT_PLATFORMS).some(p => platforms.includes(p)));
+  return platforms.length === 0 ? [] : servicesFor(config, platforms);
 }
 
 /** The shared services a lane brought up for `platforms` needs: those its resources and those services name. */

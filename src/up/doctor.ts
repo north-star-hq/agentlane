@@ -59,6 +59,8 @@ export interface DoctorInput {
   configProblem: string | null;
   /** Whether the problem is that there is no config at all. */
   configMissing?: boolean | undefined;
+  /** What fixes the problem, where it isn't the config's own. */
+  configFix?: string | undefined;
   lane: LaneInfo | null;
   ownerState: OwnerState | null;
   folder: string;
@@ -332,16 +334,23 @@ export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<Docto
   const { config, lane } = input;
   checks.push(
     config
-      ? { name: 'config', ok: true, detail: config.file, fix: '' }
+      ? {
+          name: 'config',
+          ok: true,
+          detail: `${config.file}${config.appName === null ? '' : `, for its app ${config.appName}`}`,
+          fix: '',
+        }
       : {
           name: 'config',
           ok: false,
           detail: input.configProblem ?? 'no config',
-          fix: setupFix(
-            input.configMissing
-              ? `${UP} (in a web or Expo project, it works one out), or write it by hand ('${CLI} schema' prints its JSON Schema)`
-              : `fix it by hand ('${CLI} schema' prints its JSON Schema)`,
-          ),
+          fix:
+            input.configFix ??
+            setupFix(
+              input.configMissing
+                ? `${UP} (in a web or Expo project, it works one out), or write it by hand ('${CLI} schema' prints its JSON Schema)`
+                : `fix it by hand ('${CLI} schema' prints its JSON Schema)`,
+            ),
         },
   );
   const setup = config ? (input.setup ?? setupStatus(config, stateDir(deps.env))) : [];

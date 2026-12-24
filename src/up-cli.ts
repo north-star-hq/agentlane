@@ -11,8 +11,17 @@ import { APP_ENV, DEVICES_ENV } from './hooks/env.ts';
 import { HookFailed } from './hooks/run.ts';
 import { CLI, CONFIG_FILE, envName, TOOL } from './name.ts';
 import { identityOf } from './processes.ts';
-import type { ProjectConfig, ProjectPlatform } from './project/config.ts';
-import { findProjectConfig, forPlatform, loadProjectConfig, ProjectConfigError, withoutApp } from './project/config.ts';
+import type { LaneApps, ProjectConfig, ProjectPlatform } from './project/config.ts';
+import {
+  besideLaneApps,
+  findProjectConfig,
+  forApp,
+  forPlatform,
+  loadProjectConfig,
+  NoSuchApp,
+  ProjectConfigError,
+  withoutApp,
+} from './project/config.ts';
 import { CantWorkOut, isExpo, readProject, workOutIos, workOutWeb } from './project/detect.ts';
 import { PROJECT_PLATFORMS, schemaText, WEB_PLATFORM } from './project/schema.ts';
 import { lookAgain, upAgain } from './printed.ts';
@@ -59,7 +68,8 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
              When it can't tell, it says what it found
              and what to do, and leaves no lane and no file.
                --platform <name>     ios, android or web (default: the config's app.platform, or
-                                     web when it declares only a web app)
+                                     web when it declares only a web app). In a config with apps,
+                                     the only app that can run there (default: the first listed)
                --no-app              bring up the project's data alone, for commands that need
                                      only its resources (tests, say): preflight, setup, the shared
                                      services the resources need, and the resources. No device,
@@ -345,6 +355,22 @@ async function runRestart(args: string[], deps: EnvDeps, stdout: (text: string) 
   return 0;
 }
 
+/** The config doctor checks a lane by: for the platform asked about, else for the one `up` last ran for, `ranFor`. */
+function doctorConfig(
+  file: string,
+  asked: ProjectPlatform | undefined,
+  ranFor: ProjectPlatform | null | undefined,
+  apps: LaneApps | undefined,
+): ProjectConfig {
+  const loaded = loadProjectConfig(file);
+  const platform = asked ?? ranFor;
+  if (platform === undefined) return loaded;
+  if (platform === null) return withoutApp(loaded);
+  const app = apps?.[platform];
+  if (loaded.apps.length > 0 && app !== undefined) return besideLaneApps(forApp(loaded, app, platform), apps);
+  return loaded.apps.length > 0 && asked === undefined ? loaded : besideLaneApps(forPlatform(loaded, platform), apps);
+}
+
 async function runDoctor(args: string[], deps: EnvDeps, stdout: (text: string) => void): Promise<number> {
   const { values } = parseArgs({
     args,
@@ -361,16 +387,16 @@ async function runDoctor(args: string[], deps: EnvDeps, stdout: (text: string) =
   if (lane) touchOwnLane({ dir: state, processes: deps.processes, clock: deps.clock }, owner, folder.worktree, 'doctor');
   let config: ProjectConfig | null = null;
   let configProblem: string | null = null;
+  let configFix: string | undefined;
   const record = lane ? readUpRecord(laneDir(state, lane.id)) : null;
   const file = record && !record.unwritten ? record.config : findProjectConfig(deps.cwd);
   if (!file) configProblem = `no ${CONFIG_FILE} in ${deps.cwd} or above it`;
   else {
     try {
-      const loaded = loadProjectConfig(file);
-      const platform = asked ?? configPlatform(record, lane);
-      config = platform === undefined ? loaded : platform === null ? withoutApp(loaded) : forPlatform(loaded, platform);
+      config = doctorConfig(file, asked, configPlatform(record, lane), record?.apps);
     } catch (error) {
-      configProblem = (error as Error).message;
+      configProblem = error instanceof NoSuchApp ? error.problem : (error as Error).message;
+      if (error instanceof NoSuchApp) configFix = error.fix;
     }
   }
   const tests = config && lane && !lane.park ? testChecks(deps, config, lane) : Promise.resolve([]);
@@ -378,6 +404,7 @@ async function runDoctor(args: string[], deps: EnvDeps, stdout: (text: string) =
   const lanes = await diagnose(deps, {
     config,
     configProblem,
+    configFix,
     configMissing: file === null,
     lane,
     ownerState: lane?.ownerState ?? null,

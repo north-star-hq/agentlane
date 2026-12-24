@@ -56,7 +56,15 @@ import { identityOf, type ProcessIdentity } from '../processes.ts';
 import type { HookName, MobileConfig, PlatformConfig, ProjectConfig, ProjectPlatform, ServiceConfig } from '../project/config.ts';
 import { envNotes, type WorkedOut, type WorkedOutIos } from '../project/detect.ts';
 import { expoBuildLack, isExpoBuild } from '../project/expo.ts';
-import { asMobile, findProjectConfig, forPlatform, loadProjectConfig, withoutApp } from '../project/config.ts';
+import {
+  asMobile,
+  besideLaneApps,
+  findProjectConfig,
+  forApp,
+  forPlatform,
+  loadProjectConfig,
+  withoutApp,
+} from '../project/config.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
 import { missingEnvFiles } from '../project/signs.ts';
 import { otherWorktrees } from '../project/worktree.ts';
@@ -81,6 +89,7 @@ import {
   readUpRecord,
   stillRuns,
   sameStamp,
+  upApps,
   upEnded,
   upPlatforms,
   upStarting,
@@ -143,9 +152,10 @@ export interface UpOptions {
   platform?: ProjectPlatform | undefined;
   /**
    * False to bring up the project's data alone (`--no-app`): preflight, setup, the shared services the resources need,
-   * and the resources. It claims no device, browser or port, and builds, starts and launches nothing.
+   * and the resources. It claims no device, browser or port, and builds, starts and launches nothing. A name brings up
+   * that app of the config's `apps`.
    */
-  app?: boolean | undefined;
+  app?: boolean | string | undefined;
   /** The caller is waking a parked lane, and holds it for that: the resources it made stay as they are. */
   waking?: boolean | undefined;
   /** The app stamp an earlier `up` of this same wake wrote, which this one keeps while the lane still holds its device. */
@@ -195,6 +205,13 @@ export function locateConfig(start: string): PlatformConfig {
     );
   }
   return loadProjectConfig(file);
+}
+
+/** The view of the config this `up` brings up, beside what the lane it may already have is up for. */
+function configFor(located: PlatformConfig, { app, platform }: UpOptions, held: UpRecord | null): ProjectConfig {
+  if (app === false) return withoutApp(located);
+  if (typeof app === 'string') return besideLaneApps(forApp(located, app, platform), held?.apps);
+  return besideLaneApps(platform === undefined ? located : forPlatform(located, platform), held?.apps);
 }
 
 function projectBlocks(config: ProjectConfig): Record<string, { first: number; last: number }> {
@@ -411,6 +428,7 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
     computeKey({
       root: config.dir,
       inputs: cacheConfig.inputs,
+      ...(config.appName === null ? {} : { app: config.appName }),
       platform: config.app.platform,
       variant: config.app.variant,
       toolchain:
@@ -1187,7 +1205,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       `declare the data under resources in ${CONFIG_FILE}, and the server it lives on under shared; or run ${CLI} up for the app`,
     );
   }
-  const config = withApp ? forPlatform(located, options.platform ?? located.platform) : withoutApp(located);
+  const config = configFor(located, options, attempt.dir === null ? null : readUpRecord(attempt.dir));
   attempt.platform = config.platform;
   const mobile = asMobile(config);
   const backend = mobile ? deps.devices[mobile.platform] : undefined;
@@ -1305,6 +1323,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       ...(first ? { unwritten: { madeLane: outcome.created || leftover } } : {}),
       platform: config.platform ?? previous?.platform ?? null,
       platforms,
+      ...upApps(previous, config),
       bundleId: mobile?.app.bundleId ?? previous?.bundleId ?? null,
       launch: mobile?.app.launch ?? previous?.launch ?? null,
       pinned: previous?.pinned ?? false,

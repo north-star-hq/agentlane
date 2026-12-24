@@ -89,7 +89,7 @@ export async function browserOfLane(
   const record = readUpRecord(dir);
   const config = ((): ProjectConfig | null => {
     try {
-      return record ? loadLaneConfig(record.config, record.platform) : null;
+      return record ? loadLaneConfig(record.config, record.platform, record.apps) : null;
     } catch {
       return null;
     }

@@ -25,6 +25,8 @@ The cache key is a hash of everything that can change the native build. You name
 
 - A **files** input lists files, folders or globs. Each matching file that git tracks, or that git sees and doesn't ignore, enters the key by its path, mode and content. `exclude` leaves some out.
 - A **command** input runs a shell command, and its output enters the key. Use one for each tool whose version changes the native output, such as `pod --version` for CocoaPods. A command that fails means no key, and the build runs uncached.
+
+In a config with [`apps`](config.md#apps), the app's name is part of the key, so no app gets another app's build. A phone app without its own `buildCache` uses the top-level one.
 - `platforms` limits an input to iOS or Android.
 
 The example app keys on its native packages, not on `package.json` and the lockfile. Those two files change with every dev-dependency bump, agentlane's own upgrades included, and each change would rebuild an app whose native code is the same. Its `scripts/native-deps.mjs` prints the name and version of each installed package with a podspec, an Expo module, an Android project or a config plugin, plus the Expo and React Native packages that prebuild and codegen run. Hashing the lockfile is the safer default; a list like this one trades some of that safety for fewer rebuilds.

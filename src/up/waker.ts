@@ -26,7 +26,7 @@ export function upWaker(deps: EnvDeps): LaneWaker {
       if (platforms.length === 0) await up({ ...deps, cwd: folder }, { ...wake, app: false });
       let stampOfWake: AppStamp | undefined;
       for (const platform of platforms) {
-        await up({ ...deps, cwd: folder }, { ...wake, platform, stampOfWake });
+        await up({ ...deps, cwd: folder }, { ...wake, platform, app: record.apps?.[platform], stampOfWake });
         stampOfWake = readUpRecord(laneDir(state, lane.id))?.appStamp;
       }
       return;

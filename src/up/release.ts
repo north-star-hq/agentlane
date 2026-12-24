@@ -9,7 +9,7 @@ import { realEvidenceSystem } from '../evidence/device.ts';
 import { stopRecordings } from '../evidence/evidence.ts';
 import { endingVariables, laneEnvironment, laneVariables, resourceVariables } from '../hooks/env.ts';
 import { runHook } from '../hooks/run.ts';
-import { loadLaneConfig, loadProjectConfig } from '../project/config.ts';
+import { loadLaneConfig } from '../project/config.ts';
 import { identityOf } from '../processes.ts';
 import { ownerPin } from '../registry/owner.ts';
 import { readLane } from '../registry/registry.ts';
@@ -113,7 +113,9 @@ export async function clearDeviceState(
         result.notes.push(
           cleared.changed ? `cleared the bundler pin of ${record.bundleId}` : `${record.bundleId} had no bundler pin`,
         );
-        const dialled = record.unwritten ? [] : dialArguments(loadProjectConfig(record.config), lane);
+        const dialled = record.unwritten
+          ? []
+          : dialArguments(loadLaneConfig(record.config, lane.device?.platform, record.apps), lane);
         const keys = dialDefaults(dialled).map(d => d.key);
         const dials = await clearDialDefaults(deps.sim, udid, record.bundleId, keys);
         if (dials.length > 0) result.notes.push(`cleared ${dials.join(', ')} from the defaults of ${record.bundleId}`);
@@ -170,7 +172,7 @@ export async function tearDownLane(deps: TeardownDeps, stateDir: string, lane: L
   if (record && !record.unwritten) {
     let teardown: { command: string; cwd: string; env: NodeJS.ProcessEnv } | null = null;
     try {
-      const config = loadLaneConfig(record.config, record.platform);
+      const config = loadLaneConfig(record.config, record.platform, record.apps);
       if (config.hooks.teardown) {
         teardown = {
           command: config.hooks.teardown,
