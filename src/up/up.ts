@@ -1939,13 +1939,8 @@ export async function startServersFor(deps: EnvDeps, row: Lane, name: string): P
     const found = lacking();
     if (!found || (found.services.length === 0 && !found.sharedToo)) return [];
     if (found.unclaimed.length > 0) return found.unclaimed.map(service => service.name);
-    await lanesTurn(
-      deps,
-      me,
-      seat,
-      lane,
-      run,
-    )(async () => {
+    const inTurnOfLane = lanesTurn(deps, me, seat, lane, run);
+    await inTurnOfLane(async () => {
       const now = lacking() ?? found;
       const { known, ups, screens, mine, project } = now;
       const config = beside ? project : (viewOrNull(project, mine) ?? withoutApp(project));
