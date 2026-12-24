@@ -20,7 +20,7 @@ On a Mac, agentlane starts emulators with two settings of its own. They draw on 
 
 An emulator that exits when it starts this way is started again with the memory the emulator chooses, and if it still exits, without the GPU too. One that hangs is started again with neither. All of that is in the same claim, and the claim says what it did. An emulator counts as hung when its Android has never answered `adb` 2 minutes 30 seconds after it started, not counting time the Mac slept. When the claim that started it was cut short, the next claim for the lane does the same. Releasing the lane ends a hung emulator too, which takes about a minute.
 
-Emulators on that Mac then start without the setting that failed until you update the Android emulator. After a hang that is both, since nothing tells which it was. They also do once an emulator's Android has answered `adb` but not booted within the 5 minutes a claim waits, which fails that claim. To try a setting again sooner, delete `no-gpu.json` or `no-small-memory.json` in the `emulators` folder of the registry's folder, which `status` names on its first line.
+Emulators on that Mac then start without the setting that failed until you update the Android emulator. After a hang that is both, since nothing tells which it was. They also do once an emulator's Android has answered `adb` but not booted within the 5 minutes a claim waits. That claim fails, and the next one starts the emulator again without those settings. While emulators start that way, `up`'s `background services` step and `doctor`'s line of that name say so, with the reason. To try a setting again sooner, delete the file they name, `no-gpu.json` or `no-small-memory.json`.
 
 A claim says so when its emulator hasn't booted after 30 seconds.
 
@@ -154,7 +154,7 @@ On a Mac, a lane's emulator takes about 2 GB less memory than one with the emula
 | Memory, idle                                       | 5.2 to 5.5 GB                           | 4.0 to 4.1 GB |
 | Memory, after opening five apps                    | 5.7 to 6.3 GB                           | 4.1 to 4.3 GB |
 | Memory, an Expo app driven by Maestro              | 5.8 to 6.4 GB                           | 3.8 to 4.4 GB |
-| Memory, after opening five apps from a cold start  | 5.3 to 5.5 GB                           | 3.4 to 3.6 GB |
+| Memory, after opening five apps from a cold start  | 5.2 to 5.4 GB                           | 3.4 to 3.6 GB |
 
 These are Pixel 8 emulators on Android 16, by the figure Activity Monitor shows, two to four runs each. All but the last row started from their Quick Boot snapshots. Apps took about 15% longer to open on the lighter one, 20 to 130 ms at the median. A minute of 1080p video in Chrome took 5.2 GB on the lighter one and 6.0 GB on the other.
 
@@ -176,7 +176,14 @@ An app can open a `tel:` or `sms:` link without declaring it. If yours does, kee
 
 An app that needs a lot of memory itself, such as a large game, may want `"keep": "all"` too. When Android runs short, it first ends apps nobody is looking at, as a phone does.
 
-The memory budget counts an emulator at 4.5 GB, and at 6.5 GB once it runs with the memory the emulator chooses, for `"keep": "all"` or because it wouldn't start with less. When an emulator goes back to the pool, its apps are turned on again, so a project on an older agentlane finds it as it was.
+The memory budget counts an emulator at 4.5 GB, and at 6.5 GB once it runs with the memory the emulator chooses, for `"keep": "all"` or because it wouldn't start with less.
+
+When this version of agentlane puts an emulator back in the pool, it turns every app on again. agentlane 0.8.0 and older can't. So when projects on one Mac use different versions, a project on an older one can get an emulator with those apps off:
+
+- after an older agentlane put it away, because its lane had been idle or its session had ended, or
+- after the emulator died, as in a crash or when the Mac restarts, and no lane on a newer agentlane has started it since.
+
+That project is then without calls, messages, speech recognition, text to speech, the assistant, Google Photos and on-device text intelligence, and without Settings' search, Digital Wellbeing and Personal Safety. A `tel:` or `sms:` link finds nothing to open it, and the older agentlane doesn't say why. The apps stay off until a lane on a newer version uses that emulator. Updating agentlane in every project on the Mac ends this.
 
 ## Capture hygiene
 

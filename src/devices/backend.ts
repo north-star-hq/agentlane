@@ -87,6 +87,8 @@ export interface DeviceBackend {
   readonly templates?: TemplateMaker;
   /** Whether emulators start here with less memory, and so do without the preinstalled apps a lane has no need of. */
   readonly slims?: boolean;
+  /** Which of agentlane's own settings emulators start without here, until when and why; null when they have them all. */
+  startsWithout?(): string | null;
   /** What a running emulator counts for in the memory budget; null for its platform's figure. */
   measure?(id: string): DeviceMemory | null;
 }

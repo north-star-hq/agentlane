@@ -159,7 +159,7 @@ import { clearDeviceState, type Teardown } from './release.ts';
 import { createResources, tearDownEndedResources } from './resources.ts';
 import { startSharedForLane, type SharedStarted } from './shared.ts';
 import { builtFrom, buildOf } from './shared-build.ts';
-import { appUses, describePackages, emulatorPlan, fitEmulator, startsStock } from './emulator.ts';
+import { appUses, describePackages, emulatorPlan, fitEmulator, startNote, startsStock } from './emulator.ts';
 import {
   bootSimulator,
   describeServices,
@@ -835,7 +835,11 @@ async function preinstalledApps(ctx: DeviceCtx, { adb }: Extract<Target, { platf
   const { turnedOn, off } = await fitEmulator(adb, plan, () => {
     requireHeld(ctx);
   });
-  return [...(turnedOn.length === 0 ? [] : [`turned ${listed(turnedOn)} on`]), describePackages(plan, off)].join('; ');
+  return [
+    ...(turnedOn.length === 0 ? [] : [`turned ${listed(turnedOn)} on`]),
+    describePackages(plan, off),
+    ...startNote(deps.devices.android),
+  ].join('; ');
 }
 
 interface Booted {

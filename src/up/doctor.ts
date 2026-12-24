@@ -44,7 +44,7 @@ import {
 import type { EnvDeps } from './deps.ts';
 import { laneDir, serviceLog } from './lane-files.ts';
 import { toolchainFindings } from './preflight.ts';
-import { appUses, describeMissing, describePackages, emulatorPlan, offNow } from './emulator.ts';
+import { appUses, describeMissing, describePackages, emulatorPlan, offNow, startNote } from './emulator.ts';
 import { describeLacking, describeServices, readUses, slimPlan } from './simulator.ts';
 
 export interface DoctorCheck {
@@ -185,7 +185,7 @@ async function preinstalledAppsCheck(
     return {
       name,
       ok: missing === null,
-      detail: missing ?? describePackages(plan, offNow(states)),
+      detail: [missing ?? describePackages(plan, offNow(states)), ...startNote(deps.devices.android)].join('; '),
       fix: `${up} (it turns on what the emulator lacks)`,
     };
   } catch (error) {
