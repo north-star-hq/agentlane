@@ -221,6 +221,40 @@ test('a phone whose up failed before its app was in still starts with no data on
   assert.deepEqual(signedIn(w, strangers), [undefined]);
 });
 
+test("a lane's only phone starts with no data on a simulator another lane has used, in a new lane and in one that comes back", async t => {
+  const w = world(t);
+  w.write(PROJECT);
+  const said = await ok(w, 'up');
+  const mine = await idOf(w, 'ios');
+  assert.doesNotMatch(said, /app data:/, 'a simulator just made was cleared');
+  signInByHand(w, mine, 'mira');
+  await ok(w, 'up');
+  await parkIdle(w, await lane(w));
+  assert.doesNotMatch(await ok(w, 'exec', '--', 'true'), LOST);
+  assert.deepEqual([await idOf(w, 'ios'), signedIn(w, mine)[0]], [mine, 'mira'], 'nobody else had the phone');
+
+  await parkIdle(w, await lane(w));
+  const other = await elsewhere(w);
+  assert.equal(other.udid, mine, 'the test needs the phone taken');
+  assert.deepEqual(signedIn(w, mine), [undefined], "a new lane opens as another lane's person");
+  signInByHand(w, mine, 'jon');
+  await other.end();
+  assert.match(await ok(w, 'exec', '--', 'true'), new RegExp(`ios ${LOST.source}.*; the signin hook has signed it in again`));
+  assert.deepEqual([await idOf(w, 'ios'), ...signedIn(w, mine)], [mine, undefined], "a lane comes back as another lane's person");
+  assert.doesNotMatch(await ok(w, 'exec', '--', 'true'), LOST, 'it was said twice');
+});
+
+test("a lane's only phone signed in under agentlane 0.8.0 keeps its sign-in at the first up after the update", async t => {
+  const w = world(t);
+  w.write(PROJECT);
+  await ok(w, 'up');
+  const mine = await idOf(w, 'ios');
+  signInByHand(w, mine, 'mira');
+  asBefore(w);
+  assert.doesNotMatch(await ok(w, 'up'), LOST);
+  assert.deepEqual([await idOf(w, 'ios'), signedIn(w, mine)[0]], [mine, 'mira']);
+});
+
 test('a phone signed in under agentlane 0.8.0 keeps its sign-in once the lane gets a second one', async t => {
   const w = world(t);
   w.write(PROJECT);

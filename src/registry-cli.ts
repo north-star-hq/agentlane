@@ -74,6 +74,7 @@ import { slimEmulator } from './up/emulator.ts';
 import { slimDevice } from './up/simulator.ts';
 import { sharedLog } from './up/shared.ts';
 import { runSweep, SWEEP_INTERVAL_MS } from './up/sweep.ts';
+import { goneOf, upNamed } from './up/up-command.ts';
 import { systemClock } from './clock.ts';
 import { claudeSessionName } from './plugin/session-name.ts';
 import { groupUsage, helpOf, type UsageGroup } from './usage.ts';
@@ -339,12 +340,14 @@ function holdLine(hold: LaneHold, now: number): string {
 }
 
 /** A phone or browser of a lane that has more than its own, by name; `parked` says whether the lane as a whole is. */
-function screenLine(screen: ScreenStatus, now: number, parked: boolean): string {
-  const { name, platform, app, state, device, deviceState, browser, alone } = screen;
-  const isLeft = state === 'lost' || (state === 'put away' && !alone && !parked && couldNotCome(screen));
+function screenLine(screen: ScreenStatus, now: number, { dir, lane }: { dir: string; lane: LaneStatus }): string {
+  const { name, app, state, device, deviceState, browser, alone } = screen;
+  const isLeft = state === 'lost' || (state === 'put away' && !alone && lane.park === null && couldNotCome(screen));
   const head = `      ${name.padEnd(12)} ${(isLeft ? 'not up' : state).padEnd(9)}${app === null ? '' : `  app ${app}`}`;
   if (isLeft) {
-    return `${head}  the lane came back without it; ${CLI} up ${name === platform ? '--platform' : '--on'} ${name} brings it up again, and ${CLI} release --on ${name} goes on without it`;
+    const release = `${commandIn(lane.worktree)} release --on ${name}`;
+    const up = goneOf(dir, lane, name) === null ? `${upNamed(dir, lane, name)} brings it up again, and ` : '';
+    return `${head}  the lane came back without it; ${up}${release} goes on without it`;
   }
   if (browser) {
     const stream = browser.streamPort === null ? '' : `, stream port ${String(browser.streamPort)}`;
@@ -364,7 +367,7 @@ function screenLine(screen: ScreenStatus, now: number, parked: boolean): string 
   return `${head}  ${kind} went back to the pool; the next use of ${name} brings a phone back`;
 }
 
-function laneLines(c: LaneStatus, sessionName: SessionNames, now: number): string[] {
+function laneLines(c: LaneStatus, sessionName: SessionNames, { now, stateDir: dir }: StatusReport): string[] {
   const state = c.ownerState === 'alive' ? 'alive' : describeState(c.ownerState).toUpperCase();
   const name = sessionName(c);
   const lines = [
@@ -378,7 +381,7 @@ function laneLines(c: LaneStatus, sessionName: SessionNames, now: number): strin
   if (c.phonesAndBrowsers) {
     lines.push(
       ...c.phonesAndBrowsers.flatMap(s => [
-        screenLine(s, now, c.park !== null),
+        screenLine(s, now, { dir, lane: c }),
         ...s.problems.map(p => `      problem      ${s.name}: ${p}`),
       ]),
     );
@@ -559,7 +562,7 @@ export function renderStatus(report: StatusReport, sessionName: SessionNames = (
   if (report.lanes.length === 0) lines.push('no lanes');
   else {
     lines.push(`lanes (${String(report.lanes.length)}):`);
-    for (const c of report.lanes) lines.push(...laneLines(c, sessionName, report.now));
+    for (const c of report.lanes) lines.push(...laneLines(c, sessionName, report));
   }
   const shared = report.shared.flatMap(s => sharedLines(s, report));
   if (shared.length > 0) lines.push('', ...shared);

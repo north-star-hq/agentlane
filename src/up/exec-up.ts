@@ -6,18 +6,20 @@ import { BRINGING_UP_ENV } from '../hooks/env.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { findProjectConfig } from '../project/config.ts';
 import type { ProjectPlatform } from '../project/config.ts';
+import { WEB_PLATFORM } from '../project/schema.ts';
 import { chainFrom, ownIdentity, type ProcessIdentity } from '../processes.ts';
 import { upAgain } from '../printed.ts';
 import { formatAge, formatTime } from '../registry/format.ts';
 import { describeOwner, ownerKey, ownerPin, type Owner } from '../registry/owner.ts';
 import { NotClaimed, Refusal } from '../registry/refusal.ts';
 import { readLanePark, readScreens, Registry } from '../registry/registry.ts';
-import { findScreen } from '../registry/screens.ts';
+import { findScreen, type LaneScreen } from '../registry/screens.ts';
 import type { Lane } from '../registry/types.ts';
 import type { EnvDeps } from './deps.ts';
 import { recordOf } from './apart.ts';
 import { lastUpFailed } from './lane-files.ts';
 import { laneAt } from './standing.ts';
+import { upForRow } from './up-command.ts';
 import { LANE_WAIT_MS } from './wake.ts';
 
 /** Whose lane, in which folder, under which state folder. */
@@ -263,12 +265,18 @@ function unfinished(last: Outcome | null, platform: ProjectPlatform | undefined)
   return last !== null && last.end === null && concerns(last, platform);
 }
 
-function cutShort(last: Outcome): BringUpEnd {
+function cutShort(state: string, last: Outcome, lane: Lane | null): BringUpEnd {
+  const isLeft = (screen: LaneScreen) => {
+    const { by } = recordOf(state, screen)?.unready?.find(u => u.platform === screen.platform) ?? {};
+    return by?.pid === last.by.pid && by.start === last.by.start;
+  };
+  const left = lane && readScreens(state, lane.id).find(isLeft);
+  const up = left ? upForRow(state, left.row, left.platform === WEB_PLATFORM ? 'browser' : 'phone') : upAgain();
   return {
     code: EXIT_FAILED,
     said: [
       `${TOOL}: pid ${String(last.by.pid)} ended before its up did, and the lane may be partly up`,
-      `to fix: ${CLI} up   (brings the lane up the rest of the way)`,
+      `to fix: ${up}   (brings the lane up the rest of the way)`,
     ],
   };
 }
@@ -286,7 +294,7 @@ async function inTurn(deps: EnvDeps, seat: LaneSeat, door: Door, underway: boole
     const waited = underway || turn.waited;
     const last = readOutcome(seat);
     if (waited && last && concerns(last, door.platform)) {
-      const end = last.end ?? cutShort(last);
+      const end = last.end ?? cutShort(seat.state, last, laneNow(deps, seat));
       if (end.code !== null) {
         tell(deps, last, end.code, end.said);
         return { kind: 'exit', code: end.code };

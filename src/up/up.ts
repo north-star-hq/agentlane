@@ -144,6 +144,7 @@ import {
   laneHas,
   laneNeeds,
   laneServices,
+  neededAndLeft,
   refuseSameServer,
   serverEnvironment,
   sharedByName,
@@ -159,6 +160,7 @@ import { changeDataNote, dataGone } from './app-data.ts';
 import { clearAppData, gaveBack, hasCompany, isSecond, samePhones, type UpPhone } from './apart.ts';
 import { runSetupHook } from './cut-install.ts';
 import type { EnvDeps } from './deps.ts';
+import { firstLine } from './exec-devices.ts';
 import { checkedOf } from './checked.ts';
 import type { DoctorReport } from './doctor.ts';
 import { serversTurnFile, stopLeftBundlers } from './idle-bundlers.ts';
@@ -1241,8 +1243,9 @@ function describeSignIn(
 
 /**
  * Has the app on a phone start with no data but its own. What is on a pool device may be another lane's, or that of another
- * of the lane's people, signed in as somebody. A lane's only phone, as long as it has had no other, takes its device as it
- * is. While the data is cleared the phone can't be given back, and it is left alone once the lane has lost it all the same.
+ * of the lane's people, signed in as somebody. A lane's only phone, as long as it has had no other, is cleared only on a
+ * device the pool has just given it: the one it has held all along may have been signed in under an earlier agentlane, which
+ * kept no note of that. While the data is cleared the phone can't be given back, and it is left alone once the lane has lost it all the same.
  * That it was cleared stays noted until an `up` ends ready; `returning` says whether the phone had an app of its own before.
  * Returns whether it cleared any.
  */
@@ -1525,6 +1528,8 @@ interface Placed {
   added: LaneScreen | null;
   notes: string[];
   replacedDriver: BrowserDriverName | null;
+  /** Whether the pool made the phone's device for it. */
+  madeDevice: boolean;
 }
 
 /** What a claim got; `typed` to say the phone's device type too, where the lane has more than one or one was named. */
@@ -1632,7 +1637,8 @@ async function place(
     }
     const row = screen.own ? lane : screen.row;
     const told = [...notes, ...added.notes];
-    return { lane, row, created, added: added.created ? screen : null, notes: told, replacedDriver: added.replacedDriver };
+    const { replacedDriver, madeDevice } = added;
+    return { lane, row, created, added: added.created ? screen : null, notes: told, replacedDriver, madeDevice };
   } catch (error) {
     if (created && !among) releaseUnshared(registry, ref, owner);
     throw error;
@@ -1725,17 +1731,17 @@ function startLane(deps: EnvDeps, me: ProcessIdentity | undefined): () => void {
 interface Held {
   lane: Lane;
   screens: LaneScreen[];
-  /** The phone of its own that it came back without, which an `up` gives it as one it never had. */
+  /** The phone of its own that it came back without, which an `up` for its name gives it as one it never had. */
   lost: LaneScreen | null;
+  /** Both: every phone and browser that a name can mean. */
+  all: LaneScreen[];
 }
 
 function heldNow(registry: Registry, lane: Lane): Held {
   const screens = registry.screens(lane.id);
-  return { lane, screens: screens.filter(s => s.state !== 'lost'), lost: screens.find(s => s.state === 'lost') ?? null };
+  const lost = screens.find(s => s.state === 'lost') ?? null;
+  return { lane, screens: screens.filter(s => s !== lost), lost, all: screens };
 }
-
-/** Every phone and browser that counts as the lane's, the phone it came back without too. */
-const countedIn = (held: Held | null): LaneScreen[] => (held ? [...(held.lost ? [held.lost] : []), ...held.screens] : []);
 
 /**
  * The lane `owner` holds in `worktree`, for a call on it, which is recorded before its phones are read, so that none of
@@ -1934,15 +1940,29 @@ function lanesTurn(deps: EnvDeps, me: ProcessIdentity | undefined, seat: LaneSea
   });
 }
 
-/** Whose servers `startServersFor` starts: those of one of the lane's phones and browsers, or those of the lane as it comes back. */
-type Served = { name: string } | 'the lane';
+/**
+ * Whose servers `startServersFor` starts: those of the phone or browser called `name`, or those of the lane as it comes back,
+ * by the `config` of one it still has.
+ */
+type Served = { name: string } | { config: string };
+
+/** Does the `work` for a server that only an app the lane gave back is for: the lane goes on without it when that fails. */
+async function goOnWithout(run: Run, { name }: { name: string }, work: () => Promise<unknown>): Promise<void> {
+  try {
+    await work();
+  } catch (error) {
+    run.say(
+      `${name} did not start, and this lane goes on without it, since only an app it gave back is for it: ${firstLine(error)}`,
+    );
+  }
+}
 
 /**
  * Starts the servers that the phone or browser called `name`, on row `row`, needs and that don't run, as its `up` would, for
  * one that comes back without an `up`: a lane that comes back without it leaves down those that only it needs. Of one whose
- * app has left the config, it starts those that belong to no app and the one its app was opened on. For `the lane` whose own
- * row that is, as a wake has it back, it starts what the lane ran as it was parked, but for what one app alone loads from or
- * one phone alone needs that isn't there yet: that is for the `up` of each. Returns the names of those the lane has no port
+ * app has left the config, it starts those that belong to no app and the one its app was opened on. For the lane whose own row
+ * that is, as a wake has it back, it starts what the lane ran as it was parked, but for what one phone alone needs that isn't
+ * there yet, which is for that phone's `up`, and goes on without what only an app it gave back is for. Returns the names of those the lane has no port
  * for yet, which only an `up` claims.
  */
 export async function startServersFor(deps: EnvDeps, row: Lane, whose: Served): Promise<string[]> {
@@ -1956,13 +1976,15 @@ export async function startServersFor(deps: EnvDeps, row: Lane, whose: Served): 
   const me = identityOf(processes, process.pid);
   const run = new Run(deps);
   const registry = Registry.open({ dir: state, processes, ports, devices, clock });
+  const isLanes = 'config' in whose;
   const lacking = () => {
     const known = registry.rowOf(lane) ?? registry.touch(lane, 'bring back');
     const screens = registry.screens(lane.id);
     const record = readUpRecord(dir);
     const ups = laneUps(state, record, screens, deps.system);
-    const mine = whose === 'the lane' ? null : ups.find(up => up.name === whose.name);
-    const file = whose === 'the lane' ? record?.config : mine?.config;
+    const mine = isLanes ? null : ups.find(up => up.name === whose.name);
+    const file = isLanes ? whose.config : mine?.config;
+    if (isLanes && !fs.existsSync(whose.config)) throw new Error(`${whose.config} is gone`);
     if (file === undefined || !fs.existsSync(file)) return null;
     const project = loadProjectConfig(file);
     const has = laneHas(known, registry.needsOf(lane.id), registry.parkOf(lane.id), mine?.name);
@@ -1974,9 +1996,10 @@ export async function startServersFor(deps: EnvDeps, row: Lane, whose: Served): 
       const recorded = recordedProcess(known, service.name);
       return recorded === null || !stillRuns(deps.system, recorded);
     });
-    const sharedToo = shared.some(service => whose === 'the lane' || !has.shared.includes(service.name));
+    const sharedToo = shared.some(service => isLanes || !has.shared.includes(service.name));
     const isUnclaimed = (service: ServiceConfig) => claimedPort(known, service.name) === undefined;
-    return { known, screens, ups, mine, project, shared, sharedToo, services, unclaimed: services.filter(isUnclaimed) };
+    const left = isLanes ? neededAndLeft(project, ups, has).left : { services: [], shared: [] };
+    return { known, screens, ups, mine, project, shared, sharedToo, services, unclaimed: services.filter(isUnclaimed), left };
   };
   try {
     const found = lacking();
@@ -1985,7 +2008,7 @@ export async function startServersFor(deps: EnvDeps, row: Lane, whose: Served): 
     const inTurnOfLane = lanesTurn(deps, me, seat, lane, run);
     await inTurnOfLane(async () => {
       const now = lacking() ?? found;
-      const { known, ups, screens, mine, project } = now;
+      const { known, ups, screens, mine, project, left } = now;
       const config = beside || !mine ? project : (viewOrNull(project, mine) ?? withoutApp(project));
       const whole = (service: ServiceConfig | null): Whole => {
         const seen = forServer({ lane: known, config, ups, screens }, service);
@@ -1993,14 +2016,22 @@ export async function startServersFor(deps: EnvDeps, row: Lane, whose: Served): 
         const env = serverEnvironment({ ...deps.env, ...bringUpMark(seat, me) }, { ...seen, screens: all }, dir);
         return { deps, registry, ref: lane, dir, ...seen, env };
       };
-      if (whose === 'the lane') registry.followResourceNeeds(lane, project.resources);
-      if (now.sharedToo) await sharedStep(whole(null), run, now.shared, checkVariables(seat, me));
-      for (const service of now.services) {
-        await run.step(
+      if (isLanes) registry.followResourceNeeds(lane, project.resources);
+      const share = (some: typeof now.shared) => sharedStep(whole(null), run, some, checkVariables(seat, me));
+      const start = (service: ServiceConfig) =>
+        run.step(
           `service ${service.name}`,
           () => ensureService(whole(service), service),
           detail => detail,
         );
+      const isLeft = (some: readonly { name: string }[], { name }: { name: string }) => some.some(one => one.name === name);
+      if (now.sharedToo) {
+        await share(now.shared.filter(one => !isLeft(left.shared, one)));
+        for (const one of now.shared) if (isLeft(left.shared, one)) await goOnWithout(run, one, () => share([one]));
+      }
+      for (const service of now.services) if (!isLeft(left.services, service)) await start(service);
+      for (const service of now.services) {
+        if (isLeft(left.services, service)) await goOnWithout(run, service, () => start(service));
       }
     });
     return [];
@@ -2094,9 +2125,11 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
   const { on, platform, app } = options;
   const asked = { on, platform, app: typeof app === 'string' ? app : undefined };
   const elsewhere = openedElsewhere(state, located);
+  /** What this up is for. A wake gives the lane back the phone that it came back without as the one it had. */
   const aimIn = (found: Held | null): Aim => {
-    const now = aimUp(located, asked, countedIn(found), elsewhere);
-    return now.screen?.state === 'lost' && !waking ? { ...now, screen: null } : now;
+    const now = aimUp(located, asked, found?.all ?? [], elsewhere);
+    const lost = waking && found?.lost?.name === now.name ? found.lost : null;
+    return { ...now, screen: now.screen ?? lost };
   };
   let aim = withApp ? aimIn(held) : null;
   /** The lane's folder and that of the row this up is for, null while the lane has none. */
@@ -2126,7 +2159,8 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       'leave --signin out and sign in through the app, or write the hook under hooks.signin',
     );
   }
-  const others = countedIn(held).filter(s => s.name !== aim?.name);
+  const all = held?.all ?? [];
+  const others = all.filter(s => s.name !== aim?.name);
   /** Whether this up is on record as on its way before it has its phone or browser, for the calls that go on in its lane. */
   let isComing = false;
   let notComing: () => void = () => undefined;
@@ -2142,7 +2176,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
   if (aim && held) {
     const { id } = held.lane;
     attempt.dir = null;
-    refuseSameServer(aim.config, foundIn(id, readUpRecord(laneDir(state, id)), countedIn(held)));
+    refuseSameServer(aim.config, foundIn(id, readUpRecord(laneDir(state, id)), all));
   }
   attempt.platform = config.platform;
   attempt.dir = rowDirNow();
@@ -2447,7 +2481,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
                   const previous = await noting(placed.lane)(() => Promise.resolve(noteStarting(placed)));
                   const got = before?.device?.id !== placed.row.device?.id;
                   const clears = company || (paired && got);
-                  if (mobile && clears && registry.dataOn(placed.row.id).of === "another's") {
+                  if (mobile && (clears || (got && !placed.madeDevice)) && registry.dataOn(placed.row.id).of === "another's") {
                     changeDataNote(laneDir(state, placed.row.id), note => ({ ...note, owed: true }));
                   }
                   return { ...placed, company: clears, previous };
@@ -2549,7 +2583,8 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       const screens = registry.screens(lane.id);
       const ups = laneUps(state, readUpRecord(dir), screens, deps.system);
       const has = laneHas(known, registry.needsOf(lane.id), registry.parkOf(lane.id), upFor?.name);
-      return { known, screens, ups, needs: laneNeeds(project(), ups, has) };
+      const { needed: needs, left } = neededAndLeft(project(), ups, has);
+      return { known, screens, ups, needs, left };
     };
     /** The lane as one of its servers sees it, or its data for null. */
     const whole = (service: ServiceConfig | null): Whole => {
@@ -2561,15 +2596,18 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     };
     /** What the lane runs, but for bundlers that only other apps of the project load from, which are for their own `up`. */
     const ownServices = () => lanes().needs.services.filter(service => !isOthersBundler(ctx.config, service.name));
+    const startOne = (service: ServiceConfig) =>
+      run.step(
+        `service ${service.name}`,
+        () => ensureService(whole(service), service),
+        detail => detail,
+      );
     const servers = () =>
       turn(async () => {
         for (const service of ownServices()) {
-          await run.step(
-            `service ${service.name}`,
-            () => ensureService(whole(service), service),
-            detail => detail,
-          );
+          await startOne(service);
         }
+        if (!waking || own) for (const service of lanes().left.services) await goOnWithout(run, service, () => startOne(service));
       });
 
     const approval =
@@ -2650,6 +2688,10 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       try {
         registry.followResourceNeeds(ref, config.resources);
         await sharedStep(whole(null), run, lanes().needs.shared, checkVars);
+        if (!waking || own) {
+          for (const shared of lanes().left.shared)
+            await goOnWithout(run, shared, () => sharedStep(whole(null), run, [shared], checkVars));
+        }
         if (config.resources.length > 0 && !waking) {
           const all = whole(null);
           const made = await run.step(
@@ -2869,12 +2911,13 @@ function ownRecord(
       }),
     );
   const deviceType = at.deviceType ?? previous?.deviceType;
+  const last = platforms.length > 0 || previous?.config === config.file ? (previous?.platform ?? null) : null;
   return {
     version: 1,
     lane: at.lane,
     config: config.file,
     ...(configs && Object.keys(configs).length > 0 ? { configs } : {}),
-    platform: platform ?? previous?.platform ?? null,
+    platform: platform ?? last,
     platforms,
     ...(released.length > 0 ? { released } : {}),
     ...(beside.length > 0 ? { beside } : {}),

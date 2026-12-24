@@ -15,6 +15,7 @@ import { attemptId, bootedNow, deadHolder, type ParkDeps } from './park.ts';
 import { canPutAway, noteLeaving, phoneUses } from './phone-use.ts';
 import { clearDeviceState } from './release.ts';
 import { endWatch } from './returned.ts';
+import { upAnew } from './up-command.ts';
 
 export type PutAway =
   /**
@@ -39,7 +40,8 @@ const ANSWER_POLL_MS = 250;
 const NOT_PUT_AWAY = 'it was not put away';
 
 /** Why a phone that isn't an Android phone, or a browser, can't be put away by itself, and what does the same job. */
-function refuseOther({ name, platform }: LaneScreen): void {
+function refuseOther(stateDir: string, { worktree }: Lane, screen: LaneScreen): void {
+  const { name, platform } = screen;
   if (canPutAway({ platform })) return;
   throw platform === 'web'
     ? new UsageError(
@@ -48,7 +50,7 @@ function refuseOther({ name, platform }: LaneScreen): void {
       )
     : new UsageError(
         `${name} is an iPhone, and only an Android phone can be put away: a simulator can't save its screen to go on with later`,
-        `to free its memory: ${CLI} release --on ${name}   (the lane keeps its servers and its data; ${CLI} up${name === platform ? ` --platform ${platform}` : ` --platform ${platform} --on ${name}`} brings one up again, with the app at its start)`,
+        `to free its memory: ${CLI} release --on ${name}   (the lane keeps its servers and its data; ${upAnew(stateDir, worktree, screen)} brings one up again, with the app at its start)`,
       );
 }
 
@@ -170,7 +172,7 @@ async function screenOf(deps: ParkDeps, row: Lane, bundleId: string | null, mark
  * back. Runs in the turn of the phone's name.
  */
 export async function putAway(deps: ParkDeps, registry: Registry, lane: Lane, screen: LaneScreen): Promise<PutAway> {
-  refuseOther(screen);
+  refuseOther(registry.dir, lane, screen);
   const { name, row, park } = screen;
   const { dir } = registry;
   const whole = registry.parkOf(lane.id);

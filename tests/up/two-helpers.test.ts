@@ -9,8 +9,19 @@ import { runnerToken } from '../../src/registry/screens.ts';
 import { laneDir, readUpRecord, writeUpRecord } from '../../src/up/lane-files.ts';
 import { signInApp, up } from '../../src/up/up.ts';
 import type { FakeDevices } from '../support/fakes.ts';
-import { call, claimedElsewhere, laneIds, lines, PHONES, phones, screen, screenStates, servers } from '../support/two-phones.ts';
-import { CONFIG, failures, OPTIONS, parkIdle, registry, until, world, type World } from '../support/up-world.ts';
+import {
+  call,
+  claimedElsewhere,
+  laneIds,
+  lines,
+  PHONES,
+  phones,
+  screen,
+  screenStates,
+  servers,
+  twoApps,
+} from '../support/two-phones.ts';
+import { CONFIG, failures, OPTIONS, parkIdle, registry, until, world } from '../support/up-world.ts';
 
 for (const joined of ['ios', 'web'] as const) {
   test(`an emulator that doesn't boot is given back alone once ${joined} has joined the lane its up made`, async t => {
@@ -184,38 +195,6 @@ test("a phone that an older agentlane's up dropped from up.json keeps its server
   assert.equal(all.code, 0, all.said);
   assert.match(all.said, /^ok {4}service push: /m);
 });
-
-interface OwnParts {
-  app?: object;
-  hooks?: object;
-  /** What the app calls its bundler, instead of the app's own name. */
-  bundler?: string;
-}
-
-/** An `agentlane.json` in a folder of its own for each of two apps, each with a bundler of its own and the api shared. */
-function twoApps(w: World, own: (name: string) => OwnParts = () => ({})): (name: string) => string {
-  const at = (name: string) => path.join(w.project, name);
-  for (const name of ['rider', 'driver']) {
-    fs.mkdirSync(at(name));
-    for (const file of ['app.json', 'metro.mjs', 'server.mjs']) fs.copyFileSync(at(file), path.join(at(name), file));
-    const { app, hooks, bundler = name } = own(name);
-    const metro = {
-      ...CONFIG.services.metro,
-      start: `AGENTLANE_METRO_PORT="$AGENTLANE_${bundler.toUpperCase()}_PORT" exec node metro.mjs`,
-    };
-    const config = {
-      app: { ...PHONES.app, bundler, ...app },
-      services: { [bundler]: metro, api: CONFIG.services.api },
-      hooks: {
-        setup: 'mkdir -p node_modules',
-        build: `echo "$AGENTLANE_ON by ${name}" >> ../builds.log; ${PHONES.hooks.build}`,
-        ...hooks,
-      },
-    };
-    fs.writeFileSync(path.join(at(name), 'agentlane.json'), JSON.stringify(config));
-  }
-  return at;
-}
 
 test('phones of two configs in one worktree share a lane: each is judged, and brought back, by its own', async t => {
   const w = world(t);

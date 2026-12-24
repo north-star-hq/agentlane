@@ -277,7 +277,9 @@ export async function enterLane(
 ): Promise<Lane> {
   if (!park || waitsForThis(entry, park)) return lane;
   const alone = park.phone && phoneCalled(entry.stateDir, lane.id, park);
-  const up = alone ? () => upNamed(entry.stateDir, laneOf(entry.stateDir, lane), alone) : upForParked(entry.stateDir, lane);
+  const up = alone
+    ? () => upNamed(entry.stateDir, laneOf(entry.stateDir, lane), alone)
+    : upForParked(entry.stateDir, lane, call?.names ?? []);
   if (!wake && park.phone) {
     throw new NotClaimed("the phone this call is for was put away, and this call can't bring it back", up());
   }

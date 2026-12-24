@@ -264,7 +264,7 @@ test('a phone nobody else had keeps its sign-in: over a wake that failed halfway
   off();
   const boot = w.sim.boot.bind(w.sim);
   w.sim.boot = udid => (udid === seller ? Promise.reject(new Error('it did not boot')) : boot(udid));
-  assert.match(await ok(w, 'exec', '--', 'true'), /came back without seller, which stays put away: it did not boot/);
+  assert.match(await ok(w, 'exec', '--', 'true'), /came back without seller: it did not boot/);
   w.sim.boot = boot;
   await parkIdle(w, await lane(w));
   off();

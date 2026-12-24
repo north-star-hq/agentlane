@@ -61,6 +61,40 @@ export function phones(w: World, config: unknown = PHONES): void {
   w.write(config);
 }
 
+interface OwnParts {
+  app?: object;
+  hooks?: object;
+  /** What the app calls its bundler, instead of the app's own name. */
+  bundler?: string;
+  preconditions?: object[];
+}
+
+/** An `agentlane.json` in a folder of its own for each of two apps, each with a bundler of its own and the api shared. */
+export function twoApps(w: World, own: (name: string) => OwnParts = () => ({})): (name: string) => string {
+  const at = (name: string) => path.join(w.project, name);
+  for (const name of ['rider', 'driver']) {
+    fs.mkdirSync(at(name));
+    for (const file of ['app.json', 'metro.mjs', 'server.mjs']) fs.copyFileSync(at(file), path.join(at(name), file));
+    const { app, hooks, bundler = name, preconditions } = own(name);
+    const metro = {
+      ...CONFIG.services.metro,
+      start: `AGENTLANE_METRO_PORT="$AGENTLANE_${bundler.toUpperCase()}_PORT" exec node metro.mjs`,
+    };
+    const config = {
+      app: { ...PHONES.app, bundler, ...app },
+      ...(preconditions ? { preconditions } : {}),
+      services: { [bundler]: metro, api: CONFIG.services.api },
+      hooks: {
+        setup: 'mkdir -p node_modules',
+        build: `echo "$AGENTLANE_ON by ${name}" >> ../builds.log; ${PHONES.hooks.build}`,
+        ...hooks,
+      },
+    };
+    fs.writeFileSync(path.join(at(name), 'agentlane.json'), JSON.stringify(config));
+  }
+  return at;
+}
+
 export const lines = (w: World, file: string) => w.read(file).trim().split('\n');
 
 /** The lane's servers by name and pid, in order. */

@@ -1,7 +1,9 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { adbTools, markIn, type AdbTools } from '../devices/adb.ts';
-import { CLI, TOOL } from '../name.ts';
+import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { isPhone, needsNames } from '../driver/choose.ts';
-import { NoSuchApp, type ProjectPlatform } from '../project/config.ts';
+import { loadProjectConfig, NoSuchApp, type ProjectPlatform } from '../project/config.ts';
 import { identityOf } from '../processes.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
 import { listed } from '../registry/format.ts';
@@ -11,7 +13,7 @@ import { Refusal, UsageError } from '../registry/refusal.ts';
 import { describeWait, readBeside, readLane, readScreens, readTie, Registry } from '../registry/registry.ts';
 import { notedTie, type LaneScreen } from '../registry/screens.ts';
 import type { ClaimedDevice, Lane } from '../registry/types.ts';
-import { GoneApp, goneFix, namedOption } from './aim.ts';
+import { fixThere, GoneApp, goneFix } from './aim.ts';
 import { changeDataNote } from './app-data.ts';
 import { hasCompany } from './apart.ts';
 import { comeBack, hasFailed, staysParked, type End, type LaneAt, type Verdict } from './coming-back.ts';
@@ -20,7 +22,9 @@ import { returningEmulator, slimEmulator } from './emulator.ts';
 import {
   changeUpRecord,
   configOf,
+  configsOf,
   endOfLastUp,
+  laneConfigs,
   laneDir,
   noteComing,
   ownPlatforms,
@@ -33,13 +37,14 @@ import {
   type OnRecord,
   type UpRecord,
 } from './lane-files.ts';
+import { firstLine } from './exec-devices.ts';
 import { attemptId, bootedNow } from './park.ts';
 import { slimDevice } from './simulator.ts';
 import { goneApp, laneAt, upAtWork } from './standing.ts';
 import { inOrder, type InTurn, type Turn } from './turns.ts';
 import { configOfPhone, reconnectPhone, startServersFor, up, UP_WAIT_MS, type UpOptions, type UpResult } from './up.ts';
 import { markOn, untilStarted, watchReturned } from './returned.ts';
-import { upForRow, upNamed } from './up-command.ts';
+import { fixFor, upForRow, upNamed } from './up-command.ts';
 import {
   EachFailed,
   laneOf,
@@ -158,7 +163,7 @@ async function ownToBringBack(deps: EnvDeps, lane: Lane, { restarts }: LanePark,
       return { ...known, released: [...new Set([...(known.released ?? []), ...lost])], updatedAt: deps.clock.now() };
     });
     say(
-      `lane ${lane.id} came back with ${kept} and without ${listed(lost)}, since an older agentlane gave the lane's ${listed(lost)} phone back when it was brought up for ${kept}\nto fix: ${CLI} up --platform ${lost[0] ?? ''}   (adds ${lost[0] ?? ''} beside ${kept}, on the same servers and data)`,
+      `lane ${lane.id} came back with ${kept} and without ${listed(lost)}, since an older agentlane gave the lane's ${listed(lost)} phone back when it was brought up for ${kept}\nto fix: ${upNamed(stateDir(deps.env), lane, lost[0] ?? '')}   (adds ${lost[0] ?? ''} beside ${kept}, on the same servers and data)`,
     );
   }
   const held = lane.device;
@@ -264,7 +269,7 @@ async function bringBackOwnApp(
   } catch (error) {
     if (error instanceof NoSuchApp) return error;
     const isLost = error instanceof Refusal || (platform !== WEB_PLATFORM && !readLane(state, lane)?.device);
-    without(waking, platform, isLost ? 'no room' : 'failed', error, () => leftOwn(lane, platform, error), say);
+    without(waking, platform, isLost ? 'no room' : 'failed', error, () => leftOwn(state, lane, platform, error), say);
     return null;
   }
 }
@@ -330,8 +335,10 @@ async function bringBackOwn(
     stampOfWake = readUpRecord(dir)?.appStamp;
   }
   if (isRecorded && (gone.size > 0 || platforms.length === 0)) {
-    const folder = wakeFolder(state, lane);
-    await up({ ...deps, cwd: folder }, { ...ofWake(folder, {}), app: false, stampOfWake });
+    await bringBackShared(deps, lane, park, say, waking, config => {
+      const folder = path.dirname(config);
+      return up({ ...deps, cwd: folder }, { ...ofWake(folder, {}), app: false, stampOfWake });
+    });
   }
   if (device && (gone.has(device.platform) || !platforms.includes(device.platform))) {
     await bringBackOwnDevice(deps, lane, device, { say, waking, waits, gone: gone.has(device.platform) });
@@ -379,6 +386,63 @@ async function ownComing(
   }));
 }
 
+/**
+ * Brings back what a parked lane has beside its phones and browsers, its servers and what its data needs, as `start` does by
+ * the config of one it still has: that of any the call names first, and the next one when that fails.
+ */
+async function bringBackShared(
+  deps: EnvDeps,
+  lane: Lane,
+  park: LanePark,
+  say: Say,
+  { screens, call }: Waking,
+  start: (config: string) => Promise<unknown>,
+): Promise<void> {
+  const state = stateDir(deps.env);
+  const record = readUpRecord(laneDir(state, lane.id));
+  const named = screens.filter(s => !s.own && call.names?.includes(s.name));
+  const first = named.flatMap(({ row }) => readOnRecord(laneDir(state, row.id))?.config ?? []);
+  const its = laneConfigs(state, record, screens);
+  const files = [...first, ...its].filter((file, at, all) => {
+    const folder = path.dirname(file);
+    return fs.existsSync(folder) && all.findIndex(other => path.dirname(other) === folder) === at;
+  });
+  const errors: unknown[] = [];
+  for (const file of files.length > 0 ? files : [path.join(lane.worktree, CONFIG_FILE)]) {
+    try {
+      await start(file);
+      const has = record && (ownPlatforms(record).length > 0 || screens.some(s => !s.own)) ? its : [];
+      const lost = record && unreadServers(lane, park, record, has);
+      if (lost) say(lost);
+      return;
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  throw errors[0];
+}
+
+/**
+ * What a call hears of servers a parked lane had by a config that can't be read any more, for an app it gave back; null when
+ * each can. Of one of the configs `has`, which phones and browsers it still has go by, the `up` of those tells.
+ */
+function unreadServers({ id }: Lane, { restarts }: LanePark, record: UpRecord, has: readonly string[]): string | null {
+  const known = new Set<string>();
+  const problems: string[] = [];
+  for (const file of configsOf(record)) {
+    try {
+      for (const { name } of loadProjectConfig(file).allServices) known.add(name);
+    } catch (error) {
+      if (has.includes(file)) return null;
+      problems.push(fs.existsSync(file) ? firstLine(error).replace(/:$/, '') : `${file} is gone`);
+    }
+  }
+  const lost = restarts.services.filter(name => !known.has(name));
+  return problems.length === 0 || lost.length === 0
+    ? null
+    : `lane ${id} came back without its ${lost.length === 1 ? 'service' : 'services'} ${listed(lost)}, for an app it gave back: ${problems.join('; ')}`;
+}
+
 /** Notes a phone that only a claim gave the lane and that it came back without, in a lane that has another phone. */
 function noteLostClaim(deps: EnvDeps, lane: Lane, { restarts: { device } }: LanePark): void {
   const state = stateDir(deps.env);
@@ -412,15 +476,19 @@ export async function bringBackRest(
     } catch (error) {
       const several = needsNames(screensNow(deps, lane));
       const record = readUpRecord(laneDir(state, lane.id));
-      say(error instanceof NoSuchApp ? withoutApp(lane, platform, error, record, several) : leftOwn(lane, platform, error));
+      say(
+        error instanceof NoSuchApp ? withoutApp(lane, platform, error, record, several) : leftOwn(state, lane, platform, error),
+      );
     }
   }
   noteLostClaim(deps, lane, park);
 }
 
+const TRIES_AGAIN = 'tries again; the rest of the lane is up';
+
 /** What a call hears of the lane's own phone or browser that didn't come back, which leaves the rest of the lane up. */
-function leftOwn(lane: Lane, platform: ProjectPlatform, error: unknown): string {
-  return `lane ${lane.id} came back without ${platform}: ${whyNot(error)}\nto fix: ${CLI} up --platform ${platform}   (tries again; the rest of the lane is up)`;
+function leftOwn(state: string, lane: Lane, platform: ProjectPlatform, error: unknown): string {
+  return `lane ${lane.id} came back without ${platform}: ${whyNot(error)}\nto fix: ${fixFor(state, lane, platform, TRIES_AGAIN)}`;
 }
 
 /** The same of a phone that no `up` ran for, which a claim gives back. */
@@ -439,7 +507,8 @@ function tellSignedOut({ signedOut }: UpResult, say: Say): void {
  */
 function withoutApp(lane: Lane, platform: ProjectPlatform, error: NoSuchApp, record: UpRecord | null, several: boolean): string {
   const without = platform === WEB_PLATFORM ? 'its browser' : `its app on ${platform}`;
-  const fix = several && record ? goneFix(error, { name: platform }, configOf(record, platform)) : error.fix;
+  const withFolder = record ? fixThere(configOf(record, platform), error.fix) : error.fix;
+  const fix = several && record ? goneFix(error, { name: platform }, configOf(record, platform)) : withFolder;
   return `lane ${lane.id} came back without ${without}: ${error.problem}\nto fix: ${fix}`;
 }
 
@@ -621,7 +690,7 @@ function leftAway(state: string, lane: Lane, screen: LaneScreen, error: unknown,
     return `lane ${lane.id} came back without ${name}: ${error.problem}\nto fix: ${fix}`;
   }
   const fix = error instanceof UsageError ? `${error.fix}; then ` : '';
-  return `lane ${lane.id} came back without ${name}${end === 'no room' ? ', which stays put away' : ''}: ${whyNot(error)}\nto fix: ${fix}${CLI} up${namedOption(screen)}   (tries again; the rest of the lane is up)`;
+  return `lane ${lane.id} came back without ${name}${end === 'no room' ? ', which stays put away' : ''}: ${whyNot(error)}\nto fix: ${fix}${fixFor(state, lane, name, TRIES_AGAIN)}`;
 }
 
 function screensNow(deps: EnvDeps, lane: Pick<Lane, 'id'>): LaneScreen[] {
@@ -813,7 +882,9 @@ function bringBackLane(
   const serve = async () => {
     servers.began = true;
     try {
-      await startServersFor(deps, lane, 'the lane');
+      if (readUpRecord(laneDir(state, lane.id))) {
+        await bringBackShared(deps, lane, park, say, waking, config => startServersFor(deps, lane, { config }));
+      }
       servers.run = true;
       release();
     } catch (error) {

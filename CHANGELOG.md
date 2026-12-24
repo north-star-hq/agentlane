@@ -9,10 +9,11 @@ One lane now holds several phones and browsers: an iPhone beside an Android phon
 ### Behaves differently after an update
 
 - **Update agentlane in every project on the Mac, then restart open agent sessions.** Versions up to 0.8.0 block a session from its lane's second phone, refuse a config with `apps`, and can hand out an emulator whose Google apps are off. A tool server that an older version started doesn't know the names of phones and browsers.
-- **In a lane with several phones or browsers, say which one a command is for.** `--on <name>` says it, or `on` in the tools. A call that fits several and names none touches nothing and prints the command for each. In a lane with one phone and one browser nothing changes.
+- **In a lane with several phones or browsers, say which one a command is for.** `--on <name>` says it, or `on` in the tools. A call that fits several and names none touches nothing and prints the command for each. In a lane with one phone and one browser no call needs a name.
 - **`up --platform android` in a lane with an iPhone adds an Android phone.** It used to tell you to release the lane, which dropped its database.
+- **A lane never starts signed in as another lane's user.** When the pool gives a phone to another lane, `up` starts the app there with no data, and a parked lane that comes back on such a phone says so. Before, the app opened with whatever the last lane had left, and an old sign-in could undo the one your `signin` hook had just made. A project without a `signin` hook signs in once for each lane. A lane keeps its own data while no other lane uses its phone.
 - **On a Mac, Android emulators run with 1.5 GB of memory and without up to ten preinstalled Google apps.** `up` turns on what your app declares it needs, and `up` and `doctor` list what is off. An app that opens `tel:` or `sms:` links without declaring them needs `calls` or `messages` in `simulator.keep`, and `"keep": "all"` gives the emulator everything back. Apps open about 15% slower. The first start of each emulator after the update is a cold one.
-- **A phone or app whose last `up` failed is brought up again before a command or a look reaches it,** in a lane with several phones or browsers. A lane with one phone or browser works as before.
+- **A phone whose last `up` failed is brought up again before `exec` or `run` reaches it,** in a lane with several phones or browsers. `look` and the tools take it as it is and say that its `up` failed, so you can see why.
 - **The memory budget counts an emulator at 4.5 GB, or 6.5 GB with everything on.** It counted 3.4 GB, less than one used. The default budget fits four.
 
 ### Added
@@ -27,7 +28,7 @@ One lane now holds several phones and browsers: an iPhone beside an Android phon
 
 ### Changed
 
-- **`doctor` checks every phone and browser of the lane,** and a problem on any of them makes the lane not ready. `--on` checks one.
+- **`doctor` checks every phone and browser of the lane,** and a problem on any of them makes the lane not ready. `--on` checks one. In a lane that holds more than one phone or browser, the checks' names start with whose they are, as in `ios: app installed`, in `--json` too.
 - **A parked lane comes back with all its phones and browsers, side by side.** The ones a call names get room first, so `exec --on android` brings Android back when the Mac has room for one phone. One that finds no room is left out, and the answer has the `up` that brings it.
 - **An answer says when a phone comes back without its app's data,** such as a sign-in made by hand, because another lane has used its device meanwhile. A second phone of a platform starts with nothing that somebody else left on its device.
 - **Advice for a lane without a phone names the `up` that adds one.** It used to say to release the lane, which dropped its data.

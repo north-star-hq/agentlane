@@ -8,7 +8,7 @@ import { evidenceDir } from '../hooks/env.ts';
 import type { Platform } from '../devices/backend.ts';
 import { CONFIG_FILE } from '../name.ts';
 import { commandIn } from '../printed.ts';
-import type { LaunchMode, ProjectPlatform } from '../project/config.ts';
+import { loadProjectConfig, type LaunchMode, type ProjectPlatform } from '../project/config.ts';
 import type { ProcessIdentity } from '../processes.ts';
 import { LAST_CALL_FILE, lanesRoot, UP_FILE } from '../registry/paths.ts';
 import { notedTie, type LaneScreen } from '../registry/screens.ts';
@@ -451,6 +451,32 @@ export function laneUpFor(record: UpRecord | null): (UpFor & { config: string })
 /** Every config that a phone or browser of the lane was brought up with, the lane's own first. */
 export function configsOf(record: UpRecord): string[] {
   return [...new Set([record.config, ...laneUpFor(record).map(up => up.config)])];
+}
+
+/**
+ * The configs that what a lane has in common goes by, the usual one first: those of the phones and browsers it still has, by
+ * its `screens`, or of those it gave back once it has none. None for a lane `up` never ran in.
+ */
+export function laneConfigs(stateDir: string, record: UpRecord | null, screens: readonly LaneScreen[]): string[] {
+  if (!record) return [];
+  const own = ownPlatforms(record).toSorted((a, b) => Number(b === record.platform) - Number(a === record.platform));
+  const beside = screens.filter(s => !s.own).flatMap(({ row }) => readOnRecord(laneDir(stateDir, row.id))?.config ?? []);
+  const held = [...own.map(platform => configOf(record, platform)), ...beside];
+  return held.length > 0 ? [...new Set(held)] : configsOf(record);
+}
+
+/** The first of a lane's `laneConfigs` that can be read, else the first, which says why it can't; null for none. */
+export function laneConfigFile(stateDir: string, record: UpRecord | null, screens: readonly LaneScreen[]): string | null {
+  const files = laneConfigs(stateDir, record, screens);
+  const isReadable = (file: string) => {
+    try {
+      loadProjectConfig(file);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  return (files.length > 1 ? files.find(isReadable) : undefined) ?? files[0] ?? null;
 }
 
 /**
