@@ -76,9 +76,10 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
                                      --platform, as in up --platform ios --on tablet. The lane's
                                      others stay as they are; release --on <name> gives one back
                --device-type <name>  the phone or tablet to make, such as 'iPhone SE (3rd generation)' or
-                                     small_phone; ${TOOL} device types lists the names. A phone
-                                     keeps its type for as long as the lane has its name. Default: what
-                                     app.device in the config asks for
+                                     small_phone. The names there are:
+                                     ${CLI} device types
+                                     A phone keeps its type for as long as the lane has its name.
+                                     Default: what app.device in the config asks for
                --signin              run the signin hook on a second phone for the same app and
                                      platform, or a second browser for the same website, which
                                      otherwise start signed out, for another user. The hook sees
