@@ -126,18 +126,19 @@ for (const platform of ['ios', 'android'] as const) {
     const [lane = ''] = laneIds(w);
     const lastUpOfSecond = () => readRowRecord(laneDir(w.state, screen(w, lane, 'second').row.id))?.updatedAt;
     await parkIdle(w, lane);
-    setMachine(w, { poolSize: 1, emulatorPoolSize: 1 });
+    setMachine(w, platform === 'ios' ? { poolSize: 2 } : { memoryBudgetGB: 5 });
+    if (platform === 'ios') await claimedElsewhere(t, w);
     await ok('exec', '--on', 'second', '--', 'true');
     const refused = await call(w, 'exec', ['--on', platform, '--', 'true']);
     assert.equal(refused.code, 2, refused.said);
     const printed = / up ((?:--\w+ \w+ ?)+)/.exec(refused.said)?.[1]?.trim().split(' ') ?? [];
     const before = lastUpOfSecond();
     for (const args of [printed, ['--on', platform]]) {
-      const { code, said } = await call(w, 'up', args);
+      const { code, said } = await call(w, 'up', [...args, '--timeout', '0']);
       assert.equal(code, 3, said);
       assert.match(said, /no room for another/);
     }
-    setMachine(w, { poolSize: 2, emulatorPoolSize: 2 });
+    setMachine(w, { poolSize: 3, memoryBudgetGB: 20 });
     await ok('up', ...printed);
     assert.deepEqual(screenStates(w, lane), [`${platform} running`, 'second running']);
     assert.equal(lastUpOfSecond(), before, 'the up went to the other phone');
