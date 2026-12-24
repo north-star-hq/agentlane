@@ -46,7 +46,7 @@ export interface WakeHandle {
 
 /** A call as a wake serves it. */
 export interface WakeCall extends CallFor {
-  /** Gets why one the call names, by its name, didn't come back with a lane that others came back to. */
+  /** Gets why each of those the call names that didn't come back with its lane didn't, by its name. */
   failed?: Map<string, unknown>;
   /**
    * Those it names beside another for the same app, each for a person of their own: one that has to take a device with
@@ -56,11 +56,44 @@ export interface WakeCall extends CallFor {
 }
 
 /**
+ * What a wake ends with when nothing of the lane came back and `failed` of its call says of each that the call names why: the
+ * lane stays parked, and the call answers for each.
+ */
+export class EachFailed extends Error {
+  override readonly cause: unknown;
+
+  constructor(cause: unknown) {
+    super(messageOf(cause));
+    this.name = 'EachFailed';
+    this.cause = cause;
+  }
+}
+
+/** What stopped a wake, in one line. */
+export function whyNot(error: unknown): string {
+  return error instanceof Refusal ? error.summary : (messageOf(error).split('\n')[0] ?? '');
+}
+
+/** The answer of a call for a phone or browser that couldn't be brought `doing`: back, or up again. */
+export function notBack(
+  stateDir: string,
+  lane: Pick<Lane, 'id' | 'worktree'>,
+  name: string,
+  error: unknown,
+  doing: 'back' | 'up again',
+): DriverError {
+  const what = `could not bring ${name} of lane ${lane.id} ${doing}`;
+  return error instanceof GoneApp
+    ? new DriverError(`${what}: ${error.problem}`, error.fix)
+    : new DriverError(`${what}: ${messageOf(error)}`, `fix that, then run ${upNamed(stateDir, lane, name)}`);
+}
+
+/**
  * Brings back what has this park: a lane with its devices, services, apps and browser, one phone or browser beside its own,
  * or a phone that was put away by itself. `comeBack` says what `call` waits for, and what becomes of it without. `say` gets
  * what was lost and what didn't come. `awake` is called once other calls can go on in the lane, though more of it still comes
- * back. With a park of null the row is up, and what its last `up` failed at is done again for the phone or browser the call
- * names.
+ * back, or though this call can't go on, which it then ends with. With a park of null the row is up, and what its last `up`
+ * failed at is done again for the phone or browser the call names.
  */
 export type LaneWaker = (
   row: Lane,
@@ -286,6 +319,8 @@ export async function enterLane(
     }
     if (failure === null) awake();
     else if (!settled.awake) settleWake(entry, handle, failure);
+    else if (failure instanceof DriverError) throw failure;
+    if (failure instanceof EachFailed) failure = null;
     if (failure instanceof GoneApp) {
       throw new DriverError(`could not bring ${handle.what} back: ${failure.problem}`, failure.fix);
     }

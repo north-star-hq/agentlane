@@ -31,6 +31,7 @@ import {
 } from './lane-services.ts';
 import type { EnvDeps } from './deps.ts';
 import { checkVariables, insideBringUp } from './exec-up.ts';
+import { withLostAndroid } from './no-phone.ts';
 import { startSharedForLane } from './shared.ts';
 import { upForRow } from './up-command.ts';
 import { enterLane } from './wake.ts';
@@ -201,7 +202,7 @@ export async function restart(deps: EnvDeps, names: readonly string[], worktree?
       const started = deps.clock.now();
       registry.touch(ref, `restart: ${service.name}`);
       const seen = forServer({ lane, config, ups, screens }, service);
-      const env = serverEnvironment(deps.env, { ...seen, screens }, dir);
+      const env = serverEnvironment(deps.env, { ...seen, screens: withLostAndroid(state, lane, screens) }, dir);
       const services: LaneServices = { deps, registry, ref, lane, dir, env };
       const stopped = await stopClaimedService(services, recorded);
       try {

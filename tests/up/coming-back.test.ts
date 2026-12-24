@@ -133,23 +133,42 @@ test('a lane with one phone and one browser is not brought back by halves for a 
   assert.deepEqual(needs({ names: ['web'] }), ['goes on', 'fails']);
 });
 
-test('a lane stays parked when nothing that a call names comes back, or no room is left for one it cannot do without', () => {
+test('a call that looks or drives by hand takes a phone whose last up failed as it is, while it is there', () => {
+  const at = (about: Partial<Standing>) => lane([screen('ios'), screen('android', 'failed', about)]);
+  const looks = { ...NAMED, asItIs: true };
+  assert.equal(about(at({}), looks), 'go on, says its last up failed');
+  assert.equal(about(at({ there: false }), looks), TABLE.failed.named);
+  assert.equal(about(at({}), { ...FOR_OTHERS, asItIs: true }), TABLE.failed.others);
+  for (const state of (Object.keys(TABLE) as At[]).filter(state => state !== 'failed')) {
+    assert.equal(about(lane([screen('ios'), screen('android', state)]), looks), TABLE[state].named, state);
+  }
+});
+
+test('a wake fails the call when none it names came or its first phone has no room, and leaves the lane parked when nothing of it came', () => {
   const at = lane([screen('ios', 'parked'), screen('android', 'parked'), screen('rider', 'parked')], true);
-  const after = (call: CallFor, ends: Record<string, End>) => {
+  const after = (call: CallFor, ends: Record<string, End>, servers = false) => {
     const ended = new Map(Object.entries(ends));
-    return { failed: hasFailed(at, call, ended), parked: staysParked(at, call, ended) };
+    return { failed: hasFailed(at, call, ended), parked: staysParked(at, call, { ended, servers }) };
   };
-  const stays = { failed: true, parked: true };
+  const both = { names: ['ios', 'android'] };
   const wakes = { failed: false, parked: false };
-  assert.deepEqual(after(NAMED, { android: 'no room' }), stays);
-  assert.deepEqual(after(NAMED, { android: 'failed', ios: 'came' }), stays);
+  assert.deepEqual(after(NAMED, { android: 'no room' }), { failed: true, parked: true });
+  assert.deepEqual(after(NAMED, { android: 'failed', ios: 'came' }), { failed: true, parked: false });
+  assert.deepEqual(after(NAMED, { android: 'failed', ios: 'failed' }), { failed: true, parked: true });
+  assert.deepEqual(after(NAMED, { android: 'failed', ios: 'failed' }, true), { failed: true, parked: false }, 'its servers run');
   assert.deepEqual(after(NAMED, { android: 'came', ios: 'no room', rider: 'failed' }), wakes);
-  assert.deepEqual(after({ names: ['ios', 'android'] }, { ios: 'no room', android: 'came' }), wakes);
-  assert.deepEqual(after({ names: ['ios', 'android'] }, { ios: 'no room', android: 'failed', rider: 'came' }), stays);
-  assert.deepEqual(after({ names: null }, { ios: 'no room' }), stays);
+  assert.deepEqual(after(both, { ios: 'no room', android: 'came' }), wakes);
+  assert.deepEqual(after(both, { ios: 'no room', android: 'failed', rider: 'came' }), { failed: true, parked: false });
+  assert.deepEqual(after({ names: null }, { ios: 'no room', android: 'came' }), { failed: true, parked: false });
   assert.deepEqual(after({ names: null }, { ios: 'failed', android: 'came' }), wakes);
-  assert.deepEqual(after({ names: null }, { ios: 'failed', android: 'failed', rider: 'failed' }), {
-    failed: false,
-    parked: true,
-  });
+  assert.deepEqual(after({ names: null }, { ios: 'failed', android: 'failed' }), { failed: false, parked: true });
+});
+
+test('a lane with one phone and one browser stays parked with both when what a call needs of it does not come', () => {
+  const at = lane([screen('ios', 'parked'), screen('web', 'parked')], true);
+  const parked = (call: CallFor, ends: Record<string, End>) =>
+    staysParked(at, call, { ended: new Map(Object.entries(ends)), servers: false });
+  assert.equal(parked({ names: null }, { ios: 'failed', web: 'came' }), true);
+  assert.equal(parked({ names: ['ios', 'web'] }, { ios: 'no room' }), true);
+  assert.equal(parked({ names: ['ios', 'web'] }, { ios: 'came', web: 'came' }), false);
 });

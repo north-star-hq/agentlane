@@ -87,7 +87,8 @@ exit 2
 }
 
 function needsName(program: string, lane: string, some: readonly LaneScreen[]): string {
-  return shellQuote(`${TOOL}: ${program} needs a name here: lane ${lane} has ${screenNames(some)}; ${UNTOUCHED}`);
+  const what = some.length === 1 ? 'got no phone here' : 'needs a name here';
+  return shellQuote(`${TOOL}: ${program} ${what}: lane ${lane} has ${screenNames(some)}; ${UNTOUCHED}`);
 }
 
 /** The problem of a call that names a phone the lane doesn't hold, for shell in which `named` is that phone's id. */
@@ -204,7 +205,7 @@ exit 2
 `;
 }
 
-/** The variables of a command that named none of several phones, or whose only phone was put away. */
+/** The variables of a command that named none of several phones, or whose only phone is not there. */
 async function openPhoneVariables(
   deps: EnvDeps,
   config: ProjectConfig | null,
@@ -236,6 +237,11 @@ async function openPhoneVariables(
   const off = maestroOff(config, configProblem, lane.worktree);
   if (off !== null) {
     writeExecutable(path.join(bin, 'maestro'), refusingMaestro(lane.id, off));
+    return { PATH: [bin, ...tools, base].join(path.delimiter) };
+  }
+  if (reached.length === 0 && !names) {
+    const shim = `#!/bin/sh\n${refuses(needsName('maestro', lane.id, openPhones), namesOf(openPhones))}`;
+    writeExecutable(path.join(bin, 'maestro'), shim);
     return { PATH: [bin, ...tools, base].join(path.delimiter) };
   }
   const { maestro, javaHome } = await maestroBuild(deps);

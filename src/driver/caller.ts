@@ -321,6 +321,8 @@ export interface Waking {
   log: (line: string) => void;
   /** Gets what the caller has to be told of a lane that came back without something; `log` when absent. */
   say?: (line: string) => void;
+  /** Whether the call looks or drives by hand, and so takes a phone or browser whose last `up` failed as it is. */
+  asItIs?: boolean;
 }
 
 /** The lane once it is up for a call, which names all that it is for. */
@@ -339,7 +341,8 @@ const enteringOf = ({ stateDir, inside }: LaneOfCaller, { processes, wake, log, 
 /** Brings the lane back when it is parked, since every phone and browser uses its servers, once for all the call is for. */
 async function wakeFor(called: readonly [CallerLane, ...CallerLane[]], waking: Waking): Promise<Woken> {
   const [found] = called;
-  const call = { names: called.map(({ screen }) => screen.name), inside: found.inside, failed: new Map() };
+  const { asItIs = false } = waking;
+  const call = { names: called.map(({ screen }) => screen.name), inside: found.inside, asItIs, failed: new Map() };
   return { lane: await enterFor(enteringOf(found, waking), found, call), call };
 }
 
@@ -360,7 +363,8 @@ async function enterOne(
     return entered;
   };
   const { screen, park, stateDir } = called;
-  if (screen.own && !screen.park?.phone && !needsNames(called.screens)) return running(screen, lane);
+  const isFound = screen.own && !screen.park?.phone && !needsNames(called.screens);
+  if (isFound && !call.failed?.has(screen.name)) return running(screen, lane);
   const entering = enteringOf(called, waking);
   const screens = park ? readScreens(stateDir, lane.id) : called.screens.map(s => (sameScreen(s, screen) ? screen : s));
   const now = await enterScreen(entering, { lane, screens }, screen, { ...call, names: [screen.name] });

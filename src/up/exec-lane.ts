@@ -7,6 +7,7 @@ import type { LaneScreen } from '../registry/screens.ts';
 import type { Lane } from '../registry/types.ts';
 import { configOf, configPlatform, laneDir, readRowRecord, type UpRecord } from './lane-files.ts';
 import { NOT_SERVICES } from './lane-services.ts';
+import { withLostAndroid } from './no-phone.ts';
 
 /** A phone of the lane, as `exec` looks after it around a command. */
 export interface CommandPhone {
@@ -36,8 +37,8 @@ export interface CommandLane {
   openBrowsers: readonly LaneScreen[];
   /**
    * The folder with the command's `maestro`, `adb` and browser driver, in a lane that has or had more than its own phone
-   * and browser. Each choice of a phone and a browser has one, which commands that named only one of the two, or neither,
-   * share when the lane has no other.
+   * and browser, or whose own Android phone is away. Each choice of a phone and a browser has one, which commands that named
+   * only one of the two, or neither, share when the lane has no other.
    */
   bin: string | null;
   /** Every phone and browser of the lane. */
@@ -63,16 +64,19 @@ function given(some: readonly LaneScreen[], named: LaneScreen | null): { one: La
 /**
  * The lane for a command under `exec` that `named` one of its phones and browsers, or none. Without a name the command
  * gets the only phone and the only browser there are; of several it gets none, so that it reaches none by guesswork. A
- * lane that never had more than its own phone and browser is seen as it is.
+ * lane that never had more than its own phone and browser is seen as it is, but for one whose Android phone is not there: a
+ * tool told of none would take the emulator of another lane.
  */
 export function laneForCommand(
   stateDir: string,
   lane: Lane,
   record: UpRecord | null,
-  screens: readonly LaneScreen[],
+  has: readonly LaneScreen[],
   { named, platform }: { named: LaneScreen | null; platform: ProjectPlatform | undefined },
 ): CommandLane {
-  const names = needsNames(screens);
+  const names = needsNames(has);
+  const screens = withLostAndroid(stateDir, lane, has);
+  const isAndroidOut = screens.some(s => s.platform === 'android' && s.state !== 'running');
   const phone = given(screens.filter(isPhone), named);
   const site = given(
     screens.filter(s => !isPhone(s)),
@@ -90,7 +94,7 @@ export function laneForCommand(
     app: first?.app ?? null,
     config: (first && configFor(first)) ?? record?.config,
   };
-  if (!names && screens.every(s => s.own)) {
+  if (!names && !isAndroidOut && screens.every(s => s.own)) {
     const own = { row: lane, dir: laneDir(stateDir, lane.id), app: null, name: null, config: record?.config };
     const all = { lane, phone: own, openPhones: [], kept: [own], browser: lane, openBrowsers: [], bin: null, site: null };
     return { ...all, ...seenAs };

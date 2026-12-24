@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { needsNames } from '../driver/choose.ts';
-import type { ProcessTable } from '../processes.ts';
+import type { ProcessIdentity, ProcessTable } from '../processes.ts';
 import { loadProjectConfig, NoSuchApp, viewFor } from '../project/config.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
 import { couldNotCome } from '../registry/parks.ts';
@@ -8,7 +8,7 @@ import type { LaneScreen } from '../registry/screens.ts';
 import { goneFix } from './aim.ts';
 import type { At, LaneAt } from './coming-back.ts';
 import { recordOf } from './apart.ts';
-import { configOf, endOfLastUp, stillRuns } from './lane-files.ts';
+import { configOf, endOfLastUp, laneDir, readRowRecord, stillRuns } from './lane-files.ts';
 import { deadHolder } from './park.ts';
 
 /** Where a lane's records are, and what tells which processes still run. */
@@ -30,10 +30,18 @@ export function goneApp(stateDir: string, screen: LaneScreen): { problem: string
   }
 }
 
+/** The last `up` or wake that noted itself at work on a phone or browser of the lane and no end; null with none. */
+function lastAtWork({ stateDir, processes }: Site, { row, platform }: LaneScreen) {
+  const noted = readRowRecord(laneDir(stateDir, row.id))?.unready?.find(u => u.platform === platform);
+  if (!noted?.by) return null;
+  const { by, run } = noted;
+  return { by, run, runs: stillRuns({ running: pids => processes.startTimes(pids) }, by) };
+}
+
 /** The `up` at work on a phone or browser the lane has, in a process that still runs; null with none. */
-export function upAtWork({ stateDir, processes }: Site, screen: LaneScreen): { pid: number; run: string | undefined } | null {
-  const { by, run } = recordOf(stateDir, screen)?.unready?.find(u => u.platform === screen.platform) ?? {};
-  return by && stillRuns({ running: pids => processes.startTimes(pids) }, by) ? { pid: by.pid, run } : null;
+export function upAtWork(site: Site, screen: LaneScreen): { by: ProcessIdentity; run: string | undefined } | null {
+  const last = lastAtWork(site, screen);
+  return last?.runs ? last : null;
 }
 
 /** What one is at whose own wake failed, was cut short, or was never tried, in a lane that is up without it. */
@@ -47,17 +55,21 @@ function standsAt(site: Site, screen: LaneScreen, { parked, several }: Pick<Lane
   const { own, platform, state, park } = screen;
   const { stateDir, processes } = site;
   const record = recordOf(stateDir, screen);
-  if (state === 'lost') return parked && record ? 'parked' : 'roomless';
+  if (state === 'lost') {
+    if (parked && record) return 'parked';
+    const last = lastAtWork(site, screen);
+    return last === null ? 'roomless' : last.runs ? 'coming' : 'failed';
+  }
   const underWay = park !== null && park.state !== 'parked' && deadHolder(park, processes) === null;
   const isBusy = underWay && (!own || park.phone !== undefined);
   if (isBusy) return park.state === 'waking' ? 'coming' : 'leaving';
-  if (park?.phone) return 'away';
+  if (park?.phone) return several && state === 'running' && couldNotCome(park) ? 'failed' : 'away';
   if (!parked && !several && park === null) return 'run';
+  if (!parked && upAtWork(site, screen)) return 'coming';
   if (!record && own) return 'claimed';
   if (goneApp(stateDir, screen)) return 'no app';
   if (parked) return own || park ? 'parked' : 'run';
   if (!own && park) return leftBehind(screen);
-  if (upAtWork(site, screen)) return 'coming';
   const failed = record && endOfLastUp(record, platform, { running: pids => processes.startTimes(pids) }) === 'failed';
   return failed ? 'failed' : 'run';
 }

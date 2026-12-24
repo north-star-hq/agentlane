@@ -142,17 +142,27 @@ function recordedPhone(stateDir: string, laneId: string): ProjectPlatform | null
 }
 
 /**
- * Every phone and browser that counts as the lane's: those it has, and in a lane that has another phone the one it came back
- * without, so that a call that names none doesn't go to the phone that is left.
+ * Every phone and browser that counts as the lane's: those it has, and in a lane that has another phone or several browsers
+ * the phone of its own that it came back without, so that a call that names none doesn't go to the phone that is left.
  */
 export function countedScreens(db: DatabaseSync, stateDir: string, laneId: string): LaneScreen[] {
   const screens = screensOf(db, laneId);
   const phones = screens.filter(s => s.platform !== 'web');
-  if (phones.length === 0 || phones.some(s => s.own)) return screens;
-  const name = recordedPhone(stateDir, laneId);
+  if ((phones.length === 0 && screens.length < 2) || phones.some(s => s.own)) return screens;
   const row = loadLane(db, laneId);
-  if (name === null || !row || screens.some(s => s.name === name)) return screens;
-  return [{ name, platform: name, app: null, own: true, row, state: 'lost', park: readPark(db, laneId) }, ...screens];
+  const lost = row && lostPhone(stateDir, row, screens);
+  return lost ? [{ ...lost, park: readPark(db, laneId) }, ...screens] : screens;
+}
+
+/**
+ * The phone of the lane's own that it came back without, by its own `row`, also in a lane with one browser, whose calls go on
+ * as in one that never had a phone; null with none.
+ */
+export function lostPhone(stateDir: string, row: Lane, screens: readonly LaneScreen[]): LaneScreen | null {
+  if (row.device || screens.some(s => s.own && s.platform !== 'web')) return null;
+  const name = recordedPhone(stateDir, row.id);
+  if (name === null || screens.some(s => s.name === name)) return null;
+  return { name, platform: name, app: null, own: true, row, state: 'lost', park: null };
 }
 
 /**

@@ -472,7 +472,7 @@ test("a command and an up for the browser go on, without the phone, while anothe
     const script = `echo "[$ANDROID_SERIAL]" > web.log; ${untilGo('open.log', 'done.log')}`;
     browsing = exec('--on', 'web', '--', 'sh', '-c', script);
     await finished('the command', Promise.race([until(() => has(w, 'open.log'), 60_000).then(() => true), browsing]));
-    assert.equal(w.read('web.log').trim(), '[]', 'it was given a phone that was still coming back');
+    assert.match(w.read('web.log'), /^\[none - name the Android phone/, 'it was given a phone that was still coming back');
     const web = await finished('the up', call(w, 'up', ['--platform', 'web']));
     assert.equal(web.code, 0, web.said);
 
@@ -582,7 +582,7 @@ test('a command under exec that names an iPhone which did not come back with its
     await parkIdle(w, lane);
     mark('broken.log');
     const woken = await exec('--on', 'android', '--', 'true');
-    assert.match(woken.said, /came back without ios, which stays put away/);
+    assert.match(woken.said, /came back without ios: /);
     for (const file of ['broken.log', 'order.log']) fs.rmSync(path.join(w.project, file), { force: true });
   };
   const command = ['--on', 'ios', '--', 'sh', '-c', 'echo command >> order.log'];

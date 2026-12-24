@@ -242,12 +242,12 @@ function callerOf(deps: DriverCliDeps, command: string, args: readonly string[],
   };
 }
 
-/** How a call goes into its lane; `heard` gets what it was told of what came back. */
-function wakingOf(deps: CallDeps, heard = new Set<string>()): Waking {
+/** How a call goes into its lane; `heard` gets what it was told of what came back. One that `tests` the app gets no app that failed to come up. */
+function wakingOf(deps: CallDeps, { heard = new Set<string>(), tests = false } = {}): Waking {
   const log = (line: string) => {
     progress(deps, line);
   };
-  return { processes: deps.processes, wake: deps.wake, log, say: onceEach(heard, log) };
+  return { processes: deps.processes, wake: deps.wake, log, say: onceEach(heard, log), asItIs: !tests };
 }
 
 /** Tells the caller how a call goes on, at once, also while the call's own answer waits for others. */
@@ -264,6 +264,8 @@ interface CallOptions {
   json?: boolean;
   /** Set for a call that can't be for several at once. */
   alone?: boolean;
+  /** Whether the call tests the app, for which one whose last `up` failed is brought up again first. */
+  tests?: boolean;
   /** What the call does, for a `park --on` it is in the way of; the command's name when absent. */
   doing?: string;
   /** Refuses the call, before it touches anything. */
@@ -272,7 +274,7 @@ interface CallOptions {
 
 /** Does `work` on the phone or browser a call is for, or on each at the same time when it names several. */
 async function onThose(deps: DriverCliDeps, caller: Caller, options: CallOptions, work: Work): Promise<number> {
-  const { uses = true, alone = false, check } = options;
+  const { uses = true, alone = false, tests, check } = options;
   const called = resolveCallerLanes({ ...caller, counts: uses });
   const [first] = called;
   const several = called.length > 1;
@@ -284,7 +286,7 @@ async function onThose(deps: DriverCliDeps, caller: Caller, options: CallOptions
   const heard = new Set<string>();
   let passed = false;
   try {
-    const code = await answerFor(deps, caller, now, wakingOf(deps, heard), options, work);
+    const code = await answerFor(deps, caller, now, wakingOf(deps, { heard, tests }), options, work);
     passed = code === 0;
     return code;
   } finally {
@@ -581,6 +583,7 @@ async function run(args: string[], deps: DriverCliDeps): Promise<number> {
   let envs = new Map<string, Record<string, string>>();
   const options: CallOptions = {
     json: values.json,
+    tests: true,
     ...(runArgs.file === undefined ? {} : { doing: `run ${path.basename(runArgs.file)}` }),
     check: called => {
       envs = flowEnvs(called, env, values['app-id']);

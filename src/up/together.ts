@@ -16,10 +16,10 @@ import { onceEach } from './app-data.ts';
 import type { EnvDeps } from './deps.ts';
 import { insideBringUp } from './exec-up.ts';
 import { refuseTypeForSeveral, withType } from './phone-type.ts';
-import { setupTurns, sideBySide } from './turns.ts';
+import { anew, setupTurns, sideBySide } from './turns.ts';
 import { failedOn, locateConfig, releaseLeft, up, type UpOptions, type UpResult } from './up.ts';
-import { enterLane, type WakeCall } from './wake.ts';
-import { upWaker } from './waker.ts';
+import { enterLane, notBack, type WakeCall } from './wake.ts';
+import { NeverRan, upWaker } from './waker.ts';
 
 /** One of the phones and browsers an `up` for several brings up. */
 export interface UpTarget {
@@ -38,15 +38,13 @@ function optionsOf({ platform, on, app }: UpTarget): string[] {
 interface Found {
   /** Whether there was one. */
   held: boolean;
-  /** Why it could not be brought back, which leaves it parked with all it has; null once it is awake. */
-  failure: Error | null;
-  /** Why there was no room for one of those the call names, by its name, in a lane that others came back to. */
-  noRoom: ReadonlyMap<string, Refusal>;
+  /** Why no `up` runs for one of those the call names, by its name: each that the lane could not come back with. */
+  failures: ReadonlyMap<string, Error>;
   /** What the call was told of those that came back. */
   heard: ReadonlySet<string>;
 }
 
-const NOT_PARKED: Omit<Found, 'held'> = { failure: null, noRoom: new Map(), heard: new Set() };
+const NOT_PARKED: Omit<Found, 'held'> = { failures: new Map(), heard: new Set() };
 
 /** What `work` does with the registry of the caller's lane, by whose lane in which folder it is; null with no registry yet. */
 async function onRegistry<T>(
@@ -88,20 +86,27 @@ async function wakeLane(
       deps.log(`${TOOL} up: ${line}`);
     };
     const heard = new Set<string>();
+    /** What `why` stopped the wake with, as the answer for `name`, which says so where the lane has others. */
+    const failureOf = (name: string, why: unknown): Error => {
+      const answer = why instanceof NeverRan ? notBack(registry.dir, lane, name, why, 'back') : asError(why);
+      const failure = answer === why && call.names.length > 1 ? anew(answer) : answer;
+      if (screens.length > 1 && screens.some(s => s.name === name)) failedOn(failure, name);
+      return failure;
+    };
     try {
       await enterLane(entry, lane, registry.parkOf(lane.id), upWaker(deps), log, onceEach(heard, log), {
         ...call,
         inside,
         failed,
       });
-      const noRoom = new Map([...failed].flatMap(([name, why]) => (why instanceof Refusal ? [[name, why] as const] : [])));
-      return { held: true, failure: null, noRoom, heard };
     } catch (error) {
-      const failure = asError(error);
-      const own = screens.find(s => s.own);
-      if (own && screens.length > 1) failedOn(failure, own.name);
-      return { held: true, failure, noRoom: new Map(), heard };
+      return { held: true, failures: new Map(call.names.map(name => [name, failureOf(name, error)])), heard };
     }
+    const isParked = registry.parkOf(lane.id) !== null;
+    /** One whose build failed in a lane that is up runs again as its `up`, which has the setup hook run first. */
+    const isFinal = (why: unknown) => isParked || why instanceof Refusal || why instanceof NeverRan;
+    const final = [...failed].filter(([, why]) => isFinal(why));
+    return { held: true, failures: new Map(final.map(([name, why]) => [name, failureOf(name, why)])), heard };
   });
   if (!found) check([]);
   return found ?? { held: false, ...NOT_PARKED };
@@ -152,13 +157,13 @@ export async function upTogether<T>(
       return { names, paired: names.filter((_, at) => paired[at]) };
     });
   }
-  const { held, failure, noRoom, heard } = found;
+  const { held, failures, heard } = found;
   const turns = setupTurns(targets.length);
   const ends = await sideBySide(
     targets.map((target, at) => (next: () => void) => {
       const name = names.indexOf(names[at] ?? '') === at ? names[at] : undefined;
       const begun = known ? { placed: next, waits: next } : {};
-      const cause = failure ?? noRoom.get(name ?? '');
+      const cause = failures.get(names[at] ?? '');
       const run = async () => {
         if (cause) {
           turns[at]?.over();

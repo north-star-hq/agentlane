@@ -22,6 +22,7 @@ import {
   configOf,
   endOfLastUp,
   laneDir,
+  noteComing,
   ownPlatforms,
   readOnRecord,
   readRowRecord,
@@ -32,15 +33,26 @@ import {
   type OnRecord,
   type UpRecord,
 } from './lane-files.ts';
-import { firstLine } from './exec-devices.ts';
-import { bootedNow } from './park.ts';
+import { attemptId, bootedNow } from './park.ts';
 import { slimDevice } from './simulator.ts';
-import { goneApp, laneAt } from './standing.ts';
-import { sideBySide } from './turns.ts';
+import { goneApp, laneAt, upAtWork } from './standing.ts';
+import { inOrder, type InTurn, type Turn } from './turns.ts';
 import { configOfPhone, reconnectPhone, startServersFor, up, UP_WAIT_MS, type UpOptions, type UpResult } from './up.ts';
 import { markOn, untilStarted, watchReturned } from './returned.ts';
 import { upForRow, upNamed } from './up-command.ts';
-import { laneOf, phoneCalled, settleWake, takeLane, type LaneEntry, type LaneWaker, type WakeCall } from './wake.ts';
+import {
+  EachFailed,
+  laneOf,
+  notBack,
+  phoneCalled,
+  settleWake,
+  takeLane,
+  whyNot,
+  type LaneEntry,
+  type LaneWaker,
+  type WakeCall,
+  type WakeHandle,
+} from './wake.ts';
 
 type Say = (line: string) => void;
 
@@ -189,6 +201,8 @@ interface Waking {
   lane: LaneAt;
   screens: readonly LaneScreen[];
   plan: readonly Verdict[];
+  /** The names of those whose turn has come, and how each of them ended. */
+  begun: Set<string>;
   ended: Map<string, End>;
   errors: Map<string, unknown>;
 }
@@ -196,7 +210,7 @@ interface Waking {
 function wakingFor(deps: EnvDeps, lane: Lane, call: WakeCall): Waking {
   const screens = screensNow(deps, lane);
   const at = laneAt({ stateDir: stateDir(deps.env), processes: deps.processes }, { parked: true, screens });
-  return { call, lane: at, screens, plan: comeBack(at, call), ended: new Map(), errors: new Map() };
+  return { call, lane: at, screens, plan: comeBack(at, call), begun: new Set(), ended: new Map(), errors: new Map() };
 }
 
 /** Whether the wake waits in line for this one. One that only its record still lists is the call's when that names nothing. */
@@ -207,32 +221,83 @@ function isWaitedFor(waking: Waking, name: string): boolean {
 const inLineFor = (waking: Waking, name: string, waits: () => void): InLine | null =>
   isWaitedFor(waking, name) ? { waits } : null;
 
-/** How one of those that a wake brings back lets the next begin: once it is `placed`, or when it `waits` in line for that. */
-interface Turn {
-  placed: () => void;
-  waits: () => void;
-}
-
 const hasEndedBadly = (waking: Waking) => hasFailed(waking.lane, waking.call, waking.ended);
 
 /**
  * Notes that `name` didn't come back, and tells whoever has to know: the call that names it, which answers for it, or by
- * `line` the caller of any other. Throws once the wake can't go through without it.
+ * `line` the caller of any other, unless the whole wake fails with that.
  */
 function without(waking: Waking, name: string, end: End, error: unknown, line: (() => string) | null, say: Say): void {
-  waking.ended.set(name, end);
-  waking.errors.set(name, error);
-  if (hasEndedBadly(waking)) throw error;
-  if (waking.call.names?.includes(name)) waking.call.failed?.set(name, error);
-  else if (line) say(line());
+  const { call, lane, ended, errors } = waking;
+  ended.set(name, end);
+  errors.set(name, error);
+  if (call.names?.includes(name)) call.failed?.set(name, error);
+  else if (line && (lane.several || !hasEndedBadly(waking))) say(line());
+}
+
+/** Brings back one of the lane's own two as its `up` would. Returns why there is no app for it when its config has none any more. */
+async function bringBackOwnApp(
+  deps: EnvDeps,
+  lane: Lane,
+  platform: ProjectPlatform,
+  { say, waking, placed, waits, stampOfWake }: Turn & { say: Say; waking: Waking; stampOfWake: UpOptions['stampOfWake'] },
+): Promise<NoSuchApp | null> {
+  const state = stateDir(deps.env);
+  const folder = wakeFolder(state, lane, platform);
+  waking.begun.add(platform);
+  try {
+    const options = {
+      ...ofWake(folder, inLineFor(waking, platform, waits)),
+      on: platform,
+      stampOfWake,
+      ...(waking.call.paired?.includes(platform) ? { pairedBeside: [platform] } : {}),
+      placed,
+    };
+    tellSignedOut(await up({ ...deps, cwd: folder }, options), say);
+    waking.ended.set(platform, 'came');
+    return null;
+  } catch (error) {
+    if (error instanceof NoSuchApp) return error;
+    const isLost = error instanceof Refusal || (platform !== WEB_PLATFORM && !readLane(state, lane)?.device);
+    without(waking, platform, isLost ? 'no room' : 'failed', error, () => leftOwn(lane, platform, error), say);
+    return null;
+  }
+}
+
+/** Gives the lane its own phone back as it was, booted if it was, where `up` has nothing to open there: `gone` says why, or it was only claimed. */
+async function bringBackOwnDevice(
+  deps: EnvDeps,
+  lane: Lane,
+  device: NonNullable<LanePark['restarts']['device']>,
+  { say, waking, waits, gone }: { say: Say; waking: Waking; waits: () => void; gone: boolean },
+): Promise<void> {
+  const { platform } = device;
+  waking.begun.add(platform);
+  try {
+    const mine = { row: lane, name: platform, own: true };
+    await claimDevice(deps, lane, mine, device, say, { app: !gone, inLine: inLineFor(waking, platform, waits) });
+    if (gone && waking.screens.some(s => !s.own)) await startServersFor(deps, lane, { name: platform });
+    waking.ended.set(platform, 'came');
+  } catch (error) {
+    const line = gone ? null : () => leftClaimed(lane, device, error);
+    without(waking, platform, error instanceof Refusal ? 'no room' : 'failed', error, line, say);
+  }
+}
+
+/** Says of one of the lane's own two that its app has left its config, unless the call names it, whose answer then says so. */
+function sayOwnGone(deps: EnvDeps, lane: Lane, platform: ProjectPlatform, gone: NoSuchApp, say: Say, waking: Waking): void {
+  const { several } = waking.lane;
+  if (several && waking.call.names?.includes(platform)) return;
+  say(withoutApp(lane, platform, gone, readUpRecord(laneDir(stateDir(deps.env), lane.id)), several));
 }
 
 /**
- * Brings back what a parked lane's own row had: its phone and browser with their apps, its services and shared services,
- * through the steps `up` takes minus setup and resource creation. A lane with the project's data only gets the shared
- * services its resources need, and a phone `up` never ran for comes back as it was, booted if it was. A platform the
- * config has no app for any more is left out, and said to be: its device and services come back without an app. `placed` is
- * called once the lane has its phone again, or its browser where it had no phone.
+ * Brings back what the own row of a parked lane with one phone and one browser had, one after the other: its phone and
+ * browser with their apps, its services and shared services, through the steps `up` takes minus setup and resource creation.
+ * A lane with the project's data only gets the shared services its resources need, and a phone `up` never ran for comes back
+ * as it was, booted if it was. A platform the config has no app for any more is left out, and said to be: its device and
+ * services come back without an app. `placed` is called once the lane has its phone again, or its browser where it had no
+ * phone.
  */
 async function bringBackOwn(
   deps: EnvDeps,
@@ -249,30 +314,14 @@ async function bringBackOwn(
   const platforms = isRecorded ? await ownToBringBack(deps, lane, park, say) : [];
   const gone = new Map<ProjectPlatform, NoSuchApp>();
   const hadPhone = device !== null || platforms.some(p => p !== WEB_PLATFORM);
-  const lacksPhone = () => hadPhone && !readLane(state, lane)?.device;
+  const hasPlace = () => {
+    if (!hadPhone || readLane(state, lane)?.device) placed();
+  };
   let stampOfWake: AppStamp | undefined;
   for (const platform of platforms) {
-    const folder = wakeFolder(state, lane, platform);
-    try {
-      const options = {
-        ...ofWake(folder, inLineFor(waking, platform, waits)),
-        on: platform,
-        stampOfWake,
-        ...(waking.call.paired?.includes(platform) ? { pairedBeside: [platform] } : {}),
-        placed: () => {
-          if (!lacksPhone()) placed();
-        },
-      };
-      tellSignedOut(await up({ ...deps, cwd: folder }, options), say);
-      waking.ended.set(platform, 'came');
-    } catch (error) {
-      if (error instanceof NoSuchApp) {
-        gone.set(platform, error);
-        continue;
-      }
-      const isLost = error instanceof Refusal || (platform !== WEB_PLATFORM && lacksPhone());
-      without(waking, platform, isLost ? 'no room' : 'failed', error, () => leftOwn(lane, platform, error), say);
-    }
+    const noApp = await bringBackOwnApp(deps, lane, platform, { say, waking, placed: hasPlace, waits, stampOfWake });
+    if (hasEndedBadly(waking)) return;
+    if (noApp) gone.set(platform, noApp);
     stampOfWake = readUpRecord(dir)?.appStamp;
   }
   if (isRecorded && (gone.size > 0 || platforms.length === 0)) {
@@ -280,22 +329,49 @@ async function bringBackOwn(
     await up({ ...deps, cwd: folder }, { ...ofWake(folder, {}), app: false, stampOfWake });
   }
   if (device && (gone.has(device.platform) || !platforms.includes(device.platform))) {
-    const { platform } = device;
-    const mine = { row: lane, name: platform, own: true };
-    try {
-      await claimDevice(deps, lane, mine, device, say, { app: !gone.has(platform), inLine: inLineFor(waking, platform, waits) });
-      if (gone.has(platform) && waking.screens.some(s => !s.own)) await startServersFor(deps, lane, platform);
-      waking.ended.set(platform, 'came');
-    } catch (error) {
-      const line = gone.has(platform) ? null : () => leftClaimed(lane, device, error);
-      without(waking, platform, error instanceof Refusal ? 'no room' : 'failed', error, line, say);
-    }
+    await bringBackOwnDevice(deps, lane, device, { say, waking, waits, gone: gone.has(device.platform) });
+    if (hasEndedBadly(waking)) return;
   }
-  for (const [platform, error] of gone) {
-    const isAsked = waking.call.names?.includes(platform) === true;
-    if (!waking.lane.several || !isAsked) say(withoutApp(lane, platform, error, readUpRecord(dir), waking.lane.several));
-  }
+  for (const [platform, error] of gone) sayOwnGone(deps, lane, platform, error, say, waking);
   noteLostClaim(deps, lane, park);
+}
+
+/** One of those that a wake brings back, by its name; none for what it waits for or brings back beside them. */
+interface Coming {
+  name: string;
+  isPhone: boolean;
+  work: (turn: Turn) => Promise<void>;
+}
+
+/**
+ * The same for a lane with several phones or browsers, whose own two come back each by itself, without those called one of
+ * `but`. The lane's servers come back apart from both.
+ */
+async function ownComing(
+  deps: EnvDeps,
+  lane: Lane,
+  park: LanePark,
+  { say, waking, but }: { say: Say; waking: Waking; but: readonly string[] },
+): Promise<Coming[]> {
+  const isRecorded = readUpRecord(laneDir(stateDir(deps.env), lane.id)) !== null;
+  const platforms = (isRecorded ? await ownToBringBack(deps, lane, park, say) : []).filter(p => !but.includes(p));
+  const { device } = park.restarts;
+  const claimed = device && !but.includes(device.platform) && !platforms.includes(device.platform) ? [device.platform] : [];
+  const back = async (platform: ProjectPlatform, { placed, waits }: Turn) => {
+    const isClaimed = claimed.some(p => p === platform);
+    const stampOfWake = platform === WEB_PLATFORM ? 'any' : undefined;
+    const gone = isClaimed ? null : await bringBackOwnApp(deps, lane, platform, { say, waking, placed, waits, stampOfWake });
+    if (device?.platform === platform && (gone || isClaimed)) {
+      await bringBackOwnDevice(deps, lane, device, { say, waking, waits, gone: gone !== null });
+      noteLostClaim(deps, lane, park);
+    }
+    if (gone) sayOwnGone(deps, lane, platform, gone, say, waking);
+  };
+  return [...platforms, ...claimed].map(platform => ({
+    name: platform,
+    isPhone: platform !== WEB_PLATFORM,
+    work: turn => back(platform, turn),
+  }));
 }
 
 /** Notes a phone that only a claim gave the lane and that it came back without, in a lane that has another phone. */
@@ -460,7 +536,13 @@ function recordOfPhone(state: string, id: string): UpRecord | OnRecord | null {
  * the link. In every other case `up` brings the phone up as it would any, and the caller hears what was lost. A phone `up`
  * never ran for, and one whose app its config has no more, is left as its emulator has it then, and the caller hears that.
  */
-async function bringBackPhone(deps: EnvDeps, row: Lane, park: LanePark, say: Say, waits?: () => void): Promise<void> {
+async function bringBackPhone(
+  deps: EnvDeps,
+  row: Lane,
+  park: LanePark,
+  say: Say,
+  { waits, asItIs }: { waits?: () => void; asItIs?: boolean | undefined } = {},
+): Promise<void> {
   const state = stateDir(deps.env);
   const name = phoneCalled(state, row.id, park);
   const record = recordOfPhone(state, row.id);
@@ -488,10 +570,10 @@ async function bringBackPhone(deps: EnvDeps, row: Lane, park: LanePark, say: Say
     registry.close();
   }
   let why = changedSince(after, back.device) ?? (await startedAnew(deps, back, park, ran));
-  if (why === null && config && several && endOfLastUp(record, 'android', deps.system) === 'failed') {
+  if (why === null && config && several && !asItIs && endOfLastUp(record, 'android', deps.system) === 'failed') {
     why = 'the last up of it failed, so it was brought up again';
   }
-  const unclaimed = record && (why === null || !config) ? await startServersFor(deps, back, name) : [];
+  const unclaimed = record && (why === null || !config) ? await startServersFor(deps, back, { name }) : [];
   if (why === null && config && unclaimed.length > 0) {
     why = `its config names ${listed(unclaimed)} since, and the lane has no port for ${unclaimed.length === 1 ? 'that' : 'those'} yet`;
   }
@@ -525,12 +607,8 @@ async function bringBackNamed(
   tellSignedOut(await up({ ...deps, cwd: folder }, { ...ofWake(folder, inLine), on: name, placed }), say);
 }
 
-function whyNot(error: unknown): string {
-  return error instanceof Refusal ? error.summary : firstLine(error);
-}
-
 /** What a call hears of a phone or browser of its lane that didn't come back, which leaves the rest of the lane up. */
-function leftAway(state: string, lane: Lane, screen: LaneScreen, error: unknown): string {
+function leftAway(state: string, lane: Lane, screen: LaneScreen, error: unknown, end: End): string {
   const { name, platform, row } = screen;
   if (error instanceof NoSuchApp) {
     const record = readRowRecord(laneDir(state, row.id));
@@ -538,7 +616,7 @@ function leftAway(state: string, lane: Lane, screen: LaneScreen, error: unknown)
     return `lane ${lane.id} came back without ${name}: ${error.problem}\nto fix: ${fix}`;
   }
   const fix = error instanceof UsageError ? `${error.fix}; then ` : '';
-  return `lane ${lane.id} came back without ${name}, which stays put away: ${whyNot(error)}\nto fix: ${fix}${CLI} up${namedOption(screen)}   (tries again; the rest of the lane is up)`;
+  return `lane ${lane.id} came back without ${name}${end === 'no room' ? ', which stays put away' : ''}: ${whyNot(error)}\nto fix: ${fix}${CLI} up${namedOption(screen)}   (tries again; the rest of the lane is up)`;
 }
 
 function screensNow(deps: EnvDeps, lane: Pick<Lane, 'id'>): LaneScreen[] {
@@ -568,7 +646,7 @@ async function bringBackBare(
   { inLine, say }: { inLine: InLine | null; say: Say },
 ): Promise<void> {
   await claimDevice(deps, lane, screen, restarts.device, say, { app: false, inLine });
-  await startServersFor(deps, screen.row, screen.name);
+  await startServersFor(deps, screen.row, { name: screen.name });
 }
 
 /** Brings back one that has a park of its own: a phone or browser beside the lane's own, or a phone put away by itself. */
@@ -582,98 +660,210 @@ async function bringBackOne(
 ): Promise<void> {
   const { name, row, park } = screen;
   const entry = entryOf(deps);
-  const handle = await takeLane(entry, parkRef(row, park), say);
-  if (!handle) return;
+  waking.begun.add(name);
+  let handle: WakeHandle | null = null;
   const tell = (line: string) => {
-    handle.said.push(line);
+    handle?.said.push(line);
     say(line);
   };
   try {
+    handle = await takeLane(entry, parkRef(row, park), say);
+    if (!handle) {
+      waking.ended.set(name, 'came');
+      return;
+    }
     const inLine = inLineFor(waking, name, waits);
-    if (handle.park.phone) await bringBackPhone(deps, row, handle.park, tell, waits);
+    if (handle.park.phone) await bringBackPhone(deps, row, handle.park, tell, { waits, asItIs: waking.call.asItIs });
     else if (goneApp(entry.stateDir, screen)) await bringBackBare(deps, lane, screen, handle.park, { inLine, say: tell });
     else await bringBackNamed(deps, lane, { id: row.id, name }, { inLine, say: tell, placed });
   } catch (error) {
-    settleWake(entry, handle, error);
+    if (handle) settleWake(entry, handle, error);
     const end = error instanceof Refusal ? 'no room' : 'failed';
-    without(waking, name, end, error, () => leftAway(entry.stateDir, lane, screen, error), say);
+    without(waking, name, end, error, () => leftAway(entry.stateDir, lane, screen, error, end), say);
     return;
   }
   settleWake(entry, handle, null);
   waking.ended.set(name, 'came');
 }
 
+/** The place an `up` asks for its phone or browser, for what comes back after it. */
+export interface AwaitedPlace {
+  /** Ends once the `up` waits in line for its place, if it does. */
+  waiting: Promise<unknown>;
+  /** Ends once the `up` has its place, with true, or has ended without one. */
+  end: Promise<boolean>;
+}
+
 /** What of a parked lane comes back for an `up`, which brings up one of its phones and browsers by itself. */
 export interface Rest {
   /** The names of the one the `up` is for, and of those it leaves out. */
   but: readonly string[];
-  /** What comes back of the lane's own row: the `whole` of it, its `other` one beside the browser the `up` is for, or nothing. */
+  /** What comes back of the lane's own row: the `whole` of it, its `other` one beside the one the `up` is for, or nothing. */
   own: 'whole' | 'other' | null;
+  /** The place the `up` asks for first; absent for what comes back before it. */
+  after?: AwaitedPlace;
+}
+
+/** A parked lane on its way back. */
+export interface LaneWake {
+  /** The names of those that came, once all have ended. */
+  ended: Promise<string[]>;
+  /** Has the lane up for other calls now, as the wake itself does when it can. */
+  release: () => void;
+}
+
+/** What one that a call names is answered when another kept it from its turn. */
+export class NeverRan extends Error {
+  constructor(other: string) {
+    super(`it never got to run, since it waited for ${other}, which did not come back`);
+    this.name = 'NeverRan';
+  }
 }
 
 /**
- * Brings back a parked lane with everything that `comeBack` says comes with it, side by side: those the call waits for get
- * their places first, in the order it names them, then the others in the lane's order. Any other that can't come is left
- * out and said to be, with the command that brings it. The wake fails, and the lane stays parked with everything, when what
- * the call can't do without doesn't come. `awake` is called once the lane has its servers and all that the call waits for.
- * Returns the names of those that came.
+ * Brings back a parked lane with everything that `comeBack` says comes with it, side by side: those the call waits for look
+ * for their places first, in the order it names them, then the browsers, which take no room from a phone that waits in line,
+ * and then the other phones in the lane's order. A call that names one that can't come answers for it, and any other says so,
+ * with the command that brings it.
+ *
+ * In a lane with several phones or browsers the wake fails, and the lane stays parked with everything, when nothing of it
+ * came back. `awake` is called once its servers run, since other calls then wait for those alone that they name: whichever of
+ * its own two is still to come is noted as on its way. In a lane with one of each the wake fails when what the call can't do
+ * without doesn't come, and `awake` is called once all that the call waits for has come.
  */
-async function bringBackLane(
+function bringBackLane(
   deps: EnvDeps,
   lane: Lane,
   park: LanePark,
   say: Say,
   call: WakeCall,
   { awake, rest }: { awake?: (() => void) | undefined; rest?: Rest } = {},
-): Promise<string[]> {
+): LaneWake {
+  const state = stateDir(deps.env);
   const waking = wakingFor(deps, lane, call);
-  const { screens, plan, ended, errors } = waking;
+  const { screens, plan, begun, ended, errors } = waking;
+  const { several } = waking.lane;
   const isLeftOut = (name: string) => rest?.but.includes(name) === true;
   const comes = plan.filter(({ name, step }) => step === 'bring back' && !isLeftOut(name)).map(({ name }) => name);
   const isOnOwnRow = ({ own, park: its }: LaneScreen) => own && !its?.phone;
-  const placeOf = (screen: LaneScreen) => {
-    const at = screens.indexOf(screen);
-    return isWaitedFor(waking, screen.name) ? (call.names?.indexOf(screen.name) ?? at) : screens.length + at;
-  };
   const onOwnRow = screens.filter(isOnOwnRow);
-  const first = onOwnRow.find(isPhone) ?? onOwnRow[0];
+  const servers = { began: false, run: false };
+  /** Takes back the note that one is on its way, by its name. */
+  const notComing = new Map<string, () => void>();
   let isOwnBack = false;
-  const own = async (turn: Turn) => {
-    if (!rest || rest.own === 'whole') await bringBackOwn(deps, lane, park, say, waking, turn);
-    else if (rest.own === 'other') await bringBackRest(deps, lane, park, say, WEB_PLATFORM, turn.placed);
-    isOwnBack = true;
+  let isReleased = false;
+  const release = () => {
+    if (isReleased) return;
+    isReleased = true;
+    const me = several ? identityOf(deps.processes, process.pid) : undefined;
+    const coming = onOwnRow.filter(({ name }) => comes.includes(name) && !ended.has(name));
+    for (const screen of me ? coming : []) {
+      if (upAtWork(entryOf(deps), screen)) continue;
+      noteLostClaim(deps, lane, park);
+      if (me) notComing.set(screen.name, noteComing(laneDir(state, lane.id), screen.platform, me, attemptId()));
+    }
+    awake?.();
   };
-  const works = [
-    { at: first ? placeOf(first) : -1, name: first?.name, work: own },
-    ...screens
-      .filter(screen => !isOnOwnRow(screen) && comes.includes(screen.name))
-      .map(screen => ({
-        at: placeOf(screen),
-        name: screen.name,
-        work: (turn: Turn) => bringBackOne(deps, lane, screen, say, waking, turn),
-      })),
-  ].toSorted((a, b) => a.at - b.at);
+  const staysSo = () => !isReleased && staysParked(waking.lane, call, { ended, servers: servers.run });
   const isReady = () =>
     isOwnBack &&
     plan.every(({ name, waits }) => !waits || !comes.includes(name) || ended.has(name)) &&
-    (rest !== undefined || !staysParked(waking.lane, call, ended));
-  for (const { name, says, step } of plan) {
-    const screen = says === 'its app is gone' && step === 'go on' && !isLeftOut(name) && screens.find(s => s.name === name);
-    const gone = screen && !screen.own && screen.state !== 'running' ? goneApp(stateDir(deps.env), screen) : null;
-    if (gone) say(`lane ${lane.id} came back without ${name}: ${gone.problem}\nto fix: ${gone.fix}`);
-  }
-  failWith(
-    await sideBySide(
-      works.map(({ work }, at) => async placed => {
-        if (hasEndedBadly(waking)) return;
-        const next = works[at + 1]?.name;
-        await work({ placed, waits: next !== undefined && call.names?.includes(next) ? placed : () => undefined });
-        if (isReady()) awake?.();
-      }),
-    ),
-  );
-  if (!rest && staysParked(waking.lane, call, ended)) throw [...errors.values()][0];
-  return [...ended].flatMap(([name, end]) => (end === 'came' ? [name] : []));
+    (rest !== undefined || !staysSo());
+  /** Whether it is no use to begin with more of the lane: the call can't go on, and nothing is up or on its way. */
+  const isOver = () =>
+    hasEndedBadly(waking) && (!several || (!servers.began && [...begun].every(name => ended.get(name) === 'no room')));
+
+  const ownRow = async (turn: Turn) => {
+    const [target] = call.names ?? [];
+    const done = onOwnRow.find(({ name }) => name === target)?.platform ?? WEB_PLATFORM;
+    if (!rest || rest.own === 'whole') await bringBackOwn(deps, lane, park, say, waking, turn);
+    else if (rest.own === 'other') await bringBackRest(deps, lane, park, say, done, turn.placed);
+    isOwnBack = true;
+  };
+  const theirs = async (): Promise<Coming[]> => {
+    const beside = screens
+      .filter(screen => !isOnOwnRow(screen) && comes.includes(screen.name))
+      .map((screen): Coming => {
+        const work = (turn: Turn) => bringBackOne(deps, lane, screen, say, waking, turn);
+        return { name: screen.name, isPhone: isPhone(screen), work };
+      });
+    if (several) {
+      const own = rest?.own === null ? [] : await ownComing(deps, lane, park, { say, waking, but: rest?.but ?? [] });
+      return [...own, ...beside];
+    }
+    const first = onOwnRow.find(isPhone) ?? onOwnRow[0];
+    return [{ name: first?.name ?? '', isPhone: first !== undefined && isPhone(first), work: ownRow }, ...beside];
+  };
+  const placeOf = ({ name, isPhone }: Coming): number => {
+    const at = screens.findIndex(screen => screen.name === name);
+    if (isWaitedFor(waking, name)) return call.names?.indexOf(name) ?? at;
+    return at < 0 ? at : screens.length * (isPhone ? 2 : 1) + at;
+  };
+  /** What the `up` that this is the rest for does first, as far as others wait for it. */
+  const upOf = async (name: string, { waiting, end }: AwaitedPlace, { waits }: Turn) => {
+    begun.add(name);
+    void waiting.then(waits);
+    if (!(await end)) ended.set(name, 'no room');
+  };
+  const serve = async () => {
+    servers.began = true;
+    try {
+      await startServersFor(deps, lane, 'the lane');
+      servers.run = true;
+      release();
+    } catch (error) {
+      if (comes.length === 0 && !rest) throw error;
+      errors.set('', error);
+    }
+  };
+  const inTurns = async (): Promise<PromiseSettledResult<void>[]> => {
+    for (const { name, says, step } of plan) {
+      const screen = says === 'its app is gone' && step === 'go on' && !isLeftOut(name) && screens.find(s => s.name === name);
+      const gone = screen && !screen.own && screen.state !== 'running' ? goneApp(state, screen) : null;
+      if (gone) say(`lane ${lane.id} came back without ${name}: ${gone.problem}\nto fix: ${gone.fix}`);
+    }
+    const coming = (await theirs())
+      .toSorted((a, b) => placeOf(a) - placeOf(b))
+      .map((one): InTurn<void> => {
+        const work = async (turn: Turn) => {
+          if (isOver()) return;
+          await one.work(turn).finally(() => notComing.get(one.name)?.());
+          if (!several && isReady()) release();
+        };
+        return { work, passes: !one.isPhone || isWaitedFor(waking, one.name) };
+      });
+    const { after } = rest ?? {};
+    const [name = ''] = call.names ?? [];
+    const firstOf = after ? [{ passes: true, work: (turn: Turn) => upOf(name, after, turn) }] : [];
+    const served = { passes: true, work: () => (isOver() ? Promise.resolve() : serve()) };
+    const passing = coming.filter(({ passes }) => passes);
+    const others = coming.filter(({ passes }) => !passes);
+    return inOrder([...firstOf, ...passing, ...(several ? [served] : []), ...others]);
+  };
+  const bringBack = async (): Promise<string[]> => {
+    try {
+      failWith(await inTurns());
+      const came = [...ended].flatMap(([name, end]) => (end === 'came' ? [name] : []));
+      const isParked = staysSo();
+      if (!isParked) release();
+      if (!rest) endFor(isParked);
+      return came;
+    } finally {
+      for (const undo of notComing.values()) undo();
+    }
+  };
+  /** Ends the wake for the call it is for, which it throws the failure of where the call can't go on. */
+  const endFor = (isParked: boolean) => {
+    const { names, failed } = call;
+    const [other, error] = [...errors].find(([name]) => name !== '') ?? [...errors][0] ?? [];
+    for (const name of names ?? []) {
+      if (other !== undefined && comes.includes(name) && !begun.has(name)) failed?.set(name, new NeverRan(other));
+    }
+    const isAnswered = failed !== undefined && names !== null && names.length > (several ? 0 : 1);
+    if (isParked) throw isAnswered ? new EachFailed(error) : error;
+    if (!names && other !== undefined && hasEndedBadly(waking)) throw notBack(state, lane, other, error, 'back');
+  };
+  return { ended: bringBack(), release };
 }
 
 /** Throws what the first of `ends` that failed threw, once all have ended. */
@@ -683,17 +873,25 @@ function failWith(ends: readonly PromiseSettledResult<unknown>[]): void {
 }
 
 /**
- * With an `up` for the phone or browser called `name`, brings back the `rest` of its parked lane, and returns the names of
- * those that came. `ownIsBack` is called once the lane's own row has all it gets.
+ * With an `up` for the phone or browser called `name`, brings back the `rest` of its parked lane. `awake` is called once other
+ * calls can go on in the lane, and `own` ends once the lane's own row has all it gets; null where it gets nothing here.
  */
 export function bringBackOthers(
   deps: EnvDeps,
   lane: Lane,
   park: LanePark,
   say: Say,
-  { name, rest, ownIsBack }: { name: string; rest: Rest; ownIsBack?: () => void },
-): Promise<string[]> {
-  return bringBackLane(deps, lane, park, say, { names: [name] }, { rest, awake: ownIsBack });
+  { name, rest, awake }: { name: string; rest: Rest; awake?: () => void },
+): LaneWake & { own: Promise<unknown> | null } {
+  const ready = Promise.withResolvers<undefined>();
+  const isAwake = () => {
+    ready.resolve(undefined);
+    awake?.();
+  };
+  const wake = bringBackLane(deps, lane, park, say, { names: [name] }, { rest, awake: isAwake });
+  const own = rest.own === null ? null : Promise.race([ready.promise, wake.ended]);
+  for (const end of [wake.ended, own]) end?.catch(() => undefined);
+  return { ...wake, own };
 }
 
 /** Does again what the last `up` for the phone or browser called `name` failed at, or what brought it back. */
@@ -712,12 +910,12 @@ export function upWaker(deps: EnvDeps): LaneWaker {
       return;
     }
     if (park.phone) {
-      await bringBackPhone(deps, row, park, say);
+      await bringBackPhone(deps, row, park, say, { asItIs: call.asItIs });
       return;
     }
     const beside = readTie(stateDir(deps.env), row.id);
     if (!beside) {
-      await bringBackLane(deps, row, park, say, call, { awake });
+      await bringBackLane(deps, row, park, say, call, { awake }).ended;
       return;
     }
     const at = { id: beside.lane, worktree: row.worktree };

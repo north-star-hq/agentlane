@@ -32,7 +32,7 @@ import {
   type UpRecord,
 } from './lane-files.ts';
 import { forServer, laneConfig, leftServers } from './lane-services.ts';
-import { forNoOther } from './no-phone.ts';
+import { forNoOther, withLostAndroid } from './no-phone.ts';
 import type { EnvDeps } from './deps.ts';
 import { stopExpoBuild } from './expo-build.ts';
 import { dialArguments } from './doctor.ts';
@@ -318,9 +318,11 @@ export async function tearDownLane(
   const dir = laneDir(stateDir, asked.id);
   noteEnding(dir, identityOf(deps.processes, process.pid));
   result.problems.push(...(await untilTurnsEnd(stateDir, asked.id, deps.processes, deps.onWait)));
-  const { device, browser, ports } = readLane(stateDir, asked) ?? asked;
+  const row = readLane(stateDir, asked);
+  const { device, browser, ports } = row ?? asked;
   const lane = { ...asked, device, browser, ports };
-  const screens = readScreens(stateDir, lane.id);
+  const has = readScreens(stateDir, lane.id);
+  const screens = row ? withLostAndroid(stateDir, row, has) : has;
   for (const screen of readBeside(stateDir, lane.id)) {
     const undone = await tearDownScreen(deps, stateDir, lane.id, screen);
     result.notes.push(...undone.notes);

@@ -164,6 +164,30 @@ export function laneShared(config: ProjectConfig, ups: readonly Counted[], has?:
   return laneNeeds(config, ups, has).shared;
 }
 
+/**
+ * What a lane with `ups` starts as it comes back, before its phones and browsers have: what it ran as it was parked, and the
+ * shared services it needed then or its resources need now. What one phone alone needs that isn't there yet is left to the
+ * `up` of that phone, which its server is told of.
+ */
+export function wholeLaneNeeds(
+  config: ProjectConfig,
+  { ups, screens, has }: { ups: readonly LaneUp[]; screens: readonly LaneScreen[]; has: LaneHas },
+): Pick<LaneNeeds, 'services' | 'shared'> {
+  const { services, shared, resources } = laneNeeds(config, ups);
+  const isForOneToCome = (service: ServiceConfig) => {
+    const users = ups.filter(up => {
+      const from = up.standing === 'gone' ? null : configFor(config, up);
+      return from !== null && servicesOf(from, up).some(s => isDeepStrictEqual(s, service));
+    });
+    const one = only(users);
+    return one !== null && one.platform !== WEB_PLATFORM && !screens.find(s => s.name === one.name)?.row.device;
+  };
+  return {
+    services: services.filter(service => has.services.includes(service.name) && !isForOneToCome(service)),
+    shared: shared.filter(({ name }) => has.shared.includes(name) || resources.some(({ needs }) => needs.includes(name))),
+  };
+}
+
 function only<T>(some: readonly T[]): T | null {
   return some.length === 1 ? (some[0] ?? null) : null;
 }
@@ -234,7 +258,7 @@ export function forServer<L extends LaneInfo>(
 
 /**
  * The environment of one of the lane's servers: `lane` and `config` as it has them, and never a phone that the caller named.
- * In a lane with several phones, by its `screens`, what would name one it isn't for says that it is for none.
+ * What would name a phone of the lane it isn't for, by the lane's `screens`, says that it is for none.
  */
 export function serverEnvironment(
   base: NodeJS.ProcessEnv,

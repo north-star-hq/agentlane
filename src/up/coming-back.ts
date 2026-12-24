@@ -51,6 +51,8 @@ export interface CallFor {
   takes?: boolean;
   /** Whether an `up` or a wake of the lane runs the call, as in a hook, and so waits for it. */
   inside?: boolean;
+  /** Whether it looks or drives by hand, and so takes one whose last `up` failed as it is, to see what stopped that `up`. */
+  asItIs?: boolean;
 }
 
 export type Step =
@@ -68,12 +70,18 @@ export type Step =
 export interface Verdict {
   name: string;
   step: Step;
-  /** Whether it gets room before those that aren't waited for, and waits in line when there is none, or for another call. */
+  /**
+   * Whether it asks for room before those that aren't waited for, and is waited for while another call is at work on it. The
+   * lane's first phone waits in line for room; any other is refused at once when there is none.
+   */
   waits: boolean;
   /** What becomes of the call when it doesn't come: it `fails`, only without `room` for it, or it `goes on`. */
   without: 'fails' | 'fails without room' | 'goes on';
-  /** What the answer says of it: that it didn't come, with the command that brings it, or that its app has left the config. */
-  says: 'if it is missing' | 'its app is gone' | null;
+  /**
+   * What the answer says of it, each with the command that helps: that it didn't come, that its app has left the config, or
+   * that the call takes it as its last `up` left it, which failed.
+   */
+  says: 'if it is missing' | 'its app is gone' | 'its last up failed' | null;
   /** Whether the call may learn its id, its serial or its session. */
   gets: boolean;
 }
@@ -96,12 +104,12 @@ function withoutIt(screen: Standing, { parked, several, screens }: LaneAt, { nam
   return several ? 'fails without room' : 'fails';
 }
 
-function stepFor({ at, there, own }: Standing, needed: boolean, { parked, several }: LaneAt): Step {
+function stepFor({ at, there, own }: Standing, needed: boolean, { parked, several }: LaneAt, { asItIs }: CallFor): Step {
   switch (at) {
     case 'run':
       return 'go on';
     case 'failed':
-      return needed ? 'bring up again' : 'go on';
+      return needed && !(asItIs && there) ? 'bring up again' : 'go on';
     case 'parked':
       return needed || parked ? 'bring back' : 'go on';
     case 'away':
@@ -129,16 +137,14 @@ export function comeBack(lane: LaneAt, call: CallFor): Verdict[] {
     if (call.inside) return { name, step: 'go on', waits: false, without: 'goes on', says: null, gets: there };
     const without = withoutIt(screen, lane, call);
     const waits = without !== 'goes on';
-    const step = stepFor(screen, waits, lane);
-    const gone = at === 'no app' && (waits || lane.parked);
-    return {
-      name,
-      step,
-      waits,
-      without,
-      says: gone ? 'its app is gone' : step === 'bring back' && !waits ? 'if it is missing' : null,
-      gets: waits ? step !== 'refuse' : there && at !== 'coming' && at !== 'leaving',
+    const step = stepFor(screen, waits, lane, call);
+    const says = () => {
+      if (at === 'no app' && (waits || lane.parked)) return 'its app is gone';
+      if (at === 'failed' && waits && step === 'go on') return 'its last up failed';
+      return step === 'bring back' && !waits ? 'if it is missing' : null;
     };
+    const gets = waits ? step !== 'refuse' : there && at !== 'coming' && at !== 'leaving';
+    return { name, step, waits, without, says: says(), gets };
   });
 }
 
@@ -146,9 +152,9 @@ export function comeBack(lane: LaneAt, call: CallFor): Verdict[] {
 export type End = 'came' | 'no room' | 'failed';
 
 /**
- * Whether a wake can't go through any more: none of those the call names can come, or one it can't do without. So it is
- * when there is no room for the only phone of the lane that the call names among others, since a lane that is up without
- * any phone has lost that one.
+ * Whether the call can't go on, by how those that its wake brings back ended: none of those it names came, or one it can't do
+ * without didn't. A lane with one phone and one browser that is up without that phone has lost it, so a call that names both
+ * doesn't go on without the phone.
  */
 export function hasFailed(lane: LaneAt, call: CallFor, ended: ReadonlyMap<string, End>): boolean {
   const { names } = call;
@@ -159,17 +165,21 @@ export function hasFailed(lane: LaneAt, call: CallFor, ended: ReadonlyMap<string
     return without === 'fails' ? end === 'failed' || end === 'no room' : without !== 'goes on' && end === 'no room';
   };
   if (!names || names.length === 0) return plan.some(({ name }) => lacks(name));
-  const [phone, ...others] = lane.screens.filter(screen => !isWeb(screen));
-  const isOnly = phone !== undefined && others.length === 0 && names.includes(phone.name);
-  return names.every(lacks) || (isOnly && ended.get(phone.name) === 'no room');
+  const phone = lane.several ? undefined : lane.screens.find(screen => !isWeb(screen));
+  return names.every(lacks) || (phone !== undefined && names.includes(phone.name) && ended.get(phone.name) === 'no room');
 }
 
 /**
  * Whether the lane stays parked with everything, for its next call to bring back, once all that a wake brought back has
- * ended: the wake has failed, or nothing is up.
+ * ended. With several phones or browsers that is when nothing of it came back, its `servers` included, whatever the call was
+ * for. With one of each it comes back whole or not at all, as before a lane could have more.
  */
-export function staysParked(lane: LaneAt, call: CallFor, ended: ReadonlyMap<string, End>): boolean {
-  const ends = [...ended.values()];
+export function staysParked(
+  lane: LaneAt,
+  call: CallFor,
+  { ended, servers }: { ended: ReadonlyMap<string, End>; servers: boolean },
+): boolean {
+  if (!lane.several && hasFailed(lane, call, ended)) return true;
   const isUp = comeBack(lane, call).some(({ step, gets }) => step === 'go on' && gets);
-  return hasFailed(lane, call, ended) || (ends.length > 0 && !ends.includes('came') && !isUp);
+  return ended.size > 0 && !servers && !isUp && ![...ended.values()].includes('came');
 }

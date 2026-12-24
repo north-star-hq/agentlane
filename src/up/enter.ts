@@ -1,7 +1,6 @@
 import { systemClock } from '../clock.ts';
 import { addCommand } from '../driver/add-command.ts';
 import { UNTOUCHED } from '../driver/choose.ts';
-import { DriverError, messageOf } from '../driver/errors.ts';
 import { CLI, TOOL } from '../name.ts';
 import { aimOn, oneCall } from '../printed.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
@@ -11,12 +10,11 @@ import { NotClaimed, Refusal, UsageError } from '../registry/refusal.ts';
 import { readScreens } from '../registry/registry.ts';
 import { screenOnRow, type LaneScreen } from '../registry/screens.ts';
 import type { Lane } from '../registry/types.ts';
-import { GoneApp } from './aim.ts';
 import { comeBack } from './coming-back.ts';
 import { wordOf } from './phone-use.ts';
 import { goneApp, laneAt, upAtWork } from './standing.ts';
 import { upForRow, upNamed } from './up-command.ts';
-import { enterLane, LANE_WAIT_MS, type LaneEntry, type LaneWaker, type WakeCall } from './wake.ts';
+import { enterLane, LANE_WAIT_MS, notBack, whyNot, type LaneEntry, type LaneWaker, type WakeCall } from './wake.ts';
 
 /** How a call goes into its lane. */
 export interface Entering {
@@ -70,34 +68,36 @@ async function untilUpEnds(
 ): Promise<void> {
   const clock = entry.clock ?? systemClock;
   const { name, row } = screen;
-  const first = upAtWork(entry, screen);
-  if (!first) return;
+  let last = upAtWork(entry, screen);
+  if (!last) return;
+  const { by } = last;
   const started = clock.now();
-  log(`${name} is still being brought up by another call (pid ${String(first.pid)}); waiting for it`);
+  log(`${name} is still being brought up by another call (pid ${String(by.pid)}); waiting for it`);
   for (;;) {
     const now = upAtWork(entry, screen);
-    if (!now || now.run !== first.run) break;
+    if (now?.by.pid !== by.pid) break;
+    last = now;
     const waited = clock.now() - started;
     if (waited >= (entry.waitMs ?? LANE_WAIT_MS)) {
       throw new Refusal(
         'lane-busy',
         `${name} of lane ${lane.id} is still being brought up by another call, ${formatAge(waited)} after this one began waiting`,
-        [{ who: `an up of ${name} (pid ${String(now.pid)})`, folder: lane.worktree, since: formatTime(started) }],
+        [{ who: `an up of ${name} (pid ${String(by.pid)})`, folder: lane.worktree, since: formatTime(started) }],
         [
           `retry the same ${TOOL} command once it finishes`,
-          `kill ${String(now.pid)}   (only if that process is hung; the next call then brings ${name} up again)`,
+          `kill ${String(by.pid)}   (only if that process is hung; the next call then brings ${name} up again)`,
         ],
       );
     }
     await clock.sleep(entry.pollMs ?? UP_POLL_MS);
   }
-  for (const line of first.run === undefined ? [] : (wordOf(entry.stateDir, row.id, first.run) ?? [])) say(line);
+  for (const line of last.run === undefined ? [] : (wordOf(entry.stateDir, row.id, last.run) ?? [])) say(line);
 }
 
-function notBack(lane: Pick<Lane, 'id' | 'worktree'>, name: string, error: unknown, up: string, doing: string): DriverError {
-  return error instanceof GoneApp
-    ? new DriverError(`could not bring ${name} of lane ${lane.id} ${doing}: ${error.problem}`, error.fix)
-    : new DriverError(`could not bring ${name} of lane ${lane.id} ${doing}: ${messageOf(error)}`, `fix that, then run ${up}`);
+/** What a call hears of one that it takes as it is: its last `up` failed, as it did just now when `why` is given. */
+function takenAsItIs(stateDir: string, lane: Pick<Lane, 'id' | 'worktree'>, name: string, why?: unknown): string {
+  const cause = why === undefined ? '' : ` (${whyNot(why)})`;
+  return `the last up of ${name} failed${cause}, so its app may be an older build or signed out, and this call takes it as it is: ${upNamed(stateDir, lane, name)} brings it up`;
 }
 
 /** Does again what failed on `screen`, as its `up` does it. */
@@ -112,7 +112,7 @@ async function bringUpAgain({ entry, wake, log, say }: Entering, lane: Lane, scr
       return wake(row, null, say, { names: [name] });
     });
   } catch (error) {
-    throw notBack(lane, name, error, upNamed(stateDir, lane, name), 'up again');
+    throw notBack(stateDir, lane, name, error, 'up again');
   }
 }
 
@@ -129,20 +129,29 @@ export async function enterScreen(
   const { entry, wake, log, say } = entering;
   const { stateDir } = entry;
   const { name } = screen;
-  const why = call.failed?.get(name);
-  if (why !== undefined) throw notBack(lane, name, why, upNamed(stateDir, lane, name), 'back');
+  const failure = call.failed?.get(name);
+  /** What stopped the wake for this call: its answer, unless it takes what is there as it is. */
+  let stopped: { why: unknown; answer: Error } | null =
+    failure === undefined ? null : { why: failure, answer: notBack(stateDir, lane, name, failure, 'back') };
   for (let has = screens; ; has = readScreens(stateDir, lane.id)) {
     const now = screenOnRow(has, screen);
     if (!now) throw new NotClaimed(`lane ${lane.id} no longer has ${name}`, addCommand(stateDir, lane, name));
-    const step = comeBack(laneAt(entry, { parked: false, screens: has }), call)[has.indexOf(now)]?.step;
-    if (step === 'refuse') throw cameWithout(stateDir, lane, now);
+    const { step, says } = comeBack(laneAt(entry, { parked: false, screens: has }), call)[has.indexOf(now)] ?? {};
+    const takesIt = says === 'its last up failed';
+    if (stopped && !takesIt) throw stopped.answer;
+    if (takesIt) say(takenAsItIs(stateDir, lane, name, stopped?.why));
     if (step === undefined || step === 'go on') return now;
+    if (step === 'refuse') throw cameWithout(stateDir, lane, now);
     if (step === 'bring up again') {
       await bringUpAgain(entering, lane, now);
       return screenOnRow(readScreens(stateDir, lane.id), screen) ?? now;
     }
-    if (now.park) await enterLane(entry, now.row, now.park, wake, log, say, call);
-    else if (step === 'wait') await untilUpEnds(entering, lane, now);
+    if (now.park) {
+      await enterLane(entry, now.row, now.park, wake, log, say, call).catch((error: unknown) => {
+        if (!call.asItIs || !(error instanceof Error)) throw error;
+        stopped = { why: error, answer: error };
+      });
+    } else if (step === 'wait') await untilUpEnds(entering, lane, now);
     else throw cameWithout(stateDir, lane, now);
   }
 }

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
+import type { Platform } from '../../src/devices/backend.ts';
 import { systemProcesses } from '../../src/processes.ts';
 import { resolveOwner } from '../../src/registry/owner.ts';
 import { readRegistryStatus, readScreens, Registry } from '../../src/registry/registry.ts';
@@ -93,8 +94,8 @@ export async function call(
   return { code, said: out.join('') };
 }
 
-/** Has another session claim a simulator for a folder of its own, and gives its id. */
-export async function claimedElsewhere(t: TestContext, w: World): Promise<string> {
+/** Has another session claim a simulator or an emulator for a folder of its own, and gives its id. */
+export async function claimedElsewhere(t: TestContext, w: World, platform: Platform = 'ios'): Promise<string> {
   const session = sleeper();
   t.after(() => session.kill('SIGKILL'));
   const folder = path.join(w.root, 'theirs');
@@ -104,7 +105,7 @@ export async function claimedElsewhere(t: TestContext, w: World): Promise<string
   try {
     const owner = resolveOwner(env, processes, selfPid);
     const place = { owner, worktree: folder, projectRoot: folder, services: [], waitMs: 0 };
-    const { lane } = await opened.claim({ ...place, device: { platform: 'ios' } });
+    const { lane } = await opened.claim({ ...place, device: { platform } });
     return lane.device?.id ?? '';
   } finally {
     opened.close();

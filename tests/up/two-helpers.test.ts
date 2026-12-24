@@ -338,24 +338,6 @@ test("the setup hook of a second phone waits for the first one's build, which it
   );
 });
 
-test('an up that fails on a parked lane with another phone leaves it parked, and the next call brings back both', async t => {
-  const w = world(t);
-  phones(w);
-  await up(w.deps(), { ...OPTIONS, platform: 'ios' });
-  const { lane } = await up(w.deps(), { ...OPTIONS, platform: 'android' });
-  await parkIdle(w, lane.id);
-  const bar = path.join(w.project, 'no-ios-signin');
-  fs.writeFileSync(bar, '');
-  const ios = await call(w, 'up', ['--platform', 'ios']);
-  assert.equal(ios.code, 1, ios.said);
-  fs.renameSync(bar, path.join(w.project, 'no-longer'));
-  const next = await call(w, 'exec', ['--', 'true']);
-  assert.equal(next.code, 0, next.said);
-  assert.deepEqual(screenStates(w, lane.id), ['ios running', 'android running']);
-  const all = await call(w, 'doctor');
-  assert.equal(all.code, 0, all.said);
-});
-
 test('up for the browser of a parked lane waits for no phone when none is free, and says how to get it back', async t => {
   const w = world(t);
   phones(w);

@@ -199,6 +199,28 @@ export function upStarting(
   return unready.length > 0 ? { unready } : {};
 }
 
+/**
+ * Notes that `by`'s process brings `platform` back to the row of this folder, as attempt `run`, though the `up` for it hasn't
+ * begun, so that no call takes it for one the lane came back without. Returns what takes that back, once that `up` hasn't
+ * noted itself in its place.
+ */
+export function noteComing(dir: string, platform: ProjectPlatform, by: ProcessIdentity, run: string): () => void {
+  let before: Unready | undefined;
+  changeRowRecord(dir, record => {
+    before = record.unready?.find(u => u.platform === platform);
+    return { ...record, ...upStarting(record, platform, by, run) };
+  });
+  return () => {
+    changeRowRecord(dir, record => {
+      const { unready = [], ...rest } = record;
+      if (unready.find(u => u.platform === platform)?.run !== run) return record;
+      const others = unready.filter(u => u.platform !== platform);
+      const now = before ? [...others, before] : others;
+      return { ...rest, ...(now.length > 0 ? { unready: now } : {}) } as typeof record;
+    });
+  };
+}
+
 /** Whether the `up` called `run` is still the last that started for `platform` on the row of this folder. */
 export function isLastUp(dir: string, platform: ProjectPlatform, run: string): boolean {
   return readRowRecord(dir)?.unready?.find(u => u.platform === platform)?.run === run;

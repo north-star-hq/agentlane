@@ -93,23 +93,49 @@ export async function untilFree(clock: Clock, busy: () => number | undefined, on
 /** Work that takes a place, such as a phone from the pool, and calls `placed` once it has it, or needn't be waited for. */
 export type Placing<T> = (placed: () => void) => Promise<T>;
 
+/** What one of several works says of its place: that it has it, or that it `waits` in line for it. */
+export interface Turn {
+  placed: () => void;
+  waits: () => void;
+}
+
+export interface InTurn<T> {
+  work: (turn: Turn) => Promise<T>;
+  /** Whether it begins also while one before it waits in line, as what takes no place from that one can. */
+  passes: boolean;
+}
+
 /**
- * Runs all of `works` side by side, each begun once the one before it has its place or has ended: so the first gets the
- * room when there is room for one, and none waits for another's work or failure.
+ * Runs all of `works` side by side, each begun once all before it have their places or have ended, and one that `passes` also
+ * while they wait for theirs: so the first gets the room when there is room for one, and none waits for another's work or
+ * failure.
  */
-export async function sideBySide<T>(works: readonly Placing<T>[]): Promise<PromiseSettledResult<T>[]> {
-  const running: Promise<T>[] = [];
-  for (const work of works) {
-    await new Promise<void>(resolve => {
-      const next = () => {
-        resolve();
-      };
-      const mine = work(next);
-      running.push(mine);
-      mine.then(next, next);
-    });
-  }
-  return Promise.allSettled(running);
+export function inOrder<T>(works: readonly InTurn<T>[]): Promise<PromiseSettledResult<T>[]> {
+  const places = works.map(() => ({
+    placed: Promise.withResolvers<undefined>(),
+    looked: Promise.withResolvers<undefined>(),
+  }));
+  const begin = async ({ work, passes }: InTurn<T>, at: number): Promise<T> => {
+    await Promise.all(places.slice(0, at).map(({ placed, looked }) => (passes ? looked : placed).promise));
+    const waits = () => {
+      places[at]?.looked.resolve(undefined);
+    };
+    const placed = () => {
+      waits();
+      places[at]?.placed.resolve(undefined);
+    };
+    try {
+      return await work({ placed, waits });
+    } finally {
+      placed();
+    }
+  };
+  return Promise.allSettled(works.map(begin));
+}
+
+/** The same for works of which none passes another. */
+export function sideBySide<T>(works: readonly Placing<T>[]): Promise<PromiseSettledResult<T>[]> {
+  return inOrder(works.map(work => ({ work: ({ placed }) => work(placed), passes: false })));
 }
 
 /** One `up`'s part in who runs the setup hook, among the several of one call. */
@@ -123,7 +149,7 @@ export interface SetupTurn {
 }
 
 /** The same error once more, for another `up` to note on it what that one failed on. */
-function anew<E extends Error>(error: E): E {
+export function anew<E extends Error>(error: E): E {
   return Object.create(Object.getPrototypeOf(error) as object, Object.getOwnPropertyDescriptors(error)) as E;
 }
 

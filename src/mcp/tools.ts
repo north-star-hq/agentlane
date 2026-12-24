@@ -384,6 +384,7 @@ export function createToolHandler(context: ToolContext): (name: string, args: Re
       wake: context.wake,
       log: line => process.stderr.write(`${TOOL}: ${line}\n`),
       say: onceEach(heard, say),
+      asItIs: reads,
     };
     const work = workOf(name, args, called);
     const wait = name === 'look' ? waitIn(args) : null;

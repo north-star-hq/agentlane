@@ -759,7 +759,7 @@ async function execFor(deps: EnvDeps, entered: Entered, aim: Aim, together: Toge
   });
   const tools = await phoneVariables({ ...deps, env: callers }, config, seen, problem);
   let env = laneEnvironment(callers, lane, config, dir, tools);
-  if (seen.openPhones.length > 0) env = { ...env, ...noPhoneVariables(screens, lane) };
+  if (seen.openPhones.length > 0) env = { ...env, ...noPhoneVariables(seen.screens, lane) };
   if (seen.openPhones.length > 1 && !aim.screen) env = without(env, [envName('PLATFORM')]);
   env = forItsApps(env, state, config, seen, aim.screen);
   if (!phone) env = without(env, [RUNNER_TOKEN_ENV]);

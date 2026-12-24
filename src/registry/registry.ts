@@ -338,7 +338,7 @@ interface Seat {
   /** The row beside the lane's own that has the name; undefined before it is made, and when the lane's own row has it. */
   row: Row | undefined;
   own: boolean;
-  /** Whether it may wait in line for a phone, as a lane's first does, or one that comes back before the lane's others. */
+  /** Whether it may wait in line for a phone, as a lane's first does. */
   queues: boolean;
 }
 
@@ -1965,6 +1965,7 @@ export class Registry {
     const beside = besideRows(db, id);
     const row = beside.find(r => text(r, 'on_name') === place.name);
     const phone = this.phoneOf(id);
+    const isFirstLost = countedScreens(db, this.dir, id).some(s => s.state === 'lost' && s.name !== place.name);
     const own =
       !row && place.name === place.platform && (place.platform === 'web' || !phone || phone.platform === place.platform);
     if (row && tieFrom(row).platform !== place.platform) throw this.nameTaken(place, tieFrom(row).platform, row);
@@ -1975,8 +1976,8 @@ export class Registry {
     const first = beside.find(r => tieFrom(r).platform !== 'web');
     const another = screensOf(db, id).some(s => s.platform !== 'web' && s.name !== place.name && s.state === 'running');
     const returns = readPhonePark(db, text(row ?? lane, 'id')) !== null;
-    const comesFirst = row !== undefined && !another;
-    return { lane, row, own, queues: comesFirst || ((phone ? own : first === row) && !(returns && another)) };
+    const isFirst = phone ? own : first === row && !isFirstLost;
+    return { lane, row, own, queues: isFirst && !(returns && another) };
   }
 
   /**

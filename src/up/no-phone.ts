@@ -1,8 +1,8 @@
 import { isPhone } from '../driver/choose.ts';
 import { DEVICE_ENV } from '../hooks/env.ts';
 import { CLI } from '../name.ts';
-import type { LaneScreen } from '../registry/screens.ts';
-import type { LaneInfo } from '../registry/types.ts';
+import { lostPhone, type LaneScreen } from '../registry/screens.ts';
+import type { Lane, LaneInfo } from '../registry/types.ts';
 
 /** What stands in a variable that names a phone when it names none starts with this. */
 const NONE = 'none';
@@ -35,8 +35,8 @@ function noSerial(screens: readonly LaneScreen[]): string {
 }
 
 /**
- * What stands in for the phone a command or hook in a lane with several didn't get, so that a tool which picks one itself
- * when it is told of none finds none: no phone has it, and it says how to name one.
+ * What stands in for the phone that a command or hook didn't get, so that a tool which picks one itself when it is told of
+ * none finds none: no phone has it, and it says how to name one.
  */
 export function noPhoneVariables(screens: readonly LaneScreen[], { device }: Pick<LaneInfo, 'device'>): Record<string, string> {
   const phones = screens.filter(isPhone);
@@ -48,7 +48,21 @@ export function noPhoneVariables(screens: readonly LaneScreen[], { device }: Pic
   };
 }
 
-/** What tells a hook or a server of a lane with several phones that it is for no other than `lane` holds; nothing in any other lane. */
+/**
+ * The `screens` of the lane whose own row is `own`, with the Android phone it came back without where they don't list that: a
+ * tool that is told of no phone would take the emulator of another lane in its place.
+ */
+export function withLostAndroid(stateDir: string, own: Lane, screens: readonly LaneScreen[]): readonly LaneScreen[] {
+  const lost = lostPhone(stateDir, own, screens);
+  return lost?.platform === 'android' ? [lost, ...screens] : screens;
+}
+
+/**
+ * What tells a hook or a server that it is for no other phone than `lane` holds, in a lane with several phones and in one
+ * whose only one runs Android and isn't there for it; nothing in any other lane.
+ */
 export function forNoOther(screens: readonly LaneScreen[], lane: Pick<LaneInfo, 'device'>): Record<string, string> {
-  return screens.filter(isPhone).length < 2 ? {} : noPhoneVariables(screens, lane);
+  const [phone, ...others] = screens.filter(isPhone);
+  const isOut = phone?.platform === 'android' && lane.device === null;
+  return others.length > 0 || isOut ? noPhoneVariables(screens, lane) : {};
 }
