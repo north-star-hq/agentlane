@@ -47,6 +47,7 @@ Every flow under `run`, on one phone or several, also gets these:
 | `${AGENTLANE_ON}`       | The phone's name, such as `ios`                                         |
 | `${AGENTLANE_PLATFORM}` | `ios` or `android`                                                     |
 | `${AGENTLANE_APP_ID}`   | The id of the app `up` installed there, or the one `--app-id` gives     |
+| `${AGENTLANE_APP_NAME}` | The app's name in the config, in a project with [`apps`](config.md#apps) |
 
 With `appId: ${AGENTLANE_APP_ID}` as its header, one flow file covers two apps whose ids differ. Maestro's own `maestro test` doesn't get these, so pass them there with `-e`.
 

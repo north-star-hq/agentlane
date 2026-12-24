@@ -59,7 +59,7 @@ A server has to take its port from that variable. One that hard-codes its port c
 }
 ```
 
-The machine's own blocks win where they overlap, and no block may overlap the Android emulator's ports, 5554–5585. When a lane has exactly one service of a built-in type, it also gets that type's variable, such as `AGENTLANE_API_PORT`, whatever the service is called.
+The machine's own blocks win where they overlap, and no block may overlap the Android emulator's ports, 5554–5585. When a lane has exactly one service of a built-in type, it also gets that type's variable, such as `AGENTLANE_API_PORT`, whatever the service is called. In a config with [`apps`](config.md#apps), an app's hooks and commands get its own bundler's port in `AGENTLANE_METRO_PORT` and its own website's in `AGENTLANE_WEB_PORT`, also when the lane has several of those. A service that is itself called `metro` or `web` keeps its variable.
 
 ## Ready checks
 

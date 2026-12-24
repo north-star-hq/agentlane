@@ -31,7 +31,7 @@ function idleBundlers(files: readonly string[], ups: readonly LaneUp[], running:
     if (held.some(up => up.config === config.file && goneFrom(config, up) !== null)) return new Map();
     const needed = laneServices(config, held).map(s => s.name);
     for (const name of appBundlers(config)) {
-      const users = config.apps.filter(app => app.baseApp?.bundler === name).map(app => app.name);
+      const users = config.apps.filter(app => (app.baseApp?.bundler ?? app.web?.service) === name).map(app => app.name);
       if (running.includes(name) && !needed.includes(name)) idle.set(name, users);
     }
   }

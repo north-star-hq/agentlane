@@ -117,7 +117,7 @@ function configAt(file: string): ProjectConfig | null {
 
 /**
  * Says of each phone and browser the command gets, one it named or the only one of its kind, that its app has left the
- * config: the command then goes without what the config says of that app. Costs a project without `apps` nothing.
+ * config: the command then goes without what the config says of it. Costs a project without `apps` nothing.
  */
 function sayGone(
   state: string,
@@ -136,7 +136,7 @@ function sayGone(
     const its = file === config.file ? config : configAt(file);
     const gone = its && goneFrom(its, screen);
     if (!gone) continue;
-    log(`${TOOL} exec: ${name} is up, but ${gone.problem}, so the command gets none of that app's values`);
+    log(`${TOOL} exec: ${name} is up, but ${gone.problem}, so the command goes without its app's own values`);
     log(`to fix: ${gone.fix}`);
   }
 }

@@ -78,6 +78,8 @@ npx agentlane exec --on seller -- playwright-cli click e5
 npx agentlane release --on seller              # gives it back, and the first one stays as it is
 ```
 
+In a project with several websites in [`apps`](config.md#apps), say which one the second browser is for: `up --on seller --app shop`.
+
 Both are on the lane's servers and data, so an order the buyer places shows up for the seller. Each has its own window, profile folder, debugging port, driver session and evidence, with either driver. `up`, a command or a release for one doesn't touch the other. A call that names neither is refused and lists the names, and each answer starts with the name it came from.
 
 - **The second one starts signed out.** Most `signin` hooks know one test user, so running the hook again would make the seller the buyer. `up` says so and how to go on. Sign in through the app's own page, with the driver commands it prints.

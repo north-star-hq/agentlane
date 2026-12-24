@@ -56,6 +56,8 @@ npx agentlane release --on android
 
 It takes the exact name, so the same command run again never gives back another phone. While another call is adding or giving back a phone of that name, it waits, and says after a few seconds which process it waits for. If the lane has another phone under that name by then, nothing is given back. It is refused while a running `exec --devices` uses that phone with the ones it borrowed, and a browser that may still run stays with the lane until a later `release` has stopped it.
 
+In a project with [`apps`](config.md#apps), a bundler that no phone of the lane loads from any more stops with it.
+
 To free a phone's memory and go on with it later, [put it away](#putting-an-android-phone-away) instead.
 
 Only agentlane versions after 0.8.0 know about the names. An older version on the same Mac shows each phone as a lane of its own, and its guard blocks the lane's own session from any but the first. Its calls and its `keep` count for them all. Its `release` leaves the others running until a newer version's next command, or until they have gone unused for 30 minutes. When it claims a phone for a lane that gave its own back, the lane can end up with two phones of one name: a call by that name then touches neither, and says how to give one back. Update agentlane in every project on the machine before you use more than one phone in a lane.
