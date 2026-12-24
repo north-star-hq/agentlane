@@ -18,9 +18,28 @@ export const SMALL_MEMORY_MB = 1536;
 const GPU_FLAGS = ['-gpu', 'host'] as const;
 const SMALL_MEMORY_FLAGS = ['-qemu', '-m', String(SMALL_MEMORY_MB)] as const;
 
-/** The emulator passes all that follows `-qemu` on, so that comes last. */
+/**
+ * Has Android's kernel send adb's data in packets of 16 KB. For each of its usual 64 KB ones, Android 16's kernel needs
+ * 128 KB of memory in one piece, and Android's adbd ends the link when there is none.
+ */
+export const SMALL_PACKETS = 'vmw_vsock_virtio_transport_common.virtio_transport_max_vsock_pkt_buf_size=16384';
+
+/** The emulator passes all that follows `-qemu` on, so that comes last. A start with neither setting is the emulator's own. */
 export function startFlags({ gpu, smallMemory }: StartSettings): string[] {
-  return [...(gpu ? GPU_FLAGS : []), ...(smallMemory ? SMALL_MEMORY_FLAGS : [])];
+  if (!gpu && !smallMemory) return [];
+  return [...(gpu ? GPU_FLAGS : []), ...(smallMemory ? SMALL_MEMORY_FLAGS : ['-qemu']), '-append', SMALL_PACKETS];
+}
+
+/**
+ * Whether an AVD has a saved state from a start without the small packets. Android goes on from it with the packets it had,
+ * whatever the new start says. The emulator writes the command line of the start that saved a state beside it.
+ */
+export function savedWithoutSmallPackets(avdDir: string): boolean {
+  try {
+    return !fs.readFileSync(path.join(avdDir, 'snapshots', 'default_boot', 'snapshot.pb')).includes(SMALL_PACKETS);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
 }
 
 /** What an emulator was started with, from its command line. */

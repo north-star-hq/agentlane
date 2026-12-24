@@ -21,6 +21,7 @@ import {
   awakeAge,
   awakeTimer,
   macWokeAt,
+  savedWithoutSmallPackets,
   settingsOf,
   SMALL_MEMORY_MB,
   startFlags,
@@ -33,6 +34,8 @@ import {
 export const MAESTRO_DRIVER_PACKAGE = 'dev.mobile.maestro';
 export const DEFAULT_DEVICE_PROFILE = 'pixel_8';
 export const EMULATOR_FLAGS = ['-no-window', '-no-audio', '-no-boot-anim'] as const;
+/** Starts Android from cold, and still has the emulator save its state when it stops. */
+const COLD_FLAG = '-no-snapshot-load';
 
 const BOOT_TIMEOUT_MS = 300_000;
 /**
@@ -540,7 +543,9 @@ export function createEmulatorBackend(options: EmulatorBackendOptions): DeviceBa
   };
 
   const startWatched = (boot: Boot, settings: StartSettings): { child: EmulatorChild; watched: WatchedStart } => {
-    const child = start(boot, startFlags(settings));
+    const avd = readAvds(sdk().avdHome).find(({ name }) => name === boot.id);
+    const cold = avd !== undefined && savedWithoutSmallPackets(avd.dir);
+    const child = start(boot, [...(cold ? [COLD_FLAG] : []), ...startFlags(settings)]);
     const pid = child.pid ?? 0;
     const began = identityOf(systemProcesses, pid)?.start;
     if (began === undefined) return { child, watched: { pid, start: '', answered: false, shared: false } };
