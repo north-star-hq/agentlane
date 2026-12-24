@@ -28,6 +28,15 @@ function dataOfOthers(name: string, up: string): string {
   return `${name} is on a device that another phone or lane has used since ${name} last had it, so somebody else may be signed in there: ${up} starts its app with no data`;
 }
 
+/** Says each line once to one call, which has `heard` it from then on. */
+export function onceEach(heard: Set<string>, say: (line: string) => void): (line: string) => void {
+  return line => {
+    if (heard.has(line)) return;
+    heard.add(line);
+    say(line);
+  };
+}
+
 /** What an answer has to say of the app data on the phones it is for. */
 export interface DataSaid {
   lines: string[];
@@ -40,8 +49,8 @@ const NOTHING_SAID: DataSaid = { lines: [], told: () => undefined };
 /**
  * What a call has to say of the app data on the phones it is for, once they are awake: that it was lost, when no answer that
  * went through has said so, or that it is somebody else's, as after agentlane 0.8.0 or earlier brought the phone back.
- * `screens` is what the lane had as the call found it, and `called` those of them the call is for. A wake has told its own
- * caller what it found lost. The only phone of a lane that was awake is not looked at. A record or registry
+ * `screens` is what the lane had as the call found it, `called` those of them the call is for, and `heard` what the call was
+ * told already, by its own wake or by one it waited for. The only phone of a lane that was awake is not looked at. A record or registry
  * that can't be read leaves the call as it is.
  */
 export function dataOnPhones(...of: Parameters<typeof lookAtData>): DataSaid {
@@ -55,7 +64,7 @@ export function dataOnPhones(...of: Parameters<typeof lookAtData>): DataSaid {
 function lookAtData(
   { stateDir, processes }: { stateDir: string; processes: ProcessTable },
   lane: Pick<Lane, 'id' | 'worktree'>,
-  { screens, called }: { screens: readonly LaneScreen[]; called: readonly LaneScreen[] },
+  { screens, called, heard }: { screens: readonly LaneScreen[]; called: readonly LaneScreen[]; heard: ReadonlySet<string> },
 ): DataSaid {
   const beside = ({ platform }: LaneScreen) => screens.filter(s => s.platform === platform).length > 1;
   const many = screens.filter(isPhone).length > 1;
@@ -70,7 +79,7 @@ function lookAtData(
     phones.map(({ phone }) => phone.row.id),
   );
   const lines: string[] = [];
-  const heard: { dir: string; device: string }[] = [];
+  const said: { dir: string; device: string }[] = [];
   for (const { phone, dir } of phones) {
     const { name, platform, row } = phone;
     const screen = now.find(s => s.row.id === row.id && s.platform === platform);
@@ -85,11 +94,11 @@ function lookAtData(
     const line =
       say ?? (cleared === 'lost' ? dataGone(name) : others ? dataOfOthers(name, upForRow(stateDir, row, 'phone')) : undefined);
     if (line === undefined) continue;
-    if (say === undefined || phone.park === null) lines.push(line);
-    heard.push({ dir, device });
+    if (!heard.has(line)) lines.push(line);
+    said.push({ dir, device });
   }
   const told = () => {
-    for (const { dir, device } of heard) {
+    for (const { dir, device } of said) {
       changeDataNote(dir, note => ({ ...(note?.cleared ? { cleared: note.cleared } : {}), told: device }));
     }
   };
@@ -100,9 +109,10 @@ function lookAtData(
 export function dataAfter(
   called: readonly { stateDir: string; lane: Lane; screens: readonly LaneScreen[]; screen: LaneScreen }[],
   processes: ProcessTable,
+  heard: ReadonlySet<string>,
 ): DataSaid {
   const [first] = called;
   if (!first) return NOTHING_SAID;
   const { stateDir, lane, screens } = first;
-  return dataOnPhones({ stateDir, processes }, lane, { screens, called: called.map(({ screen }) => screen) });
+  return dataOnPhones({ stateDir, processes }, lane, { screens, called: called.map(({ screen }) => screen), heard });
 }

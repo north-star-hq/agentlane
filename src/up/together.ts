@@ -5,6 +5,7 @@ import { oneUp } from '../printed.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
 import { resolveOwner, type Owner } from '../registry/owner.ts';
 import { databasePath, stateDir } from '../registry/paths.ts';
+import { Refusal } from '../registry/refusal.ts';
 import { Registry } from '../registry/registry.ts';
 import type { LaneScreen } from '../registry/screens.ts';
 import { recordCall } from '../registry/touch.ts';
@@ -15,8 +16,8 @@ import type { EnvDeps } from './deps.ts';
 import { refuseTypeForSeveral, withType } from './phone-type.ts';
 import { setupTurns, sideBySide } from './turns.ts';
 import { failedOn, locateConfig, releaseLeft, up, type UpOptions, type UpResult } from './up.ts';
-import { enterLane, type LaneWaker } from './wake.ts';
-import { bringBackBeside, bringBackOwn, failWith } from './waker.ts';
+import { enterLane, type WakeCall } from './wake.ts';
+import { upWaker } from './waker.ts';
 
 /** One of the phones and browsers an `up` for several brings up. */
 export interface UpTarget {
@@ -37,7 +38,11 @@ interface Found {
   held: boolean;
   /** Why it could not be brought back, which leaves it parked with all it has; null once it is awake. */
   failure: Error | null;
+  /** Why there was no room for one of those the call names, by its name, in a lane that others came back to. */
+  noRoom: ReadonlyMap<string, Refusal>;
 }
+
+const NOT_PARKED: Pick<Found, 'failure' | 'noRoom'> = { failure: null, noRoom: new Map() };
 
 /** What `work` does with the registry of the caller's lane, by whose lane in which folder it is; null with no registry yet. */
 async function onRegistry<T>(
@@ -57,59 +62,39 @@ async function onRegistry<T>(
 }
 
 /**
- * Wakes a lane for the `up`s of `names`. What can't come back leaves the rest to go on, as in a lane that is awake: the
- * `up` for it says why, and of one that none is for the caller hears here. Only a lane that can't have its own phone back
- * at all, when one of them is for it, stays parked, since it would lose that phone awake.
- */
-function wakerFor(deps: EnvDeps, names: readonly string[]): LaneWaker {
-  return async (lane, park, say) => {
-    let stays = false;
-    const own = async (placed: () => void) => {
-      try {
-        await bringBackOwn(deps, lane, park, say, { asked: names, placed });
-      } catch (error) {
-        stays = true;
-        throw error;
-      }
-    };
-    const beside = async () => {
-      if (!stays) await bringBackBeside(deps, lane, say, { asked: names });
-    };
-    failWith(await sideBySide([own, beside]));
-  };
-}
-
-/**
- * Brings the caller's lane back when it is parked, with all it had, once `check` has passed what it has and said which of
- * it, by name, the `up`s are for.
+ * Brings the caller's lane back when it is parked, with all it had, once `check` has passed what it has and said who the
+ * `up`s are for.
  */
 async function wakeLane(
   deps: EnvDeps,
   start: string,
-  check: (screens: readonly LaneScreen[]) => readonly string[],
+  check: (screens: readonly LaneScreen[]) => Pick<WakeCall, 'paired'> & { names: readonly string[] },
 ): Promise<Found> {
   const found = await onRegistry(deps, start, async (registry, owner, worktree) => {
     const lane = registry.takeBack(owner, worktree);
     const screens = lane ? registry.screens(lane.id) : [];
-    const names = check(screens);
-    if (!lane) return { held: false, failure: null };
+    const call = check(screens);
+    if (!lane) return { held: false, ...NOT_PARKED };
     const { processes, clock } = deps;
     recordCall(registry.dir, lane, clock.now());
     const entry = { stateDir: registry.dir, processes, clock };
+    const failed = new Map<string, unknown>();
+    const say = (line: string) => {
+      deps.log(`${TOOL} up: ${line}`);
+    };
     try {
-      await enterLane(entry, lane, registry.parkOf(lane.id), wakerFor(deps, names), line => {
-        deps.log(`${TOOL} up: ${line}`);
-      });
-      return { held: true, failure: null };
+      await enterLane(entry, lane, registry.parkOf(lane.id), upWaker(deps), say, say, { ...call, failed });
+      const noRoom = new Map([...failed].flatMap(([name, why]) => (why instanceof Refusal ? [[name, why] as const] : [])));
+      return { held: true, failure: null, noRoom };
     } catch (error) {
       const failure = asError(error);
       const own = screens.find(s => s.own);
       if (own && screens.length > 1) failedOn(failure, own.name);
-      return { held: true, failure };
+      return { held: true, failure, noRoom: new Map() };
     }
   });
   if (!found) check([]);
-  return found ?? { held: false, failure: null };
+  return found ?? { held: false, ...NOT_PARKED };
 }
 
 /**
@@ -127,7 +112,7 @@ export async function upTogether<T>(
 ): Promise<T[]> {
   const start = options.worktree ?? deps.cwd;
   const known = findProjectConfig(start) !== null;
-  let found: Found = { held: true, failure: null };
+  let found: Found = { held: true, ...NOT_PARKED };
   /** The names they go by, as the lane is now. */
   let names: string[] = [];
   let had: string[] = [];
@@ -154,18 +139,19 @@ export async function upTogether<T>(
         withType(aim, platform === WEB_PLATFORM ? undefined : deps.devices[platform], { asked });
       }
       names = [...aims.values()].map(aim => aim.name);
-      return names;
+      return { names, paired: names.filter((_, at) => paired[at]) };
     });
   }
-  const { held, failure } = found;
+  const { held, failure, noRoom } = found;
   const turns = setupTurns(targets.length);
   const ends = await sideBySide(
     targets.map((target, at) => (next: () => void) => {
       const name = names.indexOf(names[at] ?? '') === at ? names[at] : undefined;
       const begun = known ? { placed: next, waits: next } : {};
+      const cause = failure ?? noRoom.get(name ?? '');
       const run = () =>
-        failure
-          ? Promise.reject(failure)
+        cause
+          ? Promise.reject(cause)
           : up(deps, { ...options, ...target, ...begun, among: turns[at], pairedBeside: paired[at] ? had : undefined });
       return oneUp(optionsOf(target), () => end({ ...target, name }, run));
     }),

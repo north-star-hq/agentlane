@@ -11,11 +11,13 @@ import { upAgain } from '../printed.ts';
 import { formatAge, formatTime } from '../registry/format.ts';
 import { describeOwner, ownerKey, ownerPin, type Owner } from '../registry/owner.ts';
 import { NotClaimed, Refusal } from '../registry/refusal.ts';
-import { readScreens, Registry } from '../registry/registry.ts';
+import { readLanePark, readScreens, Registry } from '../registry/registry.ts';
 import { findScreen } from '../registry/screens.ts';
 import type { Lane } from '../registry/types.ts';
 import type { EnvDeps } from './deps.ts';
-import { laneDir, lastUpFailed, ownPlatforms, readOnRecord, readUpRecord } from './lane-files.ts';
+import { recordOf } from './apart.ts';
+import { lastUpFailed } from './lane-files.ts';
+import { laneAt } from './standing.ts';
 import { LANE_WAIT_MS } from './wake.ts';
 
 /** Whose lane, in which folder, under which state folder. */
@@ -142,20 +144,15 @@ function laneNow(deps: EnvDeps, seat: LaneSeat): Lane | null {
 function covers(deps: EnvDeps, seat: LaneSeat, lane: Lane | null, platform: ProjectPlatform | undefined): boolean {
   if (lane === null) return false;
   if (platform === undefined) return true;
-  const named = findScreen(readScreens(seat.state, lane.id), platform);
+  const parked = readLanePark(seat.state, lane.id) !== null;
+  const screens = readScreens(seat.state, lane.id);
+  const named = findScreen(screens, platform);
   if (named.kind === 'none') return false;
   if (named.kind === 'several') return true;
-  if (named.screen.state === 'lost') return false;
-  if (!named.screen.own) {
-    const beside = readOnRecord(laneDir(seat.state, named.screen.row.id));
-    return (
-      (named.screen.state === 'running' || named.screen.park?.phone !== undefined) &&
-      beside !== null &&
-      !lastUpFailed(beside, platform, deps.system)
-    );
-  }
-  const record = readUpRecord(laneDir(seat.state, lane.id));
-  return record !== null && ownPlatforms(record).includes(platform) && !lastUpFailed(record, platform, deps.system);
+  const site = { stateDir: seat.state, processes: deps.processes };
+  const { at } = laneAt(site, { parked, screens }).screens[screens.indexOf(named.screen)] ?? {};
+  const record = recordOf(seat.state, named.screen);
+  return record !== null && at !== 'roomless' && !lastUpFailed(record, platform, deps.system);
 }
 
 interface BringUpMark extends ProcessIdentity {

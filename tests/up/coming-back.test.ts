@@ -9,7 +9,6 @@ import {
   type End,
   type LaneAt,
   type Standing,
-  type Verdict,
 } from '../../src/up/coming-back.ts';
 
 const HAS_IT: readonly At[] = ['run', 'failed', 'leaving', 'coming'];
@@ -137,9 +136,8 @@ test('a lane with one phone and one browser is not brought back by halves for a 
 test('a lane stays parked when nothing that a call names comes back, or no room is left for one it cannot do without', () => {
   const at = lane([screen('ios', 'parked'), screen('android', 'parked'), screen('rider', 'parked')], true);
   const after = (call: CallFor, ends: Record<string, End>) => {
-    const plan: Verdict[] = comeBack(at, call);
     const ended = new Map(Object.entries(ends));
-    return { failed: hasFailed(plan, ended, call), parked: staysParked(plan, ended, call) };
+    return { failed: hasFailed(at, call, ended), parked: staysParked(at, call, ended) };
   };
   const stays = { failed: true, parked: true };
   const wakes = { failed: false, parked: false };

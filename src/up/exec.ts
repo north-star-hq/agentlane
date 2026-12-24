@@ -78,12 +78,13 @@ import { browserVariablesFor, phoneVariables, withoutOuter } from './exec-tools.
 import { insideBringUp, throughDoor, type Door, type LaneSeat } from './exec-up.ts';
 import { takePhone } from './exec-phone.ts';
 import { noPhoneVariables } from './no-phone.ts';
-import { dataOnPhones, type DataSaid } from './app-data.ts';
+import { dataOnPhones, onceEach, type DataSaid } from './app-data.ts';
 import { idlePhoneLines } from './phone-use.ts';
 import { insideRun, RUN_ENV, RunCheck, webUrlVariable } from './run-check.ts';
 import { untrustedReason, upAppFile } from './up-app.ts';
 import { upForRow } from './up-command.ts';
-import { enterLane } from './wake.ts';
+import { enterFor } from './enter.ts';
+import type { WakeCall } from './wake.ts';
 import { upWaker } from './waker.ts';
 
 type RowRecord = ReturnType<typeof readRowRecord>;
@@ -524,6 +525,10 @@ interface Entered {
   unwritten: ReturnType<typeof unwrittenConfig>;
   argv: readonly string[];
   call: ExecCall;
+  /** The same call as what comes back for it goes by it. */
+  wakeCall: WakeCall;
+  /** What it was told of what came back. */
+  heard: Set<string>;
   devices: number | undefined;
   platform: ProjectPlatform | undefined;
 }
@@ -597,21 +602,25 @@ async function execute(
   const tell = (line: string) => {
     deps.log(`${TOOL} exec: ${line}`);
   };
-  const asked = aims.screens.length > 0 ? aims.screens.map(s => s.name) : undefined;
-  const lane = await enterLane(entry, held.lane, held.park, upWaker(deps), tell, tell, asked);
+  const names = aims.screens.length > 0 ? aims.screens.map(s => s.name) : null;
+  const wakeCall: WakeCall = { names, takes: true, failed: new Map() };
+  const heard = new Set<string>();
+  const entering = { entry, wake: upWaker(deps), log: tell, say: onceEach(heard, tell) };
+  const lane = await enterFor(entering, held, wakeCall);
   if (held.park) {
     screens = readScreens(state, lane.id);
     aims = aimsOf(aimedAt({ lane, screens }), named, deps.env, call);
   }
   if (!inside && insideRun(deps, lane) === null) for (const line of idlePhoneLines(entry, lane.id, screens)) tell(line);
   const record = readUpRecord(laneDir(state, lane.id));
-  const entered = { caller, state, lane, record, screens, inside, unwritten, argv, call, devices, platform };
+  const about = { inside, unwritten, argv, call, wakeCall, heard, devices, platform };
+  const entered = { caller, state, lane, record, screens, ...about };
   const found = held.screens;
   /** Tells the caller of the app data on the phones the command is for, all of the lane's for null. */
   const tellOfData = (own: EnvDeps, screen: LaneScreen | null): DataSaid | null => {
     if (inside || insideRun(deps, lane) !== null) return null;
     const called = screen ? found.filter(s => s.row.id === screen.row.id && s.platform === screen.platform) : found;
-    const data = dataOnPhones(entry, lane, { screens: found, called });
+    const data = dataOnPhones(entry, lane, { screens: found, called, heard });
     for (const line of data.lines) own.log(`${TOOL} exec: ${line}`);
     return data;
   };
@@ -633,7 +642,12 @@ async function execute(
   if (first === null) {
     aimOn(null, plain => upForRow(state, lane, 'phone', plain));
     if (inside) return (await execFor(deps, entered, { screen: null, told: false }, null)).code;
-    const { done, ...from } = await takePhone(deps, state, lane, screens, null, { what: commandWords(argv), log: tell });
+    const { done, ...from } = await takePhone(deps, state, entered, null, {
+      what: commandWords(argv),
+      log: tell,
+      call: wakeCall,
+      heard,
+    });
     atEnd.push(done);
     const data = tellOfData(deps, null);
     const { code } = await execFor(deps, { ...entered, ...from }, { screen: null, told: false }, null);
@@ -685,29 +699,22 @@ function commandWords([command = '']: readonly string[]): string {
   return `exec -- ${path.basename(command)}`;
 }
 
-/**
- * The phone or browser a command named, with its lane as it is then: brought back when it was put away or didn't come back
- * in full, and waited for while another call still brings it up.
- */
+/** The phone or browser a command named, with its lane, once `takePhone` has it ready; for a hook, as it is. */
 async function awake(
   deps: EnvDeps,
-  { state, lane, screens, inside, argv }: Entered,
+  entered: Entered,
   screen: LaneScreen,
   atEnd: (() => Promise<void>)[],
 ): Promise<Pick<Entered, 'lane' | 'screens'> & { screen: LaneScreen }> {
+  const { state, lane, screens, inside, argv, wakeCall: call, heard } = entered;
   if (inside) return { lane: screen.own ? screen.row : lane, screens, screen };
   const log = (line: string) => {
     deps.log(`${TOOL} exec: ${line}`);
   };
-  const { done, ...taken } = await takePhone(deps, state, lane, screens, screen, { what: commandWords(argv), log });
+  const { done, ...taken } = await takePhone(deps, state, entered, screen, { what: commandWords(argv), log, call, heard });
   atEnd.push(done);
-  const { row, park, own } = screenOnRow(readScreens(state, lane.id), screen) ?? screen;
-  if (!own && park !== null) {
-    await enterLane({ stateDir: state, processes: deps.processes, clock: deps.clock }, row, park, upWaker(deps), log);
-  }
-  const after = readScreens(state, lane.id);
-  const now = screenOnRow(after, screen);
-  if (now?.state === 'running') return { lane: now.own ? now.row : taken.lane, screens: after, screen: now };
+  const now = screenOnRow(taken.screens, screen);
+  if (now?.state === 'running') return { lane: now.own ? now.row : taken.lane, screens: taken.screens, screen: now };
   throw new NotClaimed(`lane ${lane.id} no longer has ${screen.name}`, addCommand(state, lane, screen.name));
 }
 

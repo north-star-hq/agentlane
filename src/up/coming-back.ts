@@ -91,7 +91,8 @@ function withoutIt(screen: Standing, { parked, several, screens }: LaneAt, { nam
   if (names) return names.includes(screen.name) ? 'fails' : 'goes on';
   if (takes && screens.length === 1) return 'fails';
   const isFirst = screens.find(other => isWeb(other) === isWeb(screen)) === screen;
-  if (!parked || !isFirst || LEFT_OUT.includes(screen.at) || (several && screen.at === 'no app')) return 'goes on';
+  const isLeftOut = LEFT_OUT.includes(screen.at) || (screen.at === 'no app' && (several || !screen.own));
+  if (!parked || !isFirst || isLeftOut) return 'goes on';
   return several ? 'fails without room' : 'fails';
 }
 
@@ -144,22 +145,31 @@ export function comeBack(lane: LaneAt, call: CallFor): Verdict[] {
 /** How one that a wake brings back ended: it came, had `no room`, or `failed` once it had its device. */
 export type End = 'came' | 'no room' | 'failed';
 
-/** Whether a wake can't go through any more: none of those the call names can come, or one it can't do without. */
-export function hasFailed(plan: readonly Verdict[], ended: ReadonlyMap<string, End>, { names }: CallFor): boolean {
+/**
+ * Whether a wake can't go through any more: none of those the call names can come, or one it can't do without. So it is
+ * when there is no room for the only phone of the lane that the call names among others, since a lane that is up without
+ * any phone has lost that one.
+ */
+export function hasFailed(lane: LaneAt, call: CallFor, ended: ReadonlyMap<string, End>): boolean {
+  const { names } = call;
+  const plan = comeBack(lane, call);
   const lacks = (name: string) => {
     const without = plan.find(verdict => verdict.name === name)?.without;
     const end = ended.get(name);
     return without === 'fails' ? end === 'failed' || end === 'no room' : without !== 'goes on' && end === 'no room';
   };
-  return names && names.length > 0 ? names.every(lacks) : plan.some(({ name }) => lacks(name));
+  if (!names || names.length === 0) return plan.some(({ name }) => lacks(name));
+  const [phone, ...others] = lane.screens.filter(screen => !isWeb(screen));
+  const isOnly = phone !== undefined && others.length === 0 && names.includes(phone.name);
+  return names.every(lacks) || (isOnly && ended.get(phone.name) === 'no room');
 }
 
 /**
  * Whether the lane stays parked with everything, for its next call to bring back, once all that a wake brought back has
  * ended: the wake has failed, or nothing is up.
  */
-export function staysParked(plan: readonly Verdict[], ended: ReadonlyMap<string, End>, call: CallFor): boolean {
+export function staysParked(lane: LaneAt, call: CallFor, ended: ReadonlyMap<string, End>): boolean {
   const ends = [...ended.values()];
-  const isUp = ends.length === 0 || ends.includes('came') || plan.some(({ step, gets }) => step === 'go on' && gets);
-  return hasFailed(plan, ended, call) || !isUp;
+  const isUp = comeBack(lane, call).some(({ step, gets }) => step === 'go on' && gets);
+  return hasFailed(lane, call, ended) || (ends.length > 0 && !ends.includes('came') && !isUp);
 }

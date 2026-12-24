@@ -40,7 +40,7 @@ interface UseFiles {
   /** When the phone had its last call: the time in it, or when it was emptied. */
   last: string;
   told: string;
-  /** What was said of the phone as it was brought back last, and by which attempt. */
+  /** What was said of the row as it was brought up or back last, and by which attempt. */
   back: string;
   /** The process that puts the phone away, while it does. */
   leaving: string;
@@ -135,15 +135,18 @@ export function noteLeaving(stateDir: string, rowId: string): () => void {
   };
 }
 
-/**
- * Keeps what was `said` of the phone of row `rowId` as `attempt` brought it back, for the calls that waited for that. A
- * process that ended while it put the phone away may have left its note, which goes.
- */
+/** Drops the note that a process which ended while it put the phone of row `rowId` away may have left. */
+export function dropLeaving(stateDir: string, rowId: string): void {
+  quietly(() => {
+    fs.rmSync(filesOf(stateDir, rowId).leaving, { force: true });
+  });
+}
+
+/** Keeps what was `said` of row `rowId` as `attempt` brought it up or back, for the calls that waited for that. */
 export function leaveWord(stateDir: string, rowId: string, attempt: string, said: readonly string[]): void {
-  const { using, back, leaving } = filesOf(stateDir, rowId);
+  const { using, back } = filesOf(stateDir, rowId);
   quietly(() => {
     fs.mkdirSync(using, { recursive: true, mode: 0o700 });
-    fs.rmSync(leaving, { force: true });
     fs.writeFileSync(back, JSON.stringify({ attempt, said }), { mode: 0o600 });
   });
 }

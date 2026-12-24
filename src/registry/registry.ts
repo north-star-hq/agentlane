@@ -60,6 +60,7 @@ import type { LanePark, ParkRef, ParkRestarts, ParkWrite } from './parks.ts';
 import {
   dropPark,
   dropPhonePark,
+  notBrought,
   NOTHING_TO_RESTART,
   parkRef,
   readPark,
@@ -337,7 +338,7 @@ interface Seat {
   /** The row beside the lane's own that has the name; undefined before it is made, and when the lane's own row has it. */
   row: Row | undefined;
   own: boolean;
-  /** Whether it may wait in line for a phone, as a lane's first does. */
+  /** Whether it may wait in line for a phone, as a lane's first does, or one that comes back before the lane's others. */
   queues: boolean;
 }
 
@@ -1022,7 +1023,7 @@ export class Registry {
         this.finishWake(ref, attempt);
       },
       failed: (error: unknown) => {
-        this.giveUp(ref, attempt, [`the last call could not bring it back: ${oneLine(error)}`]);
+        this.giveUp(ref, attempt, [notBrought(oneLine(error))]);
       },
     };
   }
@@ -1974,7 +1975,8 @@ export class Registry {
     const first = beside.find(r => tieFrom(r).platform !== 'web');
     const another = screensOf(db, id).some(s => s.platform !== 'web' && s.name !== place.name && s.state === 'running');
     const returns = readPhonePark(db, text(row ?? lane, 'id')) !== null;
-    return { lane, row, own, queues: (phone ? own : first === row) && !(returns && another) };
+    const comesFirst = row !== undefined && !another;
+    return { lane, row, own, queues: comesFirst || ((phone ? own : first === row) && !(returns && another)) };
   }
 
   /**
@@ -4744,6 +4746,17 @@ export function readScreens(dir: string, laneId: string, lockWaitMs = DEFAULT_LO
   try {
     const lacks = store.lacking().some(table => table === 'lane_screens' || table === 'parks');
     return lacks ? [] : countedScreens(store.db, dir, laneId);
+  } finally {
+    store.close();
+  }
+}
+
+/** How lane `laneId` as a whole is parked, read as `readLane` reads; null while it is awake, and once it has ended. */
+export function readLanePark(dir: string, laneId: string, lockWaitMs = DEFAULT_LOCK_WAIT_MS): LanePark | null {
+  const store = Store.openToRead(dir, lockWaitMs);
+  if (!store) return null;
+  try {
+    return store.lacking().includes('parks') ? null : readPark(store.db, laneId);
   } finally {
     store.close();
   }

@@ -54,7 +54,7 @@ test('what up took off a phone is told by the first answer that goes through, wh
   fs.writeFileSync(broken('seller'), '');
   assert.equal((await call(w, ['up', '--platform', 'ios', '--on', 'seller'])).code, 1);
   fs.rmSync(broken('seller'));
-  assert.match(await ok(w, 'up', '--on', 'seller'), /seller is signed out, .*\n.*up --on seller --signin/);
+  assert.match(await ok(w, 'up', '--on', 'seller'), /seller started signed out, .*\n.*up --on seller --signin/);
 
   const [buyers, sellers] = [await idOf(w, 'ios'), await idOf(w, 'seller')];
   signInByHand(w, buyers, 'buyer');

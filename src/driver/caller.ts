@@ -22,7 +22,9 @@ import { laneDir, readUpRecord } from '../up/lane-files.ts';
 import { canPutAway, idlePhoneLines, usePhone } from '../up/phone-use.ts';
 import { lostSince, type ReturnedDeps } from '../up/returned.ts';
 import { upForRow } from '../up/up-command.ts';
-import { enterLane, type LaneWaker } from '../up/wake.ts';
+import { cameWithout, enterFor, enterScreen, type Entering } from '../up/enter.ts';
+import { goneApp } from '../up/standing.ts';
+import type { LaneWaker, WakeCall } from '../up/wake.ts';
 import { addBrowserCommand, addCommand, isAppFor } from './add-command.ts';
 import {
   chooseScreens,
@@ -187,6 +189,14 @@ function refusal(found: LaneOfCaller, caller: Caller, choice: Exclude<Choice, { 
  * hook runs for. Refuses any other call.
  */
 export function screensFor(found: LaneOfCaller, caller: Caller): [LaneScreen, ...LaneScreen[]] {
+  const screens = chosenFor(found, caller);
+  const lost = caller.on?.includes(ALL_ON_NAME) ? undefined : screens.find(({ state }) => state === 'lost');
+  if (lost) throw cameWithout(found.stateDir, found.lane, lost);
+  return screens;
+}
+
+/** The same, with those that the lane came back without, which `enterCallerLane` refuses one by one. */
+function chosenFor(found: LaneOfCaller, caller: Caller): [LaneScreen, ...LaneScreen[]] {
   if (!caller.takesAll && caller.on?.includes(ALL_ON_NAME)) throw allRefused(found, caller);
   const choice = chooseScreens(found.screens, { on: caller.on ?? [], need: caller.need ?? 'device' });
   if (choice.kind === 'chosen') return choice.screens;
@@ -207,7 +217,7 @@ function allRefused({ screens }: LaneOfCaller, { need = 'device', words: { what,
 /** The caller's lane, once for each phone or browser the call is for, in the order named. */
 export function resolveCallerLanes(caller: Caller): [CallerLane, ...CallerLane[]] {
   const found = laneOfCaller(caller);
-  const [first, ...others] = screensFor(found, caller);
+  const [first, ...others] = caller.counts ? chosenFor(found, caller) : screensFor(found, caller);
   const all = { ...found, named: needsNames(found.screens) || (caller.on ?? []).length > 0 };
   return [{ ...all, screen: first }, ...others.map(screen => ({ ...all, screen }))];
 }
@@ -313,21 +323,33 @@ export interface Waking {
   say?: (line: string) => void;
 }
 
-/**
- * Brings back what a call needs, once `resolveCallerLane` has recorded the call: the lane itself when it is parked,
- * since every phone and browser uses its servers, then the phone or browser when that was put away. The others stay as
- * they are. What the call prints is aimed at it as `aim` says.
- */
-export async function enterCallerLane(
+/** The lane once it is up for a call, which names all that it is for. */
+interface Woken {
+  lane: Lane;
+  call: WakeCall;
+}
+
+const enteringOf = ({ stateDir, inside }: LaneOfCaller, { processes, wake, log, say = log }: Waking): Entering => ({
+  entry: { stateDir, processes, inside },
+  wake,
+  log,
+  say,
+});
+
+/** Brings the lane back when it is parked, since every phone and browser uses its servers, once for all the call is for. */
+async function wakeFor(called: readonly [CallerLane, ...CallerLane[]], waking: Waking): Promise<Woken> {
+  const [found] = called;
+  const call = { names: called.map(({ screen }) => screen.name), inside: found.inside, failed: new Map() };
+  return { lane: await enterFor(enteringOf(found, waking), found, call), call };
+}
+
+/** Has the phone or browser of one call ready in a lane that is up, and what the call prints aimed at it as `aim` says. */
+async function enterOne(
   called: CallerLane,
-  { processes, wake, log, say = log }: Waking,
-  aim: (entered: CallerLane) => void = aimAtScreen,
+  { lane, call }: Woken,
+  waking: Waking,
+  aim: (entered: CallerLane) => void,
 ): Promise<CallerLane> {
-  const { stateDir, inside } = called;
-  const { name } = called.screen;
-  const entry = { stateDir, processes, inside };
-  const enter = (row: Lane, park: LanePark | null) => enterLane(entry, row, park, wake, log, say, [name]);
-  const lane = await enter(called.lane, called.park);
   const running = (screen: LaneScreen, row: Lane): CallerLane => {
     const back = isPhone(screen) ? (row.device?.platform ?? screen.platform) : screen.platform;
     const other = back !== screen.platform;
@@ -337,9 +359,28 @@ export async function enterCallerLane(
     aim(entered);
     return entered;
   };
-  if (called.screen.own && !called.screen.park?.phone) return running(called.screen, lane);
-  const screen = called.park ? asItIsNow(called, processes) : called.screen;
-  return running(screen, await enter(screen.row, screen.park));
+  const { screen, park, stateDir } = called;
+  if (screen.own && !screen.park?.phone && !needsNames(called.screens)) return running(screen, lane);
+  const entering = enteringOf(called, waking);
+  const screens = park ? readScreens(stateDir, lane.id) : called.screens.map(s => (sameScreen(s, screen) ? screen : s));
+  const now = await enterScreen(entering, { lane, screens }, screen, { ...call, names: [screen.name] });
+  const gone = called.inside ? null : goneApp(stateDir, now);
+  if (gone && needsNames(called.screens)) {
+    entering.say(`${now.name} is up, but ${gone.problem}, so this call takes it as it is\nto fix: ${gone.fix}`);
+  }
+  return running(now, now.row);
+}
+
+/**
+ * Brings back what a call needs, once `resolveCallerLane` has recorded the call: the lane itself when it is parked, then the
+ * phone or browser, as `enterScreen` does. The others stay as they are. What the call prints is aimed at it as `aim` says.
+ */
+export async function enterCallerLane(
+  called: CallerLane,
+  waking: Waking,
+  aim: (entered: CallerLane) => void = aimAtScreen,
+): Promise<CallerLane> {
+  return enterOne(called, await wakeFor([called], waking), waking, aim);
 }
 
 /**
@@ -348,25 +389,12 @@ export async function enterCallerLane(
  * answer, and the others go on.
  */
 export async function onEach<T>(
-  called: readonly CallerLane[],
+  called: readonly [CallerLane, ...CallerLane[]],
   waking: Waking | null,
   work: (one: CallerLane) => Promise<T>,
   failed: (error: unknown) => T,
 ): Promise<T[]> {
-  const parked = waking && called.find(({ park }) => park !== null);
-  if (parked) {
-    const { processes, wake, log, say = log } = waking;
-    const asked = called.map(({ screen }) => screen.name);
-    await enterLane(
-      { stateDir: parked.stateDir, processes, inside: parked.inside },
-      parked.lane,
-      parked.park,
-      wake,
-      log,
-      say,
-      asked,
-    );
-  }
+  const woken = waking && (await wakeFor(called, waking));
   const byName = (one: CallerLane) => {
     aimAtScreen(one, one.screen.name);
   };
@@ -375,7 +403,7 @@ export async function onEach<T>(
       oneCall(async () => {
         byName(one);
         try {
-          return await work(waking ? await enterCallerLane(one, waking, byName) : one);
+          return await work(woken ? await enterOne(one, woken, waking, byName) : one);
         } catch (error) {
           return failed(error);
         }
@@ -426,16 +454,4 @@ export async function whileWaiting<T>(
 
 function noLongerHas({ stateDir, lane, screen }: CallerLane): NotClaimed {
   return new NotClaimed(`lane ${lane.id} no longer has ${screen.name}`, addCommand(stateDir, lane, screen.name));
-}
-
-function asItIsNow(called: CallerLane, processes: ProcessTable): LaneScreen {
-  const registry = Registry.open({ dir: called.stateDir, processes, ports: tcpProbe, devices: {} });
-  try {
-    const { row, platform } = called.screen;
-    const now = registry.screens(called.lane.id).find(s => s.row.id === row.id && s.platform === platform);
-    if (!now) throw noLongerHas(called);
-    return now;
-  } finally {
-    registry.close();
-  }
 }

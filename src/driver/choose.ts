@@ -1,4 +1,3 @@
-import { CLI } from '../name.ts';
 import { ALL_ON_NAME } from '../on-names.ts';
 import { PROJECT_PLATFORMS } from '../project/schema.ts';
 import { listed } from '../registry/format.ts';
@@ -25,9 +24,7 @@ export type Choice =
   /** A name that more than one answers to. */
   | { kind: 'several'; name: string; fit: LaneScreen[] }
   /** A phone where the call needs a browser, or a browser where it needs a phone. */
-  | { kind: 'unfit'; screen: LaneScreen }
-  /** The phone the lane came back without. */
-  | { kind: 'lost'; screen: LaneScreen };
+  | { kind: 'unfit'; screen: LaneScreen };
 
 export function isPhone({ platform }: Pick<LaneScreen, 'platform'>): boolean {
   return platform !== 'web';
@@ -64,7 +61,6 @@ export function chooseScreens(screens: readonly LaneScreen[], { on, need }: Aske
     if (found.kind === 'none') return { kind: 'unknown', name };
     if (found.kind === 'several') return { kind: 'several', name, fit: found.screens };
     if (!fits(found.screen, need)) return { kind: 'unfit', screen: found.screen };
-    if (found.screen.state === 'lost') return { kind: 'lost', screen: found.screen };
     chosen.add(found.screen);
   }
   const [one, ...more] = chosen;
@@ -128,13 +124,6 @@ export function unchosen(
         `${choice.screen.name} is a ${isPhone(choice.screen) ? 'phone' : 'browser'}, and this ${what} needs a ${isPhone(choice.screen) ? 'browser' : 'phone'}; ${UNTOUCHED}`,
         instead(fit),
       );
-    case 'lost': {
-      const { name } = choice.screen;
-      return new UsageError(
-        `lane ${lane.id} came back without ${name}; ${UNTOUCHED}`,
-        `${add(name)}; or ${CLI} release --on ${name}   (goes on without it)`,
-      );
-    }
     case 'unknown': {
       const { name } = choice;
       const has = lane.screens.length > 0 ? `it has ${screenNames(lane.screens)}` : 'it has none now';

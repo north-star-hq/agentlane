@@ -133,13 +133,13 @@ test('of the phones of a parked lane brought back by one up, one that fails leav
   const ios = w.deps().devices.ios as FakeDevices;
   for (const { id } of ios.all()) ios.delete(id);
   ios.failCreate = true;
-  const none = await call(w, 'up', ['--platform', 'ios,android']);
-  assert.equal(none.code, 1, none.err);
+  const one = await call(w, 'up', ['--platform', 'ios,android']);
+  assert.equal(one.code, 1, one.err);
   assert.match(
-    none.err,
-    /\n\nios:\n[^]*create failed[^]*\n\nandroid:\n[^]*give ios back with [^]*\n\nagentlane up: ios and android are NOT ready$/,
+    one.err,
+    /\n\nios:\n[^]*create failed[^]*\n\nandroid:\n[^]*\n\nagentlane up: android is ready, and ios is NOT ready\n/,
   );
-  assert.deepEqual(names(w, lane), ['ios put away', 'android put away'], 'the lane lost a phone it could not have back');
+  assert.deepEqual(names(w, lane), ['ios lost', 'android running']);
 });
 
 test('when the setup hook fails for both phones, no answer tells to give the other one back', async t => {

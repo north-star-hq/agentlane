@@ -4,59 +4,62 @@ import { readScreens } from '../registry/registry.ts';
 import { screenOnRow, type LaneScreen } from '../registry/screens.ts';
 import type { Lane } from '../registry/types.ts';
 import type { EnvDeps } from './deps.ts';
+import { onceEach } from './app-data.ts';
+import { comeBack } from './coming-back.ts';
+import { enterScreen } from './enter.ts';
 import { canPutAway, dropEndedUses, onlyPhone, usePhone } from './phone-use.ts';
 import { lostSince } from './returned.ts';
-import { enterLane, untilSettled } from './wake.ts';
+import { laneAt } from './standing.ts';
+import { untilSettled, type WakeCall } from './wake.ts';
 import { upWaker } from './waker.ts';
 
 /** What a command under `exec` finds of its lane, and what follows it once it has ended. */
 export interface Taken {
   lane: Lane;
   screens: readonly LaneScreen[];
+  /** The phone or browser it named, as it is then; null for a command that named none. */
+  screen: LaneScreen | null;
   done: () => Promise<void>;
 }
 
 /**
- * Notes that a command, `what` in words, is at work on the phone it gets until `done`: the one it named, or the lane's only
- * one, which it gets without a name. That phone is brought back when it was put away by itself, but not for a command that
- * named a browser, which then goes without. A command that names none of several gets none: the lane's own `adb` and
- * Maestro note each phone they run on. Returns the lane as it is then.
+ * Has the lane ready for a command: the phone or browser it `named`, as `enterScreen` has it, or without a name the only one
+ * the lane has. `call` is the call of the whole `exec`. The command counts as at work on the phone it gets until `done`: that
+ * one, or the lane's only phone. A command that names none of several gets none: the lane's own `adb` and Maestro note each
+ * phone they run on.
  */
 export async function takePhone(
   deps: EnvDeps,
   state: string,
-  lane: Lane,
-  screens: readonly LaneScreen[],
+  { lane, screens }: Pick<Taken, 'lane' | 'screens'>,
   named: LaneScreen | null,
-  { what, log }: { what: string; log: (line: string) => void },
+  { what, log, call, heard }: { what: string; log: (line: string) => void; call: WakeCall; heard: Set<string> },
 ): Promise<Taken> {
   const phone = named && isPhone(named) ? named : onlyPhone(screens);
-  if (phone === null || !canPutAway(phone)) {
-    const reached = phone === null ? screens.filter(canPutAway) : [];
-    const tidied = () => {
-      for (const { row } of reached) dropEndedUses(state, row.id, deps.processes);
-      return Promise.resolve();
-    };
-    return { lane, screens, done: tidied };
-  }
+  const noted = phone !== null && canPutAway(phone) ? phone : null;
+  const reached = phone === null ? screens.filter(canPutAway) : [];
   const began = deps.clock.now();
-  const ended = usePhone(state, phone.row.id, what);
+  const ended = noted && usePhone(state, noted.row.id, what);
   const done = async () => {
-    ended();
-    const lost = await lostSince(deps, state, phone, lane.id, began).catch(() => null);
+    ended?.();
+    for (const { row } of reached) dropEndedUses(state, row.id, deps.processes);
+    const lost = noted && (await lostSince(deps, state, noted, lane.id, began).catch(() => null));
     if (lost !== null) log(lost);
   };
   const entry = { stateDir: state, processes: deps.processes, clock: deps.clock };
+  const entering = { entry, wake: upWaker(deps), log, say: onceEach(heard, log) };
   try {
-    const now = screenOnRow(readScreens(state, lane.id), phone);
-    if (now?.park?.phone) {
-      if (named && !isPhone(named)) await untilSettled(entry, parkRef(now.row, now.park));
-      else await enterLane(entry, now.row, now.park, upWaker(deps), log);
-    }
-    const after = readScreens(state, lane.id);
-    return { lane: after.find(s => s.own)?.row ?? lane, screens: after, done };
+    const now = noted ? readScreens(state, lane.id) : screens;
+    const wanted = named ?? (now.length === 1 ? (now[0] ?? null) : null);
+    const own = named ? { ...call, names: [named.name] } : call;
+    const other = noted && noted !== named ? screenOnRow(now, noted) : undefined;
+    const step = other && comeBack(laneAt(entry, { parked: false, screens: now }), own)[now.indexOf(other)]?.step;
+    if (other?.park && step === 'wait' && wanted === null) await untilSettled(entry, parkRef(other.row, other.park));
+    const screen = wanted && (await enterScreen(entering, { lane, screens: now }, wanted, own));
+    const after = named || noted ? readScreens(state, lane.id) : screens;
+    return { lane: after.find(s => s.own)?.row ?? lane, screens: after, screen: named && screen, done };
   } catch (error) {
-    ended();
+    ended?.();
     throw error;
   }
 }

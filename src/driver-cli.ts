@@ -81,7 +81,7 @@ import { NotClaimed, Refusal, UsageError } from './registry/refusal.ts';
 import { touchLane } from './registry/touch.ts';
 import type { Lane } from './registry/types.ts';
 import { goneFrom } from './up/aim.ts';
-import { dataAfter } from './up/app-data.ts';
+import { dataAfter, onceEach } from './up/app-data.ts';
 import { configOf, laneDir, readRowRecord, startsSignedOut, upPlatforms, type OnRecord, type UpRecord } from './up/lane-files.ts';
 import { upAppFile, upInstallsFix } from './up/up-app.ts';
 import { SWEEP_INTERVAL_MS } from './up/sweep.ts';
@@ -239,14 +239,12 @@ function callerOf(deps: DriverCliDeps, command: string, args: readonly string[],
   };
 }
 
-function wakingOf(deps: CallDeps): Waking {
-  return {
-    processes: deps.processes,
-    wake: deps.wake,
-    log: line => {
-      progress(deps, line);
-    },
+/** How a call goes into its lane; `heard` gets what it was told of what came back. */
+function wakingOf(deps: CallDeps, heard = new Set<string>()): Waking {
+  const log = (line: string) => {
+    progress(deps, line);
   };
+  return { processes: deps.processes, wake: deps.wake, log, say: onceEach(heard, log) };
 }
 
 /** Tells the caller how a call goes on, at once, also while the call's own answer waits for others. */
@@ -280,14 +278,15 @@ async function onThose(deps: DriverCliDeps, caller: Caller, options: CallOptions
   check?.(called);
   if (!uses) return answerFor(deps, caller, called, null, options, work);
   const { called: now, began, done } = atWork(called, options.doing ?? caller.words?.what ?? 'a call');
+  const heard = new Set<string>();
   let passed = false;
   try {
-    const code = await answerFor(deps, caller, now, wakingOf(deps), options, work);
+    const code = await answerFor(deps, caller, now, wakingOf(deps, heard), options, work);
     passed = code === 0;
     return code;
   } finally {
     done();
-    const data = dataAfter(called, deps.processes);
+    const data = dataAfter(called, deps.processes, heard);
     for (const note of [...data.lines, ...(await notesAfter(called, began, deps))]) deps.stderr(`${TOOL}: ${note}\n`);
     if (passed) data.told();
   }
