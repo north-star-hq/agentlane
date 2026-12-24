@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { CLI } from '../name.ts';
-import { commandFrom, folderOfCall } from '../printed.ts';
+import { commandFrom, folderOfCall, folderOfNext } from '../printed.ts';
 import {
   findConfigFile,
   forApp,
@@ -45,7 +45,7 @@ export interface Asked {
 export interface Aim {
   name: string;
   config: PlatformConfig;
-  /** What the lane has by that name; null when this `up` adds it. */
+  /** What the lane has by that name; null when this `up` adds it, or gives the lane one it came back without. */
   screen: LaneScreen | null;
 }
 
@@ -146,6 +146,11 @@ function screensFor(
   return called ? [called] : there;
 }
 
+/** What an `up` for `screen` finds there: nothing for a phone the lane came back without, whose name is still that phone's. */
+function onThere(screen: LaneScreen): LaneScreen | null {
+  return screen.state === 'lost' ? null : screen;
+}
+
 /**
  * The phone or browser an `up` without a name is for: the lane's own of the view's app and platform, else a new one. Those
  * `elsewhere` count only for the names they have.
@@ -157,7 +162,7 @@ function unnamed(config: PlatformConfig, all: readonly LaneScreen[], elsewhere: 
   if (config.apps.length === 0 || appName === null) {
     const found = findScreen(screens, platform);
     if (found.kind === 'several') throw whichOne(found.screens, platform);
-    if (found.kind === 'found') return { name: found.screen.name, config, screen: found.screen };
+    if (found.kind === 'found') return { name: found.screen.name, config, screen: onThere(found.screen) };
     if (taken(platform)) {
       throw new UsageError(
         `the lane's ${platform} was opened with another project's config, not with ${config.file}; nothing was changed`,
@@ -169,7 +174,7 @@ function unnamed(config: PlatformConfig, all: readonly LaneScreen[], elsewhere: 
   const there = screensFor(config, appName, platform, screens);
   const [screen] = there;
   if (there.length > 1) throw whichOne(there, `${appName} on ${platform}`);
-  if (screen) return { name: screen.name, config, screen };
+  if (screen) return { name: screen.name, config, screen: onThere(screen) };
   const beside = `${appName}-${platform}`;
   const name = [appName, ...(config.apps.some(app => app.name === beside) ? [] : [beside])].find(n => !taken(n));
   if (name === undefined) {
@@ -181,20 +186,21 @@ function unnamed(config: PlatformConfig, all: readonly LaneScreen[], elsewhere: 
   return { name, config, screen: null };
 }
 
-/** Whether the folder this call is made in has another config than `file`, or none, so that an `up` there opens others. */
-function isElsewhere(file: string): boolean {
-  const folder = folderOfCall();
-  return folder !== null && fs.existsSync(folder) && findConfigFile(folder) !== file;
-}
-
-/** What starts an `agentlane` command that goes by the config `file`: in this call's folder, or first going to its own. */
-export function startFor(file: string): string {
-  return isElsewhere(file) ? commandFrom(path.dirname(file)) : CLI;
+/**
+ * What starts an `agentlane` command that goes by the config `file`: `stay` where the call's folder finds that one, or `file`
+ * isn't there, else going to its folder first. With a `worktree`, a call from outside it counts as made at its top.
+ */
+export function startIn(worktree: string | null, file: string | undefined, stay = CLI): string {
+  if (file === undefined || !fs.existsSync(file)) return stay;
+  const here = worktree === null ? folderOfCall() : folderOfNext(worktree);
+  if (here === null) return stay;
+  const found = fs.existsSync(here) ? findConfigFile(here) : null;
+  return found !== null && fs.realpathSync(found) === fs.realpathSync(file) ? stay : commandFrom(path.dirname(file));
 }
 
 /** The fix a refusal over the config `file` gives, with its `up`s for the folder of that config. */
 export function fixThere(file: string, fix: string): string {
-  return isElsewhere(file) ? fix.replaceAll(`${CLI} up`, `${startFor(file)} up`) : fix;
+  return fix.replaceAll(`${CLI} up`, `${startIn(null, file)} up`);
 }
 
 /**
@@ -273,7 +279,7 @@ function openThere(located: ProjectConfig, screen: LaneScreen, file: string): Us
 }
 
 /** Refuses an `up` that names a phone or browser which shows another project's app: its name means it as it is. */
-export function refuseOthers(located: ProjectConfig, screen: LaneScreen, elsewhere: OpenedElsewhere): void {
+function refuseOthers(located: ProjectConfig, screen: LaneScreen, elsewhere: OpenedElsewhere): void {
   const file = elsewhere(screen, true);
   if (file !== null) throw openThere(located, screen, file);
 }
@@ -322,7 +328,7 @@ export function aimUp(
         `${another}, or run ${CLI} up${namedOption(screen)} for the one that has it`,
       );
     }
-    return { name: screen.name, config: viewOn(located, screen), screen };
+    return { name: screen.name, config: viewOn(located, screen), screen: onThere(screen) };
   }
   const kind = PROJECT_PLATFORMS.find(p => p === on);
   if (kind) {

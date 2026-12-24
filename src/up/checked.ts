@@ -11,10 +11,10 @@ import { WEB_PLATFORM } from '../project/schema.ts';
 import { couldNotCome } from '../registry/parks.ts';
 import type { LaneScreen } from '../registry/screens.ts';
 import type { LaneInfo, ParkStatus } from '../registry/types.ts';
-import { goneFix, goneFrom, openedElsewhere, seenFrom, upOptionsFor } from './aim.ts';
+import { goneFix, goneFrom, openedElsewhere, seenFrom, startIn, upOptionsFor } from './aim.ts';
 import type { Checked } from './doctor.ts';
 import { configOf, laneDir, laneUpFor, ownPlatforms, readRowRecord, type UpFor, type UpRecord } from './lane-files.ts';
-import { fixFor, goneConfig, startIn, upForRow, upNamed } from './up-command.ts';
+import { fixFor, goneConfig, upForRow, upNamed } from './up-command.ts';
 
 /** What `doctor` looks at in a lane: the config, the lane, its phones and browsers, and what `up` recorded of it. */
 export interface LaneView {

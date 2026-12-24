@@ -98,7 +98,7 @@ import { keepTouching, laneHasEnded, recordCall } from '../registry/touch.ts';
 import type { ClaimedDevice, Lane, LaneRef } from '../registry/types.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { explainInspection, inspectService } from '../services/services.ts';
-import { aimUp, goesOnOwnRow, openedElsewhere, refuseOthers, seenFrom, withoutItsPhone, type Aim } from './aim.ts';
+import { aimUp, goesOnOwnRow, openedElsewhere, seenFrom, withoutItsPhone, type Aim } from './aim.ts';
 import { comeBack } from './coming-back.ts';
 import { laneAt } from './standing.ts';
 import {
@@ -1695,13 +1695,16 @@ function startLane(deps: EnvDeps, me: ProcessIdentity | undefined): () => void {
 interface Held {
   lane: Lane;
   screens: LaneScreen[];
-  /** The phone of its own that it came back without, which an `up` gives it as one it never had. */
+  /** The phone of its own that it came back without, which an `up` for its name gives it as one it never had. */
   lost: LaneScreen | null;
+  /** Both: every phone and browser that a name can mean. */
+  all: LaneScreen[];
 }
 
 function heldNow(registry: Registry, lane: Lane): Held {
   const screens = registry.screens(lane.id);
-  return { lane, screens: screens.filter(s => s.state !== 'lost'), lost: screens.find(s => s.state === 'lost') ?? null };
+  const lost = screens.find(s => s.state === 'lost') ?? null;
+  return { lane, screens: screens.filter(s => s !== lost), lost, all: screens };
 }
 
 /**
@@ -2051,8 +2054,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
   const { on, platform, app } = options;
   const asked = { on, platform, app: typeof app === 'string' ? app : undefined };
   const elsewhere = openedElsewhere(state, located);
-  let aim = withApp ? aimUp(located, asked, held?.screens ?? [], elsewhere) : null;
-  if (on !== undefined && held?.lost && held.lost.name === aim?.name) refuseOthers(located, held.lost, elsewhere);
+  let aim = withApp ? aimUp(located, asked, held?.all ?? [], elsewhere) : null;
   /** The lane's folder and that of the row this up is for, null while the lane has none. */
   const rowDirNow = () => {
     if (!held) return null;
@@ -2080,7 +2082,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       'leave --signin out and sign in through the app, or write the hook under hooks.signin',
     );
   }
-  const all = held ? [...(held.lost ? [held.lost] : []), ...held.screens] : [];
+  const all = held?.all ?? [];
   const others = all.filter(s => s.name !== aim?.name);
   /** What this up finds in the lane `id` by its `record`, to ask whose servers it would share. */
   const foundIn = (id: string, record: UpRecord | null, screens: readonly LaneScreen[]): FoundInLane => ({
@@ -2363,7 +2365,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
                 const there = lane && heldNow(registry, lane);
                 held ??= there;
                 if (aim && upFor && !aim.screen) {
-                  const now = aimUp(located, asked, there?.screens ?? [], elsewhere);
+                  const now = aimUp(located, asked, there?.all ?? [], elsewhere);
                   aim = { ...aim, name: now.name, screen: now.screen };
                   if (now.name !== upFor.name) return null;
                 }

@@ -2,9 +2,9 @@ import { CLI } from '../name.ts';
 import { declaredPlatforms, loadProjectConfig, upEach } from '../project/config.ts';
 import type { Lane } from '../registry/types.ts';
 import { readScreens } from '../registry/registry.ts';
-import { fixThere } from '../up/aim.ts';
+import { fixThere, startIn } from '../up/aim.ts';
 import { laneConfigFile, laneConfigs, laneDir, laneUpFor, readUpRecord } from '../up/lane-files.ts';
-import { configForNew, startIn, upNamed } from '../up/up-command.ts';
+import { configForNew, upNamed } from '../up/up-command.ts';
 import { fits, type ScreenKind } from './choose.ts';
 
 const KEEPS = 'the servers and the data stay';

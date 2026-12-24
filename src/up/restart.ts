@@ -41,7 +41,8 @@ import {
 import type { EnvDeps } from './deps.ts';
 import { checkVariables, insideBringUp } from './exec-up.ts';
 import { startSharedForLane } from './shared.ts';
-import { startIn, upForRow, upNamed } from './up-command.ts';
+import { startIn } from './aim.ts';
+import { upForRow, upNamed } from './up-command.ts';
 import { enterLane } from './wake.ts';
 import { upWaker } from './waker.ts';
 

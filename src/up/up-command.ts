@@ -15,7 +15,7 @@ import { PROJECT_PLATFORMS, WEB_PLATFORM } from '../project/schema.ts';
 import { readScreens } from '../registry/registry.ts';
 import { notedTie, type LaneScreen } from '../registry/screens.ts';
 import type { LaneInfo } from '../registry/types.ts';
-import { appOption, namingOptions, openedElsewhere, shownFrom, upOptionsFor, type Known } from './aim.ts';
+import { appOption, namingOptions, openedElsewhere, shownFrom, startIn, upOptionsFor, type Known } from './aim.ts';
 import {
   configOf,
   configsOf,
@@ -88,16 +88,6 @@ function optionsForOne(stateDir: string, folder: string, one: Known | undefined,
 function configFileOf(stateDir: string, row: Pick<ScreenRow, 'id'>, platform: ProjectPlatform | undefined): string | undefined {
   const record = readRowRecord(laneDir(stateDir, row.id));
   return record ? configOf(record, platform) : undefined;
-}
-
-/**
- * What starts an `agentlane` command for the lane in `worktree` that goes by the config `file`: `stay` where the call's
- * folder finds that one, or `file` isn't there, else going to its folder first.
- */
-export function startIn(worktree: string, file: string | undefined, stay = CLI): string {
-  if (file === undefined || !fs.existsSync(file)) return stay;
-  const here = configFile(folderOfNext(worktree));
-  return here !== null && fs.realpathSync(here) === fs.realpathSync(file) ? stay : commandFrom(path.dirname(file));
 }
 
 /**
