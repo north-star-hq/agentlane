@@ -225,7 +225,7 @@ async function wakeAsBefore(w: World, lane: Lane): Promise<void> {
 
 const exec = (w: World, script: string) => call(w, 'exec', ['--', 'sh', '-c', script]);
 
-test('a parked lane comes back with both phones; one with no room stays put away, the call says so, and naming it tries again', async t => {
+test('a parked lane comes back with both phones; one with no room is left out, the call and doctor say so, and its up brings it back', async t => {
   const w = world(t);
   phones(w);
   const { lane } = await up(w.deps(), OPTIONS);
@@ -260,7 +260,7 @@ test('a parked lane comes back with both phones; one with no room stays put away
   assert.equal(screen(w, lane.id, 'android').state, 'put away');
   const away = await call(w, 'doctor');
   assert.equal(away.code, 0, away.said);
-  assert.match(away.said, /android: .*put away/);
+  assert.match(away.said, /warn {2}android: .*came back without android/);
   fs.writeFileSync(settings, roomy);
   const again = await call(w, 'up', ['--platform', 'android']);
   assert.equal(again.code, 0, again.said);

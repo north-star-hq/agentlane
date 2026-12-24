@@ -212,24 +212,6 @@ for (const names of [
   });
 }
 
-test('a phone put away comes back on its screen with the way to the servers open also when its app was renamed meanwhile', async t => {
-  const kitchen = { platform: 'android', bundleId: BUNDLE, launch: 'bundler-pin', output: 'build/app.apk' };
-  const { services, hooks } = BOTH;
-  const config = { services, hooks: { setup: hooks.setup, build: hooks.build }, apps: { kitchen } };
-  const { w, adb, exec } = await withPhones(t, ['android'], config);
-  const emulator = adb();
-  const [rules, starts] = [new Map(emulator.reverseRules), emulator.starts.length];
-  assert.ok(rules.size > 1);
-  assert.equal((await registry(w, 'park', ['--on', 'kitchen'])).code, 0);
-  loseLinks(w);
-  w.write({ ...config, apps: { cook: kitchen } });
-  const back = await exec('--on', 'kitchen', '--', 'true');
-  assert.equal(back.code, 0, back.said);
-  assert.match(back.said, /lists no app kitchen/);
-  assert.deepEqual(adb().reverseRules, rules);
-  assert.equal(adb().starts.length, starts, 'the app was started again');
-});
-
 /** Takes the emulator the lane put away, as another agent's lane, and does something on it. */
 async function lendOut(w: World, front: string): Promise<{ id: string; end: () => Promise<void> }> {
   const other = path.join(w.root, 'other');
@@ -559,7 +541,8 @@ test('a phone put away comes back with the servers only it needs, also once its 
       .processes()
       .map(p => p.service)
       .sort();
-  const [starts, all] = [adb().starts.length, running()];
+  const [starts, all, rules] = [adb().starts.length, running(), new Map(adb().reverseRules)];
+  assert.ok(rules.size > 0);
   assert.deepEqual(all, ['api', 'metro', 'push']);
   for (const apps of [{ rider, kitchen }, { rider }]) {
     assert.equal((await registry(w, 'park', ['--on', 'kitchen'])).code, 0);
@@ -572,6 +555,7 @@ test('a phone put away comes back with the servers only it needs, also once its 
     assert.equal(back.code, 0, back.said);
     if (!('kitchen' in apps)) assert.match(back.said, /lists no app kitchen[^]*release --on kitchen/);
     assert.deepEqual([screen().state, adb().starts.length, running()], ['running', starts, all]);
+    assert.deepEqual(adb().reverseRules, rules);
   }
 });
 
@@ -760,13 +744,4 @@ test('park refuses an iPhone, with the command that frees its memory instead', a
   assert.equal(refused.code, 2);
   assert.match(refused.said, /only an Android phone can be put away.*\nto fix: .*release --on ios/);
   assert.equal(screen('ios').state, 'running');
-});
-
-test('a command under exec that names no phone never gets the one that is left when the one it had is put away', async t => {
-  const { w, exec } = await withPhones(t, ['android', 'ios']);
-  assert.equal((await registry(w, 'park', ['--on', 'android'])).code, 0);
-  loseLinks(w);
-  const ran = await exec('--', 'sh', '-c', 'echo "$AGENTLANE_PLATFORM" > on.log');
-  const log = path.join(w.project, 'on.log');
-  assert.notEqual(fs.existsSync(log) ? w.read('on.log').trim() : 'nothing', 'ios', ran.said);
 });

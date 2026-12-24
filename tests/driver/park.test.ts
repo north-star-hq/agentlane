@@ -197,7 +197,7 @@ test('a look from the CLI and from MCP on a parked device lane gets its simulato
     assert.equal(laneOf(w).device?.id, udid);
   }));
 
-test('on a parked lane with two phones an unnamed call brings back nothing, and a named one the lane and that phone alone', () =>
+test('on a parked lane with two phones an unnamed call brings back nothing, and a named one has the lane brought back for that phone', () =>
   withLane(
     async w => {
       await parked(w, false);

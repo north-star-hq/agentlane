@@ -491,7 +491,7 @@ async function bringBackPhone(deps: EnvDeps, row: Lane, park: LanePark, say: Say
   if (why === null && config && several && endOfLastUp(record, 'android', deps.system) === 'failed') {
     why = 'the last up of it failed, so it was brought up again';
   }
-  const unclaimed = record && (config || why === null) ? await startServersFor(deps, back, name) : [];
+  const unclaimed = record && (why === null || !config) ? await startServersFor(deps, back, name) : [];
   if (why === null && config && unclaimed.length > 0) {
     why = `its config names ${listed(unclaimed)} since, and the lane has no port for ${unclaimed.length === 1 ? 'that' : 'those'} yet`;
   }
