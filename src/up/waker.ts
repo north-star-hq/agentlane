@@ -243,9 +243,8 @@ async function bringBackPhone(deps: EnvDeps, row: Lane, park: LanePark, say: Say
   let why = changedSince(after, back.device);
   if (why === null) {
     if (record?.reversed && record.reversed.length > 0) await reconnectPhone(deps, back, record);
-    const neverLeft = device === null;
-    if (neverLeft || (await showsAgain(deps, back, park.restarts))) return;
-    why = `${device?.name ?? 'the emulator'} did not start from what it had saved`;
+    if (device === null || (await showsAgain(deps, back, park.restarts))) return;
+    why = `${device.name} did not start from what it had saved`;
   }
   if (record) await bringBackNamed(deps, { id: row.id, worktree: row.worktree }, name);
   say(notAsItWas(name, why));
