@@ -400,7 +400,6 @@ export const HISTORY_KEEP_MS = 7 * 24 * 3_600_000;
 export interface BesideRow {
   ref: LaneRef;
   name: string;
-  lastUsedAt: number;
   park: LanePark | null;
   /** It holds a phone: it was never parked, or its last park could not give the phone back. */
   running: boolean;
@@ -892,8 +891,8 @@ export class Registry {
       const told = [...new Set([...notes, ...outcome.notes])];
       return { lane: now, screen, created: had === undefined, notes: told, replacedDriver };
     } catch (error) {
-      if (error instanceof PutAwayMeanwhile) return null;
       waking?.failed(error);
+      if (error instanceof PutAwayMeanwhile) return null;
       throw error;
     }
   }
@@ -2905,7 +2904,6 @@ export class Registry {
       return {
         ref: { id, token: text(row, 'token') },
         name: text(row, 'on_name'),
-        lastUsedAt: int(row, 'last_used_at'),
         park: readPark(db, id),
         running: db.prepare('SELECT 1 FROM devices WHERE claim_id = ?').get(id) !== undefined,
       };
