@@ -8,7 +8,7 @@ import { systemProcesses } from '../../src/processes.ts';
 import { readRegistryStatus, readScreens } from '../../src/registry/registry.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import { up } from '../../src/up/up.ts';
-import type { FakeDevices } from '../support/fakes.ts';
+import { untilGate, type FakeDevices } from '../support/fakes.ts';
 import { BUNDLE, CONFIG, failures, OPTIONS, parkIdle, registry, until, world, type World } from '../support/up-world.ts';
 
 /** Waits until the other phone's hook runs too, which it never does when the phones come up one after the other. */
@@ -140,6 +140,23 @@ test('of the phones of a parked lane brought back by one up, one that fails leav
     /\n\nios:\n[^]*create failed[^]*\n\nandroid:\n[^]*give ios back with [^]*\n\nagentlane up: ios and android are NOT ready$/,
   );
   assert.deepEqual(names(w, lane), ['ios put away', 'android put away'], 'the lane lost a phone it could not have back');
+});
+
+test('when the setup hook fails for both phones, no answer tells to give the other one back', async t => {
+  const w = world(t);
+  const gate = path.join(w.root, 'both');
+  w.write({ ...PHONES, hooks: { ...PHONES.hooks, setup: `${untilGate(gate)}; exit 1` } });
+  const running = call(w, 'up', ['--platform', 'ios,android']);
+  const lanes = () => readRegistryStatus({ dir: w.state, processes: systemProcesses }).lanes;
+  await until(() => lanes().some(({ id }) => names(w, id).length === 2), 20_000);
+  fs.writeFileSync(gate, '');
+  const ran = await running;
+  assert.equal(ran.code, 1, ran.err);
+  const [, ios = '', android = ''] = /\n\nios:\n([^]*)\n\nandroid:\n([^]*)$/.exec(ran.err) ?? [];
+  assert.match(ios, /the setup hook exited 1/);
+  assert.doesNotMatch(ios, /release --on android/);
+  assert.match(android, /the setup hook exited 1[^]*give android back with \S+ release --on android/);
+  assert.doesNotMatch(android, /release --on ios/);
 });
 
 test('up --platform ios,android refused for both leaves no lane behind, and each says what it was refused for', async t => {

@@ -57,7 +57,7 @@ A lane can hold [several phones and browsers](lanes.md#several-phones-and-browse
 | ----------- | --------------------- |
 | `--on <name>` of a phone | `AGENTLANE_ON`, and `AGENTLANE_PLATFORM`, `AGENTLANE_DEVICE` and, for an emulator, `ANDROID_SERIAL` and `AGENTLANE_EMULATOR_PORT` of that phone. |
 | `--on <name>` of a browser | `AGENTLANE_ON`, `AGENTLANE_PLATFORM` as `web`, and the variables [below](#on-a-browser-lane) for that browser. |
-| no name, several phones | None of those of a phone, also when the caller had them set. `AGENTLANE_DEVICE` and `ANDROID_SERIAL` hold a text in place of an id. |
+| no name, several phones, or one that was put away and couldn't come back | None of those of a phone, also when the caller had them set. `AGENTLANE_DEVICE` and `ANDROID_SERIAL` hold a text in place of an id. |
 | no name, several browsers | Of the first browser `AGENTLANE_STORAGE_STATE`, `PLAYWRIGHT_TEST_BASE_URL` and `PLAYWRIGHT_BROWSERS_PATH`, which the project's own Playwright tests use, and none of the others. |
 
 In a lane with several phones, a command that is for none of them gets an `AGENTLANE_DEVICE` that no phone has: `none - name the phone with`, and the `exec --on` to use. A script that falls back on another phone when the variable is unset, as `"${AGENTLANE_DEVICE:-booted}"` does, then fails and reaches no other lane's. To tell such a value from an id, look for `none` at its start.

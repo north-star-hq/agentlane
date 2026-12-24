@@ -81,6 +81,7 @@ import { NotClaimed, Refusal, UsageError } from './registry/refusal.ts';
 import { touchLane } from './registry/touch.ts';
 import type { Lane } from './registry/types.ts';
 import { goneFrom } from './up/aim.ts';
+import { dataAfter } from './up/app-data.ts';
 import { configOf, laneDir, readRowRecord, startsSignedOut, upPlatforms, type OnRecord, type UpRecord } from './up/lane-files.ts';
 import { upAppFile, upInstallsFix } from './up/up-app.ts';
 import { SWEEP_INTERVAL_MS } from './up/sweep.ts';
@@ -279,11 +280,16 @@ async function onThose(deps: DriverCliDeps, caller: Caller, options: CallOptions
   check?.(called);
   if (!uses) return answerFor(deps, caller, called, null, options, work);
   const { called: now, began, done } = atWork(called, options.doing ?? caller.words?.what ?? 'a call');
+  let passed = false;
   try {
-    return await answerFor(deps, caller, now, wakingOf(deps), options, work);
+    const code = await answerFor(deps, caller, now, wakingOf(deps), options, work);
+    passed = code === 0;
+    return code;
   } finally {
     done();
-    for (const note of await notesAfter(called, began, deps)) deps.stderr(`${TOOL}: ${note}\n`);
+    const data = dataAfter(called, deps.processes);
+    for (const note of [...data.lines, ...(await notesAfter(called, began, deps))]) deps.stderr(`${TOOL}: ${note}\n`);
+    if (passed) data.told();
   }
 }
 

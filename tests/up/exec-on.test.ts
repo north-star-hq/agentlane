@@ -275,9 +275,14 @@ test(
     const { asked, answer } = holdUp(w, serial);
     const given = exec('--on', 'pixel,android', '--', 'sh', '-c', 'touch "ran-$AGENTLANE_ON"');
     await asked;
-    const inside = exec('--on', 'pixel', '--', 'sh', '-c', `touch at-pixel; ${untilGate('go')}; ${nested} 2> nested.log`);
-    await until(() => fs.existsSync(path.join(w.project, 'at-pixel')), 20_000);
-    assert.equal((await registry(w, 'release', ['--on', 'pixel'])).code, 0);
+    const onIos = execWithin(w, ['--platform', 'ios'], 'maestro test a.yaml');
+    const waits = (name: string, command: string) =>
+      exec('--on', name, '--', 'sh', '-c', `touch at-${name}; ${untilGate('go')}; ${command} 2> nested-${name}.log`);
+    const inside = [waits('pixel', nested), waits('ios', onIos)];
+    for (const name of ['pixel', 'ios']) {
+      await until(() => fs.existsSync(path.join(w.project, `at-${name}`)), 20_000);
+      assert.equal((await registry(w, 'release', ['--on', name])).code, 0);
+    }
     answer();
     const ended = await given;
     assert.match(
@@ -290,9 +295,20 @@ test(
     );
     reached();
     fs.writeFileSync(path.join(w.project, 'go'), '');
-    assert.equal((await inside).code, 3);
-    assert.match(w.read('nested.log'), /runs inside a command for pixel of lane \w+, which the lane has given back since/);
+    assert.deepEqual(
+      (await Promise.all(inside)).map(({ code }) => code),
+      [3, 3],
+    );
+    for (const name of ['pixel', 'ios']) {
+      const gone = new RegExp(`runs inside a command for ${name} of lane \\w+, which the lane has given back since`);
+      assert.match(w.read(`nested-${name}.log`), gone);
+    }
     assert.deepEqual(reached(), [], 'a nested exec went to the phone that is left');
+    assert.deepEqual(
+      readScreens(w.state, lane.id).map(s => s.name),
+      ['android'],
+      'a nested exec got the lane another phone',
+    );
   },
 );
 

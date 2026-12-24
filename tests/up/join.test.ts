@@ -83,6 +83,11 @@ for (const [first, second] of [
     const beside = readOnRecord(laneDir(w.state, screen(w, lane, second).row.id));
     assert.equal(beside?.appStamp?.device, joined.lane.device?.id);
 
+    await up(w.deps(), { ...OPTIONS, platform: 'web' });
+    const unnamed = `none - name the phone with ${CLI} exec --on ${first} or --on ${second}`;
+    const noSerial = `none - name the Android phone with ${CLI} exec --on android`;
+    assert.deepEqual(lines(w, 'hooks.log').slice(-1), [`signin web web ${unnamed} ${noSerial} file:${lane}.db`]);
+
     const all = await call(w, 'doctor');
     assert.equal(all.code, 0, all.said);
     for (const name of [first, second, 'web']) assert.match(all.said, new RegExp(`ok +${name}: `));

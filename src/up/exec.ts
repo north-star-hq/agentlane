@@ -78,6 +78,7 @@ import { browserVariablesFor, phoneVariables, withoutOuter } from './exec-tools.
 import { insideBringUp, throughDoor, type Door, type LaneSeat } from './exec-up.ts';
 import { takePhone } from './exec-phone.ts';
 import { noPhoneVariables } from './no-phone.ts';
+import { dataOnPhones, type DataSaid } from './app-data.ts';
 import { idlePhoneLines } from './phone-use.ts';
 import { insideRun, RUN_ENV, RunCheck, webUrlVariable } from './run-check.ts';
 import { untrustedReason, upAppFile } from './up-app.ts';
@@ -605,12 +606,24 @@ async function execute(
   if (!inside && insideRun(deps, lane) === null) for (const line of idlePhoneLines(entry, lane.id, screens)) tell(line);
   const record = readUpRecord(laneDir(state, lane.id));
   const entered = { caller, state, lane, record, screens, inside, unwritten, argv, call, devices, platform };
+  const found = held.screens;
+  /** Tells the caller of the app data on the phones the command is for, all of the lane's for null. */
+  const tellOfData = (own: EnvDeps, screen: LaneScreen | null): DataSaid | null => {
+    if (inside || insideRun(deps, lane) !== null) return null;
+    const called = screen ? found.filter(s => s.row.id === screen.row.id && s.platform === screen.platform) : found;
+    const data = dataOnPhones(entry, lane, { screens: found, called });
+    for (const line of data.lines) own.log(`${TOOL} exec: ${line}`);
+    return data;
+  };
   const aimed = (own: EnvDeps, screen: LaneScreen, together: Together | null): Promise<Ended> =>
     oneCall(async () => {
       aimAtScreen({ stateDir: state, screens, screen });
       try {
         const { screen: now, ...from } = await awake(own, entered, screen, atEnd);
-        return await execFor(own, { ...entered, ...from }, { screen: now, told: aims.told }, together);
+        const data = tellOfData(own, screen);
+        const ended = await execFor(own, { ...entered, ...from }, { screen: now, told: aims.told }, together);
+        if (ended.code === 0) data?.told();
+        return ended;
       } catch (error) {
         if (!options.refused) throw error;
         return { code: await options.refused(error, own), command: null };
@@ -622,7 +635,10 @@ async function execute(
     if (inside) return (await execFor(deps, entered, { screen: null, told: false }, null)).code;
     const { done, ...from } = await takePhone(deps, state, lane, screens, null, { what: commandWords(argv), log: tell });
     atEnd.push(done);
-    return (await execFor(deps, { ...entered, ...from }, { screen: null, told: false }, null)).code;
+    const data = tellOfData(deps, null);
+    const { code } = await execFor(deps, { ...entered, ...from }, { screen: null, told: false }, null);
+    if (code === 0) data?.told();
+    return code;
   }
   if (others.length > 0) {
     const stdout = options.stdout ?? (text => process.stdout.write(text));
