@@ -75,10 +75,10 @@ export function signedIn(w: World, udid: string): (string | undefined)[] {
   return [phone.apps.get(BUNDLE)?.defaults.get('session'), ...outside, ...phone.keychain];
 }
 
-/** Has another session's lane take the free phone the pool gives first, and returns that phone's id and what ends the lane. */
-export async function elsewhere(w: World): Promise<{ udid: string; end: () => Promise<void> }> {
+/** Has another session's lane take the free phone the pool gives first to an `up` with `options`, and returns that phone's id and what ends the lane. */
+export async function elsewhere(w: World, ...options: string[]): Promise<{ udid: string; end: () => Promise<void> }> {
   const mine = await lane(w);
-  const { code, said } = await call(w, ['up'], { owner: process.ppid });
+  const { code, said } = await call(w, ['up', ...options], { owner: process.ppid });
   assert.equal(code, 0, said);
   const their = readRegistryStatus({ dir: w.state, processes: systemProcesses }).lanes.find(l => l.id !== mine && l.device);
   assert.ok(their?.device);

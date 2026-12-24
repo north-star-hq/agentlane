@@ -156,15 +156,22 @@ test("a phone that agentlane 0.8.0 woke on the other one's simulator says that s
   assert.notEqual(buyers, sellers);
 });
 
-for (const first of ['claim', 'up']) {
-  test(`in a full pool the first phone, from ${first}, comes back in its type and takes a spare simulator's place, not the seller's`, async t => {
+for (const [first, spare] of [
+  ['up', 'its own lane'],
+  ['claim', 'its own lane'],
+  ['claim', 'another lane'],
+]) {
+  test(`in a full pool the first phone, from ${first}, comes back in its type and takes the place of a spare simulator from ${spare}, not the seller's`, async t => {
     const w = world(t);
     w.write(PROJECT);
     if (first === 'up') await ok(w, 'up');
     else assert.equal((await registry(w, 'claim')).code, 0);
     await ok(w, 'up', '--platform', 'ios', '--on', 'seller');
-    await ok(w, 'up', '--platform', 'ios', '--on', 'small', '--device-type', SMALL);
-    assert.equal((await registry(w, 'release', ['--on', 'small'])).code, 0);
+    if (spare === 'another lane') await (await elsewhere(w, '--device-type', SMALL)).end();
+    else {
+      await ok(w, 'up', '--platform', 'ios', '--on', 'small', '--device-type', SMALL);
+      assert.equal((await registry(w, 'release', ['--on', 'small'])).code, 0);
+    }
     settings(w, { poolSize: 3 });
     const sellers = await idOf(w, 'seller');
     signInByHand(w, sellers, 'seller');

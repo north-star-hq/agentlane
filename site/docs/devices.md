@@ -235,7 +235,7 @@ if [ -z "$devices" ]; then
   exit 1
 fi
 case $devices in none*)
-  echo "this lane has several phones: run this under agentlane exec --on <name>" >&2
+  echo "no phone was named: run this under agentlane exec --on <name>" >&2
   exit 1 ;;
 esac
 set -- $(printf %s "$devices" | tr , ' ')

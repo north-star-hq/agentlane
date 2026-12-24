@@ -924,7 +924,7 @@ test("the devices page's script runs every flow on the lane's own device when AG
 
     const unnamed = runPageScripts(platform, [own], ['a.yaml', 'b.yaml'], { ids: 'unnamed' });
     assert.equal(unnamed.status, 1);
-    assert.match(unnamed.stderr, /^this lane has several phones: run this under agentlane exec --on <name>$/m);
+    assert.match(unnamed.stderr, /^no phone was named: run this under agentlane exec --on <name>$/m);
     assert.deepEqual(unnamed.record, { installed: {}, ran: {} }, platform);
     assert.deepEqual(none.record, { installed: {}, ran: {} }, platform);
   }
