@@ -192,7 +192,7 @@ Past six warnings, it prints five and names the rest. `--json` has every one.
 
 ## A lane with several phones
 
-`doctor` checks every phone and browser the lane has, and its servers once. Each line about one starts with its name, and a problem on any of them makes the lane not ready:
+`doctor` checks every phone and browser the lane has, and its servers once. Each line about one starts with its name, and a problem on any of them makes the lane not ready. One that an `up` still brings up is a warning until that `up` ends:
 
 ```text
 ok    ios: app running: com.example.shop is running
@@ -207,7 +207,7 @@ ok    service api: pid 40638 is running; listening on 41200; GET http://127.0.0.
 npx agentlane doctor --on android
 ```
 
-One that was [put away](lanes.md#parking) while the lane is up is a warning, with the command that brings it back. So is a lane that gave its last phone back: its servers and data are still there.
+One that was [put away](lanes.md#parking) while the lane is up is a warning, with the command that brings it back. So is a lane that gave its last phone back: its servers and data are still there. So is a phone that was only claimed, in a lane that `up` ran in for something else: `up` has put no app on it.
 
 ## Checking one platform
 

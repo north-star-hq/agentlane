@@ -185,8 +185,9 @@ The Android phone gets the app installed, launched and signed in. It uses the la
 - **Names.** A phone goes by its platform, `ios` or `android`, and the browser is `web`. In a project with [`apps`](config.md#apps) each goes by its app's name. To give one another name, pass it with the platform: `up --platform ios --on tablet`. `up --on tablet` brings that one up again later. A name the lane doesn't have is refused unless you say what it is, since it may be a typo.
 - **Your hooks.** Each hook runs for one phone, and gets that phone's `AGENTLANE_DEVICE`, `AGENTLANE_PLATFORM` and `ANDROID_SERIAL`, and its name in [`AGENTLANE_ON`](environment.md#only-in-some-commands).
 - **No room.** When the pool or the memory budget is full, `up` refuses at once and says what uses the room. It doesn't wait, and the lane and its other phone stay as they were.
-- **A step that fails.** The phone that was joining stays in the lane, and the next `up --platform android` goes on from there. The first phone and the servers aren't touched. `release --on android` gives the new one back.
-- **Two at once.** Two calls may bring up a phone each at the same time. One starts the servers and makes the data, and the other waits for that and uses them.
+- **A step that fails.** The phone that was joining stays in the lane, and the next `up --platform android` goes on from there. The first phone and the servers aren't touched. `release --on android` gives the new one back. An emulator that never boots is given back at once.
+- **Two at once.** Two calls may bring up a phone each at the same time. One starts the servers and makes the data, and the other waits for that and uses them. The second also waits with its `setup` hook while the first one builds, since a fresh install could take away what the build reads.
+- **Given back meanwhile.** When a phone is given back while its `up` still runs, that `up` stops there and says so. It does nothing more on the phone, which another lane may have by then.
 
 Lines about one phone start with its name once the lane has another. [What a lane holds](lanes.md#several-phones-and-browsers) says how they live and end together, and [`doctor`](doctor.md#a-lane-with-several-phones) checks them all.
 
