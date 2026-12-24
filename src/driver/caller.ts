@@ -12,7 +12,7 @@ import { databasePath, stateDir } from '../registry/paths.ts';
 import { tcpProbe } from '../registry/ports.ts';
 import { NotClaimed, UsageError } from '../registry/refusal.ts';
 import { readScreens, Registry } from '../registry/registry.ts';
-import { sameScreen, type LaneScreen } from '../registry/screens.ts';
+import { sameScreen, screenOnRow, type LaneScreen } from '../registry/screens.ts';
 import { keepTouching, recordCall } from '../registry/touch.ts';
 import type { ClaimedBrowser, Lane, LaneStatus } from '../registry/types.ts';
 import { resolveFolder } from '../registry-cli.ts';
@@ -236,7 +236,7 @@ export function atWork<T extends readonly CallerLane[]>(called: T, what: string)
   };
   try {
     const now = readScreens(first.stateDir, first.lane.id);
-    const asNow = (one: CallerLane) => ({ ...one, screen: now.find(s => sameScreen(s, one.screen)) ?? one.screen });
+    const asNow = (one: CallerLane) => ({ ...one, screen: screenOnRow(now, one.screen) ?? one.screen });
     return { called: called.map(asNow) as unknown as T, done };
   } catch (error) {
     done();

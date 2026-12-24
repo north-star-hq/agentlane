@@ -126,6 +126,11 @@ export function heldAs({ row, park, platform }: Pick<LaneScreen, 'row' | 'park' 
   return `${row.id} ${platform} ${row.device?.id ?? (away ? `put away ${away.id}` : 'none')}`;
 }
 
+/** What the lane has now as `before`, by its row and name, also when that is on another emulator since. */
+export function screenOnRow(now: readonly LaneScreen[], before: LaneScreen): LaneScreen | undefined {
+  return now.find(s => s.row.id === before.row.id && s.name === before.name);
+}
+
 /** Whether a lane's phone or browser is still the one it was, also once it was put away or brought back since. */
 export function sameScreen(now: LaneScreen, before: LaneScreen): boolean {
   if (now.row.id !== before.row.id || now.platform !== before.platform) return false;

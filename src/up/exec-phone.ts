@@ -1,6 +1,6 @@
 import { isPhone } from '../driver/choose.ts';
 import { readScreens } from '../registry/registry.ts';
-import { findScreen, sameScreen, type LaneScreen } from '../registry/screens.ts';
+import { findScreen, screenOnRow, type LaneScreen } from '../registry/screens.ts';
 import type { Lane } from '../registry/types.ts';
 import type { EnvDeps } from './deps.ts';
 import { canPutAway, usePhone } from './phone-use.ts';
@@ -31,7 +31,7 @@ export async function takePhone(
   if (phone === null || !canPutAway(phone)) return { lane, done: () => undefined };
   const done = usePhone(state, phone.row.id, what);
   try {
-    const now = readScreens(state, lane.id).find(s => sameScreen(s, phone));
+    const now = screenOnRow(readScreens(state, lane.id), phone);
     if (!now?.park?.phone) return { lane, done };
     const entry = { stateDir: state, processes: deps.processes, clock: deps.clock };
     const back = await enterLane(entry, now.row, now.park, upWaker(deps), log);
