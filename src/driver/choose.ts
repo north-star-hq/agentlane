@@ -44,7 +44,7 @@ export function needsNames(screens: readonly LaneScreen[]): boolean {
   return phones > 1 || screens.length - phones > 1;
 }
 
-function fits(screen: Pick<LaneScreen, 'platform'>, need: ScreenKind): boolean {
+export function fits(screen: Pick<LaneScreen, 'platform'>, need: ScreenKind): boolean {
   return need === 'either' || isPhone(screen) === (need === 'device');
 }
 
@@ -91,13 +91,14 @@ export interface CallInWords {
 /**
  * The refusal of a call that leaves open which phone or browser it is for, or names one it can't be for: what the lane has,
  * that nothing was touched, and the call to make instead. `add` is the command that gives the lane the one called `name`,
- * or for null what the call needs.
+ * or for null what the call needs. `isApp` says whether the project has an app by a name that the call can be for.
  */
 export function unchosen(
   choice: Exclude<Choice, { kind: 'chosen' | 'none' }>,
   lane: { id: string; screens: readonly LaneScreen[]; need: ScreenKind; takesAll: boolean },
   { what, again }: CallInWords,
   add: (name: string | null) => string,
+  isApp: (name: string) => boolean,
 ): UsageError {
   const instead = (some: readonly LaneScreen[]) =>
     some.length > 0 ? again([...new Set(some.map(screen => screen.name))]) : add(null);
@@ -141,7 +142,7 @@ export function unchosen(
       const adds = platform !== undefined && fits({ platform }, lane.need);
       return new UsageError(
         `lane ${lane.id} has no phone or browser called '${name}': ${has}; ${UNTOUCHED}`,
-        adds ? add(name) : instead(fit),
+        adds || isApp(name) ? add(name) : instead(fit),
       );
     }
   }

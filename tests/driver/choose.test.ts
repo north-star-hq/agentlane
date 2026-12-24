@@ -95,6 +95,7 @@ test('two phones of one name are told apart by the names the pool gave them, not
     { id: '1a2b3c4d', screens, need: 'device', takesAll: false },
     { what: 'look', again },
     () => 'up',
+    () => false,
   );
   assert.match(message, /release --on pool-aaa, or .*release --on pool-bbb/);
   assert.doesNotMatch(message, /look --on/);

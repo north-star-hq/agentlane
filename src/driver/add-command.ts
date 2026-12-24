@@ -3,6 +3,7 @@ import { declaredPlatforms, loadProjectConfig, upEach } from '../project/config.
 import type { Lane } from '../registry/types.ts';
 import { laneDir, readUpRecord } from '../up/lane-files.ts';
 import { upNamed } from '../up/up-command.ts';
+import { fits, type ScreenKind } from './choose.ts';
 
 const KEEPS = 'the servers and the data stay';
 
@@ -22,6 +23,17 @@ function upForEach(config: string, kind: 'phone' | 'browser'): string | undefine
     return fit.length === 0 ? undefined : upEach(fit);
   } catch {
     return undefined;
+  }
+}
+
+/** Whether `name` is one of the project's `apps`, and one that a call which needs `need` can be for. */
+export function isAppFor(stateDir: string, { id }: Pick<Lane, 'id'>, need: ScreenKind, name: string): boolean {
+  const record = readUpRecord(laneDir(stateDir, id));
+  try {
+    const app = record && loadProjectConfig(record.config).apps.find(one => one.name === name);
+    return app != null && fits({ platform: app.web ? 'web' : (app.baseApp?.platform ?? 'ios') }, need);
+  } catch {
+    return false;
   }
 }
 

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { BROWSER_SESSION_ENV } from '../browser/env.ts';
-import { addCommand } from '../driver/add-command.ts';
+import { addCommand, isAppFor } from '../driver/add-command.ts';
 import {
   chooseScreens,
   isPhone,
@@ -153,7 +153,13 @@ export function aimsOf(at: AimedLane, named: Named, env: NodeJS.ProcessEnv, call
   const { on, platform, devices } = named;
   const need: ScreenKind = devices === undefined ? 'either' : 'device';
   const refuse = (choice: Exclude<Choice, { kind: 'chosen' | 'none' }>) =>
-    unchosen(choice, { id: lane.id, screens, need, takesAll: false }, inWords(call), name => addCommand(stateDir, lane, name));
+    unchosen(
+      choice,
+      { id: lane.id, screens, need, takesAll: false },
+      inWords(call),
+      name => addCommand(stateDir, lane, name),
+      name => isAppFor(stateDir, lane, need, name),
+    );
   const outer = outerOf(at, env);
   const forOuter = isForOuter(named, outer);
   if (on.includes(ALL_ON_NAME) || (forOuter && outer.name === ALL_ON_NAME)) {
