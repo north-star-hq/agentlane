@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { parseArgs } from 'node:util';
 import { setupFix } from './agents/skills.ts';
 import { SignInFailed } from './browser/signin.ts';
@@ -40,6 +41,7 @@ import {
   endOfLastUp,
   laneConfigFile,
   laneDir,
+  laneUpFor,
   laneUps,
   readRowRecord,
   readUpRecord,
@@ -684,7 +686,13 @@ async function runDoctor(args: string[], deps: EnvDeps, stdout: (text: string) =
   if (lane) touchOwnLane({ dir: state, processes: deps.processes, clock: deps.clock }, owner, folder.worktree, 'doctor');
   const record = lane ? readUpRecord(laneDir(state, lane.id)) : null;
   const screens = lane ? readScreens(state, lane.id) : [];
-  const file = record && !record.unwritten ? laneConfigFile(state, record, screens) : findProjectConfig(deps.cwd);
+  const given = laneUpFor(record).find(up => up.name === platform && !screens.some(s => s.name === up.name));
+  const file =
+    record && !record.unwritten
+      ? given && fs.existsSync(given.config)
+        ? given.config
+        : laneConfigFile(state, record, screens)
+      : findProjectConfig(deps.cwd);
   const none = { config: null, checked: [], services: [] };
   let looked: Looked = { ...none, configProblem: `no ${CONFIG_FILE} in ${deps.cwd} or above it` };
   if (file) {

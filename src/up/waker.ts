@@ -340,7 +340,7 @@ function unreadServers({ id }: Lane, { restarts }: LanePark, record: UpRecord): 
     try {
       for (const { name } of loadProjectConfig(file).allServices) known.add(name);
     } catch (error) {
-      problems.push(fs.existsSync(file) ? firstLine(error) : `${file} is gone`);
+      problems.push(fs.existsSync(file) ? firstLine(error).replace(/:$/, '') : `${file} is gone`);
     }
   }
   const lost = restarts.services.filter(name => !known.has(name));
