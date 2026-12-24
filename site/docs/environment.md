@@ -29,7 +29,7 @@ A lane's commands never take a variable a resource exports from the caller's env
 | Variable                  | Who gets it                     | What it holds                                                                     |
 | ------------------------- | ------------------------------- | --------------------------------------------------------------------------------- |
 | `AGENTLANE_EXPORTS`       | A resource's `create`           | The file to write `NAME=value` lines to.                                          |
-| `AGENTLANE_STORAGE_STATE` | The `signin` hook, and `exec` on a browser lane | The file of the lane's saved login, in Playwright's storage-state format. |
+| `AGENTLANE_STORAGE_STATE` | The `signin` hook, and `exec` on a browser lane | The file of the lane's saved login, in Playwright's storage-state format. For a [second browser](browsers.md#two-signed-in-users) on the same website it holds no sign-in until you save one there. |
 | `AGENTLANE_ON`            | The hooks `up` runs: `setup`, `build`, `launch` and `signin` | The name of the phone or browser the hook runs for, such as `ios`, `web` or an app of `apps`, as `--on` takes it. An `agentlane exec` in such a hook runs its command for that one. |
 | `AGENTLANE_LAUNCH_ARGS`   | The `launch` hook               | The launch arguments that dial the lane's services, such as `-apiBaseUrl http://localhost:41201`. |
 | `AGENTLANE_EXPO_IOS`      | The `build` hook and the build cache's command inputs that `up` writes for an [Expo app](up.md#an-expo-app) | The script in agentlane that builds the project's iOS app. `sh "$AGENTLANE_EXPO_IOS" build "$AGENTLANE_LOGS"` builds it, and `sh "$AGENTLANE_EXPO_IOS" key` prints what its native code depends on. |
@@ -43,6 +43,7 @@ A lane's commands never take a variable a resource exports from the caller's env
 | `PW_TEST_REPORTER`        | `exec`                          | A reporter of agentlane's that tells `exec` [where Playwright tests point](up.md#whose-code-a-command-ran-against). A value you set yourself stays, and leaves the tests unverified. |
 | `AGENTLANE_BRINGING_UP`   | The hooks, resources and services `up` starts, the checks it runs, and the shared services' `ready` that `restart` and `doctor` run | The `agentlane` command that is running and its lane, so an `agentlane exec` that one of them runs goes straight into that lane. It counts only while that command runs. |
 | `AGENTLANE_ENDING`        | A resource's `teardown`, and a shared service's `ready` run before it, once the lane has ended | That lane's id and the variables the teardown gets, so an `agentlane exec` in either runs with them and brings up no lane. |
+| `AGENTLANE_BROWSER_OWN_CALL` | The calls agentlane itself makes to a browser driver | `1`, so the lane's driver wrapper leaves the browser's sign-in to agentlane. Don't set it. |
 
 ## On a browser lane
 
