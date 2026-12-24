@@ -264,9 +264,17 @@ async function showsAgain({ clock }: EnvDeps, adb: AdbTools, { app, screen }: La
   }
 }
 
-/** Whether the phone of `row` has run all along, since the call that put it away ended before it had saved it. */
-export function stillRan({ devices }: EnvDeps, row: Lane | null, { restarts }: LanePark): boolean {
-  return restarts.device === null && row?.device != null && bootedNow(devices[row.device.platform], row.device.id) === true;
+/**
+ * Whether the phone of `row` has run all along, since the call that put it away ended before it had saved it. Nobody can say
+ * once a call has tried to bring it back, which starts an emulator that didn't run.
+ */
+export function stillRan({ devices }: EnvDeps, row: Lane | null, { restarts, state }: LanePark): boolean {
+  return (
+    state === 'parking' &&
+    restarts.device === null &&
+    row?.device != null &&
+    bootedNow(devices[row.device.platform], row.device.id) === true
+  );
 }
 
 /** The mark a phone got as it was put away; null when nobody can say. */

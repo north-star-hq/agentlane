@@ -194,13 +194,16 @@ If another lane used that emulator meanwhile, or the emulator didn't start from 
 
 When the phone came from `claim` and `up` never ran for it, there is no app to open again. The answer then says that the phone shows what was last done on that emulator, which another lane may have left.
 
+While a phone is on its way back, a call for something else in the lane, such as `exec --on web` or `up --platform web`, goes on without waiting for it. A hook of that `up` can use agentlane on the phone too.
+
 - **When Android restarts by itself.** An emulator does that now and then after it has loaded what it saved, mostly on a busy Mac, and the screen is lost. Each call on the phone in the first 10 minutes looks for it, and its answer says so with the command that opens the app again.
 - **While something uses the phone.** `park` refuses with exit 3, changes nothing and names what uses it: a command under `exec` that got the phone, a `look --wait-for`, a flow, each `up` at work on it, or a recording. It also refuses when it can't read what uses the phone.
-- **What it doesn't see.** An `adb` or `maestro` you run straight from the shell, outside `exec`, is cut off. So is a script under `exec` that named none of the lane's several phones, except while the `adb` or `maestro` it calls runs. Run those with `exec --on android -- <command>`.
+- **What it doesn't see.** An `adb` or `maestro` you run straight from the shell, outside `exec`, is cut off. So is a script under `exec` that named none of the lane's several phones, except while the `adb` or `maestro` it calls runs. Run those with `exec --on android -- <command>`. A command under the `exec` of agentlane 0.8.0 or earlier isn't seen either.
+- **A recording whose note was cut short.** `park` refuses for it, and `evidence video stop` can't end it. Start a new recording and stop that one.
 - **While it is away.** Nothing on the phone runs, so a background job, a timer or a download in the app stops until it is back.
 - **When the whole lane parks.** The phone stays away when the lane comes back, until a call names it.
 - **A lane's only phone.** It can be put away too, without its name: `npx agentlane park`. The next call that needs a phone brings it back, and so does any command under `exec` that names no browser, `exec -- node --version` included, because such a command gets the phone. When the pool is full, that call waits in line for up to 10 minutes, as `up` does.
-- **`claim`.** It refuses to take a phone that was put away, since it can't tell whether the phone is still as it was, and prints the call that brings it back.
+- **`claim`.** It refuses to take the lane's own phone while that is put away, since it can't tell whether the phone is still as it was, and prints the call that brings it back. It never brings back a phone beside the lane's own: there it gives the lane's own phone again.
 - **When the emulator doesn't shut down.** `park` says so and exits with 1, because its memory isn't free then.
 - **An iPhone or a browser.** `park` refuses both and changes nothing. A simulator can't save the screen it is on, and neither can a browser its page. `release --on <name>` frees an iPhone's memory while the lane keeps its servers and data, and `up` brings one up again with the app at its start. A browser takes little memory, so leave it open.
 
