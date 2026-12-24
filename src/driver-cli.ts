@@ -276,12 +276,12 @@ async function onThose(deps: DriverCliDeps, caller: Caller, options: CallOptions
   if (!several) aimAtScreen(first);
   check?.(called);
   if (!uses) return answerFor(deps, caller, called, null, options, work);
-  const { called: now, done } = atWork(called, options.doing ?? caller.words?.what ?? 'a call');
+  const { called: now, began, done } = atWork(called, options.doing ?? caller.words?.what ?? 'a call');
   try {
     return await answerFor(deps, caller, now, wakingOf(deps), options, work);
   } finally {
     done();
-    for (const note of await notesAfter(called, deps)) deps.stderr(`${TOOL}: ${note}\n`);
+    for (const note of await notesAfter(called, began, deps)) deps.stderr(`${TOOL}: ${note}\n`);
   }
 }
 
@@ -852,12 +852,17 @@ function printEvidence(deps: CallDeps, { stateDir, lane }: LaneOfCaller, json: b
   return 0;
 }
 
-/** The phone and the browser whose logs a call that names neither keeps, in a lane with one of each. */
-async function bothOf(deps: CallDeps, called: CallerLane): Promise<CallerLane[]> {
-  const both = [called];
-  for (const screen of called.screens)
-    if (screen.name !== called.screen.name) both.push(await enterCallerLane({ ...called, screen }, wakingOf(deps)));
-  return both;
+/** Does `work` on the phone and the browser whose logs a call that names neither keeps, in a lane with one of each. */
+async function onBoth<T>(deps: CallDeps, one: CallerLane, work: (both: CallerLane[]) => Promise<T>): Promise<T> {
+  const others = one.screens.filter(({ name }) => name !== one.screen.name).map(screen => ({ ...one, screen }));
+  const { called, done } = atWork(others, 'evidence logs');
+  try {
+    const both = [one];
+    for (const other of called) both.push(await enterCallerLane(other, wakingOf(deps)));
+    return await work(both);
+  } finally {
+    done();
+  }
 }
 
 async function evidence(args: string[], deps: DriverCliDeps): Promise<number> {
@@ -932,9 +937,11 @@ async function keepEvidence(
     }
     case 'logs': {
       if (action !== undefined) throw new UsageError(`'evidence logs' takes no ${action}`, evidenceFix({ on }));
-      const from = named ? [resolved] : await bothOf(deps, resolved);
-      const rows = from.map(({ screen }) => ({ lane: screen.row, target: isPhone(screen) ? 'device' : 'browser' }) as const);
-      kept = await keepLogs(ctx, rows, parseSince(since));
+      const keep = (from: readonly CallerLane[]) => {
+        const rows = from.map(({ screen }) => ({ lane: screen.row, target: isPhone(screen) ? 'device' : 'browser' }) as const);
+        return keepLogs(ctx, rows, parseSince(since));
+      };
+      kept = named ? await keep([resolved]) : await onBoth(deps, resolved, keep);
       said = `Kept the lane's logs in ${kept.path}: ${kept.files.map(f => path.relative(kept.path, f)).join(', ') || 'none were found'}`;
       break;
     }

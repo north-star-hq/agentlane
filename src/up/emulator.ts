@@ -12,9 +12,9 @@ import {
   type PackageUse,
 } from '../devices/slim-android.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
-import type { ProjectConfig } from '../project/config.ts';
+import type { MobileConfig, ProjectConfig } from '../project/config.ts';
 import { NotClaimed } from '../registry/refusal.ts';
-import type { DeviceRequest } from '../registry/types.ts';
+import type { DeviceRequest, Lane } from '../registry/types.ts';
 import { andList, claimedSource, keepsOf, stillClaimed, type SlimClaim, type SlimSource } from './simulator.ts';
 
 /** What the lane's emulator goes without for this project; `uses` is what its app was found to use. */
@@ -114,17 +114,31 @@ function notSlimmed(name: string, error: unknown): string {
   return `could not turn off the preinstalled apps ${name} doesn't need: ${error instanceof Error ? error.message : String(error)}`;
 }
 
-/** What a claim asks of its emulator for a lane `up` does not run on: to run without the apps the lane has no need of. */
-export function slimEmulator(
+interface SlimRequest {
+  prepare: NonNullable<DeviceRequest['prepare']>;
+  stock: NonNullable<DeviceRequest['stock']>;
+  settle: NonNullable<DeviceRequest['settle']>;
+}
+
+interface SlimBy {
+  /** What the emulator is planned from. */
+  source: (lane: Lane) => SlimSource;
+  /** The apps whose needs count. */
+  packages: (source: SlimSource) => readonly string[];
+  /** What the caller hears of what the emulator goes without. */
+  told: (name: string, without: readonly string[]) => string[];
+}
+
+function slimAs(
   backend: DeviceBackend | undefined,
   adbOf: (serial: string) => AdbTools,
-  claim: Omit<SlimClaim, 'boots'>,
-): Pick<DeviceRequest, 'prepare' | 'stock' | 'settle'> {
+  { source: sourceOf, packages, told }: SlimBy,
+): SlimRequest {
   let source: SlimSource | null = null;
   return {
     prepare: lane => {
       try {
-        source = claimedSource(claim, lane);
+        source = sourceOf(lane);
         return Promise.resolve([]);
       } catch (error) {
         return Promise.resolve([notSlimmed(lane.device?.name ?? 'the emulator', error)]);
@@ -136,18 +150,53 @@ export function slimEmulator(
       if (!device?.serial || source === null) return [];
       try {
         const adb = adbOf(device.serial);
-        const uses = await Promise.all(androidPackages(source.config).map(pkg => appUses(adb, pkg)));
+        const uses = await Promise.all(packages(source).map(pkg => appUses(adb, pkg)));
         const plan = emulatorPlan(source, uses.flat(), backend);
-        const { off } = await fitEmulator(adb, plan, stillClaimed(claim.state, lane, device));
-        const without = androidFeaturesOff(off);
-        if (without.length === 0) return [];
-        return [
-          `${device.name} runs without ${andList(without)}; claim with --keep and the names of those the app needs, or --keep all, to have them`,
-        ];
+        const { off } = await fitEmulator(adb, plan, stillClaimed(source.state, lane, device));
+        return told(device.name, androidFeaturesOff(off));
       } catch (error) {
         if (error instanceof NotClaimed) throw error;
         return [notSlimmed(device.name, error)];
       }
     },
   };
+}
+
+/** What a claim asks of its emulator for a lane `up` does not run on: to run without the apps the lane has no need of. */
+export function slimEmulator(
+  backend: DeviceBackend | undefined,
+  adbOf: (serial: string) => AdbTools,
+  claim: Omit<SlimClaim, 'boots'>,
+): SlimRequest {
+  return slimAs(backend, adbOf, {
+    source: lane => claimedSource(claim, lane),
+    packages: ({ config }) => androidPackages(config),
+    told: (name, without) => {
+      if (without.length === 0) return [];
+      return [
+        `${name} runs without ${andList(without)}; claim with --keep and the names of those the app needs, or --keep all, to have them`,
+      ];
+    },
+  });
+}
+
+/**
+ * What an emulator that comes back asks for: to run as `up` had it with `config`, or for a phone `up` never ran for as its
+ * claim did. `say` gets what could not be set so, and nothing else.
+ */
+export function returningEmulator(
+  backend: DeviceBackend | undefined,
+  adbOf: (serial: string) => AdbTools,
+  { state, config, say }: { state: string; config: MobileConfig | null; say: (line: string) => void },
+): SlimRequest {
+  const { prepare, stock, settle } = slimAs(backend, adbOf, {
+    source: row => (config ? { state, lane: row.id, config } : claimedSource({ state }, row)),
+    packages: source => (config ? [config.app.bundleId] : androidPackages(source.config)),
+    told: () => [],
+  });
+  const saying = (work: (row: Lane) => Promise<string[]>) => async (row: Lane) => {
+    for (const problem of await work(row)) say(problem);
+    return [];
+  };
+  return { prepare: saying(prepare), stock, settle: saying(settle) };
 }

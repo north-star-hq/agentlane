@@ -57,6 +57,11 @@ export interface AdbTools {
 /** Android keeps a debug property in memory alone, and lets the shell set it. */
 const MARK_PROPERTY = `debug.${TOOL}.saved`;
 
+/** The mark in what `screen` gave. */
+export function markIn(screen: string): string {
+  return screen.split(' ', 1)[0] ?? '';
+}
+
 export interface PackageStates {
   installed: string[];
   /** Those of them that are turned off. */

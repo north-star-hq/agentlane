@@ -19,6 +19,8 @@ interface Returned {
   device: string;
   mark: string;
   at: number;
+  /** When a call first found the mark gone; each call that began before then still hears it. */
+  lostAt?: number;
 }
 
 export interface ReturnedDeps {
@@ -33,18 +35,21 @@ function fileOf(stateDir: string, rowId: string): string {
 
 function read(file: string): Returned | null {
   try {
-    const { device, mark, at } = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<Returned>;
-    return typeof device === 'string' && typeof mark === 'string' && typeof at === 'number' ? { device, mark, at } : null;
+    const { device, mark, at, lostAt } = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<Returned>;
+    if (typeof device !== 'string' || typeof mark !== 'string' || typeof at !== 'number') return null;
+    return { device, mark, at, ...(typeof lostAt === 'number' ? { lostAt } : {}) };
   } catch {
     return null;
   }
 }
 
-/** Has the calls on this phone look, for a while, whether it is still as it came back. */
+function write(file: string, returned: Returned): void {
+  fs.writeFileSync(file, JSON.stringify(returned), { mode: 0o600 });
+}
+
+/** Has the calls on this phone look, for a while, whether it is still as it came back, with `mark` in its memory. */
 export function watchReturned(stateDir: string, row: LaneScreen['row'], mark: string, clock: Clock): void {
-  if (!row.device) return;
-  const returned: Returned = { device: row.device.id, mark, at: clock.now() };
-  fs.writeFileSync(fileOf(stateDir, row.id), JSON.stringify(returned), { mode: 0o600 });
+  if (row.device) write(fileOf(stateDir, row.id), { device: row.device.id, mark, at: clock.now() });
 }
 
 /** Ends that: the phone was put away again, or `up` has opened its app anew. */
@@ -52,7 +57,7 @@ export function endWatch(stateDir: string, rowId: string): void {
   fs.rmSync(fileOf(stateDir, rowId), { force: true });
 }
 
-/** Whether Android has all it takes to run an app, once it has restarted by itself. */
+/** Waits until an Android that restarted by itself has started again, or START_WAIT_MS have passed. */
 export async function untilStarted(adb: AdbTools, clock: Clock): Promise<void> {
   const until = clock.now() + START_WAIT_MS;
   while (clock.now() < until) {
@@ -61,8 +66,8 @@ export async function untilStarted(adb: AdbTools, clock: Clock): Promise<void> {
   }
 }
 
-async function markOn(adb: AdbTools, clock: Clock): Promise<string | null> {
-  const until = clock.now() + ANSWER_WAIT_MS;
+/** The mark in the phone's memory; null when it hasn't answered by `until`. */
+export async function markOn(adb: AdbTools, clock: Clock, until = clock.now() + ANSWER_WAIT_MS): Promise<string | null> {
   for (;;) {
     try {
       return await adb.marked();
@@ -74,31 +79,38 @@ async function markOn(adb: AdbTools, clock: Clock): Promise<string | null> {
 }
 
 /**
- * What the answer of a call on `before` adds when Android restarted by itself after the phone came back on its screen, which
- * an emulator does now and then once it has loaded a snapshot, seconds or minutes later. Null while it is as it came back.
+ * What the answer of a call on `before` that `began` then adds when Android restarted by itself after the phone came back on
+ * its screen, which an emulator does now and then once it has loaded a snapshot, seconds or minutes later. Null while it is
+ * as it came back, and for a call that began once another had found it out.
  */
 export async function lostSince(
   deps: ReturnedDeps,
   stateDir: string,
   before: LaneScreen,
   laneId: string,
+  began: number,
 ): Promise<string | null> {
   const file = fileOf(stateDir, before.row.id);
   const returned = read(file);
   if (!returned) return null;
+  const ends = returned.at + WATCH_MS;
+  if (deps.clock.now() >= ends) {
+    endWatch(stateDir, before.row.id);
+    return null;
+  }
+  if (returned.lostAt !== undefined && returned.lostAt < began) return null;
   const screen = screenOnRow(readScreens(stateDir, laneId), before);
   const { device } = screen?.row ?? {};
   if (!screen || !device?.serial || device.id !== returned.device) return null;
   const { name, row } = screen;
-  const mark = await markOn(adbTools(deps, device.serial), deps.clock);
-  if (mark === returned.mark) {
-    if (deps.clock.now() - returned.at >= WATCH_MS) endWatch(stateDir, row.id);
-    return null;
-  }
+  const patience = Math.min(deps.clock.now() + ANSWER_WAIT_MS, ends);
+  const mark = returned.lostAt === undefined ? await markOn(adbTools(deps, device.serial), deps.clock, patience) : '';
+  if (mark === returned.mark) return null;
   const up = upNamed(stateDir, { id: laneId, worktree: row.worktree }, name);
   if (mark === null) {
     return `${name} came back on its screen, but doesn't answer adb now, so Android may be restarting and its screen lost. ${up} brings it up again`;
   }
-  endWatch(stateDir, row.id);
+  const now = read(file);
+  if (now?.mark === returned.mark && now.lostAt === undefined) write(file, { ...now, lostAt: deps.clock.now() });
   return `${name} came back on its screen, but Android restarted by itself after that, so this call may not have reached the app. The screen it had is lost, and what was done on it by hand, such as a sign-in. ${up} opens the app again, at its start`;
 }

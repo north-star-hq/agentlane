@@ -181,11 +181,20 @@ import {
   restartForServices,
   slimPlan,
 } from './simulator.ts';
-import { canPutAway, markUsed } from './phone-use.ts';
+import { canPutAway, onlyPhone, phoneNotes } from './phone-use.ts';
 import { endWatch } from './returned.ts';
 import { buildUnderWay, inTurn, noteBuilding, simulatorSettingsTurn, untilFree, type OnWait, type SetupTurn } from './turns.ts';
-import { LANE_WAIT_MS, settleWake, takeLane, type LaneEntry, type WakeHandle } from './wake.ts';
-import { bringBackBeside, bringBackOwn, bringBackRest, changedSince, notAsItWas, type Back } from './waker.ts';
+import { LANE_WAIT_MS, settleWake, takeLane, untilSettled, type LaneEntry, type WakeHandle } from './wake.ts';
+import {
+  bringBackBeside,
+  bringBackOwn,
+  bringBackRest,
+  changedSince,
+  notAsItWas,
+  startedAnew,
+  stillRan,
+  type Back,
+} from './waker.ts';
 import { upForRow } from './up-command.ts';
 
 /** How long `up` queues for a pool device when not told otherwise. */
@@ -847,12 +856,19 @@ export function relaunchApp(deps: EnvDeps, row: Lane, config: MobileConfig): Pro
   });
 }
 
+/** The config the Android phone of `record` was brought up with; null when that has no Android app for it any more. */
+export function configOfPhone(record: UpRecord | OnRecord): MobileConfig | null {
+  const file = configOf(record, 'android');
+  const config = asMobile(loadLaneConfig(file, 'android', 'appName' in record ? record.appName : null));
+  return config?.platform === 'android' ? config : null;
+}
+
 /**
  * Gives an emulator that is back from its snapshot, which `record` says `up` brought up, its way to the lane's servers
  * again, so that the app on its screen can go on. Says whether that app loads its code from a bundler.
  */
 export async function reconnectPhone(deps: EnvDeps, row: Lane, record: UpRecord | OnRecord): Promise<boolean> {
-  const config = asMobile(loadLaneConfig(record.config, 'android', 'appName' in record ? record.appName : null));
+  const config = configOfPhone(record);
   if (!config) return false;
   await onLaneDevice(deps, row, config, async ctx => {
     if (ctx.target.platform === 'android') await ensureReverse(ctx.target.adb, deviceNetwork(ctx));
@@ -1430,7 +1446,7 @@ interface Wanted {
   /** Null for the project's data alone. */
   aim: Aim | null;
   /** Called once the phone is this lane's, before it boots. */
-  placed: () => void;
+  placed: (row: Lane) => void;
   /** The device type `--device-type` names; null without one. */
   type: DeviceSpec | null;
   /** Whether it is one of several in one call, which work in the lane this one may make. */
@@ -1462,8 +1478,8 @@ async function place(
     deviceType: mobile.app.device.type,
     runtime: mobile.app.device.runtime,
     strict: mobile.app.device.strict,
-    prepare: () => {
-      placed();
+    prepare: (row: Lane) => {
+      placed(row);
       return Promise.resolve([]);
     },
     stock: (row: Lane) => startsStock({ state: registry.dir, lane: row.id, config: mobile }),
@@ -1947,6 +1963,8 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     },
   });
   const woken: WakeHandle[] = [];
+  /** The phones this up works on, or whose serial its hooks get, noted before it looks whether one is being put away. */
+  const working = phoneNotes(state, upFor ? `up for ${upFor.name}` : 'up');
   /** Why the lane, or the phone or browser asked for, could not be brought back, which leaves it parked for the next call. */
   let leftParked: unknown = null;
   let firstLane: { ctx: Ctx; own: boolean } | null = null;
@@ -1961,6 +1979,11 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     if (held && !waking) {
       const { lane } = held;
       if (!withApp) refuseAppLane(lane, recordNow());
+      const phone = mobile ? aim?.screen : onlyPhone(held.screens);
+      if (phone && canPutAway(phone)) {
+        working.use(phone.row.id);
+        if (!mobile) await untilSettled(entry, { id: phone.row.id, token: phone.row.token, phone: true });
+      }
       const handle = registry.parkOf(lane.id) ? await takeLane(entry, lane) : null;
       if (handle) {
         woken.push(handle);
@@ -1990,9 +2013,11 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       const there = held?.screens.find(s => s.name === aim?.name) ?? null;
       if (aim) aim = { ...aim, screen: there };
       const alone = there && (!there.own || there.park?.phone) ? there.park : null;
-      const back = there && alone ? await takeLane(entry, parkRef(there.row, alone)) : null;
+      const back = there && alone ? await takeLane(entry, parkRef(there.row, alone), tell) : null;
       if (back) woken.push(back);
     }
+    const phoneAway = woken.find(handle => handle.ref.phone);
+    const ran = phoneAway !== undefined && stillRan(deps, registry.rowOf(phoneAway.ref), phoneAway.park);
     const before = waking ? null : (aim?.screen?.row ?? held?.lane ?? null);
     const made: { lane: LaneRef | null } = { lane: null };
     /** Records that this up starts for what it was given, before any other `up` is given the same, and returns the record before. */
@@ -2076,7 +2101,11 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
           });
           try {
             const { waitMs } = options;
-            const wanted = { owner, worktree: folder.worktree, projectRoot: folder.projectRoot, waitMs, placed: attempt.placed };
+            const placed = (row: Lane) => {
+              if (mobile && canPutAway(mobile)) working.use(row.id);
+              attempt.placed();
+            };
+            const wanted = { owner, worktree: folder.worktree, projectRoot: folder.projectRoot, waitMs, placed };
             for (;;) {
               const got = await claiming(async () => {
                 const lane = held ? registry.rowOf(held.lane) : aim && registry.find(owner, folder.worktree);
@@ -2116,10 +2145,19 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     attempt.placed();
     if (mobile && upFor) registry.refuseLeaving(placed.lane, { name: upFor.name, row: placed.row });
     for (const note of placed.notes) run.say(note);
-    const phoneAway = woken.find(handle => handle.ref.phone)?.ref;
-    const changed = phoneAway && registry.parkAt(phoneAway);
-    const why = changed && changedSince(changed, placed.row.device);
-    if (why) tell(notAsItWas(aim?.name ?? '', why));
+    if (phoneAway) {
+      const { ref, park, said } = phoneAway;
+      const why =
+        changedSince(registry.parkAt(ref) ?? park, placed.row.device) ?? (await startedAnew(deps, placed.row, park, ran));
+      const name = aim?.name ?? '';
+      if (why === null)
+        said.push(`${name} is back with its app at its start, not on the screen it was put away with: an up brought it back`);
+      else {
+        const lost = notAsItWas(name, why);
+        said.push(lost);
+        tell(lost);
+      }
+    }
     if (placed.created && Object.values(config.setup ?? {}).includes('open')) {
       run.say(
         `a first start can take minutes, so give this command time or run it in the background. If it gets cut off, run ${upAgain()} again`,
@@ -2341,12 +2379,9 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       report => (report.ok ? 'ready' : `${String(report.checks.filter(c => !c.ok).length)} check(s) failed`),
     );
     requireHeld(ctx);
-    if (brought && canPutAway(brought)) {
-      markUsed(state, row.id);
-      endWatch(state, row.id);
-    }
+    if (brought && canPutAway(brought)) endWatch(state, row.id);
     const [asleep] = woken;
-    if (asleep && own && aim && asleep.ref.id === lane.id) {
+    if (asleep && !asleep.ref.phone && own && aim && asleep.ref.id === lane.id) {
       await bringBackRest(given, lane, asleep.park, tell, aim.config.platform);
     }
     const shown = seen(fresh).lane;
@@ -2389,6 +2424,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     throw firstUpFailure(first, error) ?? error;
   } finally {
     for (const handle of woken) settleWake(entry, handle, leftParked);
+    working.done();
     registry.close();
   }
 }

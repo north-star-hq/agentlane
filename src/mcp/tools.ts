@@ -385,12 +385,12 @@ export function createToolHandler(context: ToolContext): (name: string, args: Re
     };
     const work = workOf(name, args, called);
     const wait = name === 'look' ? waitIn(args) : null;
-    const { called: now, done } = atWork(called, wait ? `look waiting for ${JSON.stringify(wait.text)}` : name);
+    const { called: now, began, done } = atWork(called, wait ? `look waiting for ${JSON.stringify(wait.text)}` : name);
     try {
       return await answerFor(name, now, waking, work);
     } finally {
       done();
-      for (const note of await notesAfter(called, context)) after(note);
+      for (const note of await notesAfter(called, began, context)) after(note);
     }
   };
   const answerFor = async (

@@ -13,6 +13,7 @@ import { Registry } from '../registry/registry.ts';
 import { describeRow, notedTie } from '../registry/screens.ts';
 import type { Lane } from '../registry/types.ts';
 import { attemptId, deadHolder } from './park.ts';
+import { leaveWord, wordOf } from './phone-use.ts';
 import { upForParked, upForRow, upNamed } from './up-command.ts';
 
 /** How long a call waits on another call parking or waking its lane. */
@@ -34,6 +35,8 @@ export interface WakeHandle {
   what: string;
   attempt: string;
   park: LanePark;
+  /** What the caller was told of a phone that was put away by itself, which each call that waited for it hears too. */
+  said: string[];
 }
 
 /**
@@ -82,28 +85,69 @@ function stillBusy(what: string, worktree: string, park: LanePark, waitedMs: num
  * For a call on a lane its owner holds, once the call is recorded: waits out a park or wake of the lane another call
  * runs, then takes the lane for waking if it is parked, so no other call wakes it meanwhile. Null when it is awake.
  * `ref` names the lane, or a phone or browser beside its own, which is put away and brought back by itself, or the phone
- * of either alone.
+ * of either alone. `say` then gets what the call that brought such a phone back was told of it, when this one waited.
  */
-export async function takeLane(entry: LaneEntry, ref: ParkRef): Promise<WakeHandle | null> {
-  const clock = entry.clock ?? systemClock;
-  const started = clock.now();
+export async function takeLane(
+  entry: LaneEntry,
+  ref: ParkRef,
+  say: (line: string) => void = () => undefined,
+): Promise<WakeHandle | null> {
   const registry = openRegistry(entry);
+  const wait = patience(entry, registry, ref);
+  let broughtBack: LanePark | null = null;
   try {
     for (;;) {
       const seen = registry.parkAt(ref);
-      if (!seen) return null;
       const attempt = attemptId();
-      const start = registry.beginWake(ref, attempt, deadHolder(seen, entry.processes));
-      if (start.kind === 'awake') return null;
-      const what = inWords(registry, ref, start.park);
-      if (start.kind === 'taken') return { ref, what, attempt, park: start.park };
-      const waited = clock.now() - started;
-      if (waited >= (entry.waitMs ?? LANE_WAIT_MS)) throw stillBusy(what, start.worktree, start.park, waited);
-      await clock.sleep(entry.pollMs ?? 250);
+      const start = seen && registry.beginWake(ref, attempt, deadHolder(seen, entry.processes));
+      if (!start || start.kind === 'awake') {
+        if (broughtBack) for (const line of saidOf(entry.stateDir, ref, broughtBack)) say(line);
+        return null;
+      }
+      const { park } = start;
+      if (start.kind === 'taken') return { ref, what: inWords(registry, ref, park), attempt, park, said: [] };
+      if (park.phone && park.state === 'waking') broughtBack = park;
+      await wait(park, start.worktree);
     }
   } finally {
     registry.close();
   }
+}
+
+/** Waits while another call puts what `ref` names away or brings it back, and leaves it as that call does. */
+export async function untilSettled(entry: LaneEntry, ref: ParkRef): Promise<void> {
+  const registry = openRegistry(entry);
+  const wait = patience(entry, registry, ref);
+  try {
+    for (;;) {
+      const park = registry.parkAt(ref);
+      if (!park || park.state === 'parked' || deadHolder(park, entry.processes)) return;
+      await wait(park, registry.rowOf(ref)?.worktree ?? entry.stateDir);
+    }
+  } finally {
+    registry.close();
+  }
+}
+
+/** Waits a moment on the call at work on `ref`, and refuses once that has taken too long. */
+function patience(entry: LaneEntry, registry: Registry, ref: ParkRef): (park: LanePark, worktree: string) => Promise<void> {
+  const clock = entry.clock ?? systemClock;
+  const started = clock.now();
+  return async (park, worktree) => {
+    const waited = clock.now() - started;
+    if (waited >= (entry.waitMs ?? LANE_WAIT_MS)) throw stillBusy(inWords(registry, ref, park), worktree, park, waited);
+    await clock.sleep(entry.pollMs ?? 250);
+  };
+}
+
+/** What a call hears of a phone that another one, which it waited for, brought back. */
+function saidOf(stateDir: string, { id }: ParkRef, park: LanePark): string[] {
+  const said = park.attempt === null ? null : wordOf(stateDir, id, park.attempt);
+  return (
+    said ?? [
+      `another call brought ${phoneCalled(stateDir, id, park)} back, and what it said of it can't be read, so the phone may not be as it was put away: look at the screen before you go on`,
+    ]
+  );
 }
 
 /** What is brought back, in words: the lane, a phone or browser beside its own, or its own phone alone. */
@@ -124,6 +168,7 @@ export function phoneCalled(stateDir: string, id: string, { restarts }: LanePark
 
 /** Ends a wake: the lane is awake when `failure` is null, and parked again with the failure otherwise. */
 export function settleWake(entry: LaneEntry, handle: WakeHandle, failure: unknown): void {
+  if (failure === null && handle.ref.phone) leaveWord(entry.stateDir, handle.ref.id, handle.attempt, handle.said);
   const registry = openRegistry(entry);
   try {
     if (failure === null) registry.finishWake(handle.ref, handle.attempt);
@@ -170,8 +215,12 @@ export async function enterLane(
       `${up()}   (it brings back ${describeRestarts(park.restarts)})`,
     );
   }
-  const handle = await takeLane(entry, parkRef(lane, park));
+  const handle = await takeLane(entry, parkRef(lane, park), say);
   if (handle) {
+    const tell = (line: string) => {
+      handle.said.push(line);
+      say(line);
+    };
     const since =
       handle.park.parkedAt === null ? '' : ` ${formatAge((entry.clock ?? systemClock).now() - handle.park.parkedAt)} ago`;
     log(
@@ -184,7 +233,7 @@ export async function enterLane(
       const bringBack = () =>
         oneCall(() => {
           aimOn(null, plain => upForRow(entry.stateDir, lane, 'phone', plain));
-          return wake(lane, handle.park, say, asked);
+          return wake(lane, handle.park, tell, asked);
         });
       await (park.phone || notedTie(entry.stateDir, lane.id) ? bringBack() : oneAtATime(bringBack));
     } catch (error) {

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { systemClock } from '../../src/clock.ts';
+import { callEngine, engineFlows, stopEngine } from '../../src/driver/client.ts';
 import { runDriverCommand, type DriverCliDeps } from '../../src/driver-cli.ts';
 import { laneEvidence } from '../../src/evidence/evidence.ts';
 import { clearInProgress, writeInProgress } from '../../src/evidence/files.ts';
@@ -33,10 +34,14 @@ interface Phones {
 }
 
 /** An iPhone and an Android phone in one lane, or with `only` the Android phone alone, driven through the CLI and MCP. */
-async function withPhones(body: (p: Phones) => Promise<void>, { only = false } = {}): Promise<void> {
-  const w = await driverWorld(
-    only ? { platform: 'android', start: 'example-home' } : { beside: { own: 'settings', other: 'example-home' } },
-  );
+async function withPhones(
+  body: (p: Phones) => Promise<void>,
+  { only = false, env: more = {} }: { only?: boolean; env?: Record<string, string> } = {},
+): Promise<void> {
+  const w = await driverWorld({
+    env: more,
+    ...(only ? { platform: 'android', start: 'example-home' } : { beside: { own: 'settings', other: 'example-home' } }),
+  });
   const android = w.beside ?? w.lane;
   const env = {
     ...w.env,
@@ -140,6 +145,30 @@ test('park refuses a phone that a wait or a recording uses and says which, and t
     assert.match((await tool('look', { on: 'android' })).at(-1) ?? '', restarted);
     assert.doesNotMatch((await cli('look', '--on', 'android')).err, restarted);
   }));
+
+test("park refuses a phone that an agent's tool waits on, or that its driver runs a flow on", () =>
+  withPhones(
+    async ({ w, tool, park, states }) => {
+      const waiting = tool('look', { on: 'android', waitFor: 'Order received', timeoutSeconds: 4 });
+      await until(() => w.events().some(e => e.event === 'call'), 15_000, 'the wait to look');
+      const waited = await park('--on', 'android');
+      assert.equal(waited.code, 3, waited.said);
+      assert.match(waited.said, /android of lane \w+ is in use by look waiting for "Order received"; it was not put away/);
+      await waiting;
+
+      const android = w.beside;
+      assert.ok(android);
+      const run = callEngine({ ...w.target(), lane: android }, { op: 'run', args: { yaml: 'appId: a.b\n---\n- back\n' } });
+      await until(async () => (await engineFlows(w.stateDir, android)).length === 1, 10_000, 'the flow to start');
+      const busy = await park('--on', 'android');
+      assert.equal(busy.code, 3, busy.said);
+      assert.match(busy.said, /android of lane \w+ is in use by a run of .*; it was not put away/);
+      assert.deepEqual(states(), ['ios running', 'android running']);
+      assert.equal(await stopEngine(w.stateDir, android, 15_000), true);
+      assert.equal((await run).interrupted, 'asked to stop');
+    },
+    { env: { FAKE_HANG_TOOL: 'run' } },
+  ));
 
 test('an answer mentions a phone without a call for five minutes once, and again only after a call on it', () =>
   withPhones(async ({ cli, tool, quietFor }) => {

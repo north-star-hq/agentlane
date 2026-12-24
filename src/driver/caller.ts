@@ -246,22 +246,35 @@ export function browserRow({ stateDir, lane, screen }: CallerLane): (Lane & { br
   throw new NotClaimed(`lane ${lane.id} came back without ${name}`, addCommand(stateDir, lane, name));
 }
 
+/** A call on phones and browsers, as they are once it is noted, and when that was. */
+export interface AtWork<T> {
+  called: T;
+  began: number;
+  done: () => void;
+}
+
 /**
  * Notes that a call, `what` in words, is at work on the phones it is for, until `done`, so that none is put away under it;
- * the calls it returns are aimed at those phones as they are once that is noted.
+ * the calls it returns are aimed at those phones, and at their lane, as they are once that is noted.
  */
-export function atWork<T extends readonly CallerLane[]>(called: T, what: string): { called: T; done: () => void } {
+export function atWork<T extends readonly CallerLane[]>(called: T, what: string): AtWork<T> {
+  const began = systemClock.now();
   const phones = called.filter(({ screen }) => canPutAway(screen));
   const [first] = phones;
-  if (!first) return { called, done: () => undefined };
+  if (!first) return { called, began, done: () => undefined };
   const ends = phones.map(({ stateDir, screen }) => usePhone(stateDir, screen.row.id, what));
   const done = () => {
     for (const end of ends) end();
   };
   try {
     const now = readScreens(first.stateDir, first.lane.id);
-    const asNow = (one: CallerLane) => ({ ...one, screen: screenOnRow(now, one.screen) ?? one.screen });
-    return { called: called.map(asNow) as unknown as T, done };
+    const own = now.find(screen => screen.own)?.row;
+    const asNow = (one: CallerLane) => ({
+      ...one,
+      lane: own ?? one.lane,
+      screen: screenOnRow(now, one.screen) ?? one.screen,
+    });
+    return { called: called.map(asNow) as unknown as T, began, done };
   } catch (error) {
     done();
     throw error;
@@ -269,17 +282,18 @@ export function atWork<T extends readonly CallerLane[]>(called: T, what: string)
 }
 
 /**
- * What the answer of a call on `called` adds: of a phone it was for, that Android restarted after it came back, and of the
- * lane's other phones, that nobody calls on one.
+ * What the answer of a call on `called` that `began` then adds: of a phone it was for, that Android restarted after it came
+ * back, and of the lane's other phones, that nobody calls on one.
  */
 export async function notesAfter(
   called: readonly [CallerLane, ...CallerLane[]],
+  began: number,
   deps: Omit<ReturnedDeps, 'clock'> & { processes: ProcessTable },
 ): Promise<string[]> {
   const [{ stateDir, lane, screens }] = called;
   const phones = called.filter(({ screen }) => canPutAway(screen));
   const lost = await Promise.all(
-    phones.map(({ screen }) => lostSince({ ...deps, clock: systemClock }, stateDir, screen, lane.id).catch(() => null)),
+    phones.map(({ screen }) => lostSince({ ...deps, clock: systemClock }, stateDir, screen, lane.id, began).catch(() => null)),
   );
   return [...lost.filter(line => line !== null), ...idlePhoneLines({ stateDir, processes: deps.processes }, lane.id, screens)];
 }

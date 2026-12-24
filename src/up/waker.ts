@@ -1,4 +1,4 @@
-import { adbTools, type AdbTools } from '../devices/adb.ts';
+import { adbTools, markIn, type AdbTools } from '../devices/adb.ts';
 import { CLI, TOOL } from '../name.ts';
 import { NoSuchApp, type ProjectPlatform } from '../project/config.ts';
 import { identityOf } from '../processes.ts';
@@ -14,9 +14,10 @@ import { namedOption } from './aim.ts';
 import { hasCompany } from './apart.ts';
 import { goneFix } from './checked.ts';
 import type { EnvDeps } from './deps.ts';
-import { slimEmulator } from './emulator.ts';
+import { returningEmulator, slimEmulator } from './emulator.ts';
 import {
   changeUpRecord,
+  configOf,
   laneDir,
   ownPlatforms,
   readOnRecord,
@@ -25,13 +26,15 @@ import {
   wakeFolder,
   withoutPhone,
   type AppStamp,
+  type OnRecord,
+  type UpRecord,
 } from './lane-files.ts';
 import { firstLine } from './exec-devices.ts';
-import { deadHolder } from './park.ts';
+import { bootedNow, deadHolder } from './park.ts';
 import { slimDevice } from './simulator.ts';
 import { sideBySide } from './turns.ts';
-import { reconnectPhone, up, UP_WAIT_MS, type UpOptions, type UpResult } from './up.ts';
-import { untilStarted, watchReturned } from './returned.ts';
+import { configOfPhone, reconnectPhone, up, UP_WAIT_MS, type UpOptions, type UpResult } from './up.ts';
+import { markOn, untilStarted, watchReturned } from './returned.ts';
 import { upNamed } from './up-command.ts';
 import { laneOf, phoneCalled, settleWake, takeLane, type LaneEntry, type LaneWaker } from './wake.ts';
 
@@ -252,15 +255,42 @@ function withoutApp(lane: Lane, platform: ProjectPlatform, { problem, fix }: NoS
 const SCREEN_WAIT_MS = 5000;
 const SCREEN_POLL_MS = 250;
 
-/** Whether the emulator shows what it showed as it was put away: its snapshot may not have been saved, or not have loaded. */
+/** Whether the emulator shows what it showed as it was put away: the app may have ended since, or another be in front. */
 async function showsAgain({ clock }: EnvDeps, adb: AdbTools, { app, screen }: LanePark['restarts']): Promise<boolean> {
-  if (screen === undefined) return false;
   const until = clock.now() + SCREEN_WAIT_MS;
   for (;;) {
     if ((await adb.screen(app).catch(() => null)) === screen) return true;
     if (clock.now() >= until) return false;
     await clock.sleep(SCREEN_POLL_MS);
   }
+}
+
+/** Whether the phone of `row` has run all along, since the call that put it away ended before it had saved it. */
+export function stillRan({ devices }: EnvDeps, row: Lane | null, { restarts }: LanePark): boolean {
+  return restarts.device === null && row?.device != null && bootedNow(devices[row.device.platform], row.device.id) === true;
+}
+
+/** The mark a phone got as it was put away; null when nobody can say. */
+function markOf({ restarts, attempt }: LanePark): string | null {
+  if (restarts.device === null) return attempt;
+  return restarts.screen === undefined ? null : markIn(restarts.screen);
+}
+
+/**
+ * Why the emulator `row` has back did not start from what it saved as it was put away, by the mark in its memory; null when
+ * it did, or `ran` all along. Android has started by then.
+ */
+export async function startedAnew(deps: EnvDeps, row: Lane, park: LanePark, ran: boolean): Promise<string | null> {
+  const { device } = row;
+  if (ran || !device) return null;
+  const adb = adbTools(deps, device.serial ?? '');
+  const mark = markOf(park);
+  if (mark !== null && (await markOn(adb, deps.clock)) === mark) return null;
+  await untilStarted(adb, deps.clock);
+  if (park.restarts.device === null) return `putting it away was cut short before ${device.name} had saved it`;
+  return mark === null
+    ? 'what was on it could not be read as it was put away'
+    : `${device.name} did not start from what it had saved, or Android restarted right after`;
 }
 
 /**
@@ -287,29 +317,40 @@ function withOldCode(name: string, up: string): string {
   return `${name} is back on the screen it had, running the code it had then. Hot reload doesn't reach it any more, so an edit made since, or from now on, doesn't show: ${up} opens the app with the code as it is now, at its start`;
 }
 
+/** What a caller hears of a phone that only a claim gave the lane, when it came back without what was on it. */
+function asOthersLeftIt(name: string, why: string): string {
+  return `${name} is back, but not on the screen it was put away with, since ${why}. No up has run for it, so nothing was opened or cleared on it: it shows what was last done on that emulator, which another lane may have left. Look at the screen before you go on`;
+}
+
+/** What `up` recorded of the Android phone on row `id`; null when it never ran for it. */
+function recordOfPhone(state: string, id: string): UpRecord | OnRecord | null {
+  const record = readRowRecord(laneDir(state, id));
+  return record && ('name' in record || ownPlatforms(record).includes('android')) ? record : null;
+}
+
 /**
  * Brings back a phone that was put away by itself, on the lane's servers, which run already. When its emulator is still as
  * it was left, it goes on from the screen it had, once its app can reach the servers again: adb drops that way with the
- * link. In every other case `up` brings the phone up as it would any, and the caller hears what was lost.
+ * link. In every other case `up` brings the phone up as it would any, and the caller hears what was lost. A phone `up`
+ * never ran for is left as its emulator has it then, and the caller hears that.
  */
 async function bringBackPhone(deps: EnvDeps, row: Lane, park: LanePark, say: Say): Promise<void> {
   const state = stateDir(deps.env);
   const name = phoneCalled(state, row.id, park);
-  const record = readRowRecord(laneDir(state, row.id));
-  const { device } = park.restarts;
+  const record = recordOfPhone(state, row.id);
+  const config = record && configOfPhone(record);
+  const { deviceType, runtime } = park.restarts.device ?? {};
   const registry = openRegistry(deps);
   let back: Lane;
   let after: LanePark;
+  let ran: boolean;
   try {
-    const { platform = 'android', deviceType, runtime } = device ?? {};
-    const { prepare, stock, settle } = slimEmulator(deps.devices.android, serial => adbTools(deps, serial), { state });
-    const asBefore = async (lane: Lane) => {
-      await settle?.(lane);
-      return [];
-    };
+    ran = stillRan(deps, registry.rowOf(row), park);
+    const emulator = returningEmulator(deps.devices.android, serial => adbTools(deps, serial), { state, config, say });
     const { screen, notes } = await registry.addScreen(row, {
       name,
-      device: { platform, deviceType, runtime, prepare, stock, settle: asBefore, settlesData: record !== null },
+      device: { platform: 'android', deviceType, runtime, ...emulator, settlesData: true },
+      waitMs: UP_WAIT_MS,
       action: 'bring back',
     });
     for (const note of notes) deps.log(`${TOOL}: ${note}`);
@@ -318,32 +359,34 @@ async function bringBackPhone(deps: EnvDeps, row: Lane, park: LanePark, say: Say
   } finally {
     registry.close();
   }
-  let why = changedSince(after, back.device);
+  let why = changedSince(after, back.device) ?? (await startedAnew(deps, back, park, ran));
+  if (why === null && record && !config) why = `${configOf(record, 'android')} has no app for it any more`;
   if (why === null) {
     const bundled = record?.reversed && record.reversed.length > 0 ? await reconnectPhone(deps, back, record) : false;
-    if (device === null) return;
-    const adb = adbTools(deps, back.device?.serial ?? '');
-    if (await showsAgain(deps, adb, park.restarts)) {
-      watchReturned(state, back, await adb.marked(), deps.clock);
+    if (ran) return;
+    if (park.restarts.device === null || (await showsAgain(deps, adbTools(deps, back.device?.serial ?? ''), park.restarts))) {
+      watchReturned(state, back, markOf(park) ?? '', deps.clock);
       if (bundled) say(withOldCode(name, upNamed(state, laneOf(state, row), name)));
       return;
     }
-    why = `${device.name} did not start from what it had saved, or Android restarted right after`;
-    await untilStarted(adb, deps.clock);
+    why = 'its app ended as it came back, or something else is in front of it';
   }
-  if (record) await bringBackNamed(deps, laneOf(state, row), { id: row.id, name }, { waits: true, say });
-  say(notAsItWas(name, why));
+  if (record) await bringBackNamed(deps, laneOf(state, row), { id: row.id, name, platform: 'android' }, { waits: true, say });
+  say(record ? notAsItWas(name, why) : asOthersLeftIt(name, why));
 }
 
-/** Brings back one phone or browser beside a lane's own, which has the row `id`, on the lane's servers. */
+/**
+ * Brings back one phone or browser on the lane's servers: one beside the lane's own, which has the row `id`, or with a
+ * `platform` the lane's own of that.
+ */
 async function bringBackNamed(
   deps: EnvDeps,
   lane: Pick<Lane, 'id' | 'worktree'>,
-  { id, name }: { id: string; name: string },
+  { id, name, platform }: { id: string; name: string; platform?: ProjectPlatform },
   { waits, say, placed }: { waits: boolean; say: Say; placed?: () => void },
 ): Promise<void> {
   const state = stateDir(deps.env);
-  const folder = wakeFolder(state, readOnRecord(laneDir(state, id)) ? { ...lane, id } : lane);
+  const folder = wakeFolder(state, readOnRecord(laneDir(state, id)) ? { ...lane, id } : lane, platform);
   tellSignedOut(await up({ ...deps, cwd: folder }, { ...ofWake(folder, waits), on: name, placed }), say);
 }
 

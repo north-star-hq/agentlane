@@ -63,7 +63,7 @@ import { aimsOf, execCall, settledByOuter, type ExecCall } from './exec-aim.ts';
 import { byLine, forEachName, namedDeps, type Ended, type Output, type Together } from './exec-several.ts';
 import { browserVariablesFor, phoneVariables, withoutOuter } from './exec-tools.ts';
 import { insideBringUp, throughDoor, type Door, type LaneSeat } from './exec-up.ts';
-import { onlyPhone, takePhone } from './exec-phone.ts';
+import { takePhone } from './exec-phone.ts';
 import { noPhoneVariables } from './no-phone.ts';
 import { idlePhoneLines } from './phone-use.ts';
 import { insideRun, RUN_ENV, RunCheck, webUrlVariable } from './run-check.ts';
@@ -516,9 +516,8 @@ async function execute(
     oneCall(async () => {
       aimAtScreen({ stateDir: state, screens, screen });
       try {
-        const now = await awake(own, entered, screen, atEnd);
-        const from = now.own ? { ...entered, lane: now.row } : entered;
-        return await execFor(own, from, { screen: now, told: aims.told }, together);
+        const { screen: now, ...from } = await awake(own, entered, screen, atEnd);
+        return await execFor(own, { ...entered, ...from }, { screen: now, told: aims.told }, together);
       } catch (error) {
         if (!options.refused) throw error;
         return { code: await options.refused(error, own), command: null };
@@ -527,11 +526,10 @@ async function execute(
   const [first = null, ...others] = aims.screens;
   if (first === null) {
     aimOn(null, plain => upForRow(state, lane, 'phone', plain));
-    const only = inside ? null : onlyPhone(screens);
-    const taken = await takePhone(deps, state, lane, only, { what: commandWords(argv), log: tell });
-    atEnd.push(taken.done);
-    const from = { ...entered, lane: taken.lane, screens: only ? readScreens(state, lane.id) : screens };
-    return (await execFor(deps, from, { screen: null, told: false }, null)).code;
+    if (inside) return (await execFor(deps, entered, { screen: null, told: false }, null)).code;
+    const { done, ...from } = await takePhone(deps, state, lane, screens, null, { what: commandWords(argv), log: tell });
+    atEnd.push(done);
+    return (await execFor(deps, { ...entered, ...from }, { screen: null, told: false }, null)).code;
   }
   if (others.length > 0) {
     const stdout = options.stdout ?? (text => process.stdout.write(text));
@@ -578,27 +576,30 @@ function commandWords([command = '']: readonly string[]): string {
   return `exec -- ${path.basename(command)}`;
 }
 
-/** The phone or browser a command named, brought back when it was put away. */
+/**
+ * The phone or browser a command named, with its lane as it is then: brought back when it was put away or didn't come back
+ * in full, and waited for while another call still brings it up.
+ */
 async function awake(
   deps: EnvDeps,
-  { state, lane, inside, argv }: Entered,
+  { state, lane, screens, inside, argv }: Entered,
   screen: LaneScreen,
   atEnd: (() => Promise<void>)[],
-): Promise<LaneScreen> {
-  if (inside) return screen;
+): Promise<Pick<Entered, 'lane' | 'screens'> & { screen: LaneScreen }> {
+  if (inside) return { lane: screen.own ? screen.row : lane, screens, screen };
   const log = (line: string) => {
     deps.log(`${TOOL} exec: ${line}`);
   };
-  const taken = await takePhone(deps, state, lane, screen, { what: commandWords(argv), log });
-  atEnd.push(taken.done);
-  const { name } = screen;
-  const { row, park, own, state: left } = screenOnRow(readScreens(state, lane.id), screen) ?? screen;
-  if (!own && park !== null && left === 'put away') {
+  const { done, ...taken } = await takePhone(deps, state, lane, screens, screen, { what: commandWords(argv), log });
+  atEnd.push(done);
+  const { row, park, own } = screenOnRow(readScreens(state, lane.id), screen) ?? screen;
+  if (!own && park !== null) {
     await enterLane({ stateDir: state, processes: deps.processes, clock: deps.clock }, row, park, upWaker(deps), log);
   }
-  const now = screenOnRow(readScreens(state, lane.id), screen);
-  if (now?.state === 'running') return now;
-  throw new NotClaimed(`lane ${lane.id} no longer has ${name}`, addCommand(state, lane, name));
+  const after = readScreens(state, lane.id);
+  const now = screenOnRow(after, screen);
+  if (now?.state === 'running') return { lane: now.own ? now.row : taken.lane, screens: after, screen: now };
+  throw new NotClaimed(`lane ${lane.id} no longer has ${screen.name}`, addCommand(state, lane, screen.name));
 }
 
 /** Runs the command for one phone or browser of the lane, or for none when it named none. */

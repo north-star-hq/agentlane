@@ -31,6 +31,7 @@ import {
   writeExecutable,
 } from './maestro-env.ts';
 import { namesOf, NO_PHONE_PATTERN } from './no-phone.ts';
+import { usePhoneInShell } from './phone-use.ts';
 
 const DRIVER_CLI: Readonly<Record<BrowserDriverName, string>> = {
   playwright: 'playwright-cli',
@@ -99,6 +100,17 @@ interface Reached {
   name: string;
   /** The id Maestro and adb know it by. */
   id: string;
+  /** Shell that notes, for a program of that name, that it is at work on the phone. */
+  uses: (program: string) => string;
+}
+
+/** What `Reached.uses` is for the phone `name` on row `row`: nothing for an iPhone, which is never put away. */
+function usesOf(state: string, lane: string, { row, name, platform }: { row: string; name: string; platform: string }) {
+  if (platform !== 'android') return () => '';
+  return (program: string) => {
+    const leaving = `${TOOL}: ${name} of lane ${lane} is being put away; ${UNTOUCHED}`;
+    return usePhoneInShell(state, row, `${program} under exec`, refuses(shellQuote(leaving), [name]));
+  };
 }
 
 /** The `maestro` of a command that named none of the lane's phones: it runs with the id of one, and otherwise refuses. */
@@ -109,8 +121,8 @@ function openMaestro(
   reached: readonly (Reached & { shim: string; token: string })[],
 ): string {
   const cases = reached.map(
-    ({ id, shim, token }) =>
-      `  ${shellQuote(id)}) ${RUNNER_TOKEN_ENV}=${shellQuote(token)}; export ${RUNNER_TOKEN_ENV}; exec ${shellQuote(shim)} "$@" ;;\n`,
+    ({ id, shim, token, uses }) =>
+      `  ${shellQuote(id)}) ${uses('maestro')}${RUNNER_TOKEN_ENV}=${shellQuote(token)}; export ${RUNNER_TOKEN_ENV}; exec ${shellQuote(shim)} "$@" ;;\n`,
   );
   const ids = reached.map(({ name, id }) => [name, id] as const);
   const names = namesOf(phones);
@@ -128,12 +140,12 @@ ${refuses(needsName('maestro', lane, phones), names)}`;
 function openAdb(lane: string, adb: string | null, phones: readonly LaneScreen[], reached: readonly Reached[]): string {
   const real =
     adb === null ? `echo '${TOOL}: no Android SDK was found, so there is no adb' >&2; exit 1` : `exec ${shellQuote(adb)} "$@"`;
-  const held = reached.map(({ id }) => shellQuote(id)).join('|');
+  const held = reached.map(({ id, uses }) => `  ${shellQuote(id)}) ${uses('adb')}${real} ;;\n`).join('');
   const names = namesOf(phones.filter(s => s.platform === 'android'));
   return `#!/bin/sh
 # ${TOOL}: adb, for a command that named none of the phones of lane ${lane}.
 ${READ_ADB_ARGUMENTS}case "$sub" in ''|${ADB_WITHOUT_PHONE.join('|')}) ${real} ;; esac
-${held === '' ? '' : `case "$named" in ${held}) ${real} ;; esac\n`}if [ -n "$named" ]; then
+${held === '' ? '' : `case "$named" in\n${held}esac\n`}if [ -n "$named" ]; then
   ${refuses(
     notHeld(
       'adb',
@@ -205,12 +217,13 @@ async function openPhoneVariables(
   const android = openPhones.filter(s => s.platform === 'android');
   const sdk = android.length > 0 ? findAndroidSdk(deps.env) : null;
   fs.mkdirSync(bin, { recursive: true, mode: 0o700 });
+  const state = stateDir(deps.env);
   const reached = kept.flatMap(phone => {
-    const device = phone.row.device;
-    const id = device?.platform === 'android' ? device.serial : device?.id;
-    return device && phone.name !== null && typeof id === 'string'
-      ? [{ phone, id, name: phone.name, platform: device.platform }]
-      : [];
+    const { row, name } = phone;
+    const id = row.device?.platform === 'android' ? row.device.serial : row.device?.id;
+    if (!row.device || name === null || typeof id !== 'string') return [];
+    const { platform } = row.device;
+    return [{ phone, id, name, platform, uses: usesOf(state, lane.id, { row: row.id, name, platform }) }];
   });
   const adb = openAdb(
     lane.id,
@@ -226,12 +239,11 @@ async function openPhoneVariables(
     return { PATH: [bin, ...tools, base].join(path.delimiter) };
   }
   const { maestro, javaHome } = await maestroBuild(deps);
-  const state = stateDir(deps.env);
   const bound = await Promise.all(
-    reached.map(async ({ phone: { row, dir }, id, name }) => {
+    reached.map(async ({ phone: { row, dir }, id, name, uses }) => {
       const own = `${bin}-${row.id}`;
       await maestroVariables(deps, config, { ...row, id: lane.id }, { row, dir, bin: own, evidence, on: names ? name : null });
-      return { name, id, shim: path.join(own, 'maestro'), token: runnerToken(state, row) };
+      return { name, id, uses, shim: path.join(own, 'maestro'), token: runnerToken(state, row) };
     }),
   );
   writeExecutable(path.join(bin, 'maestro'), openMaestro(lane.id, maestro, openPhones, bound), 0o700);
