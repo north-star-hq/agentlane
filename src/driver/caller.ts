@@ -235,9 +235,13 @@ export interface Waking {
 /**
  * Brings back what a call needs, once `resolveCallerLane` has recorded the call: the lane itself when it is parked,
  * since every phone and browser uses its servers, then the phone or browser when that was put away. The others stay as
- * they are.
+ * they are. What the call prints is aimed at it as `aim` says.
  */
-export async function enterCallerLane(called: CallerLane, { processes, wake, log, say = log }: Waking): Promise<CallerLane> {
+export async function enterCallerLane(
+  called: CallerLane,
+  { processes, wake, log, say = log }: Waking,
+  aim: (entered: CallerLane) => void = aimAtScreen,
+): Promise<CallerLane> {
   const { stateDir } = called;
   const enter = (row: Lane, park: LanePark | null) => enterLane({ stateDir, processes }, row, park, wake, log, say);
   const lane = await enter(called.lane, called.park);
@@ -247,7 +251,7 @@ export async function enterCallerLane(called: CallerLane, { processes, wake, log
     if (other && called.named) throw noLongerHas(called);
     const now = { ...screen, ...(other ? { name: back, platform: back } : {}), row, state: 'running', park: null } as const;
     const entered = { ...called, lane, park: null, screen: now };
-    aimAtScreen(entered);
+    aim(entered);
     return entered;
   };
   if (called.screen.own) return running(called.screen, lane);
@@ -271,12 +275,15 @@ export async function onEach<T>(
     const { processes, wake, log, say = log } = waking;
     await enterLane({ stateDir: parked.stateDir, processes }, parked.lane, parked.park, wake, log, say);
   }
+  const byName = (one: CallerLane) => {
+    aimAtScreen(one, one.screen.name);
+  };
   return Promise.all(
     called.map(one =>
       oneCall(async () => {
-        aimAtScreen(one, one.screen.name);
+        byName(one);
         try {
-          return await work(waking ? await enterCallerLane(one, waking) : one);
+          return await work(waking ? await enterCallerLane(one, waking, byName) : one);
         } catch (error) {
           return failed(error);
         }
