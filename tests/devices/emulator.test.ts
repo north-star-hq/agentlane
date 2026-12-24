@@ -582,7 +582,12 @@ test('an emulator that answers but never boots with less memory fails its claim,
   assert.match(told.join('\n'), /^emulator \S+ had not booted 3\d\d s after it started\. .*started again without it and with/);
   assert.deepEqual(e.starts(), [light(name, 5584), plain(name, 5584)]);
   assert.equal(alive(e.pids()[0] ?? 0), false);
-  assert.match(e.startsWithout() ?? '', /did not finish booting as emulator-5584 within 3\d\d s$/, 'the first failure stands');
+  assert.match(told.join('\n'), /can lose its adb connection under load\. /);
+  assert.match(
+    e.startsWithout() ?? '',
+    /adb connection .* until .*did not finish booting as emulator-5584 within 3\d\d s$/,
+    'the first failure stands',
+  );
 });
 
 test('an emulator that booted after its claim gave up on it is kept by the next claim', async t => {

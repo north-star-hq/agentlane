@@ -20,7 +20,7 @@ On a Mac, agentlane starts emulators with settings of its own:
 
 - **They draw on the Mac's GPU**, with the Android emulator's own `-gpu host`, since an emulator with no window otherwise draws on the processor.
 - **They have [less memory](#lighter-emulators)** than the emulator would choose.
-- **They send data over `adb` in packets of 16 KB**, where Android's own are 64 KB. This keeps the emulator connected while Maestro reads the screen or `adb pull` copies a large file. For each large packet Android needs a bigger piece of free memory, and when it finds none it drops the connection, so a flow fails halfway. This setting comes with the other two: an emulator that starts with neither of them is left as the Android emulator makes it.
+- **They send data over `adb` in packets of 16 KB**, where Android's own are 64 KB. This keeps the emulator connected while Maestro reads the screen or `adb pull` copies a large file. For each large packet Android needs a bigger piece of free memory, and when it finds none it drops the connection, so a flow fails halfway. This setting comes with the other two: an emulator that starts with neither of them is left as the Android emulator makes it, and can lose its connection under load.
 
 An emulator that is already running when you update agentlane gets these settings the next time it starts.
 
@@ -30,7 +30,7 @@ Emulators on that Mac then start without the setting that failed until you updat
 
 A claim says so when its emulator hasn't booted after 30 seconds.
 
-An emulator can't load a snapshot saved with another amount of memory. And Android goes on from a snapshot with the packets it had when that was saved, so agentlane skips one saved by a version that didn't set them. The first start of each pool emulator after you update agentlane is therefore a cold one, and so are starts where projects on different settings take turns with one emulator: one on agentlane 0.8.0 or older and one on a newer version, or one that keeps [everything on](#lighter-emulators) and one that doesn't. Such a start took 14 to 24 s here, against 6 to 7 s from a snapshot, which the emulator goes back to from the next start on. Update agentlane in every project on the Mac to avoid taking turns with an older version.
+An emulator can't load a snapshot saved with another amount of memory. And Android goes on from a snapshot with the packets it had when that was saved, so agentlane skips one saved by a version that didn't set them. The first start of each pool emulator after you update agentlane is therefore a cold one, and so are starts where projects on different settings take turns with one emulator: one on agentlane 0.8.0 or older and one on a newer version, or one that keeps [everything on](#lighter-emulators) and one that doesn't. Such a start took 14 to 24 s here, against 6 to 7 s from a snapshot. Later starts with the same settings use the snapshot again. Update agentlane in every project on the Mac to avoid taking turns with an older version.
 
 ## How a new simulator starts fast
 
@@ -318,7 +318,7 @@ exec maestro --udid "$device" test "$@"
 
 On an Android lane each shard gets an emulator's adb serial, which Maestro takes with `--udid`. Under `exec` on an Android lane, and in its `signin` hook, `adb` is the SDK's. There, and in the lane's other hooks and its services, `ANDROID_SERIAL` names the lane's own emulator, so `adb` with no `-s` and Gradle's connected tests use that one. In a lane with several phones that holds for `exec --on` with the emulator's name. A shard that runs Gradle's connected tests sets `ANDROID_SERIAL` to its own serial, and Gradle installs the app and runs them on that emulator alone.
 
-On Android, a flow's `launchApp` with no `permissions:` makes Maestro copy the whole app from the emulator to the Mac. A busy emulator, such as one just booted for a borrow, sometimes drops that connection, and the flow fails with `device offline`. The reset also drops that emulator's `adb reverse` rules, so its later flows can't reach the lane's servers either. `exec` puts the rules back on the lane's own emulator when the command ends, and a borrowed one goes back to the pool without them. Give `launchApp` the permissions the app needs, such as `permissions: { notifications: allow }`.
+On Android, a flow's `launchApp` with no `permissions:` makes Maestro copy the whole app from the emulator to the Mac. A busy emulator, such as one just booted for a borrow, sometimes drops that connection, and the flow fails with `device offline`. On a Mac the [smaller packets](#the-pool) agentlane sets take away the cause we know of. The reset also drops that emulator's `adb reverse` rules, so its later flows can't reach the lane's servers either. `exec` puts the rules back on the lane's own emulator when the command ends, and a borrowed one goes back to the pool without them. Give `launchApp` the permissions the app needs, such as `permissions: { notifications: allow }`.
 
 With the pool full, the same script gets one id, the lane's own, and runs every test there as one shard. A script that counts the ids should run the whole suite on that one device, as it would without `--devices`. It should not switch on its test tool's own parallel mode there instead.
 
