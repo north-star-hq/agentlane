@@ -75,9 +75,14 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
                                      web, an app of the config's apps, or a name of your own with
                                      --platform, as in up --platform ios --on tablet. The lane's
                                      others stay as they are; release --on <name> gives one back
-               --signin              run the signin hook on a second browser for the same website,
-                                     which otherwise starts signed out, for another user. The
-                                     hook sees its name in ${ON_ENV}
+               --device-type <name>  the phone or tablet to make, such as 'iPhone SE (3rd generation)' or
+                                     small_phone; ${TOOL} device types lists the names. A phone
+                                     keeps its type for as long as the lane has its name. Default: what
+                                     app.device in the config asks for
+               --signin              run the signin hook on a second phone for the same app and
+                                     platform, or a second browser for the same website, which
+                                     otherwise start signed out, for another user. The hook sees
+                                     its name in ${ON_ENV}
                --no-app              bring up the project's data alone, for commands that need
                                      only its resources (tests, say): preflight, setup, the shared
                                      services the resources need, and the resources. No device,
@@ -265,6 +270,7 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
       worktree: { type: 'string' },
       platform: { type: 'string' },
       on: { type: 'string' },
+      'device-type': { type: 'string' },
       signin: { type: 'boolean', default: false },
       json: { type: 'boolean', default: false },
     },
@@ -275,6 +281,7 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
     excludedByNoApp([
       ['--platform', platform !== undefined],
       ['--on', values.on !== undefined],
+      ['--device-type', values['device-type'] !== undefined],
       ['--signin', values.signin],
       ['--no-cache', values['no-cache']],
       ['--refresh-cache', values['refresh-cache']],
@@ -282,7 +289,15 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
     ]);
   }
   if (values.worktree !== undefined) resolveFolder(values.worktree);
+  const type = values['device-type'];
+  if (type !== undefined && new Set(targets.map(t => t.platform)).size > 1) {
+    throw new UsageError(
+      `--device-type ${type} is for phones of one platform, and --platform ${values.platform ?? ''} asks for several`,
+      `bring up each by itself, as in ${CLI} up --platform ${platform ?? ''} --device-type ${shellQuote(type)}`,
+    );
+  }
   const options = {
+    deviceType: type,
     signin: values.signin,
     setup: !values['no-setup'],
     cacheMode: cacheMode(values['no-cache'], values['refresh-cache']),

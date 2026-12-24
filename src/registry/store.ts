@@ -175,6 +175,10 @@ CREATE TABLE IF NOT EXISTS lane_screens (
   UNIQUE (lane_id, name),
   CHECK (claim_id != lane_id)
 ) STRICT;
+CREATE TABLE IF NOT EXISTS device_hands (
+  device_id TEXT PRIMARY KEY,
+  hands INTEGER NOT NULL
+) STRICT;
 `;
 
 const ROWS_OF = (lane: string) => `(SELECT claim_id FROM lane_screens WHERE lane_id = ${lane})`;
@@ -184,11 +188,15 @@ const HOLD_ROWS = `BEGIN
   INSERT INTO holds (claim_id, owner_key, reason, since, until)
     SELECT id, owner_key, NEW.reason, NEW.since, NEW.until FROM claims WHERE id IN ${ROWS_OF('NEW.claim_id')};
 END`;
+const HANDED_OUT = `BEGIN
+  INSERT INTO device_hands (device_id, hands) VALUES (NEW.device_id, 1) ON CONFLICT (device_id) DO UPDATE SET hands = hands + 1;
+END`;
 
 /**
  * What keeps the rows of a lane's further phones and browsers in step with the lane's own: its last use, its owner, its
- * hold, and an owner found again. The registry does it itself, so it holds for a write by agentlane 0.8.0 or earlier
- * too, which knows only the lane's own row and judges every row by itself.
+ * hold, and an owner found again; and what counts how often the pool has handed each device out. The registry does it
+ * itself, so it holds for a write by agentlane 0.8.0 or earlier too, which knows only the lane's own row and judges every
+ * row by itself.
  */
 const ADDED_TRIGGERS: Readonly<Record<string, string>> = {
   lane_screens_use: `AFTER UPDATE OF last_used_at ON claims WHEN ${HAS_ROWS('NEW.id')}
@@ -219,6 +227,9 @@ const ADDED_TRIGGERS: Readonly<Record<string, string>> = {
     BEGIN DELETE FROM holds WHERE claim_id IN ${ROWS_OF('OLD.claim_id')}; END`,
   lane_screens_owner_back: `AFTER DELETE ON owner_checks WHEN EXISTS (SELECT 1 FROM claims WHERE id = OLD.claim_id)
     BEGIN DELETE FROM owner_checks WHERE claim_id IN ${ROWS_OF('OLD.claim_id')}; END`,
+  device_hands_claim: `AFTER UPDATE OF claim_id ON devices
+    WHEN NEW.device_id IS NOT NULL AND NEW.claim_id IS NOT NULL AND NEW.claim_id IS NOT OLD.claim_id ${HANDED_OUT}`,
+  device_hands_borrow: `AFTER INSERT ON device_leases WHEN NEW.work = 'borrow' ${HANDED_OUT}`,
 };
 const ADDED_TABLES = [
   'resources',
@@ -234,6 +245,7 @@ const ADDED_TABLES = [
   'device_templates',
   'lane_starts',
   'lane_screens',
+  'device_hands',
 ];
 const ADDED_COLUMNS: readonly { table: string; column: string; sql: string }[] = [
   { table: 'resources', column: 'repository', sql: 'ALTER TABLE resources ADD COLUMN repository TEXT' },

@@ -68,7 +68,27 @@ By default, an iOS lane gets the newest installed iOS runtime and the newest iPh
 npx agentlane claim --platform android --device-type pixel_8 --strict --boot
 ```
 
-A lane can have [a phone of each platform](up.md#a-second-phone-in-the-same-lane), or more, on the same servers and data. Each takes a place in the pool and counts for the memory budget. To split one test suite over several devices while it runs, [borrow them for that command](#more-devices-for-one-command) instead.
+`up` takes a type too, for [a second phone of another size](#two-phones-of-one-platform) or for a lane's first. `npx agentlane device types` lists the names there are, for simulators and emulators, and `--platform ios` or `--platform android` lists one of them. A name this machine can't make is refused with that list, and nothing is changed.
+
+## Two phones of one platform
+
+To check a layout on a small and a large phone, or have two people use the app together, add a second phone under a name of your own:
+
+```sh
+npx agentlane up                                                                             # the project's usual iPhone, called ios
+npx agentlane up --platform ios --on small --device-type 'iPhone SE (3rd generation)'       # a small one beside it
+npx agentlane look --on small
+npx agentlane release --on small                                                             # gives it back
+```
+
+- **Its type.** `--device-type` gives exactly that type or none: a full pool replaces a free device of another type, as with `strict`, and never hands you another model. Without it, the second phone is what the project's config asks for. A name keeps its phone's type, so `up --on small` brings a small one back, also after the lane was parked or when that simulator is gone. Asking for another type under the same name is refused. `release --on small` frees the name.
+- **Signed out.** A second phone for the same app and platform starts signed out, and the end of `up` says so. Most `signin` hooks know one test user, who would then be on both phones. Sign in by hand, or run `up --on small --signin`: the hook gets the phone's name as [`AGENTLANE_ON`](environment.md#only-in-some-commands), so it can pick another user, and from then on it runs for that phone on every `up`. `device reset-app --on small` leaves a phone that starts signed out signed out.
+- **Its data.** Before it installs the app there, `up` removes what an earlier use left on that phone: the app with its data and, on a simulator, the defaults written for it with `simctl spawn` and the whole keychain. A sign-in made there by hand stays until you give the phone back, also when the lane was parked. If another lane used that device meanwhile, or the phone comes back on another one, its data is gone, and the call that brings it back says so. Cookies in Safari or Chrome are not removed, so a sign-in page the app opens in the browser may still know somebody.
+- **One build.** Both phones get the same build. Without a [build cache](build-cache.md), `up` installs what the lane's other phone runs when nothing git tracks or would track has changed since, and the build hook doesn't run again. Files git ignores, such as `.env`, aren't looked at: `--no-cache` builds anyway.
+
+A platform's name stands for the only phone of that platform, whatever that one is called. With two, it stands for the one called that, such as `ios`. When neither is, commands refuse it and list the names.
+
+Each emulator has a console and adb port pair, and so an adb serial, of its own. A lane can have [a phone of each platform](up.md#a-second-phone-in-the-same-lane), or more, on the same servers and data. Each takes a place in the pool and counts for the memory budget. To split one test suite over several devices while it runs, [borrow them for that command](#more-devices-for-one-command) instead.
 
 ## Background services
 

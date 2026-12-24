@@ -56,6 +56,8 @@ export interface SimTools {
   readAppDefault(udid: string, bundleId: string, key: string): Promise<string | undefined>;
   writeAppDefault(udid: string, bundleId: string, key: string, value: string): Promise<void>;
   deleteAppDefault(udid: string, bundleId: string, key: string): Promise<void>;
+  /** Deletes every default written for the app from outside it, as `defaults write` in the simulator does; removing the app leaves them. */
+  deleteAppDefaults(udid: string, bundleId: string): Promise<void>;
 
   readPlistString(file: string, key: string): Promise<string | undefined>;
   writePlistString(file: string, key: string, value: string): Promise<void>;
