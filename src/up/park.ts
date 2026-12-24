@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { hasBrowser, stopLaneBrowser } from '../browser/lane-browser.ts';
+import { hasBrowser, namedLines, stopLaneBrowser } from '../browser/lane-browser.ts';
 import { realBrowserTools, type BrowserTools } from '../browser/tools.ts';
 import type { Clock } from '../clock.ts';
 import type { AdbFactory } from '../devices/adb.ts';
@@ -19,7 +19,7 @@ import type { Lane } from '../registry/types.ts';
 import { describeStop, judgeLeader, stopService } from '../services/services.ts';
 import type { ServiceSystem } from '../services/system.ts';
 import { stopExpoBuild } from './expo-build.ts';
-import { laneDir, readUpRecord } from './lane-files.ts';
+import { laneDir, readRowRecord } from './lane-files.ts';
 import { leftServers } from './lane-services.ts';
 import { browserControl, clearDeviceState } from './release.ts';
 
@@ -42,7 +42,15 @@ export interface ParkDeps {
 }
 
 export type ParkOutcome =
-  | { kind: 'parked'; lane: string; restarts: ParkRestarts; notes: string[]; problems: string[] }
+  | {
+      kind: 'parked';
+      lane: string;
+      restarts: ParkRestarts;
+      notes: string[];
+      problems: string[];
+      /** The names of the phones and browsers beside its own that this put away; absent when it has none. */
+      beside?: string[];
+    }
   | { kind: 'left'; lane: string; reason: string };
 
 export function attemptId(): string {
@@ -84,7 +92,7 @@ function restartsOf(deps: ParkDeps, registry: Registry, lane: Lane): ParkRestart
     services: lane.processes.map(p => p.service),
     shared: registry.needsOf(lane.id),
     browser: lane.browser?.driver ?? null,
-    app: readUpRecord(laneDir(registry.dir, lane.id))?.bundleId ?? null,
+    app: readRowRecord(laneDir(registry.dir, lane.id))?.bundleId ?? null,
   };
 }
 
@@ -128,7 +136,7 @@ async function stopEverything(deps: ParkDeps, registry: Registry, dir: string, l
     { env: deps.env, sim: deps.sim ?? null, ...(deps.adb ? { adb: deps.adb } : {}) },
     dir,
     lane,
-    readUpRecord(laneDir(dir, lane.id)),
+    readRowRecord(laneDir(dir, lane.id)),
     into,
   );
   return problems;
@@ -138,9 +146,46 @@ async function stopEverything(deps: ParkDeps, registry: Registry, dir: string, l
  * Parks a lane its owner left unused since `idleSince`, or whose owner a check found gone: stops its driver, browser,
  * recordings and services, clears what `up` left on its device, then frees the device, which goes back to the pool
  * once it is shut down. Its ports, resources and record stay, and the lane is recorded as parked with what its next
- * call restarts. A call that lands meanwhile keeps an idle lane awake.
+ * call restarts. Every phone and browser beside its own is put away first, the same way. A call that lands meanwhile, on
+ * any of them, keeps an idle lane awake.
  */
 export async function parkLane(
+  deps: ParkDeps,
+  registry: Registry,
+  candidate: Pick<ParkCandidate, 'ref' | 'park'>,
+  idleSince: number | 'owner-gone',
+): Promise<ParkOutcome> {
+  const lane = candidate.ref.id;
+  const beside: string[] = [];
+  const notes: string[] = [];
+  const problems: string[] = [];
+  const failures: unknown[] = [];
+  for (const row of registry.besideOf(lane)) {
+    if (row.park?.state === 'parked' && !row.running) continue;
+    try {
+      const outcome = await parkRow(deps, registry, row, idleSince);
+      if (outcome.kind === 'left') return { kind: 'left', lane, reason: `${row.name}: ${outcome.reason}` };
+      const done = namedLines(row.name, lane, row.ref.id, outcome);
+      beside.push(row.name);
+      notes.push(...done.notes);
+      problems.push(...done.problems);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  const own = registry.rowOf(candidate.ref);
+  const isParked = candidate.park?.state === 'parked' && own !== null && own.device === null && own.processes.length === 0;
+  const outcome: ParkOutcome =
+    isParked && candidate.park
+      ? { kind: 'parked', lane, restarts: candidate.park.restarts, notes: [], problems: [] }
+      : await parkRow(deps, registry, candidate, idleSince);
+  if (failures.length > 0) throw failures[0];
+  if (outcome.kind === 'left' || beside.length === 0) return outcome;
+  return { ...outcome, notes: [...notes, ...outcome.notes], problems: [...problems, ...outcome.problems], beside };
+}
+
+/** Parks one row of a lane: its own, or a phone or browser beside it. */
+async function parkRow(
   deps: ParkDeps,
   registry: Registry,
   candidate: Pick<ParkCandidate, 'ref' | 'park'>,

@@ -11,6 +11,7 @@ import { commandIn } from '../printed.ts';
 import type { LaunchMode, ProjectPlatform } from '../project/config.ts';
 import type { ProcessIdentity } from '../processes.ts';
 import { lanesRoot } from '../registry/paths.ts';
+import { notedTie } from '../registry/screens.ts';
 import type { ServiceSystem } from '../services/system.ts';
 import { HISTORY_KEEP_MS } from '../registry/registry.ts';
 
@@ -29,6 +30,11 @@ export interface UpRecord {
   platform: ProjectPlatform | null;
   /** Every platform `up` brought this lane up for: a lane can hold a device and a browser at once, or neither. */
   platforms?: ProjectPlatform[];
+  /**
+   * Those of `platforms` whose phone or browser was given back with `release --on` since: their services still run for the
+   * lane, and what brings a parked lane back starts those again without a phone or browser.
+   */
+  released?: ProjectPlatform[];
   /** The mobile app's; null for a web lane. */
   bundleId: string | null;
   launch: LaunchMode | null;
@@ -60,6 +66,19 @@ export interface Unready {
   by?: ProcessIdentity;
 }
 
+/**
+ * What `up` records of a phone or browser beside the lane's own, in the folder of its row, as `UpRecord` does for the
+ * lane's: `lane` is the lane's id and `platform` this one's platform. It is never in an `up.json`: agentlane 0.8.0 and
+ * earlier end such a row as a lane, and run the project's teardown hook for a lane with an `up.json`.
+ */
+export interface OnRecord extends Omit<UpRecord, 'unwritten' | 'platforms' | 'released'> {
+  /** The name `--on` takes. */
+  name: string;
+  platform: ProjectPlatform;
+  /** Which app of the project's `apps` runs there; null for the project's one app. */
+  appName: string | null;
+}
+
 function sameProcess(a: ProcessIdentity, b: ProcessIdentity): boolean {
   return a.pid === b.pid && a.start === b.start;
 }
@@ -86,18 +105,18 @@ export function upEnded(
   ready: boolean,
   now: number,
 ): void {
-  const record = readUpRecord(dir);
+  const record = readRowRecord(dir);
   if (!record) return;
   const unready = record.unready ?? [];
   const entry = unready.find(u => u.platform === platform);
   if (entry?.by && !(by && sameProcess(entry.by, by))) return;
   if (ready ? entry === undefined : entry !== undefined && entry.by === undefined) return;
   const others = unready.filter(u => u.platform !== platform);
-  const next: UpRecord = { ...record, updatedAt: now };
+  const next = { ...record, updatedAt: now };
   const kept = ready ? others : [...others, { platform }];
   if (kept.length > 0) next.unready = kept;
   else delete next.unready;
-  writeUpRecord(dir, next);
+  writeRowRecord(dir, next);
 }
 
 /**
@@ -227,13 +246,31 @@ function recordFile(dir: string): string {
   return path.join(dir, 'up.json');
 }
 
-export function readUpRecord(dir: string): UpRecord | null {
+function onRecordFile(dir: string): string {
+  return path.join(dir, 'on.json');
+}
+
+function readRecord(file: string): UpRecord | OnRecord | null {
   try {
-    const raw = JSON.parse(fs.readFileSync(recordFile(dir), 'utf8')) as Partial<UpRecord>;
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<UpRecord>;
     return raw.version === 1 ? (raw as UpRecord) : null;
   } catch {
     return null;
   }
+}
+
+export function readUpRecord(dir: string): UpRecord | null {
+  return readRecord(recordFile(dir));
+}
+
+/** What `up` recorded of the phone or browser whose row has this folder; null for a lane's own row. */
+export function readOnRecord(dir: string): OnRecord | null {
+  return readRecord(onRecordFile(dir)) as OnRecord | null;
+}
+
+/** What `up` recorded for the row of this folder, a lane's own or one beside it. */
+export function readRowRecord(dir: string): UpRecord | OnRecord | null {
+  return readUpRecord(dir) ?? readOnRecord(dir);
 }
 
 /** Every platform `up` brought the lane up for; none for a lane with the project's data only, or one `up` never ran for. */
@@ -263,12 +300,48 @@ export function wakeFolder(stateDir: string, lane: { id: string; worktree: strin
   return folder !== null && fs.existsSync(folder) ? folder : lane.worktree;
 }
 
-export function writeUpRecord(dir: string, record: UpRecord): void {
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = recordFile(dir);
+function writeRecord(file: string, record: UpRecord | OnRecord): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${String(process.pid)}.tmp`;
   fs.writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`);
   fs.renameSync(tmp, file);
+}
+
+export function writeUpRecord(dir: string, record: UpRecord): void {
+  writeRecord(recordFile(dir), record);
+}
+
+export function writeOnRecord(dir: string, record: OnRecord): void {
+  writeRecord(onRecordFile(dir), record);
+}
+
+function writeRowRecord(dir: string, record: UpRecord | OnRecord): void {
+  if ('name' in record) writeOnRecord(dir, record);
+  else writeUpRecord(dir, record);
+}
+
+/**
+ * Notes that the lane's own phone or browser of `platform` was given back while the lane stays up: what `up` recorded of
+ * the app on that phone goes, and `platform` counts as not up, so what needs it brings it up again.
+ */
+export function noteGivenBack(dir: string, platform: ProjectPlatform, now: number): void {
+  const record = readUpRecord(dir);
+  if (!record || !upPlatforms(record).includes(platform)) return;
+  const next: UpRecord = {
+    ...record,
+    released: [...new Set([...(record.released ?? []), platform])],
+    unready: [...(record.unready ?? []).filter(u => u.platform !== platform), { platform }],
+    updatedAt: now,
+  };
+  if (platform !== 'web') {
+    Object.assign(next, { bundleId: null, launch: null, pinned: false });
+    delete next.reversed;
+    delete next.installed;
+    delete next.app;
+    delete next.appStamp;
+    delete next.appNotFound;
+  }
+  writeUpRecord(dir, next);
 }
 
 /** The ids of the lane folders in the state folder, of lanes running and ended. */
@@ -299,8 +372,9 @@ export function pruneLaneDirs(stateDir: string, liveIds: ReadonlySet<string>, no
 }
 
 /**
- * Prunes everything kept per ended lane (its lane folder and its driver files) after the registry's 7 days, and the
- * links to its Maestro runs that the lane's maestro made where Maestro writes them.
+ * Prunes everything kept per ended lane (its lane folder and its driver files, and those of the phones and browsers beside
+ * its own) after the registry's 7 days, and the links to its Maestro runs that the lane's maestro made where Maestro
+ * writes them. Returns the lanes.
  */
 export function pruneEndedLaneFiles(
   stateDir: string,
@@ -308,10 +382,8 @@ export function pruneEndedLaneFiles(
   now: number,
   env: NodeJS.ProcessEnv,
 ): string[] {
-  const removed = new Set([
-    ...pruneLaneDirs(stateDir, liveIds, now),
-    ...pruneDriverFiles(stateDir, liveIds, now, LANE_FILES_KEEP_MS),
-  ]);
+  const lanes = new Map(laneFolderIds(stateDir).map(id => [id, notedTie(stateDir, id)?.lane ?? id]));
+  const removed = [...pruneLaneDirs(stateDir, liveIds, now), ...pruneDriverFiles(stateDir, liveIds, now, LANE_FILES_KEEP_MS)];
   sweepMaestroRunLinks(env, lanesRoot(stateDir));
-  return [...removed];
+  return [...new Set(removed.map(id => lanes.get(id) ?? id))];
 }

@@ -325,14 +325,15 @@ export function keepRunFailure(
   return dir;
 }
 
-/** Ends the lane's recordings at its release so each file is complete; the files stay with the evidence. */
+/** Ends the lane's recordings of `targets` at its release so each file is complete; the files stay with the evidence. */
 export async function stopRecordings(
   ctx: Pick<EvidenceContext, 'stateDir' | 'lane' | 'env' | 'clock' | 'system'>,
   control: BrowserControl | null,
+  targets: readonly EvidenceTarget[] = ['browser', 'device'],
 ): Promise<{ notes: string[]; problems: string[] }> {
   const evidence = laneEvidence(ctx.stateDir, ctx.lane.id);
   const result = { notes: [] as string[], problems: [] as string[] };
-  const browser = readInProgress(evidence, 'video', 'browser');
+  const browser = targets.includes('browser') ? readInProgress(evidence, 'video', 'browser') : null;
   if (browser) {
     try {
       if (control) await control.videoStop();
@@ -342,7 +343,7 @@ export async function stopRecordings(
     }
     clearInProgress(evidence, 'video', 'browser');
   }
-  const device = readInProgress(evidence, 'video', 'device');
+  const device = targets.includes('device') ? readInProgress(evidence, 'video', 'device') : null;
   if (device) {
     let adb: string | undefined;
     try {
@@ -355,7 +356,6 @@ export async function stopRecordings(
     result.problems.push(...stopped.problems.map(p => `device recording: ${p}`));
     clearInProgress(evidence, 'video', 'device');
   }
-  clearInProgress(evidence, 'trace', 'browser');
-  clearInProgress(evidence, 'trace', 'device');
+  for (const target of targets) clearInProgress(evidence, 'trace', target);
   return result;
 }

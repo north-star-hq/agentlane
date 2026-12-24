@@ -72,6 +72,29 @@ export function endedFromHistory(row: Row): EndedLane {
   };
 }
 
+/**
+ * The owner key of a row beside a lane's own: the lane's key, `#` and the name `--on` takes. A `~` and the row's id follow
+ * once a newer lane of the same owner and folder has taken that name.
+ */
+const BESIDE_KEY = /^.*#[a-z][a-z0-9-]*(?:~[0-9a-f]{8})?$/s;
+/** `BESIDE_KEY` for SQL, near enough: no owner key of a lane has a `#` before a letter. */
+export const BESIDE_KEY_GLOB = '*#[a-z]*';
+
+export function besideKey(laneKey: string, name: string): string {
+  return `${laneKey}#${name}`;
+}
+
+/** Whether `row` stands beside a lane's own, as its owner key says. */
+export function isBeside(row: Row): boolean {
+  return BESIDE_KEY.test(text(row, 'owner_key'));
+}
+
+/** The row of the lane that `row` stands beside; undefined for a lane's own row, and for one whose lane has ended. */
+export function laneBeside(db: DatabaseSync, row: Row): Row | undefined {
+  if (!isBeside(row)) return undefined;
+  return db.prepare('SELECT c.* FROM lane_screens s JOIN claims c ON c.id = s.lane_id WHERE s.claim_id = ?').get(text(row, 'id'));
+}
+
 export function loadLane(db: DatabaseSync, id: string): Lane | null {
   const info = loadLaneInfo(db, id);
   const row = db.prepare('SELECT token FROM claims WHERE id = ?').get(id);
@@ -98,9 +121,11 @@ export function processesOf(db: DatabaseSync, id: string): ServiceProcess[] {
     });
 }
 
+/** A lane, or a row beside it, which has the lane's owner. */
 export function loadLaneInfo(db: DatabaseSync, id: string): LaneInfo | null {
   const row = db.prepare('SELECT * FROM claims WHERE id = ?').get(id);
   if (!row) return null;
+  const owned = laneBeside(db, row) ?? row;
   const device = db.prepare('SELECT * FROM devices WHERE claim_id = ?').get(id);
   const ports = db
     .prepare('SELECT * FROM ports WHERE claim_id = ? ORDER BY port')
@@ -109,8 +134,8 @@ export function loadLaneInfo(db: DatabaseSync, id: string): LaneInfo | null {
   const browser = db.prepare('SELECT * FROM browsers WHERE claim_id = ?').get(id);
   return {
     id,
-    owner: ownerFromRow(row),
-    ownerKey: text(row, 'owner_key'),
+    owner: ownerFromRow(owned),
+    ownerKey: text(owned, 'owner_key'),
     projectRoot: text(row, 'project_root'),
     worktree: text(row, 'worktree'),
     createdAt: int(row, 'created_at'),

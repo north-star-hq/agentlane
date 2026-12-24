@@ -1,10 +1,12 @@
 import type { BrowserDriverName } from '../browser/kinds.ts';
 import type { Platform } from '../devices/backend.ts';
+import type { ProjectPlatform } from '../project/config.ts';
 import type { RegistryConfig } from './config.ts';
 import type { Owner, OwnerState, ProvenState } from './owner.ts';
 import type { LaneHold } from './holds.ts';
 import type { DeviceMemory } from './memory.ts';
 import type { ParkRestarts, ParkState } from './parks.ts';
+import type { LaneScreen, ScreenState } from './screens.ts';
 import type { SharedServiceStatus } from './shared.ts';
 import type { TemplateState } from './templates.ts';
 
@@ -43,6 +45,17 @@ export interface LaneRequest {
   action?: string;
 }
 
+/** A phone or a browser to add to a lane, or to get back, by the name `--on` takes. */
+export type ScreenRequest = {
+  name: string;
+  /** The app of the project's `apps` it is for. */
+  app?: string | null;
+  /** How long the lane's first phone waits in line, as a claim does. One beside it never waits. */
+  waitMs?: number;
+  boot?: boolean;
+  action?: string;
+} & ({ device: DeviceRequest; browser?: undefined } | { browser: BrowserRequest; device?: undefined });
+
 export interface LaneRef {
   id: string;
   token: string;
@@ -78,7 +91,9 @@ export interface ClaimedBrowser {
 
 /** A browser whose lane has ended, by release or reap, and whose processes may still run. */
 export interface EndedBrowser {
+  /** The row it was recorded for: the lane's own, or one beside it, which `of` names. */
   lane: string;
+  of: { lane: string; name: string } | null;
   driver: BrowserDriverName;
   session: string;
   worktree: string;
@@ -183,6 +198,25 @@ export interface LaneOutcome {
   replacedDriver: BrowserDriverName | null;
 }
 
+export interface ScreenOutcome {
+  /** The lane's own row. */
+  lane: Lane;
+  screen: LaneScreen;
+  /** Whether the lane had nothing by that name before. */
+  created: boolean;
+  notes: string[];
+  replacedDriver: BrowserDriverName | null;
+}
+
+/** One phone or browser given back with `release --on`, while its lane stays up. */
+export interface GivenBack {
+  lane: string;
+  name: string;
+  platform: ProjectPlatform;
+  /** The phone that went back to the pool; null for a browser, and for a phone that was put away. */
+  device: string | null;
+}
+
 export type DeviceState = 'booted' | 'shutdown' | 'missing' | 'unknown';
 
 export type ProcessState = 'running' | 'gone' | 'unknown';
@@ -205,7 +239,20 @@ export interface ParkStatus {
   problems: string[];
 }
 
+export interface ScreenStatus {
+  name: string;
+  platform: ProjectPlatform;
+  app: string | null;
+  state: ScreenState;
+  /** The phone it runs on. While it is put away, the one it gave back, which another lane may hold by now. */
+  device: ClaimedDevice | null;
+  deviceState: DeviceState | null;
+  browser: ClaimedBrowser | null;
+}
+
 export interface LaneStatus extends LaneInfo {
+  /** Every phone and browser of the lane by name, `device` and `browser` included; absent while it has only those two. */
+  phonesAndBrowsers?: ScreenStatus[];
   processes: ProcessStatus[];
   ownerState: OwnerState;
   idleMs: number;
@@ -253,6 +300,10 @@ export interface PoolDeviceStatus {
   deviceTypeName: string;
   runtimeName: string;
   laneId: string | null;
+  /** The name the lane has it under when it is beside the lane's own phone; absent for any other. */
+  on?: string;
+  /** The adb serial of an emulator that has such a name. */
+  serial?: string | null;
   state: DeviceState | 'creating';
   /** The template the device was created to make, for as long as it holds a place; null for any other. */
   template: string | null;

@@ -29,6 +29,8 @@ export interface LaneEntry {
 
 export interface WakeHandle {
   ref: LaneRef;
+  /** What it brings back, in words: the lane, or a phone or browser beside its own. */
+  what: string;
   attempt: string;
   park: LanePark;
 }
@@ -47,12 +49,12 @@ function openRegistry(entry: LaneEntry): Registry {
   });
 }
 
-function stillBusy(ref: LaneRef, worktree: string, park: LanePark, waitedMs: number): Refusal {
+function stillBusy(what: string, worktree: string, park: LanePark, waitedMs: number): Refusal {
   const woken = park.state === 'waking';
   const pid = park.holder?.pid;
   return new Refusal(
     'lane-busy',
-    `lane ${ref.id} is still being ${woken ? 'brought back' : 'parked'} by another call, ${formatAge(waitedMs)} after this one began waiting`,
+    `${what} is still being ${woken ? 'brought back' : 'parked'} by another call, ${formatAge(waitedMs)} after this one began waiting`,
     [
       {
         who: `a process ${woken ? 'bringing the lane back' : 'parking the lane'} (pid ${String(pid ?? 'unknown')})`,
@@ -73,6 +75,7 @@ function stillBusy(ref: LaneRef, worktree: string, park: LanePark, waitedMs: num
 /**
  * For a call on a lane its owner holds, once the call is recorded: waits out a park or wake of the lane another call
  * runs, then takes the lane for waking if it is parked, so no other call wakes it meanwhile. Null when it is awake.
+ * `ref` names the lane, or a phone or browser beside its own, which is put away and brought back by itself.
  */
 export async function takeLane(entry: LaneEntry, ref: LaneRef): Promise<WakeHandle | null> {
   const clock = entry.clock ?? systemClock;
@@ -85,9 +88,10 @@ export async function takeLane(entry: LaneEntry, ref: LaneRef): Promise<WakeHand
       const attempt = attemptId();
       const start = registry.beginWake(ref, attempt, deadHolder(seen, entry.processes));
       if (start.kind === 'awake') return null;
-      if (start.kind === 'taken') return { ref, attempt, park: start.park };
+      const what = registry.describeRow(ref.id);
+      if (start.kind === 'taken') return { ref, what, attempt, park: start.park };
       const waited = clock.now() - started;
-      if (waited >= (entry.waitMs ?? LANE_WAIT_MS)) throw stillBusy(ref, start.worktree, start.park, waited);
+      if (waited >= (entry.waitMs ?? LANE_WAIT_MS)) throw stillBusy(what, start.worktree, start.park, waited);
       await clock.sleep(entry.pollMs ?? 250);
     }
   } finally {
@@ -116,7 +120,8 @@ function oneAtATime<T>(work: () => Promise<T>): Promise<T> {
 
 /**
  * Makes sure a lane is awake before a call on it runs, the call having been recorded before `park` was read: waits out
- * a park or wake another call runs, and wakes the lane with `wake` if it is parked. Returns the lane as it is then.
+ * a park or wake another call runs, and wakes the lane with `wake` if it is parked. Returns the lane as it is then. As
+ * `takeLane`, it takes the row of a phone or browser beside the lane's own too, with that row's park.
  */
 export async function enterLane(
   entry: LaneEntry,
@@ -136,7 +141,7 @@ export async function enterLane(
   if (handle) {
     const since =
       handle.park.parkedAt === null ? '' : ` ${formatAge((entry.clock ?? systemClock).now() - handle.park.parkedAt)} ago`;
-    log(`lane ${lane.id} was parked${since}; bringing back ${describeRestarts(handle.park.restarts)}`);
+    log(`${handle.what} was parked${since}; bringing back ${describeRestarts(handle.park.restarts)}`);
     let failure: unknown = null;
     try {
       await oneAtATime(() => wake(lane, handle.park));
@@ -146,15 +151,16 @@ export async function enterLane(
     settleWake(entry, handle, failure);
     if (failure !== null) {
       throw new DriverError(
-        `could not bring lane ${lane.id} back: ${messageOf(failure)}`,
+        `could not bring ${handle.what} back: ${messageOf(failure)}`,
         `fix that and call again: the lane stays parked, and its next call tries again (${commandIn(wakeFolder(entry.stateDir, lane))} up shows each step)`,
       );
     }
   }
   const registry = openRegistry(entry);
   try {
-    const now = registry.find(lane.owner, lane.worktree);
-    if (now?.id !== lane.id) throw new NotClaimed(`lane ${lane.id} has ended`, `${commandIn(lane.worktree)} up`);
+    const own = registry.find(lane.owner, lane.worktree);
+    const now = own?.id === lane.id || registry.isBeside(lane.id, own?.id) ? registry.rowOf(lane) : null;
+    if (!now) throw new NotClaimed(`${registry.describeRow(lane.id)} has ended`, `${commandIn(lane.worktree)} up`);
     return now;
   } finally {
     registry.close();

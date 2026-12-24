@@ -18,6 +18,7 @@ import {
   templateSetupName,
 } from './paths.ts';
 import { UsageError } from './refusal.ts';
+import { tieOf } from './screens.ts';
 import { optInt, optText, Store, text } from './store.ts';
 import { allTemplates, discardTemplate } from './templates.ts';
 
@@ -147,8 +148,21 @@ const DOING = new Map([
   ['delete', 'deleting it'],
 ]);
 
-function leaseHolder(work: string, pid: number, lane: string | null): string {
-  if (work === 'borrow') return `a run that borrowed it for lane ${lane ?? 'unknown'} (pid ${String(pid)})`;
+interface LaneName {
+  id: string;
+  /** The lane, with the name it has the device under when that is beside its own phone. */
+  shown: string;
+}
+
+function laneName(db: DatabaseSync, row: string): LaneName {
+  const tie = tieOf(db, row);
+  return tie ? { id: tie.lane, shown: `lane ${tie.lane} (${tie.name})` } : { id: row, shown: `lane ${row}` };
+}
+
+function leaseHolder(db: DatabaseSync, work: string, pid: number, row: string | null): string {
+  if (work === 'borrow') {
+    return `a run that borrowed it for ${row === null ? 'lane unknown' : laneName(db, row).shown} (pid ${String(pid)})`;
+  }
   return `a process ${DOING.get(work) ?? 'working on it'} (pid ${String(pid)})`;
 }
 
@@ -187,8 +201,14 @@ export function listPrunable(
   const recorded = new Set<string>();
   const { rows, leases, templates } = store
     ? readTogether(store.db, () => ({
-        rows: store.db.prepare('SELECT * FROM devices ORDER BY created_at, name').all(),
-        leases: allLeases(store.db),
+        rows: store.db
+          .prepare('SELECT * FROM devices ORDER BY created_at, name')
+          .all()
+          .map(row => {
+            const holder = optText(row, 'claim_id');
+            return { row, lane: holder === null ? null : laneName(store.db, holder) };
+          }),
+        leases: allLeases(store.db).map(l => ({ ...l, heldBy: leaseHolder(store.db, l.work, l.holder.pid, l.lane) })),
         templates: allTemplates(store.db),
       }))
     : { rows: [], leases: [], templates: [] };
@@ -196,17 +216,17 @@ export function listPrunable(
     ...leases.map(lease => lease.reservation),
     ...templates.flatMap(t => (t.name === null ? [] : [templatePlaceName(t.name)])),
   ]);
-  for (const row of rows) {
+  for (const { row, lane } of rows) {
     const name = text(row, 'name');
     const platform = text(row, 'platform') as Platform;
     const id = optText(row, 'device_id');
-    const laneId = optText(row, 'claim_id');
+    const laneId = lane?.id ?? null;
     recorded.add(`${platform} ${name}`);
     if (id !== null) recorded.add(`${platform} ${id}`);
     if (standIns.has(name)) continue;
     const keep = (reason: string) => listing.kept.push({ name, platform, id, laneId, registry: dir, reason });
     const devices = listed.get(platform);
-    if (laneId !== null) keep(`held by lane ${laneId}`);
+    if (lane) keep(`held by ${lane.shown}`);
     else if (id === null) keep('a claim is creating it');
     else if (!isPoolName(platform, name)) keep('its name is not a pool name');
     else if (devices === undefined) keep(noTool(platform));
@@ -226,7 +246,7 @@ export function listPrunable(
       }
     }
   }
-  for (const { name, platform, id, work, holder, lane } of leases) {
+  for (const { name, platform, id, heldBy } of leases) {
     recorded.add(`${platform} ${name}`);
     recorded.add(`${platform} ${id}`);
     listing.kept.push({
@@ -235,7 +255,7 @@ export function listPrunable(
       id,
       laneId: null,
       registry: dir,
-      reason: `held by ${leaseHolder(work, holder.pid, lane)}`,
+      reason: `held by ${heldBy}`,
     });
   }
   for (const { name, platform, id, spec, state, maker } of templates) {
@@ -247,7 +267,7 @@ export function listPrunable(
     const leftBy = state === 'making' && interrupted.has(name) ? (maker?.pid ?? null) : null;
     if (state === 'making' && leftBy === null) {
       keep(`a process is making it, to copy new ${NOUN[platform]}s from (pid ${String(maker?.pid ?? 'unknown')})`);
-    } else if (state === 'wanted' && rows.some(row => text(row, 'name') === templatePlaceName(name))) {
+    } else if (state === 'wanted' && rows.some(({ row }) => text(row, 'name') === templatePlaceName(name))) {
       keep('it was not made, and the sweep deletes what is left of it');
     } else if (devices === undefined) keep(noTool(platform));
     else if (devices instanceof Error) keep(`could not list the ${NOUN[platform]}s: ${devices.message}`);
@@ -280,7 +300,7 @@ export function deletePoolDevice(db: DatabaseSync, backend: DeviceBackend | unde
     return result('kept', 'its registry record changed after the listing');
   }
   const laneId = optText(row, 'claim_id');
-  if (laneId !== null) return result('kept', `lane ${laneId} claimed it after the listing`);
+  if (laneId !== null) return result('kept', `${laneName(db, laneId).shown} claimed it after the listing`);
   if (!isPoolName(device.platform, device.name)) return result('kept', 'its name is not a pool name');
   if (!backend) return result('kept', noTool(device.platform));
   let present: BackendDevice | undefined;
@@ -417,7 +437,7 @@ function underLocks<T>(opened: readonly OpenRegistry[], body: () => T): T {
 }
 
 interface Recorded {
-  laneId: string | null;
+  lane: LaneName | null;
   holder: string | null;
 }
 
@@ -435,9 +455,10 @@ function recordOf(store: Store, name: string, id: string): Recorded | null {
   if (!row) return null;
   const work = optText(row, 'work');
   const pid = optInt(row, 'pid');
+  const lane = optText(row, 'lane');
   return {
-    laneId: optText(row, 'lane'),
-    holder: work === null || pid === null ? null : leaseHolder(work, pid, optText(row, 'borrowed_for')),
+    lane: lane === null ? null : laneName(store.db, lane),
+    holder: work === null || pid === null ? null : leaseHolder(store.db, work, pid, optText(row, 'borrowed_for')),
   };
 }
 
@@ -458,7 +479,9 @@ function foldersOf(store: Store): string[] {
 }
 
 function lanesIn(store: Store): string[] {
-  const lanes = store.db.prepare('SELECT id FROM claims ORDER BY created_at').all();
+  const lanes = store.db
+    .prepare('SELECT id FROM claims WHERE id NOT IN (SELECT claim_id FROM lane_screens) ORDER BY created_at')
+    .all();
   const queued = store.db.prepare('SELECT ticket FROM queue ORDER BY ticket').all();
   return [...lanes.map(row => `lane ${text(row, 'id')}`), ...queued.map(() => 'a claim waiting in the queue')];
 }
@@ -556,11 +579,11 @@ export function reportPrunable(listing: PruneListing, ctx: PruneContext): PruneR
         .map(({ store }) => ({ dir: store.dir, record: recordOf(store, d.name, d.id) }))
         .find(found => found.record !== null);
       if (elsewhere?.record) {
-        const { laneId, holder } = elsewhere.record;
-        const by = laneId !== null ? `lane ${laneId}` : holder;
+        const { lane, holder } = elsewhere.record;
+        const by = lane?.shown ?? holder;
         keep(
           by === null ? `the registry in ${elsewhere.dir} records it` : `held by ${by} in the registry in ${elsewhere.dir}`,
-          laneId,
+          lane?.id ?? null,
           elsewhere.dir,
         );
       } else if (!d.stopped) keep('no registry records it, but it is not shut down, so something may be using it');

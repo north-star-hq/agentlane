@@ -1,4 +1,4 @@
-import { browserOfLane, hasBrowser, stopLaneBrowser } from '../browser/lane-browser.ts';
+import { browserOfLane, hasBrowser, namedLines, stopLaneBrowser } from '../browser/lane-browser.ts';
 import type { BrowserControl } from '../browser/control.ts';
 import { realBrowserTools } from '../browser/tools.ts';
 import { adbTools } from '../devices/adb.ts';
@@ -9,13 +9,14 @@ import { realEvidenceSystem } from '../evidence/device.ts';
 import { stopRecordings } from '../evidence/evidence.ts';
 import { endingVariables, laneEnvironment, laneVariables, resourceVariables } from '../hooks/env.ts';
 import { runHook } from '../hooks/run.ts';
-import { loadLaneConfig, loadProjectConfig } from '../project/config.ts';
+import { loadLaneConfig, loadProjectConfig, type ProjectConfig } from '../project/config.ts';
 import { identityOf } from '../processes.ts';
 import { ownerPin } from '../registry/owner.ts';
-import { readLane } from '../registry/registry.ts';
+import { readBeside, readLane } from '../registry/registry.ts';
+import type { LaneScreen } from '../registry/screens.ts';
 import type { ClaimedBrowser, LaneInfo } from '../registry/types.ts';
 import { describeStop, stopService } from '../services/services.ts';
-import { laneDir, hookLog, noteEnding, readUpRecord, type UpRecord } from './lane-files.ts';
+import { laneDir, hookLog, noteEnding, readRowRecord, readUpRecord, type OnRecord, type UpRecord } from './lane-files.ts';
 import { leftServers } from './lane-services.ts';
 import type { EnvDeps } from './deps.ts';
 import { stopExpoBuild } from './expo-build.ts';
@@ -91,6 +92,12 @@ export async function stopRecordedProcesses(
   }
 }
 
+/** The names in an app's defaults that `up` writes its dials under, which don't depend on the lane's ports. */
+function dialKeys(config: ProjectConfig, lane: LaneInfo): string[] {
+  const ports = config.services.map(s => ({ service: s.name, type: s.type, port: 0 }));
+  return dialDefaults(dialArguments(config, { ...lane, ports })).map(d => d.key);
+}
+
 /**
  * Clears what `up` left on the lane's device for its app, while the lane still holds the device: the bundler pin and
  * the dial defaults on a booted simulator, and the adb reverse rules on an emulator.
@@ -99,7 +106,7 @@ export async function clearDeviceState(
   deps: Pick<TeardownDeps, 'env' | 'sim' | 'adb'>,
   stateDir: string,
   lane: LaneInfo & { token?: string },
-  record: UpRecord | null,
+  record: UpRecord | OnRecord | null,
   result: Teardown,
 ): Promise<void> {
   const udid = lane.device?.id;
@@ -113,8 +120,7 @@ export async function clearDeviceState(
         result.notes.push(
           cleared.changed ? `cleared the bundler pin of ${record.bundleId}` : `${record.bundleId} had no bundler pin`,
         );
-        const dialled = record.unwritten ? [] : dialArguments(loadProjectConfig(record.config), lane);
-        const keys = dialDefaults(dialled).map(d => d.key);
+        const keys = 'unwritten' in record ? [] : dialKeys(loadProjectConfig(record.config), lane);
         const dials = await clearDialDefaults(deps.sim, udid, record.bundleId, keys);
         if (dials.length > 0) result.notes.push(`cleared ${dials.join(', ')} from the defaults of ${record.bundleId}`);
       } else {
@@ -127,9 +133,9 @@ export async function clearDeviceState(
 
   const serial = lane.device?.platform === 'android' ? lane.device.serial : null;
   if (record?.reversed && record.reversed.length > 0 && serial) {
-    const adb = adbTools(deps, serial);
     const removed: number[] = [];
     try {
+      const adb = adbTools(deps, serial);
       const rules = await adb.reverses();
       if (!held()) return;
       for (const port of record.reversed) {
@@ -148,10 +154,46 @@ export async function clearDeviceState(
   }
 }
 
+/**
+ * Undoes what a call left on one phone or browser of lane `laneId` before it is given back, each line naming it: stops its
+ * driver, its recording and its browser, and clears what `up` recorded for its row. No project command runs.
+ */
+export async function tearDownScreen(
+  deps: TeardownDeps,
+  stateDir: string,
+  laneId: string,
+  { name, platform, row }: Pick<LaneScreen, 'name' | 'platform' | 'row'>,
+): Promise<Teardown> {
+  const into: Teardown = { lane: laneId, notes: [], problems: [] };
+  const onWeb = platform === 'web' && hasBrowser(row) ? row : null;
+  try {
+    if (platform !== 'web') await stopDriver(deps, stateDir, row.id, into);
+    const control = onWeb ? await browserControl(deps, stateDir, onWeb, into) : null;
+    const recordings = await stopRecordings(
+      { stateDir, lane: row, env: deps.env, clock: deps.clock, system: deps.evidence ?? realEvidenceSystem },
+      control,
+      [platform === 'web' ? 'browser' : 'device'],
+    );
+    into.notes.push(...recordings.notes);
+    into.problems.push(...recordings.problems);
+    if (onWeb) await stopBrowser(deps, stateDir, onWeb, control, into);
+    if (platform !== 'web') await clearDeviceState(deps, stateDir, row, readRowRecord(laneDir(stateDir, row.id)), into);
+  } catch (error) {
+    into.problems.push(message(error));
+  }
+  return { lane: laneId, ...namedLines(name, laneId, row.id, into) };
+}
+
+/** Undoes all a lane has started, on each of its phones and browsers, and runs the project's teardown hook once. */
 export async function tearDownLane(deps: TeardownDeps, stateDir: string, lane: LaneInfo & { token?: string }): Promise<Teardown> {
   const result: Teardown = { lane: lane.id, notes: [], problems: [] };
   const dir = laneDir(stateDir, lane.id);
   noteEnding(dir, identityOf(deps.processes, process.pid));
+  for (const screen of readBeside(stateDir, lane.id)) {
+    const undone = await tearDownScreen(deps, stateDir, lane.id, screen);
+    result.notes.push(...undone.notes);
+    result.problems.push(...undone.problems);
+  }
   await stopDriver(deps, stateDir, lane.id, result);
   const record = readUpRecord(dir);
   const control = hasBrowser(lane) ? await browserControl(deps, stateDir, lane, result) : null;

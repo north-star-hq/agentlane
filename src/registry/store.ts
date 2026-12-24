@@ -166,6 +166,15 @@ CREATE TABLE IF NOT EXISTS lane_starts (
   start TEXT NOT NULL,
   since INTEGER NOT NULL
 ) STRICT;
+CREATE TABLE IF NOT EXISTS lane_screens (
+  claim_id TEXT PRIMARY KEY REFERENCES claims(id) ON DELETE CASCADE,
+  lane_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  platform TEXT NOT NULL,
+  app TEXT,
+  UNIQUE (lane_id, name),
+  CHECK (claim_id != lane_id)
+) STRICT;
 `;
 const ADDED_TABLES = [
   'resources',
@@ -180,6 +189,7 @@ const ADDED_TABLES = [
   'running_memory',
   'device_templates',
   'lane_starts',
+  'lane_screens',
 ];
 const ADDED_COLUMNS: readonly { table: string; column: string; sql: string }[] = [
   { table: 'resources', column: 'repository', sql: 'ALTER TABLE resources ADD COLUMN repository TEXT' },

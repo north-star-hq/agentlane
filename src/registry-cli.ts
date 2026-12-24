@@ -1,4 +1,5 @@
 import { stopEndedBrowsers } from './browser/lane-browser.ts';
+import { letEnginesStart } from './driver/client.ts';
 import type { EvidenceSystem } from './evidence/device.ts';
 import { realBrowserTools, type BrowserTools } from './browser/tools.ts';
 import type { AdbFactory } from './devices/adb.ts';
@@ -41,6 +42,8 @@ import type { LaneHold } from './registry/holds.ts';
 import { DEFAULT_HOLD_MS, parseHoldTime } from './registry/holds.ts';
 import { recordCall } from './registry/touch.ts';
 import { describeRestarts } from './registry/parks.ts';
+import { findScreen, type LaneScreen } from './registry/screens.ts';
+import { ALL_ON_NAME } from './on-names.ts';
 import type { SharedServiceStatus } from './registry/shared.ts';
 import { SHARED_IDLE_MS } from './registry/shared.ts';
 import type {
@@ -51,6 +54,7 @@ import type {
   EndedLane,
   ParkStatus,
   PoolDeviceStatus,
+  ScreenStatus,
   ServiceRequest,
   StatusReport,
   TemplateStatus,
@@ -58,8 +62,9 @@ import type {
 import type { ServiceSystem } from './services/system.ts';
 import { realServiceSystem } from './services/system.ts';
 import type { Teardown } from './up/release.ts';
-import { LANE_FILES_KEEP_MS, pruneEndedLaneFiles } from './up/lane-files.ts';
-import { tearDownLane } from './up/release.ts';
+import { laneDir, LANE_FILES_KEEP_MS, noteGivenBack, pruneEndedLaneFiles } from './up/lane-files.ts';
+import { deadHolder } from './up/park.ts';
+import { tearDownLane, tearDownScreen } from './up/release.ts';
 import { tearDownEndedResources } from './up/resources.ts';
 import { slimDevice } from './up/simulator.ts';
 import { sharedLog } from './up/shared.ts';
@@ -118,6 +123,8 @@ export const REGISTRY_HELP: UsageGroup<(typeof REGISTRY_COMMANDS)[number]> = {
              or reap on this Mac tries it again.
              release <id> releases a lane by id: yours, or one whose owner is proven gone. For a
              lane that has ended, it runs the teardowns still pending for it.
+               --on <name>           give back only this phone or browser of the lane, such as android,
+                                     and keep the lane up with its servers and data
                --worktree <dir>      the folder whose lane to release (default: this git worktree)
                --lane <id>           the same as release <id>
                --force               with an id: release it even if its owner is alive or can't be judged;
@@ -307,6 +314,20 @@ function holdLine(hold: LaneHold, now: number): string {
   return `      held         until ${formatTime(hold.until)} (${formatAge(hold.until - now)} left): ${hold.reason}`;
 }
 
+/** A phone or browser of a lane that has more than its own, by name. */
+function screenLine({ name, app, state, device, deviceState, browser }: ScreenStatus): string {
+  const head = `      ${name.padEnd(12)} ${state.padEnd(9)}${app === null ? '' : `  app ${app}`}`;
+  if (browser) {
+    const stream = browser.streamPort === null ? '' : `, stream port ${String(browser.streamPort)}`;
+    return `${head}  ${browser.driver} browser, session ${browser.session}, debugging port ${String(browser.debugPort)}${stream}`;
+  }
+  if (!device) return head;
+  const kind = `${device.name} (${device.deviceTypeName}, ${device.runtimeName})`;
+  return state === 'running'
+    ? `${head}  ${kind} ${device.serial ?? device.id}  ${deviceState ?? ''}`
+    : `${head}  ${kind} went back to the pool; the next use of ${name} brings a phone back`;
+}
+
 function laneLines(c: LaneStatus, sessionName: SessionNames, now: number): string[] {
   const state = c.ownerState === 'alive' ? 'alive' : describeState(c.ownerState).toUpperCase();
   const name = sessionName(c);
@@ -318,12 +339,13 @@ function laneLines(c: LaneStatus, sessionName: SessionNames, now: number): strin
     ...(c.hold ? [holdLine(c.hold, now)] : []),
     ...(c.park ? parkLines(c.park, now) : []),
   ];
-  if (c.device) {
+  if (c.phonesAndBrowsers) lines.push(...c.phonesAndBrowsers.map(screenLine));
+  else if (c.device) {
     lines.push(
       `      device       ${c.device.name} (${c.device.deviceTypeName}, ${c.device.runtimeName}) ${c.device.serial ?? c.device.id}  ${c.deviceState ?? ''}`,
     );
   }
-  if (c.browser) {
+  if (c.browser && !c.phonesAndBrowsers) {
     lines.push(
       `      browser      ${c.browser.driver}, session ${c.browser.session}, debugging port ${String(c.browser.debugPort)}${c.browser.streamPort === null ? '' : `, stream port ${String(c.browser.streamPort)}`}`,
     );
@@ -445,7 +467,11 @@ function poolLine(report: StatusReport): string {
 }
 
 function poolHolder(d: PoolDeviceStatus, report: StatusReport): string {
-  if (d.laneId) return `lane ${d.laneId}`;
+  if (d.laneId) {
+    if (d.on === undefined) return `lane ${d.laneId}`;
+    const left = report.lanes.some(c => c.id === d.laneId) ? '' : ', which has ended: the next sweep takes it back';
+    return `lane ${d.laneId} (${d.on})${left}`;
+  }
   if (d.template !== null) {
     return report.templates.some(t => t.name === d.template && t.state === 'making')
       ? `used to make template ${d.template}, until a lane needs its place`
@@ -694,6 +720,73 @@ async function releaseLanes(deps: CliDeps, who: Owner, target: ReleaseTarget, js
   }
 }
 
+/** The phone or browser of the lane `name` means, or a refusal that says what the lane has. */
+function screenNamed(screens: readonly LaneScreen[], name: string, lane: string): LaneScreen {
+  const found = findScreen(screens, name);
+  if (found.kind === 'found') return found.screen;
+  const list = (some: readonly LaneScreen[]) => some.map(s => s.name).join(', ');
+  if (found.kind === 'several') {
+    throw new UsageError(
+      `lane ${lane} has several phones for ${name}: ${list(found.screens)}; nothing was released`,
+      `name one: ${CLI} release --on ${found.screens[0]?.name ?? name}`,
+    );
+  }
+  const [first] = screens;
+  throw new UsageError(
+    `lane ${lane} has ${name === ALL_ON_NAME ? 'nothing' : 'no phone or browser'} called '${name}'; nothing was released`,
+    first
+      ? `name one it has (${list(screens)}): ${CLI} release --on ${first.name}   (or ${CLI} release, which ends the lane with all of them)`
+      : `the lane has no phone or browser; ${CLI} release ends the lane`,
+  );
+}
+
+/** Gives back one phone or browser of the caller's lane in `folder`; the lane keeps its servers, data and the others. */
+async function releaseOne(deps: CliDeps, who: Owner, folder: string, name: string, json: boolean): Promise<number> {
+  const dir = stateDir(deps.env);
+  const none = () =>
+    new NotClaimed(`${describeOwner(who)} holds no lane in ${folder}, so there is nothing to release`, `${CLI} status`);
+  if (!fs.existsSync(databasePath(dir))) throw none();
+  const registry = open(deps);
+  try {
+    const lane = registry.takeBack(who, folder);
+    if (!lane) throw none();
+    const screen = screenNamed(registry.screens(lane.id), name, lane.id);
+    const dead = deadHolder(screen.park, deps.processes);
+    registry.refuseBusy({ id: lane.id, token: lane.token }, screen, dead);
+    const undone = await tearDownScreen(teardownDeps(deps), dir, lane.id, screen);
+    const notes: string[] = [];
+    const given = registry.releaseScreen({ id: lane.id, token: lane.token }, screen, who, dead, notes);
+    if (screen.own) {
+      if (given) noteGivenBack(laneDir(dir, lane.id), screen.platform, now(deps));
+      letEnginesStart(dir, lane.id, deps.processes);
+    }
+    const tools = teardownDeps(deps);
+    const all = merged([undone, ...(await stopEndedBrowsers(tools.browser, registry, dir, tools.clock))]);
+    const problems = all.filter(t => t.lane === lane.id).flatMap(t => t.problems);
+    if (json) deps.stdout(`${JSON.stringify({ released: [], givenBack: given, notes, teardowns: all }, null, 2)}\n`);
+    else {
+      printTeardowns(
+        deps,
+        all,
+        id => id === lane.id,
+        () => {
+          for (const note of notes) deps.stderr(`${TOOL}: ${note}\n`);
+          const left = registry.screens(lane.id).map(s => s.name);
+          const keeps = left.length > 0 ? `${left.join(', ')}, its servers and its data` : 'its servers and its data';
+          deps.stderr(
+            given
+              ? `${TOOL}: gave back ${screen.name}${given.device === null ? '' : `, ${given.device}`}; lane ${lane.id} stays up with ${keeps}\n`
+              : `${TOOL}: lane ${lane.id} no longer has ${screen.name}; it stays up with ${keeps}\n`,
+          );
+        },
+      );
+    }
+    return problems.length > 0 ? 1 : 0;
+  } finally {
+    registry.close();
+  }
+}
+
 export function releaseEveryLaneOf(deps: CliDeps, who: Owner): Promise<number> {
   return releaseLanes(deps, who, { id: null, force: false, folder: null }, false);
 }
@@ -874,15 +967,23 @@ async function dispatch(command: string, args: string[], deps: CliDeps): Promise
         allowPositionals: true,
         options: {
           lane: { type: 'string' },
+          on: { type: 'string' },
           force: { type: 'boolean', default: false },
           worktree: { type: 'string' },
           json: { type: 'boolean', default: false },
         },
       });
       const id = releaseId(positionals, values.lane);
+      if (values.on !== undefined && (id !== null || values.force)) {
+        throw new UsageError(
+          "--on gives back a phone or browser of this session's own lane, which no lane id or --force goes with",
+          `${CLI} release --on ${values.on}, run by the session that holds the lane`,
+        );
+      }
       if (values.force && id === null) throw new UsageError('--force needs a lane id', `pass ${CLI} release <id> --force`);
       const who = owner();
       const folder = id === null ? resolveFolder(values.worktree ?? deps.cwd).worktree : null;
+      if (values.on !== undefined && folder !== null) return await releaseOne(deps, who, folder, values.on, values.json);
       return releaseLanes(deps, who, { id, force: values.force, folder }, values.json);
     }
     case 'status':

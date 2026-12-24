@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { systemClock, type Clock } from '../clock.ts';
 import type { ProcessTable } from '../processes.ts';
@@ -7,6 +6,7 @@ import type { Owner } from './owner.ts';
 import { tcpProbe } from './ports.ts';
 import { Refusal } from './refusal.ts';
 import { Registry } from './registry.ts';
+import { otherRows, tagOf } from './screens.ts';
 import type { LaneRef } from './types.ts';
 
 /** How long a one-shot lane call waits on a busy registry to record itself as the lane's last use before it goes on without. */
@@ -28,10 +28,6 @@ interface CallRecord {
   at: number;
 }
 
-function tagOf(token: string): string {
-  return createHash('sha256').update(token).digest('hex').slice(0, 16);
-}
-
 function readCall(file: string): CallRecord | null {
   try {
     const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<CallRecord>;
@@ -43,16 +39,10 @@ function readCall(file: string): CallRecord | null {
   }
 }
 
-/**
- * Records `at` as the time of the lane's latest call in a file in the lane's folder, without the registry's lock, so a
- * call counts even while the registry is busy. The record names the lane's token, so a later lane given the same id
- * never reads it as its own.
- */
-export function recordCall(stateDir: string, ref: LaneRef, at: number): void {
+function writeCall(stateDir: string, id: string, lane: string, at: number): void {
   try {
-    const dir = laneDir(stateDir, ref.id);
+    const dir = laneDir(stateDir, id);
     const file = lastCallFile(dir);
-    const lane = tagOf(ref.token);
     const known = readCall(file);
     if (known?.lane === lane && known.at >= at) return;
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -62,6 +52,16 @@ export function recordCall(stateDir: string, ref: LaneRef, at: number): void {
   } catch {
     return;
   }
+}
+
+/**
+ * Records `at` as the time of the lane's latest call in a file in the lane's folder, without the registry's lock, so a
+ * call counts even while the registry is busy. The record names the lane's token, so a later lane given the same id
+ * never reads it as its own. A call on any phone or browser is recorded for each row the lane has.
+ */
+export function recordCall(stateDir: string, ref: LaneRef, at: number): void {
+  writeCall(stateDir, ref.id, tagOf(ref.token), at);
+  for (const row of otherRows(stateDir, ref.id)) writeCall(stateDir, row.id, row.tag, at);
 }
 
 /** The time of a lane's last call: the later of the registry's `last_used_at` and the last call recorded in the lane's folder. */

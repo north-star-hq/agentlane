@@ -207,6 +207,12 @@ export async function stopLaneBrowser(
   return result;
 }
 
+/** What was done to a row beside a lane's own, told of the lane: each line starts with the row's name. */
+export function namedLines(name: string, lane: string, row: string, done: BrowserTeardown): BrowserTeardown {
+  const told = (line: string) => `${name}: ${line.replaceAll(`lane ${row}`, `lane ${lane}`)}`;
+  return { notes: done.notes.map(told), problems: done.problems.map(told) };
+}
+
 /** Stops the browsers of lanes that have ended, however they ended, and forgets each once nothing of it runs. */
 export async function stopEndedBrowsers(
   tools: BrowserTools,
@@ -218,7 +224,9 @@ export async function stopEndedBrowsers(
   for (const ended of registry.endedBrowsers()) {
     const done = await stopLaneBrowser(tools, stateDir, ended.lane, ended.session, clock, null);
     if (done.problems.length === 0) registry.forgetBrowser(ended.lane);
-    if (done.notes.length > 0 || done.problems.length > 0) results.push({ lane: ended.lane, ...done });
+    if (done.notes.length === 0 && done.problems.length === 0) continue;
+    const { of } = ended;
+    results.push(of ? { lane: of.lane, ...namedLines(of.name, of.lane, ended.lane, done) } : { lane: ended.lane, ...done });
   }
   return results;
 }

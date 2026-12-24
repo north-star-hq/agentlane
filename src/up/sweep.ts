@@ -23,14 +23,16 @@ import { describeRestarts } from '../registry/parks.ts';
 import { databasePath } from '../registry/paths.ts';
 import type { PortProbe } from '../registry/ports.ts';
 import { tcpProbe } from '../registry/ports.ts';
+import { Refusal } from '../registry/refusal.ts';
 import type { JudgedOwner, ParkCandidate, SweptLane } from '../registry/registry.ts';
 import { Registry } from '../registry/registry.ts';
+import { notedTie } from '../registry/screens.ts';
 import { laneLastCall, TOUCH_WAIT_MS } from '../registry/touch.ts';
 import { leadersAliveAt } from '../services/services.ts';
 import { LANE_FILES_KEEP_MS, laneFolderIds, pruneEndedLaneFiles } from './lane-files.ts';
 import type { ParkDeps, ParkOutcome } from './park.ts';
 import { attemptId, deadHolder, PARK_RETRY_MS, parkLane } from './park.ts';
-import { tearDownLane } from './release.ts';
+import { tearDownLane, tearDownScreen, type TeardownDeps } from './release.ts';
 import { FailedStarts, tearDownEndedResources } from './resources.ts';
 import type { SharedStopped } from './shared.ts';
 import { describeRecords, stopUnneededShared } from './shared.ts';
@@ -98,8 +100,13 @@ export interface SweepSite {
   makesTemplates?: boolean;
 }
 
+/** The time of the last call on any phone or browser of the lane. */
+function lastCall(dir: string, lane: Pick<SweptLane, 'ref' | 'lastUsedAt' | 'beside'>): number {
+  return Math.max(...[lane, ...lane.beside].map(row => laneLastCall(dir, { ...row.ref, lastUsedAt: row.lastUsedAt })));
+}
+
 function unused(dir: string, candidate: ParkCandidate, idleSince: number): boolean {
-  return laneLastCall(dir, { ...candidate.ref, lastUsedAt: candidate.lastUsedAt }) <= idleSince;
+  return lastCall(dir, candidate) <= idleSince;
 }
 
 /** Whether no check or call has shown the lane's owner alive for OWNER_CHECK_MS, so the sweep asks the process table. */
@@ -107,7 +114,7 @@ function unseen(dir: string, lane: SweptLane, now: number): boolean {
   if (lane.gone || !lane.owner.process) return false;
   const since = now - OWNER_CHECK_MS;
   if (Math.max(lane.checkedAt ?? Number.NEGATIVE_INFINITY, lane.lastUsedAt) > since) return false;
-  return laneLastCall(dir, { ...lane.ref, lastUsedAt: lane.lastUsedAt }) <= since;
+  return lastCall(dir, lane) <= since;
 }
 
 /**
@@ -129,18 +136,18 @@ function holderUnseen(since: number, mark: SweepMark | null, at: number): boolea
   return since <= before && (mark?.finishedAt ?? Number.NEGATIVE_INFINITY) <= before;
 }
 
-/** The lane folders, listed before `lanes` was read, of lanes that have ended. */
-function endedFolders(folders: readonly string[], lanes: readonly SweptLane[]): string[] {
-  const live = new Set(lanes.map(l => l.ref.id));
-  return folders.filter(id => !live.has(id));
+/** The lane folders, listed before the registry's rows were read, of lanes that have ended. */
+function endedFolders(folders: readonly string[], rows: ReadonlySet<string>): string[] {
+  return folders.filter(id => !rows.has(id));
 }
 
 /** Whether a lane whose owner is gone is still to be parked: never yet, or a park left it running or stopped partway. */
 function goneParkDue(lane: SweptLane, now: number): boolean {
-  const park = lane.park;
-  if (!park) return true;
-  if (park.since > now - PARK_RETRY_MS) return false;
-  return park.state !== 'parked' || lane.running;
+  return [lane, ...lane.beside].some(({ park, running }) => {
+    if (!park) return true;
+    if (park.since > now - PARK_RETRY_MS) return false;
+    return park.state !== 'parked' || running;
+  });
 }
 
 /** Whether a lane whose owner is gone has stayed gone through its window, and no process is ending it lately. */
@@ -151,15 +158,28 @@ function reapDue(lane: SweptLane, now: number): boolean {
 }
 
 /**
+ * Brings the phones and browsers beside each lane's own level with it, where a call by an older agentlane, which knows
+ * only the lane's own, left them looking unused or without their owner. Left to a later pass while the registry is busy.
+ */
+function bringLevel(registry: Registry): void {
+  try {
+    registry.alignRows();
+  } catch (error) {
+    if (!(error instanceof Refusal && error.code === 'registry-busy')) throw error;
+  }
+}
+
+/**
  * Whether the sweep has work: an owner no check or call has shown alive lately, a lane whose owner is gone to park or
- * end, a lane no hold keeps up to park, or one a park or wake left partway; a process holding devices outside the lanes,
- * such as a run's borrowed simulators, that no sweep has asked about lately; a service leader not seen running lately;
- * a device recorder an ended lane left marked as running; a shared service nothing has needed for SHARED_IDLE_MS, or
- * whose failed stop is due again; or a template to clean up after, or to make for new simulators now that nothing else
- * boots devices. One read of the registry, plus the lane-folder call record of each lane the registry has as unused
- * and the lane folders' list; no process starts. With `runningSince`, the start
- * of a sweep still running, only an owner check that fell due after that start counts, since that sweep covers the
- * rest and judges every device holder as it starts.
+ * end, a lane no hold keeps up to park, or one a park or wake left partway; a phone or browser an older agentlane left
+ * behind as it ended its lane; a process holding devices outside the lanes, such as a run's borrowed simulators, that no
+ * sweep has asked about lately; a service leader not seen running lately; a device recorder an ended lane left marked as
+ * running; a shared service nothing has needed for SHARED_IDLE_MS, or whose failed stop is due again; or a template to
+ * clean up after, or to make for new simulators now that nothing else boots devices. It first brings the phones and
+ * browsers of a lane level where an older agentlane left them uneven. One read of the registry, plus the lane-folder
+ * call record of each lane the registry has as unused and the lane folders' list; no process starts. With
+ * `runningSince`, the start of a sweep still running, only an owner check that fell due after that start counts, since
+ * that sweep covers the rest and judges every device holder as it starts.
  */
 export function sweepDue(site: SweepSite, runningSince?: number): boolean {
   if (!fs.existsSync(databasePath(site.dir))) return false;
@@ -173,6 +193,7 @@ export function sweepDue(site: SweepSite, runningSince?: number): boolean {
     ...(site.clock ? { clock: site.clock } : {}),
   });
   try {
+    bringLevel(registry);
     const idleSince = now - registry.config.parkMs;
     const folders = laneFolderIds(site.dir);
     const lanes = registry.sweepList();
@@ -180,12 +201,13 @@ export function sweepDue(site: SweepSite, runningSince?: number): boolean {
     if (runningSince !== undefined) {
       return lanes.some(l => unseen(site.dir, l, now) && !unseen(site.dir, l, runningSince));
     }
+    if (registry.leftBehind().length > 0) return true;
     const leased = registry.leasedSince();
     const gone = new Set(lanes.filter(l => l.gone).map(l => l.ref.id));
     if (lanes.some(l => (l.gone ? goneParkDue(l, now) || reapDue(l, now) : unseen(site.dir, l, now)))) return true;
     if (leased.some(since => holderUnseen(since, mark, now))) return true;
     if (aliveRefreshDue(registry, mark, now)) return true;
-    if (endedFolders(folders, lanes).some(id => strayDue(laneEvidence(site.dir, id), now))) return true;
+    if (endedFolders(folders, registry.rowIds()).some(id => strayDue(laneEvidence(site.dir, id), now))) return true;
     if (registry.sharedStopsDue() || registry.staleTemplates().length > 0) return true;
     if (site.makesTemplates !== false && registry.templatesDue().length > 0) return true;
     return registry
@@ -284,6 +306,13 @@ export type ReapOutcome =
   | { kind: 'ended'; lane: string; state: ProvenState; foundAt: number; notes: string[]; problems: string[] }
   | { kind: 'left'; lane: string; reason: string };
 
+export interface LeftBehind {
+  lane: string;
+  name: string;
+  notes: string[];
+  problems: string[];
+}
+
 export interface LeaderSeen {
   lane: string;
   service: string;
@@ -300,6 +329,8 @@ export interface SweepReport {
   held: string[];
   /** Lanes whose owner stayed gone through its window, ended as a release ends a lane. */
   reaps: ReapOutcome[];
+  /** The phones and browsers this sweep gave back that an older agentlane left behind as it ended their lane. */
+  leftBehind?: LeftBehind[];
   /**
    * What the sweep did with the pool devices of processes it found dead while holding them, such as a run that ended
    * without giving its borrowed simulators back: each shut down and put back in the pool, deleted when the pool is over
@@ -333,6 +364,21 @@ function refreshLeaders(deps: SweepDeps, registry: Registry, say: (line: string)
     .map(l => ({ lane: l.lane, service: l.process.service, aliveAt: seen.at }));
 }
 
+/** Gives back the phones and browsers of lanes that an older agentlane ended without them. */
+async function takeBackLeft(deps: SweepDeps, registry: Registry): Promise<LeftBehind[]> {
+  const taken: LeftBehind[] = [];
+  const tools: TeardownDeps = { ...deps, sim: deps.sim ?? null, browser: deps.browser ?? realBrowserTools };
+  for (const { row, tie } of registry.leftBehind()) {
+    const { lane, name } = tie;
+    const undone = await tearDownScreen(tools, deps.dir, lane, { ...tie, row });
+    const notes: string[] = [];
+    if (!registry.endLeft({ id: row.id, token: row.token }, notes)) continue;
+    taken.push({ lane, name, notes: [...undone.notes, ...notes], problems: undone.problems });
+  }
+  if (taken.length > 0) await stopEndedBrowsers(deps.browser ?? realBrowserTools, registry, deps.dir, deps.clock);
+  return taken;
+}
+
 function judged(lane: SweptLane): JudgedOwner {
   return { id: lane.ref.id, ownerKey: lane.ownerKey, process: lane.owner.process };
 }
@@ -341,6 +387,10 @@ function untilEnd(lane: SweptLane, foundAt: number): string {
   const session = describeHostSession(lane.owner);
   const ends = `ends at ${formatTime(foundAt + RETURN_WINDOW_MS)}`;
   return session ? `${ends} unless ${session} comes back` : `${ends}; nothing can take it back`;
+}
+
+function putAway({ beside }: { beside?: string[] }): string {
+  return beside ? `; ${beside.join(' and ')} ${beside.length === 1 ? 'is' : 'are'} put away until used by name` : '';
 }
 
 async function reapLane(
@@ -432,6 +482,19 @@ export async function runSweep(deps: SweepDeps): Promise<SweepReport> {
       say(`pool devices: PROBLEM: taking back those of processes that ended stopped partway: ${messageOf(error)}`);
     }
     for (const line of report.recovered) say(`pool devices: ${line}`);
+    registry.alignRows();
+    try {
+      const left = await takeBackLeft(deps, registry);
+      if (left.length > 0) report.leftBehind = left;
+      for (const { lane, name, notes, problems } of left) {
+        say(`gave back ${name} of lane ${lane}, which an older agentlane had left as it ended the lane`);
+        for (const line of notes) say(`lane ${lane}: ${line}`);
+        for (const line of problems) problem(lane, line);
+      }
+    } catch (error) {
+      report.problems.push(`phones of ended lanes: giving them back stopped partway: ${messageOf(error)}`);
+      say(`phones of ended lanes: PROBLEM: giving them back stopped partway: ${messageOf(error)}`);
+    }
     const lanes = registry.sweepList();
     report.alive = refreshLeaders(deps, registry, say);
     const unseenLanes = new Set(lanes.filter(l => unseen(deps.dir, l, now)));
@@ -494,7 +557,7 @@ export async function runSweep(deps: SweepDeps): Promise<SweepReport> {
         const outcome = await parkLane(deps, registry, candidate, idleSince);
         report.outcomes.push(outcome);
         if (outcome.kind === 'parked') {
-          say(`parked lane ${outcome.lane}; its next call brings back ${describeRestarts(outcome.restarts)}`);
+          say(`parked lane ${outcome.lane}; its next call brings back ${describeRestarts(outcome.restarts)}${putAway(outcome)}`);
           for (const line of outcome.notes) say(`lane ${outcome.lane}: ${line}`);
           for (const line of outcome.problems) problem(outcome.lane, line);
         } else say(`left lane ${outcome.lane} awake: ${outcome.reason}`);
@@ -543,9 +606,10 @@ export async function runSweep(deps: SweepDeps): Promise<SweepReport> {
     }
 
     const folders = laneFolderIds(deps.dir);
-    for (const id of endedFolders(folders, registry.sweepList())) {
-      const evidence = laneEvidence(deps.dir, id);
+    for (const folder of endedFolders(folders, registry.rowIds())) {
+      const evidence = laneEvidence(deps.dir, folder);
       if (!strayDue(evidence, now)) continue;
+      const id = notedTie(deps.dir, folder)?.lane ?? folder;
       try {
         const stray = await stopStrayRecorder(deps.evidence ?? realEvidenceSystem, evidence, id, deps.clock);
         if (!stray) continue;

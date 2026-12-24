@@ -13,7 +13,7 @@ import { DriverError } from './errors.ts';
 import { isAlive, tail } from './exec.ts';
 import { describeIdle, readDriverSettings, takeIdleStop, type IdleStop } from './idle.ts';
 import { ensureMaestro, findJdk17, MAESTRO_OVERRIDE_ENV, type InstallOptions } from './install.ts';
-import { liveHolder, lockHolder, tryLock } from './lock.ts';
+import { liveHolder, lockHolder, tryLock, unlock } from './lock.ts';
 import { engineProtocol, enginePaths, ensurePrivateDir, type EnginePaths } from './paths.ts';
 import { longestIosCallMs, warmCallMs } from './supervisor.ts';
 
@@ -445,6 +445,12 @@ export async function stopLaneEngine(stateDir: string, laneId: string, options: 
   }
   if (options.ending) forgetLaneState(paths);
   return signalled.length > 0;
+}
+
+/** Lets engines start for a lane that goes on, once `stopLaneEngine` with `ending` has seen its phone given back. */
+export function letEnginesStart(stateDir: string, laneId: string, processes: ProcessTable): void {
+  const me = identityOf(processes, process.pid);
+  if (me) unlock(enginePaths(stateDir, laneId).releasing, me);
 }
 
 /** Drops what the engines of an ended lane learned; the log and recorded steps stay until they are pruned. */

@@ -10,13 +10,16 @@ import { readCheck, RETURN_WINDOW_MS } from './owner-checks.ts';
 import { readPark } from './parks.ts';
 import { pendingTeardowns } from './resources.ts';
 import { memoryOf, memoryPids, platformMemory } from './memory.ts';
-import { endedFromHistory, loadLaneInfo } from './rows.ts';
+import { BESIDE_KEY_GLOB, endedFromHistory, loadLaneInfo } from './rows.ts';
+import type { LaneScreen } from './screens.ts';
+import { screensOf, tieOf } from './screens.ts';
 import { readShared } from './shared.ts';
 import type { Row, Store } from './store.ts';
 import { int, optText, text } from './store.ts';
 import { allTemplates } from './templates.ts';
 import { templatePlaceName, templateSetupName } from './paths.ts';
 import type {
+  ClaimedDevice,
   LaneGone,
   LaneInfo,
   LaneStatus,
@@ -25,6 +28,7 @@ import type {
   ProcessState,
   PoolDeviceStatus,
   QueueEntry,
+  ScreenStatus,
   StatusReport,
 } from './types.ts';
 
@@ -50,7 +54,10 @@ const MEMORY_ADDITIONS = ['running_memory'];
 /** What a registry only 0.7.2 or earlier has opened lacks of the templates' records; status reads such a registry as having none. */
 const TEMPLATE_ADDITIONS = ['device_templates', 'lane_starts'];
 
-const READ_WITHOUT = [...SHARED_ADDITIONS, ...BORROW_ADDITIONS, ...MEMORY_ADDITIONS, ...TEMPLATE_ADDITIONS];
+/** What a registry only 0.8.0 or earlier has opened lacks of phones and browsers by name; status reads each lane as having only its own. */
+const SCREEN_ADDITIONS = ['lane_screens'];
+
+const READ_WITHOUT = [...SHARED_ADDITIONS, ...BORROW_ADDITIONS, ...MEMORY_ADDITIONS, ...TEMPLATE_ADDITIONS, ...SCREEN_ADDITIONS];
 
 /** Whether status can read a registry that lacks `lacking` without upgrading it first. */
 export function readsAsIs(lacking: readonly string[]): boolean {
@@ -79,12 +86,13 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
   };
   if (!store) return report;
   const db = store.db;
+  const lacking = store.lacking();
+  const named = !lacking.some(a => SCREEN_ADDITIONS.includes(a));
   const lanes = db
-    .prepare('SELECT id FROM claims ORDER BY created_at')
+    .prepare(`SELECT id FROM claims ${named ? 'WHERE id NOT IN (SELECT claim_id FROM lane_screens)' : ''} ORDER BY created_at`)
     .all()
     .map(row => loadLaneInfo(db, text(row, 'id')))
     .filter((c): c is LaneInfo => c !== null);
-  const lacking = store.lacking();
   const borrows = new Map(
     (lacking.some(a => BORROW_ADDITIONS.includes(a)) ? [] : allLeases(db))
       .filter(l => l.work === 'borrow')
@@ -138,6 +146,29 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
       by: gone.reaper?.pid ?? null,
     };
   };
+  const screenStatus = ({ name, platform, app, state, row, park }: LaneScreen): ScreenStatus => {
+    const away = platform === 'web' ? null : (park?.restarts.device ?? null);
+    const device: ClaimedDevice | null =
+      platform === 'web'
+        ? null
+        : (row.device ??
+          (away && {
+            platform: away.platform,
+            id: away.id,
+            name: away.name,
+            deviceType: away.deviceType,
+            deviceTypeName: away.deviceTypeName,
+            runtime: away.runtime,
+            runtimeName: away.runtimeName,
+            serial: null,
+          }));
+    const deviceState = platform !== 'web' && row.device ? stateOf(row.device.platform, row.device.id) : null;
+    return { name, platform, app, state, device, deviceState, browser: platform === 'web' ? row.browser : null };
+  };
+  const phonesAndBrowsers = (id: string): Pick<LaneStatus, 'phonesAndBrowsers'> => {
+    const screens = named ? screensOf(db, id) : [];
+    return screens.some(s => !s.own) ? { phonesAndBrowsers: screens.map(screenStatus) } : {};
+  };
   report.lanes = lanes.map((lane): LaneStatus => {
     const owner = ownerState(judgeProcess(lane.owner.process, table), worktreeState(lane.worktree));
     const ownerGone = goneOf(lane);
@@ -150,6 +181,7 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
       park: parkStatus(lane.id),
       hold: isProven(owner) || ownerGone ? null : readHold(db, lane.id, lane.ownerKey, now),
       ownerGone,
+      ...phonesAndBrowsers(lane.id),
     };
   });
   const countOf = (row: Row): number => (measured ? memoryOf(db, row, table) : platformMemory(row));
@@ -170,7 +202,7 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
           state: stateOf(platform, lent.id),
           template: null,
           borrow: {
-            lane: lent.lane ?? '',
+            lane: (named && lent.lane !== null ? tieOf(db, lent.lane)?.lane : null) ?? lent.lane ?? '',
             pid: lent.holder.pid,
             since: lent.since,
             holder: processState(judgeProcess(lent.holder, table)),
@@ -181,11 +213,14 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
       }
       const template = places.get(text(row, 'name')) ?? null;
       const id = optText(row, 'device_id');
+      const holder = optText(row, 'claim_id');
+      const tie = named && holder !== null ? tieOf(db, holder) : null;
       const device = {
         platform,
         deviceTypeName: text(row, 'device_type_name'),
         runtimeName: text(row, 'runtime_name'),
-        laneId: optText(row, 'claim_id'),
+        laneId: tie?.lane ?? holder,
+        ...(tie && holder !== null ? { on: tie.name, serial: loadLaneInfo(db, holder)?.device?.serial ?? null } : {}),
         template,
         borrow: null,
         memoryMb: countOf(row),
@@ -211,8 +246,8 @@ export function readStatus(store: Store | null, sources: StatusSources): StatusR
       waiterPid: int(row, 'waiter_pid'),
     }));
   report.recent = db
-    .prepare('SELECT * FROM history WHERE ended_at >= ? ORDER BY seq DESC LIMIT 20')
-    .all(now - RECENT_MS)
+    .prepare('SELECT * FROM history WHERE ended_at >= ? AND owner_key NOT GLOB ? ORDER BY seq DESC LIMIT 20')
+    .all(now - RECENT_MS, BESIDE_KEY_GLOB)
     .map(endedFromHistory);
   report.teardowns = pendingTeardowns(db);
   if (!lacking.some(a => SHARED_ADDITIONS.includes(a))) report.shared = readShared(db, now);
