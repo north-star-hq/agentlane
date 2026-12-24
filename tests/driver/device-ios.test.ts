@@ -66,6 +66,7 @@ function cli(w: World): Cli {
     stdin: new PassThrough(),
     output: new PassThrough(),
     processes: systemProcesses,
+    devices: w.deps().devices,
     sim: w.sim,
     relaunch: (lane, config) => relaunchApp(w.deps(), lane, config),
     signIn: (lane, config) => {
@@ -245,6 +246,29 @@ test("reset-app runs the project's signin hook after the launch, with the lane's
       `\\n {2}dev client launched with [^\\n]+\\n {2}ran the signin hook \\(log: ${escapeRegex(path.join(laneDir(w.state, lane.id), 'hooks', 'signin.log'))}\\)\\n$`,
     ),
   );
+});
+
+test('device types lists the names --device-type takes, by platform, also in a folder with no lane', async t => {
+  const w = world(t);
+  const c = cli(w);
+  assert.equal(await c.device('types'), 0, c.err.join(''));
+  assert.match(
+    c.out.join(''),
+    /^ios:\n(?: {2}.+\n)* {2}iPhone SE \(3rd generation\)\n(?: {2}.+\n)*android:\n(?: {2}.+\n)* {2}small_phone\n/,
+  );
+  c.out.length = 0;
+  assert.equal(await c.device('types', '--platform', 'android'), 0, c.err.join(''));
+  assert.doesNotMatch(c.out.join(''), /iPhone/);
+});
+
+test('reset-app leaves a second phone for the same app signed out, and says how to run the hook there', async t => {
+  const { w } = await upLane(t, { hooks: { ...HOOKS, signin: SIGNIN } });
+  const second = await up(w.deps(), { ...OPTIONS, platform: 'ios', on: 'small' });
+  assert.deepEqual(second.signedOut, { fresh: true, hook: true });
+  const c = cli(w);
+  assert.equal(await c.device('reset-app', '--on', 'small'), 0, c.err.join(''));
+  assert.deepEqual(c.signIns, []);
+  assert.match(c.out.join(''), /left it signed out, .*up --on small --signin/);
 });
 
 test('a signin hook that fails after the reset fails reset-app with what up says of it, the app launched from a clean start', async t => {

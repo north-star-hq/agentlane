@@ -7,7 +7,7 @@ import { DeviceStateError } from './devices/common.ts';
 import { DeviceCommandError } from './devices/xcrun.ts';
 import { DriverError } from './driver/errors.ts';
 import { blindDoctorLine, machineFailure, sandboxLine, type Attempt } from './failure.ts';
-import { APP_ENV, DEVICES_ENV } from './hooks/env.ts';
+import { APP_ENV, DEVICES_ENV, ON_ENV } from './hooks/env.ts';
 import { HookFailed } from './hooks/run.ts';
 import { CLI, CONFIG_FILE, envName, TOOL } from './name.ts';
 import { identityOf } from './processes.ts';
@@ -43,7 +43,7 @@ import { ResourceFailed } from './up/resources.ts';
 import { restart } from './up/restart.ts';
 import { SharedServiceFailed } from './up/shared.ts';
 import { runSetup } from './up/setup.ts';
-import { failedBeside, up, UP_WAIT_MS, type UpResult } from './up/up.ts';
+import { failedBeside, up, UP_WAIT_MS, type SignedOut, type UpResult } from './up/up.ts';
 import { groupUsage, helpOf, type UsageGroup } from './usage.ts';
 
 export const UP_COMMANDS = ['up', 'restart', 'setup', 'exec', 'doctor', 'schema'] as const;
@@ -70,6 +70,13 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
                                      web, an app of the config's apps, or a name of your own with
                                      --platform, as in up --platform ios --on tablet. The lane's
                                      others stay as they are; release --on <name> gives one back
+               --device-type <name>  the phone or tablet to make, such as 'iPhone SE (3rd generation)' or
+                                     small_phone; ${TOOL} device types lists the names. A phone
+                                     keeps its type for as long as the lane has its name. Default: what
+                                     app.device in the config asks for
+               --signin              run the signin hook on this phone too. A second phone for the same
+                                     app and platform starts signed out, since most hooks sign in one
+                                     person; the hook gets the phone's name as ${ON_ENV}
                --no-app              bring up the project's data alone, for commands that need
                                      only its resources (tests, say): preflight, setup, the shared
                                      services the resources need, and the resources. No device,
@@ -251,6 +258,8 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
       worktree: { type: 'string' },
       platform: { type: 'string' },
       on: { type: 'string' },
+      'device-type': { type: 'string' },
+      signin: { type: 'boolean', default: false },
       json: { type: 'boolean', default: false },
     },
   });
@@ -259,6 +268,8 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
     excludedByNoApp([
       ['--platform', platform !== undefined],
       ['--on', values.on !== undefined],
+      ['--device-type', values['device-type'] !== undefined],
+      ['--signin', values.signin],
       ['--no-cache', values['no-cache']],
       ['--refresh-cache', values['refresh-cache']],
       ['--timeout', values.timeout !== undefined],
@@ -268,6 +279,8 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
   const result = await up(deps, {
     platform,
     on: values.on,
+    deviceType: values['device-type'],
+    signin: values.signin,
     app: !values['no-app'],
     setup: !values['no-setup'],
     cacheMode: cacheMode(values['no-cache'], values['refresh-cache']),
@@ -286,14 +299,27 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
   return ok ? 0 : EXIT_FAILED;
 }
 
-function upSummary({ doctor, totalMs, logs, url, next, on }: UpResult): string[] {
+/** What a phone the signin hook did not run on is left as, and how to have it run there. */
+function describeSignedOut(name: string, { fresh, hook }: SignedOut): string[] {
+  const how = `${CLI} up --on ${name} --signin   (runs the signin hook here, with ${ON_ENV}=${name})`;
+  if (!hook) return fresh ? [`${name} starts signed out, with no data in its app; sign in there by hand`] : [];
+  return [
+    fresh
+      ? `${name} starts signed out: the signin hook ran for the lane's other phone, and here it could sign in the same person. Sign in by hand, or: ${how}`
+      : `${name} keeps the data its app had, and the signin hook did not run there. To run it: ${how}`,
+  ];
+}
+
+function upSummary({ doctor, totalMs, logs, url, next, on, lane, signedOut }: UpResult): string[] {
   const time = `in ${(totalMs / 1000).toFixed(1)} s; logs in ${logs}`;
   const which = on === undefined ? '' : `${on}: `;
   const report = renderDoctor(doctor).trimEnd();
   if (!doctor.ok) return [report, `${TOOL} up: ${which}NOT ready ${time}`];
   const at = url === null ? [] : [`the web app is at ${url}`];
   const end = `when your task is done, end this lane: ${CLI} release   (${TOOL} also ends it once your session ends)`;
-  const said = [`${which}ready ${time}`, ...at, ...(next === null ? [] : describeNext(next)), end];
+  const name = on ?? lane.device?.platform ?? '';
+  const signin = signedOut ? describeSignedOut(name, signedOut) : [];
+  const said = [`${which}ready ${time}`, ...signin, ...at, ...(next === null ? [] : describeNext(next)), end];
   return [report, ...said.map(line => `${TOOL} up: ${line}`)];
 }
 

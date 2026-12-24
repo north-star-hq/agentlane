@@ -14,6 +14,7 @@ import {
   findAndroidSdk,
   parseAdbDevices,
   parseRunningEmulators,
+  phoneProfiles,
   readAvds,
   readSystemImages,
   resolveAndroidSpec,
@@ -83,6 +84,12 @@ test('the default Android spec is pixel_8 on the newest Google APIs image for th
   assert.throws(() => resolveAndroidSpec([], {}, 'arm64-v8a'), /sdkmanager/);
   assert.throws(() => resolveAndroidSpec(images, { deviceType: 'pixel 8; rm' }, 'arm64-v8a'), UsageError);
   assert.equal(deviceProfileName('medium_phone'), 'Medium Phone');
+});
+
+test('the Android types to choose from are the phones and tablets whose ids an emulator can be made with', () => {
+  const printed =
+    'wearos_square\ntv_1080p\nautomotive_portrait\nNexus 5\nmedium_tablet\npixel_9_pro_fold\nsmall_phone\n7in WSVGA (Tablet)\n';
+  assert.deepEqual(phoneProfiles(printed), ['medium_tablet', 'pixel_9_pro_fold', 'small_phone']);
 });
 
 test("the AVD list reads each AVD's device profile and system image from its files", () => {

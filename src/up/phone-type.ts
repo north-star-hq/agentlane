@@ -1,0 +1,95 @@
+import type { DeviceBackend, DeviceSpec } from '../devices/backend.ts';
+import { CLI } from '../name.ts';
+import { asMobile, type DeviceConfig } from '../project/config.ts';
+import { shellQuote } from '../registry/format.ts';
+import { UsageError } from '../registry/refusal.ts';
+import type { LaneScreen } from '../registry/screens.ts';
+import type { ClaimedDevice } from '../registry/types.ts';
+import type { Aim } from './aim.ts';
+
+type Phone = Pick<ClaimedDevice, 'platform' | 'name' | 'deviceType' | 'deviceTypeName' | 'runtime' | 'runtimeName'>;
+
+/** The phone a lane has by a name, or the one it gave back when it was put away. */
+export function phoneOf(screen: Pick<LaneScreen, 'row' | 'park' | 'platform'> | null | undefined): Phone | null {
+  if (!screen || screen.platform === 'web') return null;
+  return screen.row.device ?? screen.park?.restarts.device ?? null;
+}
+
+/** Refuses an `up` that names a device type for a phone the lane has as another. */
+export function refuseOtherType(name: string, phone: Phone | null, asked: DeviceSpec): void {
+  if (!phone || phone.deviceType === asked.deviceType) return;
+  const { platform } = phone;
+  const type = shellQuote(asked.deviceTypeName);
+  throw new UsageError(
+    `${name} is ${phone.name} (${phone.deviceTypeName}, ${phone.runtimeName}), not the ${asked.deviceTypeName} asked for; nothing was changed`,
+    `to have both, give the new one a name of its own: ${CLI} up --platform ${platform} --on <name> --device-type ${platform === 'android' ? asked.deviceType : type}\nor ${CLI} release --on ${name}   (gives ${name} back and frees the name), then ask again`,
+  );
+}
+
+/** What `--device-type` names on this machine, refused with the names there are when it names none. */
+function specOf(backend: DeviceBackend, asked: string, runtime: string | undefined): DeviceSpec {
+  const wanted = asked.trim().toLowerCase();
+  const known = wanted === '' || backend.platform === 'android' ? backend.deviceTypes({ runtime }) : null;
+  const type = known === null ? asked : known.find(name => name.toLowerCase() === wanted);
+  if (type === undefined) {
+    throw new UsageError(
+      `this machine can't make a phone of the type '${asked}'; nothing was changed`,
+      `pass --device-type with one of: ${(known ?? []).join(', ')}`,
+    );
+  }
+  return backend.resolveSpec({ deviceType: type, runtime });
+}
+
+/** What a phone the lane has by this name is made as again, also once the pool has it no more. */
+function keptType(backend: DeviceBackend, name: string, phone: Phone): DeviceConfig {
+  const { deviceType, runtime, platform } = phone;
+  try {
+    backend.resolveSpec({ deviceType, runtime });
+  } catch (error) {
+    if (!(error instanceof UsageError)) throw error;
+    throw new UsageError(
+      `${name} is ${phone.name}, of the type ${phone.deviceTypeName} on ${phone.runtimeName}, which this machine can't make any more; nothing was changed`,
+      `${CLI} release --on ${name}   (gives it back and frees the name; the lane keeps its servers and its data), then ${CLI} up --platform ${platform} --on ${name}`,
+    );
+  }
+  return { type: deviceType, runtime, strict: true };
+}
+
+export interface Typed {
+  aim: Aim;
+  /** The type `--device-type` names; null without one. */
+  asked: DeviceSpec | null;
+}
+
+/**
+ * The phone an `up` is for, with the device type it goes by in its config: the one `--device-type` names, else the one its
+ * name has already, else what the project's config asks for. The lane's own phone has a type of its own only once one was
+ * named for it, which `recorded` tells; until then it goes by the config each time, as a lane with one phone does. A
+ * type that was named or that a name has is never swapped for another model.
+ */
+export function withType(
+  aim: Aim,
+  backend: DeviceBackend | undefined,
+  { asked, recorded }: { asked: string | undefined; recorded: string | undefined },
+): Typed {
+  const mobile = asMobile(aim.config);
+  if (!mobile) {
+    if (asked === undefined) return { aim, asked: null };
+    throw new UsageError(
+      `--device-type is for a phone, and this up brings up a browser; nothing was changed`,
+      `add --platform ios or --platform android, or leave --device-type out`,
+    );
+  }
+  if (!backend) return { aim, asked: null };
+  const { runtime } = mobile.app.device;
+  const phone = phoneOf(aim.screen);
+  const spec = asked === undefined ? null : specOf(backend, asked, runtime);
+  if (spec) refuseOtherType(aim.name, phone, spec);
+  const own = aim.screen?.own === true;
+  const type = spec?.deviceType ?? (own ? recorded : undefined);
+  let device: DeviceConfig | null = null;
+  if (phone && !own) device = keptType(backend, aim.name, phone);
+  else if (type !== undefined) device = { ...mobile.app.device, type, strict: true };
+  if (device === null) return { aim, asked: null };
+  return { aim: { ...aim, config: { ...mobile, app: { ...mobile.app, device } } }, asked: spec };
+}

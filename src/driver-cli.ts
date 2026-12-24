@@ -4,7 +4,7 @@ import { text as readAll } from 'node:stream/consumers';
 import { parseArgs } from 'node:util';
 import { adbTools, type AdbFactory, type AdbTools } from './devices/adb.ts';
 import { requireEmulatorBooted } from './devices/android.ts';
-import { PLATFORM_NAME, type Platform } from './devices/backend.ts';
+import { PLATFORM_NAME, type DeviceBackend, type Platform } from './devices/backend.ts';
 import {
   ANDROID_SERVICES,
   androidPermissionsOf,
@@ -82,6 +82,8 @@ export interface DriverCliDeps {
   stdin: NodeJS.ReadableStream;
   output: NodeJS.WritableStream;
   processes: ProcessTable;
+  /** What makes the machine's simulators and emulators, whose types `device types` lists. */
+  devices?: Partial<Record<Platform, DeviceBackend>>;
   sim?: SimTools;
   controls?: ControlTools;
   adb?: AdbFactory;
@@ -146,6 +148,8 @@ export const DRIVER_HELP: UsageGroup<(typeof DRIVER_COMMANDS)[number]> = {
                device push <bundle id> <payload.json | ->   (simulator only)
                device clipboard set <text> | get       (simulator only)
                device open <url>
+               device types [--platform ios|android]   the phones and tablets this machine can make, by the
+                 names up --device-type takes. It needs no lane.
                device reset-app                        a clean start for the app: on a simulator it reinstalls
                  its build, resets the keychain and restarts SpringBoard; on an emulator it clears the app's
                  data. Then it launches the app and runs the signin hook as up does. Refuses while the driver
@@ -764,7 +768,39 @@ function notAControl(positionals: readonly string[], fix: string): never {
   throw new UsageError(`'device ${positionals.join(' ')}' is not a device control`, fix);
 }
 
+/** Lists the names `--device-type` takes, on each platform this machine has or the one asked for. */
+function deviceTypes(args: string[], deps: DriverCliDeps): number {
+  const { values } = parseArgs({ args, strict: true, options: { platform: { type: 'string' } } });
+  const backends = Object.values(deps.devices ?? {});
+  const wanted = backends.filter(b => values.platform === undefined || b.platform === values.platform);
+  if (wanted.length === 0) {
+    throw new UsageError(
+      `this machine has no ${values.platform ?? 'phones'} to list the types of`,
+      backends.length === 0
+        ? 'install Xcode or the Android SDK'
+        : `pass --platform with one of ${backends.map(b => b.platform).join(', ')}`,
+    );
+  }
+  const failed: unknown[] = [];
+  for (const backend of wanted) {
+    try {
+      const names = backend.deviceTypes({});
+      deps.stdout(`${[`${backend.platform}:`, ...names.map(name => `  ${name}`)].join('\n')}\n`);
+    } catch (error) {
+      failed.push(error);
+      if (wanted.length > 1) deps.stderr(`${TOOL}: ${backend.platform}: ${(error as Error).message}\n`);
+    }
+  }
+  if (failed.length === wanted.length) {
+    const [first] = failed;
+    throw first instanceof UsageError ? first : new DriverError((first as Error).message, `${CLI} doctor   (checks the tools)`);
+  }
+  deps.stdout(`to add one to this folder's lane: ${CLI} up --platform <platform> --on <name> --device-type '<type>'\n`);
+  return 0;
+}
+
 async function device(args: string[], deps: DriverCliDeps): Promise<number> {
+  if (args[0] === 'types') return deviceTypes(args.slice(1), deps);
   const { values, positionals } = parseArgs({
     args,
     strict: true,
@@ -967,6 +1003,10 @@ async function laneApp(deps: DriverCliDeps, resolved: CallerLane, platform: Plat
     ...(config.hooks.signin && signIn
       ? {
           signIn: async () => {
+            if (record.apart?.signedOut) {
+              const again = `${CLI} up${onIt()} --signin`;
+              return `left it signed out, as up does on a second phone for the same app: ${again}   (runs the signin hook here)`;
+            }
             const run = await signIn(row, config);
             return run ? `ran the signin hook (log: ${run.log})` : 'no signin hook to run';
           },

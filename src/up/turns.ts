@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Clock } from '../clock.ts';
 import { tryLock, unlock } from '../driver/lock.ts';
-import type { ProcessIdentity, ProcessTable } from '../processes.ts';
+import { identityOf, type ProcessIdentity, type ProcessTable } from '../processes.ts';
+import { stateDir } from '../registry/paths.ts';
 import type { ServiceSystem } from '../services/system.ts';
 
 const POLL_MS = 250;
@@ -38,6 +39,17 @@ export async function inTurn<T>(deps: TurnDeps, file: string, work: () => Promis
   } finally {
     if (running.get(file) === settled) running.delete(file);
   }
+}
+
+/** One write at a time to the settings every simulator of the Mac shares, whichever lane's phone or borrowed one it is for. */
+export function simulatorSettingsTurn({
+  env,
+  processes,
+  system,
+  clock,
+}: Omit<TurnDeps, 'me'> & { env: NodeJS.ProcessEnv }): (write: () => Promise<void>) => Promise<void> {
+  const file = path.join(stateDir(env), 'simulator-settings.lock');
+  return write => inTurn({ processes, system, clock, me: identityOf(processes, process.pid) }, file, write);
 }
 
 async function alone<T>(deps: TurnDeps, file: string, work: () => Promise<T>, onWait?: OnWait): Promise<T> {
