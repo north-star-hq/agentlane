@@ -2,10 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Clock } from '../clock.ts';
 import { adbTools, type AdbFactory, type AdbTools } from '../devices/adb.ts';
-import { commandIn, upOptionsFor } from '../printed.ts';
 import { readScreens } from '../registry/registry.ts';
 import { screenOnRow, type LaneScreen } from '../registry/screens.ts';
-import { laneDir, wakeFolder } from './lane-files.ts';
+import { laneDir } from './lane-files.ts';
+import { upNamed } from './up-command.ts';
 
 /** How long after a phone came back each call on it looks whether Android has restarted since. */
 const WATCH_MS = 10 * 60_000;
@@ -95,7 +95,7 @@ export async function lostSince(
     if (deps.clock.now() - returned.at >= WATCH_MS) endWatch(stateDir, row.id);
     return null;
   }
-  const up = `${commandIn(wakeFolder(stateDir, row))} up ${upOptionsFor(name)}`;
+  const up = upNamed(stateDir, { id: laneId, worktree: row.worktree }, name);
   if (mark === null) {
     return `${name} came back on its screen, but doesn't answer adb now, so Android may be restarting and its screen lost. ${up} brings it up again`;
   }

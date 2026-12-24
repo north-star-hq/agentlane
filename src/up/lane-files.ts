@@ -69,11 +69,28 @@ export interface UpRecord {
   app?: string;
   /** `app` as `up` installed it, and the device it installed it on, so exec can tell a build made there since. */
   appStamp?: AppStamp;
+  /** The state of the worktree a build hook without a build cache made `app` from; absent for any other app. */
+  appFrom?: string;
   /** The file `up` last installed the app from when it then found no `bundleId` on the lane's device; `app` is then absent. */
   appNotFound?: { file: string; bundleId: string };
+  /** The device type `--device-type` named for the lane's own phone, which it has again each time it comes back. */
+  deviceType?: string;
+  /** Set for a phone added while the lane had another for the same app and platform. */
+  apart?: Apart;
   /** The platforms whose last `up` has not ended ready. Absent from a record an older version wrote. */
   unready?: Unready[];
   updatedAt: number;
+}
+
+/** What sets a further phone for the same app apart from the lane's others: its app has data of its own. */
+export interface Apart {
+  /** Whether `up` leaves the signin hook out here, until `--signin` asks for it. */
+  signedOut: boolean;
+  /**
+   * The device whose app data is this phone's own since `up` cleared it, and how often the pool had handed that device out
+   * by then; absent until it has.
+   */
+  data?: { device: string; hands: number };
 }
 
 /**
@@ -417,7 +434,10 @@ export function withoutPhone(record: UpRecord): UpRecord {
   delete next.installed;
   delete next.app;
   delete next.appStamp;
+  delete next.appFrom;
   delete next.appNotFound;
+  delete next.deviceType;
+  delete next.apart;
   return next;
 }
 

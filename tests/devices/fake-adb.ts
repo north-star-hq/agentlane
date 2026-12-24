@@ -1,5 +1,6 @@
 import fs from 'node:fs';
-import type { AdbTools } from '../../src/devices/adb.ts';
+import type { AdbTools, PackageStates } from '../../src/devices/adb.ts';
+import { SLIMMABLE_PACKAGES, type AppDeclares } from '../../src/devices/slim-android.ts';
 import type { Appearance, Coordinate } from '../../src/devices/tools.ts';
 
 /** An in-memory emulator behind the AdbTools interface: what up, doctor, release and the device controls ran. */
@@ -27,6 +28,9 @@ export class FakeAdb implements AdbTools {
   front = 'the launcher';
   /** What `mark` left in its memory. */
   memory = '';
+  /** The system image's own apps, and those of them turned off. */
+  readonly preinstalled = new Set([...SLIMMABLE_PACKAGES, 'com.google.android.gms']);
+  readonly switchedOff = new Set<string>();
   stickyNight = false;
 
   constructor(serial: string) {
@@ -161,6 +165,18 @@ export class FakeAdb implements AdbTools {
   screen(): Promise<string> {
     const failure = this.failing.get('screen');
     return failure ? Promise.reject(failure) : Promise.resolve(`${this.memory} ${this.front}`);
+  }
+  declares(pkg: string): Promise<AppDeclares> {
+    return Promise.resolve({ permissions: this.declared.get(pkg) ?? new Set(), queries: new Set() });
+  }
+  packages(): Promise<PackageStates> {
+    return Promise.resolve({ installed: [...this.preinstalled], off: [...this.switchedOff] });
+  }
+  switchPackages(off: readonly string[], on: readonly string[]): Promise<string[]> {
+    this.call(`switch off ${String(off.length)} on ${String(on.length)}`);
+    for (const pkg of off) this.switchedOff.add(pkg);
+    for (const pkg of on) this.switchedOff.delete(pkg);
+    return Promise.resolve([...this.switchedOff]);
   }
   now(): Date {
     return new Date();

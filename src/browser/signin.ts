@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import { ON_ENV } from '../hooks/env.ts';
 import { CLI } from '../name.ts';
-import { upOptionsFor } from '../printed.ts';
 import { STORAGE_STATE_ENV } from '../project/schema.ts';
 
 /** A cookie as Playwright's storage-state format writes it. */
@@ -232,8 +231,8 @@ export function isHooksLogin({ hookLogin, keptLogin }: { hookLogin: string; kept
 }
 
 /** What an agent hears of a browser that `up` leaves signed out, and how to sign it in. */
-export function signedOutNote(browser: { name: string; cli: string; hook: boolean; justAdded: boolean }): string {
-  const { name, cli, hook, justAdded } = browser;
+export function signedOutNote(browser: { name: string; cli: string; up: string; hook: boolean; justAdded: boolean }): string {
+  const { name, cli, up, hook, justAdded } = browser;
   const state = justAdded ? `${name} is signed out` : `${name} was started again and may be signed out`;
   const why = hook
     ? ", since the signin hook runs by itself only for a website's first browser, so that no two get its user"
@@ -241,7 +240,7 @@ export function signedOutNote(browser: { name: string; cli: string; hook: boolea
   return [
     `${state}${why}`,
     `to sign in there, use the app's own page: ${CLI} exec --on ${name} -- ${cli} snapshot   (then fill and click; it stays signed in until it is given back)`,
-    ...(hook ? [`or run the hook for it, which sees ${ON_ENV}=${name}: ${CLI} up ${upOptionsFor(name)} --signin`] : []),
+    ...(hook ? [`or run the hook for it, which sees ${ON_ENV}=${name}: ${up} --signin`] : []),
   ].join('\n');
 }
 

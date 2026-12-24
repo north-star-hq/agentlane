@@ -30,8 +30,9 @@ A lane's commands never take a variable a resource exports from the caller's env
 | ------------------------- | ------------------------------- | --------------------------------------------------------------------------------- |
 | `AGENTLANE_EXPORTS`       | A resource's `create`           | The file to write `NAME=value` lines to.                                          |
 | `AGENTLANE_STORAGE_STATE` | The `signin` hook, and `exec` on a browser lane | The file of the lane's saved login, in Playwright's storage-state format. For a [second browser](browsers.md#two-signed-in-users) on the same website it holds no sign-in until you save one there. |
-| `AGENTLANE_ON`            | The hooks `up` runs: `setup`, `build`, `launch` and `signin` | The name of the phone or browser the hook runs for, such as `ios`, `web` or an app of `apps`, as `--on` takes it. An `agentlane exec` in such a hook runs its command for that one. |
+| `AGENTLANE_ON`            | The hooks `up` runs: `setup`, `build`, `launch` and `signin`, and a command under `exec --on` | The name of the phone or browser the hook or command runs for, such as `ios`, `web` or an app of `apps`, as `--on` takes it. An `agentlane exec` in either runs its command for that one. |
 | `AGENTLANE_ON`, `AGENTLANE_PLATFORM`, `AGENTLANE_APP_ID` | A flow under `agentlane run`, which reads them as `${AGENTLANE_ON}` and so on | The name of the phone the flow runs on, `ios` or `android`, and the id of the app there. See [One user on each phone](drive.md#one-user-on-each-phone). |
+| `AGENTLANE_EXEC_CALL`     | `exec` in a lane with several phones or browsers, when it named none | How to run the command again with a name, which the lane's `maestro`, `adb` and browser CLIs print when they refuse. A command whose words may hold a secret is cut to its program. |
 | `AGENTLANE_LAUNCH_ARGS`   | The `launch` hook               | The launch arguments that dial the lane's services, such as `-apiBaseUrl http://localhost:41201`. |
 | `AGENTLANE_EXPO_IOS`      | The `build` hook and the build cache's command inputs that `up` writes for an [Expo app](up.md#an-expo-app) | The script in agentlane that builds the project's iOS app. `sh "$AGENTLANE_EXPO_IOS" build "$AGENTLANE_LOGS"` builds it, and `sh "$AGENTLANE_EXPO_IOS" key` prints what its native code depends on. |
 | `AGENTLANE_EXPO_IOS_UP`, `AGENTLANE_EXPO_IOS_SETS`, `AGENTLANE_EXPO_IOS_XCODE`, `AGENTLANE_EXPO_IOS_BUILT` | The same hook and inputs | What `up` tells that script: the pid of the `up` that runs it, the variables that the project's start script sets, the version of Xcode, and, once an app is built, the folder of that build. |
@@ -45,6 +46,21 @@ A lane's commands never take a variable a resource exports from the caller's env
 | `AGENTLANE_BRINGING_UP`   | The hooks, resources and services `up` starts, the checks it runs, and the shared services' `ready` that `restart` and `doctor` run | The `agentlane` command that is running and its lane, so an `agentlane exec` that one of them runs goes straight into that lane. It counts only while that command runs. |
 | `AGENTLANE_ENDING`        | A resource's `teardown`, and a shared service's `ready` run before it, once the lane has ended | That lane's id and the variables the teardown gets, so an `agentlane exec` in either runs with them and brings up no lane. |
 | `AGENTLANE_BROWSER_OWN_CALL` | The calls agentlane itself makes to a browser driver | `1`, so the lane's driver wrapper leaves the browser's sign-in to agentlane. Don't set it. |
+
+## In a lane with several phones or browsers
+
+A lane can hold [several phones and browsers](lanes.md#several-phones-and-browsers). What belongs to the lane is the same for every command: its id, token, folder, service ports, log and evidence folders, and the resources' values. What belongs to one phone or browser depends on the name `exec` was given:
+
+| `exec` with | What the command gets |
+| ----------- | --------------------- |
+| `--on <name>` of a phone | `AGENTLANE_ON`, and `AGENTLANE_PLATFORM`, `AGENTLANE_DEVICE` and, for an emulator, `ANDROID_SERIAL` and `AGENTLANE_EMULATOR_PORT` of that phone. |
+| `--on <name>` of a browser | `AGENTLANE_ON`, `AGENTLANE_PLATFORM` as `web`, and the variables [below](#on-a-browser-lane) for that browser. |
+| no name, several phones | None of those of a phone, also when the caller had them set, but for `ANDROID_SERIAL`. |
+| no name, several browsers | Of the first browser `AGENTLANE_STORAGE_STATE`, `PLAYWRIGHT_TEST_BASE_URL` and `PLAYWRIGHT_BROWSERS_PATH`, which the project's own Playwright tests use, and none of the others. |
+
+In a lane with an Android phone, a command that isn't for one, such as one under `--on ios`, gets an `ANDROID_SERIAL` that no phone has. `adb` and Gradle's device tasks fail on it, and its text says to name the phone with `--on`. With the variable unset, Gradle's connected tests would run on every emulator on the machine.
+
+A lane's only phone needs no name beside several browsers, and its only browser needs none beside several phones. [A command for one phone or browser](up.md#a-command-for-one-phone-or-browser) shows how to use the names.
 
 ## On a browser lane
 

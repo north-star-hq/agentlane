@@ -8,7 +8,7 @@ import type { BuildCacheConfig } from '../cache/config.ts';
 import { parseBuildCacheConfig } from '../cache/config.ts';
 import type { Appearance, Coordinate } from '../devices/tools.ts';
 import type { Platform } from '../devices/backend.ts';
-import type { Keep } from '../devices/slim.ts';
+import type { KeepAny } from '../devices/slim-android.ts';
 import { CLI, CONFIG_FILE, ENV_PREFIX, FORMER, SCHEMA_FILE, TOOL } from '../name.ts';
 import { ALL_ON_NAME, RESERVED_ON_NAMES } from '../on-names.ts';
 import { listed } from '../registry/format.ts';
@@ -157,8 +157,8 @@ export interface ProjectConfig {
   hooks: Partial<Record<HookName, string>>;
   preconditions: Precondition[];
   hygiene: { location?: Coordinate; appearance?: Appearance };
-  /** The background features the lanes' iOS simulators keep on besides the ones the app is seen to use. */
-  simulator: { keep: Keep };
+  /** The features the lanes' simulators and emulators keep on besides the ones the app is seen to use. */
+  simulator: { keep: KeepAny };
   buildCache: BuildCacheConfig | null;
   driver: { flows: string | null } | null;
   /** What is left to set up; null for a config that keeps no such list. */
@@ -254,7 +254,7 @@ interface RawConfig {
   hooks?: Partial<Record<HookName, string>>;
   preconditions?: { name: string; run: string; fix: string; before?: PreconditionStage; platforms?: ProjectPlatform[] }[];
   hygiene?: { location?: Coordinate; appearance?: Appearance };
-  simulator?: { keep?: Keep };
+  simulator?: { keep?: KeepAny };
   buildCache?: unknown;
   driver?: { flows?: string };
   setup?: SetupMarks;
@@ -689,7 +689,8 @@ export function forApp(config: ProjectConfig, name: string, platform?: ProjectPl
   const app = config.apps.find(a => a.name === name);
   if (!app) {
     const has = config.apps.length > 0 ? `its apps are ${names(config.apps)}` : 'it has no apps';
-    const fix = config.apps.length > 0 ? upInstead(config, platform) : `run ${CLI} up`;
+    const usual = platform === undefined || platform === config.platform;
+    const fix = config.apps.length > 0 ? upInstead(config, platform) : `run ${CLI} up${usual ? '' : ` --platform ${platform}`}`;
     throw new NoSuchApp(`${config.file} lists no app ${name}; ${has}`, fix);
   }
   if (platform !== undefined && !runsOn(app, platform)) {

@@ -38,6 +38,8 @@ interface Device {
   appearance: string;
   apps: Map<string, App>;
   keychain: Set<string>;
+  /** The defaults written for an app from outside it, by bundle id, which outlast it. */
+  defaultsOutside: Map<string, Map<string, string>>;
   springBoard: SpringBoardEvent[];
   /** What locationd and testmanagerd log about the simulated location. */
   locationSimulation: LocationSimulationEvent[];
@@ -100,6 +102,7 @@ export class FakeSim implements SimTools {
       appearance: 'light',
       apps: new Map(),
       keychain: new Set(),
+      defaultsOutside: new Map(),
       springBoard: [],
       locationSimulation: [],
       restarts: [],
@@ -320,6 +323,12 @@ export class FakeSim implements SimTools {
     this.call('deleteAppDefault', udid, bundleId, key);
     const app = this.app(udid, bundleId);
     if (!this.faults.has('app-default')) app.defaults.delete(key);
+    return Promise.resolve();
+  }
+
+  deleteAppDefaults(udid: string, bundleId: string): Promise<void> {
+    this.call('deleteAppDefaults', udid, bundleId);
+    this.booted(udid).defaultsOutside.delete(bundleId);
     return Promise.resolve();
   }
 

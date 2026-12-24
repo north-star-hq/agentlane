@@ -2,15 +2,16 @@ import { stopEndedBrowsers } from './browser/lane-browser.ts';
 import { letEnginesStart } from './driver/client.ts';
 import type { EvidenceSystem } from './evidence/device.ts';
 import { realBrowserTools, type BrowserTools } from './browser/tools.ts';
-import type { AdbFactory } from './devices/adb.ts';
+import { adbTools, type AdbFactory } from './devices/adb.ts';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import type { Clock } from './clock.ts';
 import type { DeviceBackend, Platform } from './devices/backend.ts';
-import { DeviceBackendError } from './devices/backend.ts';
-import { FEATURES, isFeature, type Keep } from './devices/slim.ts';
+import { DeviceBackendError, PLATFORM_NAME } from './devices/backend.ts';
+import { FEATURES, isFeature } from './devices/slim.ts';
+import { ANDROID_FEATURES, isAndroidFeature, isKeepName, type KeepAny } from './devices/slim-android.ts';
 import type { SimTools } from './devices/tools.ts';
 import { laneVariables } from './hooks/env.ts';
 import { CLI, TOOL } from './name.ts';
@@ -68,6 +69,7 @@ import { deadHolder } from './up/park.ts';
 import { runPark } from './park-cli.ts';
 import { tearDownLane, tearDownScreen } from './up/release.ts';
 import { tearDownEndedResources } from './up/resources.ts';
+import { slimEmulator } from './up/emulator.ts';
 import { slimDevice } from './up/simulator.ts';
 import { sharedLog } from './up/shared.ts';
 import { runSweep, SWEEP_INTERVAL_MS } from './up/sweep.ts';
@@ -106,14 +108,15 @@ export const REGISTRY_HELP: UsageGroup<(typeof REGISTRY_COMMANDS)[number]> = {
                --services <list>     comma-separated name[:type]; default metro,api,web; 'none' for no ports
                --no-device           claim ports only
                --platform <name>     ios (default) or android; an Android lane always boots its emulator
-               --device-type <name>  default: the newest iPhone the runtime supports; on Android, pixel_8
+               --device-type <name>  default: the newest iPhone the runtime supports; on Android, pixel_8;
+                                     device types lists the names
                --runtime <name>      default: the newest installed iOS runtime; on Android, the newest
                                      installed Google APIs system image for this Mac's CPU
                --strict              take only the exact device type and runtime; without it, a full pool
                                      hands over a free device of another type
-               --keep <list>         on iOS, the background features to leave on in the simulator, such as
-                                     push,icloud, or 'all'; with --boot, the claim names those it
-                                     starts without
+               --keep <list>         the background features to leave on in the simulator or emulator, such
+                                     as push,icloud on iOS or speech,calls on Android, or 'all'; a claim
+                                     that boots its device names those it goes without
                --boot                boot the simulator and wait until it is ready
                --timeout <seconds>   how long to queue when the pool is full (default 600; 0 = don't wait)
                --worktree <dir>      the folder the lane is for (default: this git worktree)
@@ -937,18 +940,22 @@ function now(deps: CliDeps): number {
   return deps.clock ? deps.clock.now() : Date.now();
 }
 
-function parseKeep(raw: string | undefined, platform: Platform | null): Keep | undefined {
+function parseKeep(raw: string | undefined, platform: Platform | null): KeepAny | undefined {
   if (raw === undefined) return undefined;
-  if (platform !== 'ios') {
-    throw new UsageError('--keep names background features of an iOS simulator', 'pass it with --platform ios, or leave it out');
+  if (platform === null) {
+    throw new UsageError('--keep names features of a simulator or emulator', 'pass it without --no-device, or leave it out');
   }
   if (raw === 'all') return raw;
   const names = raw.split(',').map(name => name.trim());
-  const unknown = names.filter(name => !isFeature(name));
+  const [known, features] = platform === 'ios' ? [isFeature, FEATURES] : [isAndroidFeature, ANDROID_FEATURES];
+  const unknown = names.filter(name => !known(name));
   if (unknown.length > 0) {
-    throw new UsageError(`--keep names no feature '${unknown.join("', '")}'`, `use 'all', or any of: ${FEATURES.join(', ')}`);
+    throw new UsageError(
+      `--keep names no ${PLATFORM_NAME[platform]} feature '${unknown.join("', '")}'`,
+      `use 'all', or any of: ${features.join(', ')}`,
+    );
   }
-  return names.filter(isFeature);
+  return names.filter(isKeepName);
 }
 
 async function dispatch(command: string, args: string[], deps: CliDeps): Promise<number> {
@@ -996,6 +1003,13 @@ async function dispatch(command: string, args: string[], deps: CliDeps): Promise
                 strict: values.strict,
                 ...(values.platform === 'ios' && deps.sim
                   ? slimDevice(deps.sim, { state: stateDir(deps.env), folder: start, keep, boots: values.boot })
+                  : {}),
+                ...(values.platform === 'android'
+                  ? slimEmulator(deps.devices.android, serial => adbTools(deps, serial), {
+                      state: stateDir(deps.env),
+                      folder: start,
+                      keep,
+                    })
                   : {}),
               },
           waitMs: parseSeconds(values.timeout, '--timeout'),

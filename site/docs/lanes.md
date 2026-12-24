@@ -38,7 +38,7 @@ A lane can hold more than one phone and more than one browser, all on the same s
 npx agentlane up --platform android
 ```
 
-Each goes by a name. The lane's first phone is called by its platform, `ios` or `android`, and its browser is called `web`. Another one takes a name of its own, such as `seller`, or its platform's name when the lane has none of that platform yet. In a project with [`apps`](config.md#apps) each is called by its app.
+[`exec --on android -- <command>`](up.md#a-command-for-one-phone-or-browser) runs a project's own script on one of them, and `look`, `run` and the other commands take the same `--on`. Each goes by a name. The lane's first phone is called by its platform, `ios` or `android`, and its browser is called `web`. Another one takes a name of its own, such as `seller`, or its platform's name when the lane has none of that platform yet. In a project with [`apps`](config.md#apps) each is called by its app.
 
 They live and end together:
 
@@ -118,7 +118,7 @@ Each process the lane started shows as `running`, `gone`, or `can't tell` when `
 | ------------------ | -------- | ------------------------------------------------------------------ |
 | `poolSize`         | 5        | Simulators in the pool                                             |
 | `emulatorPoolSize` | 5        | Emulators in the pool                                              |
-| `memoryBudgetGB`   | 20       | Memory that claimed devices may use together ([2 to 4 GB per simulator](devices.md#background-services), 3.4 GB per emulator) |
+| `memoryBudgetGB`   | 20       | Memory that claimed devices may use together ([2 to 4 GB per simulator](devices.md#background-services), [4.5 or 6.5 GB per emulator](devices.md#lighter-emulators)) |
 | `parkMinutes`      | 30       | How long after its last call a lane is parked                      |
 | `ports`            | see below | The port block of each service type                               |
 

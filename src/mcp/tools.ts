@@ -324,10 +324,10 @@ export function createToolHandler(context: ToolContext): (name: string, args: Re
     if (name === 'run') {
       const flow = runArgs(args, called[0].lane.worktree);
       const envs = flowEnvs(called, flowEnvIn(args), flow.appId);
-      return async ({ stateDir, screen: { row } }: CallerLane): Promise<ToolResult> => {
+      return async ({ stateDir, screen: { row, name: on } }: CallerLane): Promise<ToolResult> => {
         const label = aimedOn();
         const run = { ...flow, env: envs.get(row.id) ?? {}, ...(label === null ? {} : { label }) };
-        return contentOf(await callEngine({ stateDir, lane: row, env }, { op: 'run', args: run }));
+        return contentOf(await callEngine({ stateDir, lane: row, on, env }, { op: 'run', args: run }));
       };
     }
     return (one: CallerLane) => read(name, args, one);
@@ -335,7 +335,7 @@ export function createToolHandler(context: ToolContext): (name: string, args: Re
   const read = async (name: string, args: Record<string, unknown>, called: CallerLane): Promise<ToolResult> => {
     const { stateDir, lane } = called;
     const web = browserRow(called);
-    const target: EngineTarget = { stateDir, lane: called.screen.row, env };
+    const target: EngineTarget = { stateDir, lane: called.screen.row, on: called.screen.name, env };
     const wait = name === 'look' ? waitIn(args) : null;
     const waiting = (work: (still: () => void) => Promise<ToolResult>) =>
       wait ? whileWaiting(called, processes, `look waited for ${JSON.stringify(wait.text)}`, work) : work(() => undefined);

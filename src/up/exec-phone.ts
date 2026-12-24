@@ -1,6 +1,6 @@
 import { isPhone } from '../driver/choose.ts';
 import { readScreens } from '../registry/registry.ts';
-import { findScreen, screenOnRow, type LaneScreen } from '../registry/screens.ts';
+import { screenOnRow, type LaneScreen } from '../registry/screens.ts';
 import type { Lane } from '../registry/types.ts';
 import type { EnvDeps } from './deps.ts';
 import { canPutAway, usePhone } from './phone-use.ts';
@@ -8,14 +8,10 @@ import { lostSince } from './returned.ts';
 import { enterLane } from './wake.ts';
 import { upWaker } from './waker.ts';
 
-/** The phone a command under `exec` gets: the one `asked` for by name or platform, the lane's only one, or its own. */
-export function phoneOfCommand(screens: readonly LaneScreen[], asked: string | undefined): LaneScreen | null {
-  const phones = screens.filter(isPhone);
-  if (asked !== undefined) {
-    const found = findScreen(phones, asked);
-    return found.kind === 'found' ? found.screen : null;
-  }
-  return phones.length === 1 ? (phones[0] ?? null) : (phones.find(s => s.own) ?? null);
+/** The lane's phone when it has only one, which a command under `exec` gets without naming it. */
+export function onlyPhone(screens: readonly LaneScreen[]): LaneScreen | null {
+  const [phone = null, ...others] = screens.filter(isPhone);
+  return others.length === 0 ? phone : null;
 }
 
 /**

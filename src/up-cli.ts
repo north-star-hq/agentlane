@@ -35,6 +35,7 @@ import { diagnose, renderDoctor, withChecks, type Checked, type DoctorInput } fr
 import { testChecks } from './up/doctor-tests.ts';
 import { scriptChecks } from './up/script-bypass.ts';
 import { execInLane } from './up/exec.ts';
+import { parseOn } from './up/exec-aim.ts';
 import { EXEC_OPTIONS, splitExecArgs } from './up/exec-args.ts';
 import { parseDevices } from './up/exec-devices.ts';
 import { checkVariables, type BringUpEnd } from './up/exec-up.ts';
@@ -75,9 +76,15 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
                                      web, an app of the config's apps, or a name of your own with
                                      --platform, as in up --platform ios --on tablet. The lane's
                                      others stay as they are; release --on <name> gives one back
-               --signin              run the signin hook on a second browser for the same website,
-                                     which otherwise starts signed out, for another user. The
-                                     hook sees its name in ${ON_ENV}
+               --device-type <name>  the phone or tablet to make, such as 'iPhone SE (3rd generation)' or
+                                     small_phone. The names there are:
+                                     ${CLI} device types
+                                     A phone keeps its type for as long as the lane has its name.
+                                     Default: what app.device in the config asks for
+               --signin              run the signin hook on a second phone for the same app and
+                                     platform, or a second browser for the same website, which
+                                     otherwise start signed out, for another user. The hook sees
+                                     its name in ${ON_ENV}
                --no-app              bring up the project's data alone, for commands that need
                                      only its resources (tests, say): preflight, setup, the shared
                                      services the resources need, and the resources. No device,
@@ -111,6 +118,15 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
              both run in it, or, when that up fails, neither does. An exec that the up's own hooks or
              resources run, or that a command under exec runs, goes straight into the lane. When an
              exec is killed during its up, the next exec finishes that up before its command runs.
+               --on <name>           the phone or browser of the lane the command is for, in a lane
+                                     with several: 'maestro' and 'adb', the browser drivers and the
+                                     lane's variables are that one's, and ${ON_ENV} is its name.
+                                     --on ios,android runs the command once for each, at the same
+                                     time: each line starts with a name, and the exit code is 0 only
+                                     when every one's is. It adds nothing to the lane. Without a
+                                     name, in a lane with several, ${envName('DEVICE')} and
+                                     ${envName('PLATFORM')} are unset, and 'maestro', 'adb' and the
+                                     browser drivers refuse unless given the id of a phone it holds
                --platform <name>     ios, android or web: with no lane, a lane not up for that
                                      platform yet, or one whose last up for it failed or ended not
                                      ready, exec first does what up --platform does there, and
@@ -265,6 +281,7 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
       worktree: { type: 'string' },
       platform: { type: 'string' },
       on: { type: 'string' },
+      'device-type': { type: 'string' },
       signin: { type: 'boolean', default: false },
       json: { type: 'boolean', default: false },
     },
@@ -275,6 +292,7 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
     excludedByNoApp([
       ['--platform', platform !== undefined],
       ['--on', values.on !== undefined],
+      ['--device-type', values['device-type'] !== undefined],
       ['--signin', values.signin],
       ['--no-cache', values['no-cache']],
       ['--refresh-cache', values['refresh-cache']],
@@ -282,7 +300,15 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
     ]);
   }
   if (values.worktree !== undefined) resolveFolder(values.worktree);
+  const type = values['device-type'];
+  if (type !== undefined && new Set(targets.map(t => t.platform)).size > 1) {
+    throw new UsageError(
+      `--device-type ${type} is for phones of one platform, and --platform ${values.platform ?? ''} asks for several`,
+      `bring up each by itself, as in ${CLI} up --platform ${platform ?? ''} --device-type ${shellQuote(type)}`,
+    );
+  }
   const options = {
+    deviceType: type,
     signin: values.signin,
     setup: !values['no-setup'],
     cacheMode: cacheMode(values['no-cache'], values['refresh-cache']),
@@ -399,14 +425,17 @@ function whatNow({ next }: UpResult): string[] {
   return [...(next === null ? [] : describeNext(next)), end].map(line => `${TOOL} up: ${line}`);
 }
 
-async function runExec(args: string[], deps: EnvDeps): Promise<number> {
+async function runExec(args: string[], deps: EnvDeps, stdout: (text: string) => void): Promise<number> {
   const { own, command } = splitExecArgs(args);
   const { values } = parseArgs({ args: own, strict: true, options: EXEC_OPTIONS });
   const platform = parsePlatform(values.platform);
+  const on = parseOn(values.on);
+  if (on.length > 0 && platform !== undefined) throw new UsageError('--on and --platform are exclusive', 'pass one of them');
   const devices = values.devices === undefined ? undefined : parseDevices(values.devices);
   const app = !values['no-app'];
   if (!app) {
     excludedByNoApp([
+      ['--on', on.length > 0],
       ['--platform', platform !== undefined],
       ['--devices', devices !== undefined],
     ]);
@@ -447,7 +476,9 @@ async function runExec(args: string[], deps: EnvDeps): Promise<number> {
       throw error;
     }
   };
-  return execInLane(deps, command, { door: { platform, bringUp, cantWorkOut }, ...(devices === undefined ? {} : { devices }) });
+  const refused = (error: unknown, own: EnvDeps) => report(error, 'exec', { command: 'exec', args, env: deps.env }, own);
+  const door = { platform, bringUp, cantWorkOut };
+  return execInLane(deps, command, { on, door, refused, stdout, ...(devices === undefined ? {} : { devices }) });
 }
 
 async function runRestart(args: string[], deps: EnvDeps, stdout: (text: string) => void): Promise<number> {
@@ -587,7 +618,7 @@ async function runDoctor(args: string[], deps: EnvDeps, stdout: (text: string) =
     readyEnv: checkVariables({ state, owner, worktree: folder.worktree }, identityOf(deps.processes, process.pid)),
   });
   const driven = looked.config?.platform === null && beside[0] ? beside[0] : { config: looked.config, lane: awake };
-  const scripts = driven.config && driven.lane ? scriptChecks(deps.env, deps.cwd, driven.config, driven.lane) : [];
+  const scripts = driven.config && driven.lane ? scriptChecks(deps.env, deps.cwd, driven.config, driven.lane, screens) : [];
   const result = withChecks(lanes, [...(await tests), ...scripts]);
   const onLane = lane !== null && lanes.checks.some(c => !c.ok && c.name !== 'config');
   const blind = !onLane ? null : await blindDoctorLine({ command: 'doctor', args, env: deps.env });
@@ -616,7 +647,7 @@ export async function runUpCommand(
         return result.code === 0 ? 0 : EXIT_FAILED;
       }
       case 'exec':
-        return await runExec(args, deps);
+        return await runExec(args, deps, stdout);
       case 'schema':
         parseArgs({ args, strict: true, options: {} });
         stdout(schemaText());

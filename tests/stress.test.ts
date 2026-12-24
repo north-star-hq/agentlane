@@ -108,7 +108,7 @@ async function runSeed(
   const config: RegistryConfig = {
     poolSize: 3,
     emulatorPoolSize: 2,
-    memoryBudgetMb: 15_400,
+    memoryBudgetMb: 3 * DEVICE_MEMORY_MB.ios + DEVICE_MEMORY_MB.android,
     parkMs: 30 * 60_000,
     blocks: {
       metro: { first: 48000, last: 48008 },

@@ -2,6 +2,8 @@ import { TOOL } from '../name.ts';
 import { shellQuote } from '../registry/format.ts';
 import { UsageError } from '../registry/refusal.ts';
 import { findAndroidSdk, MAESTRO_DRIVER_PACKAGE } from './emulator.ts';
+import { parsePackages } from './common.ts';
+import { parseAppDeclares, switchCommand, type AppDeclares } from './slim-android.ts';
 import { parseDebuggable } from './variant.ts';
 import type { Appearance, Coordinate } from './tools.ts';
 import { DeviceCommandError, execCommand, type Exec } from './xcrun.ts';
@@ -41,12 +43,23 @@ export interface AdbTools {
   marked(): Promise<string>;
   /** What tells the screen from any other: the last mark, the activity in front and the process of `pkg`. */
   screen(pkg: string | null): Promise<string>;
+  /** What the installed app declares in its manifest. */
+  declares(pkg: string): Promise<AppDeclares>;
+  packages(): Promise<PackageStates>;
+  /** Turns preinstalled apps off, which stops them, and others on again, across restarts. Resolves to all that are off then. */
+  switchPackages(off: readonly string[], on: readonly string[]): Promise<string[]>;
   now(): Date;
   sleep(ms: number): Promise<void>;
 }
 
 /** Android keeps a debug property in memory alone, and lets the shell set it. */
 const MARK_PROPERTY = `debug.${TOOL}.saved`;
+
+export interface PackageStates {
+  installed: string[];
+  /** Those of them that are turned off. */
+  off: string[];
+}
 
 export function adbPath(env: NodeJS.ProcessEnv): string {
   const sdk = findAndroidSdk(env);
@@ -85,13 +98,6 @@ export function parseNightMode(text: string): Appearance | undefined {
 /** The activity in front, as this start of Android knows it; undefined when none is, such as behind a locked screen. */
 export function parseResumedActivity(text: string): string | undefined {
   return /(?:topResumedActivity|mResumedActivity|ResumedActivity)[=:]\s*(ActivityRecord\{[^}]*\})/.exec(text)?.[1];
-}
-
-export function parsePackagePaths(text: string): string[] {
-  return text
-    .split(/\r?\n/)
-    .map(line => /^package:(.+)$/.exec(line.trim())?.[1])
-    .filter((p): p is string => p !== undefined && p !== '');
 }
 
 export function parseResolvedActivity(text: string): string | undefined {
@@ -135,7 +141,7 @@ export function createAdbTools(serial: string, options: { adb: string; exec?: Ex
     },
     async installedApk(pkg) {
       const result = await exec(options.adb, ['-s', serial, 'shell', deviceCommand(['pm', 'path', pkg])]);
-      return result.code === 0 ? parsePackagePaths(result.stdout) : [];
+      return result.code === 0 ? parsePackages(result.stdout) : [];
     },
     async debuggable(pkg) {
       return parseDebuggable(await shell(['dumpsys', 'package', pkg]));
@@ -228,6 +234,16 @@ export function createAdbTools(serial: string, options: { adb: string; exec?: Ex
       ]);
       const front = parseResumedActivity(activities) ?? 'nothing in front';
       return [mark, front, app?.stdout.trim() ?? ''].join(' ');
+    },
+    async declares(pkg) {
+      return parseAppDeclares(await shell(['dumpsys', 'package', pkg]));
+    },
+    async packages() {
+      const [installed, off] = await Promise.all([shell(['pm', 'list', 'packages']), shell(['pm', 'list', 'packages', '-d'])]);
+      return { installed: parsePackages(installed), off: parsePackages(off) };
+    },
+    async switchPackages(off, on) {
+      return parsePackages(await adb(['shell', switchCommand(off, on)]));
     },
     now: () => new Date(),
     sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),

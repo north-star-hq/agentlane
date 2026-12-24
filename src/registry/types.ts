@@ -26,6 +26,10 @@ export interface DeviceRequest {
   prepare?: ((lane: Lane) => Promise<string[]>) | undefined;
   /** What the device `id`, which the claim has booted, counts for in the memory budget; null for its platform's figure. */
   measure?: ((id: string) => Promise<DeviceMemory | null>) | undefined;
+  /** Whether the lane's emulator starts with the memory it chooses itself; asked once `prepare` is done. */
+  stock?: ((lane: Lane) => boolean) | undefined;
+  /** Readies the device once the claim has booted it, and says what to tell the caller. */
+  settle?: ((lane: Lane) => Promise<string[]>) | undefined;
 }
 
 export interface BrowserRequest {

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { AGENT_HELP } from '../../src/agents/cli.ts';
 import { BENCH_HELP } from '../../src/bench-cli.ts';
 import { FEATURES, ROWS } from '../../src/devices/slim.ts';
+import { ANDROID_FEATURES, PACKAGE_ROWS } from '../../src/devices/slim-android.ts';
 import { DRIVER_HELP } from '../../src/driver-cli.ts';
 import { TOOLS } from '../../src/mcp/tools.ts';
 import { HOOK_HELP } from '../../src/plugin/hook-cli.ts';
@@ -338,6 +339,22 @@ function simulatorMarkdown(name: string): string {
   );
 }
 
+/** The features an emulator goes without, from the table agentlane plans them with. */
+function emulatorMarkdown(name: string): string {
+  if (name !== 'features') throw new Error(`no emulator table '${name}'; the table is features`);
+  const rows = ANDROID_FEATURES.map(feature => {
+    const { what, permissions = [], queries = [] } = PACKAGE_ROWS[feature];
+    const signs = [
+      ...(permissions.length > 0 ? [`the ${orList(permissions.map(p => p.replace('android.permission.', '')))} permission`] : []),
+      ...(queries.length > 0 ? [`${orList(queries)} in its \`<queries>\``] : []),
+    ];
+    return `| ${code(feature)} | ${cell(what)} | ${signs.length > 0 ? cell(signs.join(', or ')) : 'Nothing: name it in `simulator.keep`'} |`;
+  });
+  return ['| Name | What is missing while it is off | On by itself when the app has |', '| --- | --- | --- |', ...rows].join(
+    '\n',
+  );
+}
+
 function orList(names: readonly string[]): string {
   const short = names.map(n => code(n.replace('com.apple.developer.', '')));
   return short.length < 2 ? short.join('') : `${short.slice(0, -1).join(', ')} or ${short.at(-1) ?? ''}`;
@@ -352,6 +369,7 @@ export function expandGenerated(markdown: string): string {
     if (kind === 'config') return configMarkdown(name);
     if (kind === 'mcp') return mcpMarkdown(name);
     if (kind === 'simulator') return simulatorMarkdown(name);
+    if (kind === 'emulator') return emulatorMarkdown(name);
     throw new Error(`unknown generated block '${kind}'`);
   });
 }

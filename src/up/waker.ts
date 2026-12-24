@@ -1,6 +1,5 @@
 import { adbTools, type AdbTools } from '../devices/adb.ts';
 import { CLI, TOOL } from '../name.ts';
-import { commandIn, upOptionsFor } from '../printed.ts';
 import { NoSuchApp, type ProjectPlatform } from '../project/config.ts';
 import { identityOf } from '../processes.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
@@ -24,13 +23,15 @@ import {
   withoutPhone,
   type AppStamp,
 } from './lane-files.ts';
+import { slimEmulator } from './emulator.ts';
 import { firstLine } from './exec-devices.ts';
 import { deadHolder } from './park.ts';
 import { slimDevice } from './simulator.ts';
 import { sideBySide } from './turns.ts';
-import { reconnectPhone, up, UP_WAIT_MS, type UpOptions } from './up.ts';
+import { reconnectPhone, up, UP_WAIT_MS, type UpOptions, type UpResult } from './up.ts';
 import { untilStarted, watchReturned } from './returned.ts';
-import { phoneCalled, settleWake, takeLane, type LaneEntry, type LaneWaker } from './wake.ts';
+import { upNamed } from './up-command.ts';
+import { laneOf, phoneCalled, settleWake, takeLane, type LaneEntry, type LaneWaker } from './wake.ts';
 
 type Say = (line: string) => void;
 
@@ -64,6 +65,9 @@ async function claimDevice(deps: EnvDeps, lane: Lane, device: LanePark['restarts
         runtime: device.runtime,
         prefer: device.name,
         ...(device.platform === 'ios' && deps.sim ? slimDevice(deps.sim, { state: registry.dir, boots: device.booted }) : {}),
+        ...(device.platform === 'android'
+          ? slimEmulator(deps.devices.android, serial => adbTools(deps, serial), { state: registry.dir })
+          : {}),
       },
       waitMs: UP_WAIT_MS,
       boot: device.booted,
@@ -145,7 +149,7 @@ export async function bringBackOwn(
   let stampOfWake: AppStamp | undefined;
   for (const platform of platforms) {
     try {
-      await up({ ...deps, cwd: folder }, { ...ofWake(folder), on: platform, stampOfWake, placed });
+      tellSignedOut(await up({ ...deps, cwd: folder }, { ...ofWake(folder), on: platform, stampOfWake, placed }), say);
     } catch (error) {
       if (!(error instanceof NoSuchApp)) throw error;
       gone.set(platform, error);
@@ -171,7 +175,7 @@ export async function bringBackRest(deps: EnvDeps, lane: Lane, park: LanePark, s
   for (const platform of await ownToBringBack(deps, lane, park, say)) {
     if (platform === done) continue;
     try {
-      await up({ ...deps, cwd: folder }, { ...ofWake(folder), on: platform, stampOfWake });
+      tellSignedOut(await up({ ...deps, cwd: folder }, { ...ofWake(folder), on: platform, stampOfWake }), say);
     } catch (error) {
       if (error instanceof NoSuchApp) say(withoutApp(lane, platform, error));
       else
@@ -180,6 +184,11 @@ export async function bringBackRest(deps: EnvDeps, lane: Lane, park: LanePark, s
         );
     }
   }
+}
+
+/** Tells the caller of a phone that came back without the sign-in it had. */
+function tellSignedOut({ signedOut }: UpResult, say: Say): void {
+  if (signedOut !== undefined) say(signedOut);
 }
 
 function withoutApp(lane: Lane, platform: ProjectPlatform, { problem, fix }: NoSuchApp): string {
@@ -240,7 +249,8 @@ async function bringBackPhone(deps: EnvDeps, row: Lane, park: LanePark, say: Say
   let after: LanePark;
   try {
     const { platform = 'android', deviceType, runtime } = device ?? {};
-    const request = { name, device: { platform, deviceType, runtime }, action: 'bring back' };
+    const { prepare, stock } = slimEmulator(deps.devices.android, serial => adbTools(deps, serial), { state });
+    const request = { name, device: { platform, deviceType, runtime, prepare, stock }, action: 'bring back' };
     const { screen, notes } = await registry.addScreen(row, request);
     for (const note of notes) deps.log(`${TOOL}: ${note}`);
     back = screen.row;
@@ -255,13 +265,13 @@ async function bringBackPhone(deps: EnvDeps, row: Lane, park: LanePark, say: Say
     const adb = adbTools(deps, back.device?.serial ?? '');
     if (await showsAgain(deps, adb, park.restarts)) {
       watchReturned(state, back, await adb.marked(), deps.clock);
-      if (bundled) say(withOldCode(name, `${commandIn(wakeFolder(state, row))} up ${upOptionsFor(name)}`));
+      if (bundled) say(withOldCode(name, upNamed(state, laneOf(state, row), name)));
       return;
     }
     why = `${device.name} did not start from what it had saved, or Android restarted right after`;
     await untilStarted(adb, deps.clock);
   }
-  if (record) await bringBackNamed(deps, { id: row.id, worktree: row.worktree }, name);
+  if (record) await bringBackNamed(deps, { id: row.id, worktree: row.worktree }, name, say);
   say(notAsItWas(name, why));
 }
 
@@ -270,10 +280,11 @@ async function bringBackNamed(
   deps: EnvDeps,
   lane: Pick<Lane, 'id' | 'worktree'>,
   name: string,
+  say: Say,
   placed?: () => void,
 ): Promise<void> {
   const folder = wakeFolder(stateDir(deps.env), lane);
-  await up({ ...deps, cwd: folder }, { ...ofWake(folder), on: name, placed });
+  tellSignedOut(await up({ ...deps, cwd: folder }, { ...ofWake(folder), on: name, placed }), say);
 }
 
 function whyNot(error: unknown): string {
@@ -327,7 +338,7 @@ export async function bringBackBeside(
       const handle = await takeLane(entry, screen.row);
       if (!handle) return;
       try {
-        await bringBackNamed(deps, lane, screen.name, placed);
+        await bringBackNamed(deps, lane, screen.name, say, placed);
       } catch (error) {
         settleWake(entry, handle, error);
         if (needed.includes(screen) && !(error instanceof NoSuchApp)) throw error;
@@ -359,7 +370,7 @@ export function upWaker(deps: EnvDeps): LaneWaker {
     }
     const beside = readTie(stateDir(deps.env), lane.id);
     if (beside) {
-      await bringBackNamed(deps, { id: beside.lane, worktree: lane.worktree }, beside.name);
+      await bringBackNamed(deps, { id: beside.lane, worktree: lane.worktree }, beside.name, say);
       return;
     }
     let failed = false;

@@ -19,7 +19,7 @@ import { DeviceBackendError, DeviceRunningError } from '../../src/devices/backen
 import type { SystemImage } from '../../src/devices/emulator.ts';
 import { MAESTRO_DRIVER_PACKAGE, resolveAndroidSpec } from '../../src/devices/emulator.ts';
 import type { SimRuntime } from '../../src/devices/simctl.ts';
-import { resolveSimSpec } from '../../src/devices/simctl.ts';
+import { resolveSimSpec, simDeviceTypes } from '../../src/devices/simctl.ts';
 import type { CommandLines } from '../../src/driver/superseded.ts';
 import type { ProcessIdentity, ProcessInfo, ProcessTable } from '../../src/processes.ts';
 import type { Owner } from '../../src/registry/owner.ts';
@@ -53,6 +53,7 @@ export const CATALOG: SimRuntime[] = [
       iphone('iPhone Air'),
       iphone('iPhone 17'),
       iphone('iPhone 16'),
+      iphone('iPhone SE (3rd generation)'),
     ],
   },
 ];
@@ -204,6 +205,10 @@ export class FakeDevices implements DeviceBackend {
   /** Set by `useTemplates`, with the build the Mac's runtimes have now. */
   templates?: TemplateMaker;
   build: string | null = null;
+  readonly slims = true;
+  measure?: NonNullable<DeviceBackend['measure']>;
+  /** The emulators last booted with the memory they choose themselves. */
+  readonly stock = new Set<string>();
   /** Thrown by each copy of a template, once the new device exists. */
   failCopy: Error | null = null;
 
@@ -244,6 +249,10 @@ export class FakeDevices implements DeviceBackend {
     const spec =
       this.platform === 'ios' ? resolveSimSpec(CATALOG, request) : resolveAndroidSpec(ANDROID_IMAGES, request, 'arm64-v8a');
     return this.build === null ? spec : { ...spec, build: this.build };
+  }
+
+  deviceTypes(request: Pick<SpecRequest, 'runtime'>): string[] {
+    return this.platform === 'ios' ? simDeviceTypes(CATALOG, request) : ['medium_tablet', 'pixel_8', 'small_phone'];
   }
 
   useTemplates(build: string): void {
@@ -347,6 +356,8 @@ export class FakeDevices implements DeviceBackend {
     await Promise.resolve();
     await this.onBoot?.(id);
     if (this.failBoot) throw new DeviceBackendError('boot failed (fake)');
+    if (watch?.stock) this.stock.add(id);
+    else this.stock.delete(id);
     if (watch?.held?.() === false) throw new DeviceBackendError('the lane ended (fake)');
     if (this.slowBootNote !== null) watch?.slow?.(this.slowBootNote);
     if (this.bootNote !== null) tell?.(this.bootNote);

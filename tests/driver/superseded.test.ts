@@ -1,9 +1,17 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { namedDataDir } from '../../src/driver/install.ts';
-import { commandLinesOf, compareVersions, removeOlderVersions, type RemoveOptions } from '../../src/driver/superseded.ts';
+import {
+  commandLinesOf,
+  compareVersions,
+  laneToolsOf,
+  removeOlderVersions,
+  type RemoveOptions,
+} from '../../src/driver/superseded.ts';
+import { AIMED_BINS, databasePath, lanesRoot } from '../../src/registry/paths.ts';
 import type { ProcessTable } from '../../src/processes.ts';
 import { runningCommands, tempDir } from '../support/fakes.ts';
 
@@ -97,6 +105,18 @@ test('a version outside the install root, or reached through a link out of it, i
   assert.equal(fs.existsSync(path.join(outside, 'bin', 'tool')), true);
   assert.equal(fs.existsSync(path.join(elsewhere, '1.0.1', 'bin', 'tool')), true);
   assert.equal(fs.existsSync(root), true);
+});
+
+test("the tools of a command aimed at one of a lane's phones count as the lane's", () => {
+  const state = tempDir('lane-tools');
+  const db = new DatabaseSync(databasePath(state));
+  db.exec("CREATE TABLE claims (id TEXT); INSERT INTO claims VALUES ('1a2b3c4d')");
+  db.close();
+  const aimed = path.join(lanesRoot(state), '1a2b3c4d', AIMED_BINS, 'some-choice');
+  fs.mkdirSync(aimed, { recursive: true });
+  fs.writeFileSync(path.join(aimed, 'maestro'), 'exec /tools/maestro/1.0.0');
+  const env = { HOME: tempDir('lane-tools-home'), AGENTLANE_STATE_DIR: state };
+  assert.ok(laneToolsOf(env)()?.flat().includes('exec /tools/maestro/1.0.0'));
 });
 
 test('a version kept for any reason keeps the folders it needs, and one removed does not', () => {

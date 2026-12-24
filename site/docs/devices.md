@@ -12,17 +12,19 @@ Pool devices belong to agentlane, not to a project: simulators named `agentlane-
 | ------------------ | ------- | ------------------------------------------- |
 | Simulators         | 5       | `poolSize` in the registry's `config.json`  |
 | Emulators          | 5       | `emulatorPoolSize`                          |
-| Memory budget      | 20 GB   | `memoryBudgetGB`, counted at [2 to 4 GB per simulator](#background-services) and 3.4 GB per emulator |
+| Memory budget      | 20 GB   | `memoryBudgetGB`, counted at [2 to 4 GB per simulator](#background-services) and [4.5 or 6.5 GB per emulator](#lighter-emulators) |
 
 The pool never touches a simulator or emulator you made yourself. Emulators run headless, without a window, audio or boot animation, and keep Android's Quick Boot snapshot, so a pool emulator that has booted once comes back in seconds. A lane releases its device by shutting it down, and so does a lane that parks after 30 minutes without a call; the next call gets it, or another pool device, back. [`park --on`](lanes.md#putting-an-android-phone-away) puts one Android phone away on request while its lane stays up.
 
-On a Mac, emulators draw on the Mac's GPU, with the Android emulator's own `-gpu host`. Without it, an emulator with no window draws on the processor. An emulator that exits or hangs when it starts this way is started again without it, in the same claim, and the claim says so. An emulator counts as hung when its Android has never answered `adb` 2 minutes 30 seconds after it started, not counting time the Mac slept. When the claim that started it was cut short, the next claim for the lane does the same. Releasing the lane ends a hung emulator too, which takes about a minute.
+On a Mac, agentlane starts emulators with two settings of its own. They draw on the Mac's GPU, with the Android emulator's own `-gpu host`, since an emulator with no window otherwise draws on the processor. And they have [less memory](#lighter-emulators) than the emulator would choose.
 
-Emulators on that Mac then start without the GPU until you update the Android emulator. They also do once an emulator's Android has answered `adb` but not booted within the 5 minutes a claim waits, which fails that claim. To try the GPU sooner, delete `emulators/no-gpu.json` in the registry's folder, which `status` names on its first line.
+An emulator that exits when it starts this way is started again with the memory the emulator chooses, and if it still exits, without the GPU too. One that hangs is started again with neither. All of that is in the same claim, and the claim says what it did. An emulator counts as hung when its Android has never answered `adb` 2 minutes 30 seconds after it started, not counting time the Mac slept. When the claim that started it was cut short, the next claim for the lane does the same. Releasing the lane ends a hung emulator too, which takes about a minute.
+
+Emulators on that Mac then start without the setting that failed until you update the Android emulator. After a hang that is both, since nothing tells which it was. They also do once an emulator's Android has answered `adb` but not booted within the 5 minutes a claim waits, which fails that claim. To try a setting again sooner, delete `no-gpu.json` or `no-small-memory.json` in the `emulators` folder of the registry's folder, which `status` names on its first line.
 
 A claim says so when its emulator hasn't booted after 30 seconds.
 
-An emulator can't load a snapshot it saved with the other setting. The first start of each pool emulator after you update agentlane is therefore a cold one, and so is each start where projects on agentlane 0.7.2 or older and projects on a newer version take turns with one emulator. Update agentlane in every project on the Mac to avoid that.
+An emulator can't load a snapshot it saved with other settings. The first start of each pool emulator after you update agentlane is therefore a cold one, and so is each start where projects on different settings take turns with one emulator: one on agentlane 0.8.0 or older and one on a newer version, or one that keeps [everything on](#lighter-emulators) and one that doesn't. Such a start took 14 to 24 s here, against 6 to 7 s from a snapshot. Update agentlane in every project on the Mac to avoid that.
 
 ## How a new simulator starts fast
 
@@ -68,7 +70,27 @@ By default, an iOS lane gets the newest installed iOS runtime and the newest iPh
 npx agentlane claim --platform android --device-type pixel_8 --strict --boot
 ```
 
-A lane can have [a phone of each platform](up.md#a-second-phone-in-the-same-lane), or more, on the same servers and data. Each takes a place in the pool and counts for the memory budget. To split one test suite over several devices while it runs, [borrow them for that command](#more-devices-for-one-command) instead.
+`up` takes a type too, for [a second phone of another size](#two-phones-of-one-platform) or for a lane's first. `npx agentlane device types` lists the names there are, for simulators and emulators, and `--platform ios` or `--platform android` lists one of them. A name this machine can't make is refused with that list, and nothing is changed.
+
+## Two phones of one platform
+
+To check a layout on a small and a large phone, or have two people use the app together, add a second phone under a name of your own:
+
+```sh
+npx agentlane up                                                                             # the project's usual iPhone, called ios
+npx agentlane up --platform ios --on small --device-type 'iPhone SE (3rd generation)'       # a small one beside it
+npx agentlane look --on small
+npx agentlane release --on small                                                             # gives it back
+```
+
+- **Its type.** `--device-type` gives exactly that type or none: a full pool replaces a free device of another type, as with `strict`, and never hands you another model. Without it, the second phone is what the project's config asks for. A name keeps its phone's type, so `up --on small` brings a small one back, also after the lane was parked or when that simulator is gone. Asking for another type under the same name is refused. `release --on small` frees the name.
+- **Signed out.** A second phone for the same app and platform starts signed out, and the end of `up` says so. Most `signin` hooks know one test user, who would then be on both phones. Sign in by hand, or run `up --on small --signin`: the hook gets the phone's name as [`AGENTLANE_ON`](environment.md#only-in-some-commands), so it can pick another user, and from then on it runs for that phone on every `up`. `device reset-app --on small` leaves a phone that starts signed out signed out.
+- **Its data.** Before it installs the app there, `up` removes what an earlier use left on that phone: the app with its data and, on a simulator, the defaults written for it with `simctl spawn` and the whole keychain. A sign-in made there by hand stays until you give the phone back, also when the lane was parked. If another lane used that device meanwhile, or the phone comes back on another one, its data is gone, and the call that brings it back says so. Cookies in Safari or Chrome are not removed, so a sign-in page the app opens in the browser may still know somebody.
+- **One build.** Both phones get the same build. Without a [build cache](build-cache.md), `up` installs what the lane's other phone runs when nothing git tracks or would track has changed since, and the build hook doesn't run again. Files git ignores, such as `.env`, aren't looked at: `--no-cache` builds anyway.
+
+A platform's name stands for the only phone of that platform, whatever that one is called. With two, it stands for the one called that, such as `ios`. When neither is, commands refuse it and list the names.
+
+Each emulator has a console and adb port pair, and so an adb serial, of its own. A lane can have [a phone of each platform](up.md#a-second-phone-in-the-same-lane), or more, on the same servers and data. Each takes a place in the pool and counts for the memory budget. To split one test suite over several devices while it runs, [borrow them for that command](#more-devices-for-one-command) instead.
 
 ## Background services
 
@@ -120,6 +142,42 @@ Services are off for one start only. When anything else starts the simulator nex
 
 The list of services comes from [simslim](https://github.com/MobAI-App/simslim).
 
+## Lighter emulators
+
+On a Mac, a lane's emulator takes about 2 GB less memory than one with the emulator's own settings, a little under a third, so more of them fit. Two things do that, and each needs the other:
+
+- **Android has 1.5 GB of memory.** The emulator would give Android 16 2.5 GB. Android isn't told it is on a low-memory phone, so apps behave as they do on any other.
+- **Up to ten preinstalled Google apps are off**, such as Messages, Photos and the Google app, which otherwise keep running in the background on an idle emulator.
+
+|                                                    | The emulator's own memory, every app on | Lighter       |
+| -------------------------------------------------- | --------------------------------------- | ------------- |
+| Memory, idle                                       | 5.2 to 5.5 GB                           | 4.0 to 4.1 GB |
+| Memory, after opening five apps                    | 5.7 to 6.3 GB                           | 4.1 to 4.3 GB |
+| Memory, an Expo app driven by Maestro              | 5.8 to 6.4 GB                           | 3.8 to 4.4 GB |
+| Memory, after opening five apps from a cold start  | 5.3 to 5.5 GB                           | 3.4 to 3.6 GB |
+
+These are Pixel 8 emulators on Android 16, by the figure Activity Monitor shows, two to four runs each. All but the last row started from their Quick Boot snapshots. Apps took about 15% longer to open on the lighter one, 20 to 130 ms at the median. A minute of 1080p video in Chrome took 5.2 GB on the lighter one and 6.0 GB on the other.
+
+Google Play services, the keyboard, Chrome, web views, the photo picker, the camera, Maps and Gmail stay on, and so do push, notifications, location and Google sign-in. An app that shows a sign of needing one of the others gets it: `up` reads the permissions and `<queries>` of the installed app, and turns on what they point to before it launches the app. That takes a second or two and no restart. `up`'s `background services` step and `doctor`'s line of that name list what is off, and `doctor` fails when the app needs something that is off.
+
+These are the features, by the name that turns each one on. Settings' search, Digital Wellbeing and Personal Safety are off as well, with no name of their own.
+
+<!-- generated: emulator features -->
+
+An app can open a `tel:` or `sms:` link without declaring it. If yours does, keep `calls` or `messages` on in `simulator.keep`, the same list the iOS features go in:
+
+```json title="agentlane.json"
+{
+  "simulator": { "keep": ["calls", "speech"] }
+}
+```
+
+`"keep": "all"` gives the emulator its own memory and every app. `up` restarts a running emulator for that. For a lane without `agentlane.json`, `claim --platform android --keep calls,speech` takes the same names. agentlane 0.8.0 and older refuse a config that names `speech`, `assistant`, `photos` or `text-intelligence`.
+
+An app that needs a lot of memory itself, such as a large game, may want `"keep": "all"` too. When Android runs short, it first ends apps nobody is looking at, as a phone does.
+
+The memory budget counts an emulator at 4.5 GB, and at 6.5 GB once it runs with the memory the emulator chooses, for `"keep": "all"` or because it wouldn't start with less. When an emulator goes back to the pool, its apps are turned on again, so a project on an older agentlane finds it as it was.
+
 ## Capture hygiene
 
 A screenshot from one lane should look like one from any other. `up` sets each device to the same state and reads every setting back, and `doctor`'s `hygiene` line checks it again.
@@ -147,7 +205,7 @@ A UI-test suite that splits its tests across simulators or emulators finishes so
 npx agentlane exec --devices 3 -- ./scripts/ui-tests.sh
 ```
 
-`--devices` is the number of devices the command wants, the lane's own included: simulators on an iOS lane, emulators on an Android lane. `exec` borrows the rest from the pool: free devices of the lane's own device type and runtime first, then new ones while the pool has room and the memory budget allows. For an emulator, that is the AVD's device profile and system image. It takes what it can get at once and never waits for more, so the command always runs, on the lane's own device alone when the pool has none to spare or another lane is waiting for one. `exec` boots each borrowed simulator or emulator and applies the lane's [capture hygiene](#capture-hygiene) to it. It installs no app and starts no driver there. `xcodebuild` and Gradle's connected tests install the app on each device they test on, but Maestro doesn't, so a shard that runs Maestro flows on a borrowed device installs the lane's build there first, as the script below does.
+`--devices` is the number of devices the command wants, the lane's own included: simulators on an iOS lane, emulators on an Android lane. `exec` borrows the rest from the pool: free devices of the lane's own device type and runtime first, then new ones while the pool has room and the memory budget allows. For an emulator, that is the AVD's device profile and system image. In a lane with several phones, `--on` says which one to add to, as in `exec --on android --devices 3`. It takes what it can get at once and never waits for more, so the command always runs, on the lane's own device alone when the pool has none to spare or another lane is waiting for one. `exec` boots each borrowed simulator or emulator and applies the lane's [capture hygiene](#capture-hygiene) to it. It installs no app and starts no driver there. `xcodebuild` and Gradle's connected tests install the app on each device they test on, but Maestro doesn't, so a shard that runs Maestro flows on a borrowed device installs the lane's build there first, as the script below does.
 
 Each borrowed emulator needs a console and adb port pair of its own in 5554-5585, the only ports a running adb server scans. `exec` boots it on a pair that no lane, other borrowed emulator or other process holds, and keeps that pair until it gives the emulator back, so free pairs can also limit how many it gets. It then applies the lane's hygiene and the lane's `adb reverse` rules, so the emulator reaches the lane's bundler and servers at the same `localhost` ports as the lane's own. An emulator loses its reverse rules when its adb connection resets, so `exec` puts back the rules missing on the lane's own emulator before the command, and again after it ends, once the emulator answers and as long as the lane still holds it.
 
@@ -240,7 +298,7 @@ fi
 exec maestro --udid "$device" test "$@"
 ```
 
-On an Android lane each shard gets an emulator's adb serial, which Maestro takes with `--udid`. Under `exec` on an Android lane, and in its `signin` hook, `adb` is the SDK's. There, and in the lane's other hooks and its services, `ANDROID_SERIAL` names the lane's own emulator, so `adb` with no `-s` and Gradle's connected tests use that one. A shard that runs Gradle's connected tests sets `ANDROID_SERIAL` to its own serial, and Gradle installs the app and runs them on that emulator alone.
+On an Android lane each shard gets an emulator's adb serial, which Maestro takes with `--udid`. Under `exec` on an Android lane, and in its `signin` hook, `adb` is the SDK's. There, and in the lane's other hooks and its services, `ANDROID_SERIAL` names the lane's own emulator, so `adb` with no `-s` and Gradle's connected tests use that one. In a lane with several phones that holds for `exec --on` with the emulator's name. A shard that runs Gradle's connected tests sets `ANDROID_SERIAL` to its own serial, and Gradle installs the app and runs them on that emulator alone.
 
 On Android, a flow's `launchApp` with no `permissions:` makes Maestro copy the whole app from the emulator to the Mac. A busy emulator, such as one just booted for a borrow, sometimes drops that connection, and the flow fails with `device offline`. The reset also drops that emulator's `adb reverse` rules, so its later flows can't reach the lane's servers either. `exec` puts the rules back on the lane's own emulator when the command ends, and a borrowed one goes back to the pool without them. Give `launchApp` the permissions the app needs, such as `permissions: { notifications: allow }`.
 
@@ -256,7 +314,7 @@ With borrowed devices, the command runs in a process session of its own, and `ex
 
 In its session the command has no controlling terminal. `/dev/tty` doesn't open, Ctrl-Z stops `exec` while the command runs on, and the command doesn't see the terminal resize. Give a command that would prompt its answers in flags or a file. A command that needs the terminal keeps it under `exec` without `--devices`, and under `exec --devices` when nothing was borrowed.
 
-The memory budget counts a borrowed simulator at 4 GB until it has booted, then [as it counts the lane's own](#background-services), and an emulator at 3.4 GB. A simulator that runs every background service was measured using 5.2 to 6.0 GiB during a UI-test suite, more than the 4 GB it counts for. Lower `memoryBudgetGB`, `poolSize` or `emulatorPoolSize` on a Mac that swaps during a run.
+The memory budget counts a borrowed simulator at 4 GB until it has booted, then [as it counts the lane's own](#background-services), and an emulator [at 4.5 or 6.5 GB](#lighter-emulators). A simulator that runs every background service was measured using 5.2 to 6.0 GiB during a UI-test suite, more than the 4 GB it counts for. Lower `memoryBudgetGB`, `poolSize` or `emulatorPoolSize` on a Mac that swaps during a run.
 
 `--devices` is refused, with exit 2, on a lane with no simulator or emulator, such as a web lane or one with the project's data alone.
 

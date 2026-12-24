@@ -39,6 +39,8 @@ npx agentlane exec -- playwright-cli click e5
 npx agentlane exec -- agent-browser fill @e2 "ada@example.com"
 ```
 
+In a lane with several browsers, `exec --on seller -- playwright-cli click e5` names the one to drive. Without a name, both CLIs refuse and print the command for each.
+
 The guard hook denies a driver command aimed at another lane's session or port. The pinned wrappers refuse `playwright-cli kill-all`, which stops every Playwright browser on the machine, and the drivers' own install commands, which would replace builds other lanes use.
 
 ## Signing in
@@ -72,6 +74,7 @@ To have a buyer and a seller signed in at once, give the lane a second browser a
 npx agentlane up                               # opens the first browser, called web
 npx agentlane up --platform web --on seller    # opens a second one on the same website
 npx agentlane look --on seller
+npx agentlane exec --on seller -- playwright-cli click e5
 npx agentlane release --on seller              # gives it back, and the first one stays as it is
 ```
 

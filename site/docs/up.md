@@ -34,7 +34,7 @@ npx agentlane up
 | shared              | Starts each [shared service](shared.md) the lane's resources and services name in `needs`, unless it already answers. |
 | resources           | Runs each resource's `create` the first time, and passes the values it exports on.                            |
 | build               | Runs your `build` hook through the [build cache](build-cache.md), or installs a cached build.                 |
-| background services | On iOS, turns on the simulator's background services the installed app uses, and lists [what is off](devices.md#background-services). |
+| background services | On iOS, turns on the simulator's background services the installed app uses, and lists [what is off](devices.md#background-services). On Android, turns on the [preinstalled apps](devices.md#lighter-emulators) the installed app uses, and the others off. |
 | services            | Starts each service on its port in its own process group, and waits for its ready check.                      |
 | hygiene             | Sets the device's location, appearance, keyboard and status bar so screenshots are stable.                    |
 | launch              | Launches the app on the lane's bundler and API ports.                                                         |
@@ -186,6 +186,7 @@ The Android phone gets the app installed, launched and signed in. It uses the la
 - **Your hooks.** Each hook runs for one phone, and gets that phone's `AGENTLANE_DEVICE`, `AGENTLANE_PLATFORM` and `ANDROID_SERIAL`, and its name in [`AGENTLANE_ON`](environment.md#only-in-some-commands).
 - **No room.** When there is room for one of two, the first one named gets it. When the pool or the memory budget is full, `up` refuses at once and says what uses the room. It doesn't wait, and the lane and its other phone stay as they were.
 - **A step that fails.** The phone that was joining stays in the lane, and the next `up --platform android` goes on from there. The first phone and the servers aren't touched. `release --on android` gives the new one back.
+- **Two of one platform.** Give the second a name, and a type if you want another size: [two sizes side by side](devices.md#two-phones-of-one-platform).
 - **Two at once.** `up --platform ios,android` brings up both side by side, in a new lane or one that has either. The setup hook runs once, with the variables of the first one named, and the servers and data are started once. If a phone needs an install of its own, have the hook do it for both, or bring them up one after the other. When one phone fails, the other stays up, and `up` says which is ready and how to try the other again. The exports it prints are the ones both share, so `AGENTLANE_DEVICE` isn't among them. Two separate calls may bring up a phone each at the same time too.
 
 A second browser works the same way, for [two signed-in users](browsers.md#two-signed-in-users) of one website: `up --platform web --on seller`. It starts signed out unless you add `--signin`.
@@ -249,6 +250,36 @@ With no lane in the folder, `exec` brings one up first, as `up` does with its de
 
 `exec` brings a [parked](lanes.md#parking) lane back before the command starts, and counts as a call on the lane once a minute while the command runs. The command reads what was piped to `exec`, and a Ctrl-C in the terminal reaches it. `exec` exits with the command's exit code, unless its tests ran against another worktree's code.
 
+### A command for one phone or browser
+
+In a lane with [several phones or browsers](lanes.md#several-phones-and-browsers), `--on` says which one a command is for:
+
+```sh
+npx agentlane exec --on android -- npm run e2e
+```
+
+The project's scripts need no change. The command gets that phone's [variables](environment.md#in-a-lane-with-several-phones-or-browsers) and its name in `AGENTLANE_ON`, and the `maestro` and `adb` it calls reach that phone alone. It always gets the lane's own id, ports and resource values. An `exec` it runs is for the same phone, unless it names another.
+
+With several names, the command runs once for each, at the same time. One test script then covers both platforms:
+
+```text
+$ npx agentlane exec --on ios,android -- npm run e2e
+ios: 12 passed
+android: 11 passed, 1 failed
+agentlane exec: ios exited 0 and android exited 1
+```
+
+Each line starts with the name it came from, and the last one, on stderr, says how each command ended. `exec` exits with 0 only when all of them did, and otherwise with the code of the first that didn't, in the order you named them. All start once every phone is ready. One that can't come back, or whose command can't start, is reported and doesn't stop the others. These commands read nothing from stdin and have no terminal. Ctrl-C and SIGTERM to `exec` stop all of them, and when one ends, `exec` stops what it left running. The commands share the lane's data, so tests that reset it can't run side by side.
+
+Without a name, a database script or a unit test runs as in any lane. A command that needs a phone doesn't get one by guesswork:
+
+- With several phones, `AGENTLANE_DEVICE` and `AGENTLANE_PLATFORM` are unset. The lane's `maestro` and `adb` run only when they are given the id of a phone the lane holds, as in `maestro --udid` and `adb -s`. Otherwise they refuse, list the names and print the command to run instead. `adb devices` and other calls that need no phone still work.
+- `./gradlew connectedCheck` and Gradle's other device tasks fail too, since on their own they would run on every emulator on the machine. In a lane with an Android phone, a command that isn't for one gets an `ANDROID_SERIAL` that no phone has and that says what to do: `Connected device with serial 'none - name the Android phone with npx agentlane exec --on android' not found!`
+- With several browsers, `playwright-cli` and `agent-browser` refuse in the same way. The project's own Playwright tests get the saved sign-in of the first browser.
+- A phone that was put away counts too. Naming it brings it back.
+
+`--on` takes only what the lane has, so a typo fails and nothing is added. `exec --platform android` still adds an Android phone to a lane without one. It also finishes an `up` that failed, where `--on` runs the command on the phone as it is. There is no `--on all`, since a command acts on what it is for.
+
 ### Whose code a command ran against
 
 A test that passes against another worktree's server proves nothing about yours. So `exec` checks the lane's services before the command starts and again when it ends:
@@ -307,7 +338,7 @@ An `exec` that a command under `exec` runs belongs to that command, so it checks
 
 ### What each run leaves behind
 
-Each command under `exec` leaves a record in the `runs` folder of the lane's folder: the command, its exit code, when it started and ended, whether it was `verified`, `unverified` or `wrong-code` and why, and the worktree's branch and commit and whether it had uncommitted changes, before and after. A run of Playwright also keeps how Playwright said it ended, with its counts of passed, failed, flaky and skipped tests and of those that never ran. The newest 50 test runs are kept, and the newest 50 other commands. In the command, agentlane keeps the words it knows to be plain: programs, package scripts, the names of options and variables, numbers, files that exist, addresses on this machine without their login and query, and the tests a known runner is told to run. Of an address on any other machine it keeps the scheme, host and port. Every other word becomes `[secret]`, and so does whatever follows an option such as `--password`.
+Each command under `exec` leaves a record in the `runs` folder of the lane's folder: the command, the phone or browser it named, its exit code, when it started and ended, whether it was `verified`, `unverified` or `wrong-code` and why, and the worktree's branch and commit and whether it had uncommitted changes, before and after. A run of Playwright also keeps how Playwright said it ended, with its counts of passed, failed, flaky and skipped tests and of those that never ran. The newest 50 test runs are kept, and the newest 50 other commands. In the command, agentlane keeps the words it knows to be plain: programs, package scripts, the names of options and variables, numbers, files that exist, addresses on this machine without their login and query, and the tests a known runner is told to run. Of an address on any other machine it keeps the scheme, host and port. Every other word becomes `[secret]`, and so does whatever follows an option such as `--password`.
 
 The value of an option or a variable stays only when it is itself a file, a small number or an address, or when the option belongs to a known runner or package manager and names a test, a project, a browser or the like.
 

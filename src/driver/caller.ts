@@ -19,6 +19,7 @@ import { resolveFolder } from '../registry-cli.ts';
 import { laneDir, readUpRecord } from '../up/lane-files.ts';
 import { canPutAway, idlePhoneLines, usePhone } from '../up/phone-use.ts';
 import { lostSince, type ReturnedDeps } from '../up/returned.ts';
+import { upForRow } from '../up/up-command.ts';
 import { enterLane, type LaneWaker } from '../up/wake.ts';
 import { addCommand } from './add-command.ts';
 import {
@@ -199,9 +200,13 @@ export function severalFailed(what: string, failed: readonly string[], names: re
   return `${what} failed on ${listed(failed)}${passed.length > 0 ? `, and went through on ${listed(passed)}` : ''}`;
 }
 
-/** Aims what the call prints from here on at its phone or browser, in a lane whose calls need a name. */
-export function aimAtScreen({ screens, screen }: CallerLane): void {
-  aimOn(needsNames(screens) ? screen.name : null);
+/** Aims what the call prints from here on at its phone or browser, by `name`, which only a lane whose calls need one has. */
+export function aimAtScreen(
+  { stateDir, screens, screen }: Pick<CallerLane, 'stateDir' | 'screens' | 'screen'>,
+  name = needsNames(screens) ? screen.name : null,
+): void {
+  const part = isPhone(screen) ? 'phone' : 'browser';
+  aimOn(name, plain => upForRow(stateDir, screen.row, part, plain));
 }
 
 /**
@@ -280,11 +285,13 @@ export async function enterCallerLane(called: CallerLane, { processes, wake, log
   const enter = (row: Lane, park: LanePark | null) => enterLane({ stateDir, processes }, row, park, wake, log, say);
   const lane = await enter(called.lane, called.park);
   const running = (screen: LaneScreen, row: Lane): CallerLane => {
-    if (called.named && isPhone(screen) && row.device && row.device.platform !== screen.platform) {
-      throw noLongerHas(called);
-    }
-    const now = screen.own ? row : lane;
-    return { ...called, lane: now, park: null, screen: { ...screen, row, state: 'running', park: null } };
+    const back = isPhone(screen) ? (row.device?.platform ?? screen.platform) : screen.platform;
+    const other = back !== screen.platform;
+    if (other && called.named) throw noLongerHas(called);
+    const now = { ...screen, ...(other ? { name: back, platform: back } : {}), row, state: 'running', park: null } as const;
+    const entered = { ...called, lane: screen.own ? row : lane, park: null, screen: now };
+    aimAtScreen(entered);
+    return entered;
   };
   if (called.screen.own && !called.screen.park?.phone) return running(called.screen, lane);
   const screen = called.park ? asItIsNow(called, processes) : called.screen;
@@ -310,7 +317,7 @@ export async function onEach<T>(
   return Promise.all(
     called.map(one =>
       oneCall(async () => {
-        aimOn(one.screen.name);
+        aimAtScreen(one, one.screen.name);
         try {
           return await work(waking ? await enterCallerLane(one, waking) : one);
         } catch (error) {

@@ -2,7 +2,7 @@ import type { Clock } from '../clock.ts';
 import { systemClock } from '../clock.ts';
 import { DriverError, messageOf } from '../driver/errors.ts';
 import { CLI, TOOL } from '../name.ts';
-import { commandIn, upOptionsFor } from '../printed.ts';
+import { aimOn, oneCall } from '../printed.ts';
 import type { ProcessIdentity, ProcessTable } from '../processes.ts';
 import { formatAge, formatTime } from '../registry/format.ts';
 import type { LanePark, ParkRef } from '../registry/parks.ts';
@@ -12,8 +12,8 @@ import { NotClaimed, Refusal } from '../registry/refusal.ts';
 import { Registry } from '../registry/registry.ts';
 import { describeRow, notedTie } from '../registry/screens.ts';
 import type { Lane } from '../registry/types.ts';
-import { wakeFolder } from './lane-files.ts';
 import { attemptId, deadHolder } from './park.ts';
+import { upForParked, upForRow, upNamed } from './up-command.ts';
 
 /** How long a call waits on another call parking or waking its lane. */
 export const LANE_WAIT_MS = 30 * 60_000;
@@ -111,6 +111,11 @@ function inWords(registry: Registry, { id }: ParkRef, park: LanePark): string {
   return describeRow(id, { name: phoneCalled(registry.dir, id, park), lane: notedTie(registry.dir, id)?.lane ?? id });
 }
 
+/** The lane that row `id` belongs to, which can be the lane's own. */
+export function laneOf(stateDir: string, { id, worktree }: Pick<Lane, 'id' | 'worktree'>): Pick<Lane, 'id' | 'worktree'> {
+  return { id: notedTie(stateDir, id)?.lane ?? id, worktree };
+}
+
 /** The name `--on` takes for the phone of row `id` that was put away by itself: a lane's own goes by its platform. */
 export function phoneCalled(stateDir: string, id: string, { restarts }: LanePark): string {
   return notedTie(stateDir, id)?.name ?? restarts.device?.platform ?? 'android';
@@ -151,15 +156,15 @@ export async function enterLane(
   say: (line: string) => void = log,
 ): Promise<Lane> {
   if (!park) return lane;
-  const upOf = park.phone ? ` ${upOptionsFor(phoneCalled(entry.stateDir, lane.id, park))}` : '';
-  const up = `${commandIn(wakeFolder(entry.stateDir, lane))} up${upOf}`;
+  const alone = park.phone && phoneCalled(entry.stateDir, lane.id, park);
+  const up = alone ? () => upNamed(entry.stateDir, laneOf(entry.stateDir, lane), alone) : upForParked(entry.stateDir, lane);
   if (!wake && park.phone) {
-    throw new NotClaimed("the phone this call is for was put away, and this call can't bring it back", up);
+    throw new NotClaimed("the phone this call is for was put away, and this call can't bring it back", up());
   }
   if (!wake) {
     throw new NotClaimed(
       `lane ${lane.id} is parked: it went unused, so its device went back to the pool and its services stopped, and this call can't bring them back`,
-      `${up}   (it brings back ${describeRestarts(park.restarts)})`,
+      `${up()}   (it brings back ${describeRestarts(park.restarts)})`,
     );
   }
   const handle = await takeLane(entry, parkRef(lane, park));
@@ -173,7 +178,11 @@ export async function enterLane(
     );
     let failure: unknown = null;
     try {
-      const bringBack = () => wake(lane, handle.park, say);
+      const bringBack = () =>
+        oneCall(() => {
+          aimOn(null, plain => upForRow(entry.stateDir, lane, 'phone', plain));
+          return wake(lane, handle.park, say);
+        });
       await (park.phone || notedTie(entry.stateDir, lane.id) ? bringBack() : oneAtATime(bringBack));
     } catch (error) {
       failure = error;
@@ -182,7 +191,7 @@ export async function enterLane(
     if (failure !== null) {
       throw new DriverError(
         `could not bring ${handle.what} back: ${messageOf(failure)}`,
-        `fix that and call again: ${park.phone ? 'it stays put away, and the next call on it' : 'the lane stays parked, and its next call'} tries again (${up} shows each step)`,
+        `fix that and call again: ${park.phone ? 'it stays put away, and the next call on it' : `${notedTie(entry.stateDir, lane.id)?.name ?? 'the lane'} stays parked, and its next call`} tries again (${up()} shows each step)`,
       );
     }
   }
@@ -190,7 +199,7 @@ export async function enterLane(
   try {
     const own = registry.find(lane.owner, lane.worktree);
     const now = own?.id === lane.id || registry.isBeside(lane.id, own?.id) ? registry.rowOf(lane) : null;
-    if (!now) throw new NotClaimed(`${registry.describeRow(lane.id)} has ended`, `${commandIn(lane.worktree)} up`);
+    if (!now) throw new NotClaimed(`${registry.describeRow(lane.id)} has ended`, up());
     return now;
   } finally {
     registry.close();

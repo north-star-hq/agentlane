@@ -62,7 +62,7 @@ What a trace holds depends on what it traces:
 npx agentlane evidence logs --since 5m
 ```
 
-One bundle of the lane's logs over a window: the services, the hooks, the driver, the device's log and the browser console. `--since` takes minutes, seconds or hours, such as `90s` or `2h`. With `--on <name>`, the hooks' logs are those of the hooks that ran for that phone or browser, and the setup hook's, which ran for the lane.
+One bundle of the lane's logs over a window: the services, the hooks, the driver, the device's log and the browser console. `--since` takes minutes, seconds or hours, such as `90s` or `2h`. With `--on <name>`, the hooks' logs are those of the hooks that ran for that phone or browser. The setup hook runs on every `up`, so its log there is from the last `up` for that one, or from the lane's own phone when `up` ran no setup for it.
 
 ## What each run leaves
 
@@ -73,7 +73,7 @@ Each command under `exec` leaves a record in the `runs` folder beside the eviden
 Evidence of a failure is kept without anyone asking:
 
 - A failed `run`, and a failed command under `exec` on a browser lane, keep their own bundle: the trace, a screenshot, the screen or the page, and the driver's log or the console.
-- `maestro test` under `exec` or in a hook writes its whole output to the evidence folder, its `takeScreenshot` files included, in a folder per run: `<stamp>-maestro-test-<pid>`, ending in `-failed` when the test failed.
+- `maestro test` under `exec` or in a hook writes its whole output to the evidence folder, its `takeScreenshot` files included, in a folder per run: `<stamp>-maestro-test-<pid>`, ending in `-failed` when the test failed. In a lane with several phones or browsers the phone's name follows the time, as in `<stamp>-android-maestro-test-<pid>`.
 
 Each Maestro run is also linked into Maestro's own `~/.maestro/tests`, so a script that reads that folder keeps working. That folder holds the runs of every lane on the machine, though, so a script that runs in a lane should read `$AGENTLANE_EVIDENCE`.
 

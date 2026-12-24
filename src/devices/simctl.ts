@@ -104,7 +104,7 @@ function matches(wanted: string, ...names: string[]): boolean {
   return names.some(n => n.toLowerCase() === w);
 }
 
-export function resolveSimSpec(runtimes: readonly SimRuntime[], request: SpecRequest): DeviceSpec {
+function simRuntime(runtimes: readonly SimRuntime[], request: Pick<SpecRequest, 'runtime'>): SimRuntime {
   const ios = runtimes.filter(r => r.isAvailable && (r.platform === 'iOS' || r.identifier.includes('SimRuntime.iOS-')));
   if (ios.length === 0) {
     throw new UsageError('no iOS simulator runtime is installed', 'install one with: xcodebuild -downloadPlatform iOS');
@@ -118,6 +118,18 @@ export function resolveSimSpec(runtimes: readonly SimRuntime[], request: SpecReq
       `pass --runtime with one of: ${ios.map(r => r.name).join(', ')}`,
     );
   }
+  return runtime;
+}
+
+/** The iPhones and iPads the runtime asked for can run as, by the names simctl gives them. */
+export function simDeviceTypes(runtimes: readonly SimRuntime[], request: Pick<SpecRequest, 'runtime'>): string[] {
+  return (simRuntime(runtimes, request).supportedDeviceTypes ?? [])
+    .filter(t => t.productFamily === 'iPhone' || t.productFamily === 'iPad')
+    .map(t => t.name);
+}
+
+export function resolveSimSpec(runtimes: readonly SimRuntime[], request: SpecRequest): DeviceSpec {
+  const runtime = simRuntime(runtimes, request);
   const types = runtime.supportedDeviceTypes ?? [];
   const deviceType = request.deviceType
     ? types.find(t => matches(request.deviceType ?? '', t.identifier, t.name))
@@ -200,15 +212,23 @@ function dataFolder(udid: string): string {
   return data;
 }
 
+function installedRuntimes(): SimRuntime[] {
+  const parsed = JSON.parse(simctl(['list', '-j', 'runtimes'], RUNTIMES_TIMEOUT_MS)) as { runtimes?: SimRuntime[] };
+  return parsed.runtimes ?? [];
+}
+
 const simulators: DeviceBackend = {
   platform: 'ios',
 
   resolveSpec(request) {
-    const parsed = JSON.parse(simctl(['list', '-j', 'runtimes'], RUNTIMES_TIMEOUT_MS)) as { runtimes?: SimRuntime[] };
-    const { build, ...spec } = resolveSimSpec(parsed.runtimes ?? [], request);
+    const { build, ...spec } = resolveSimSpec(installedRuntimes(), request);
     if (build === undefined || planSlim(spec.runtime, [], []).full !== null) return spec;
     const software = simulatorSoftware();
     return software === null ? spec : { ...spec, build: `${build} ${software}` };
+  },
+
+  deviceTypes(request) {
+    return simDeviceTypes(installedRuntimes(), request);
   },
 
   list() {

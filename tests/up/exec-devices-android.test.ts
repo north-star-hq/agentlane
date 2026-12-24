@@ -284,7 +284,7 @@ test(
           setRegistryConfig(s.w, { memoryBudgetGB: 4 });
           return Promise.resolve({});
         },
-        () => 'because the memory budget allows no more emulators: 3.4 GB of 4 GB in use',
+        () => 'because the memory budget allows no more emulators: 4.5 GB of 4.5 GB in use',
       ],
       [
         'ports',
@@ -683,7 +683,16 @@ test(
     await until(() => command !== undefined && !alive(command), 10_000).catch(() => assert.fail('the command outlived exec'));
     await until(() => borrowed(w).every(d => d.borrow?.holder === 'gone'));
 
-    const registry = Registry.open({ dir: w.state, processes: systemProcesses, ports: tcpProbe, devices: w.deps().devices });
+    const lentPorts = new Set(lent.map(consolePortOf).flatMap(port => (port === null ? [] : [port, port + 1])));
+    const onlyThoseFree = {
+      listening: (ports: readonly number[]) => Promise.resolve(new Set(ports.filter(p => !lentPorts.has(p)))),
+    };
+    const registry = Registry.open({
+      dir: w.state,
+      processes: systemProcesses,
+      ports: onlyThoseFree,
+      devices: w.deps().devices,
+    });
     t.after(() => {
       registry.close();
     });
@@ -978,7 +987,7 @@ test(
     writeUpRecord(dir, older);
     assert.equal(await appOf(), 'unset');
     without(
-      /because no record names the file up installed the lane's app from, as when up ran from an older agentlane; \S+ up with this version records it$/,
+      /because no record names the file up installed the lane's app from, as when up ran from an older agentlane; \S+ up --platform android with this version records it$/,
     );
 
     const again = await up(w.deps(), { ...OPTIONS, platform: 'android' });
@@ -990,7 +999,7 @@ test(
 
     fs.rmSync(cached);
     assert.equal(await appOf(), 'unset');
-    without(new RegExp(`because ${cached}, the build up installed, is gone; \\S+ up builds it again$`));
+    without(new RegExp(`because ${cached}, the build up installed, is gone; \\S+ up --platform android builds it again$`));
 
     w.write({ ...ANDROID, hooks: { launch: ANDROID.hooks.launch } });
     const installed = await up(w.deps(), { ...OPTIONS, platform: 'android' });
@@ -1044,7 +1053,7 @@ test(
         l =>
           l.startsWith(
             `agentlane exec: the command gets no AGENTLANE_APP, because ${output} has changed since up installed it on the lane's emulator; `,
-          ) && l.endsWith(' up installs the new build there'),
+          ) && l.endsWith(' up --platform android installs the new build there'),
       ),
       w.lines.join('\n'),
     );
@@ -1103,7 +1112,7 @@ test(
     assert.deepEqual(
       w.lines.filter(l => l.includes('AGENTLANE_APP')),
       [
-        `agentlane exec: the command gets no AGENTLANE_APP, because ${output} is the build of ${BUNDLE} up installed, and the lane's app is ${other} now; node_modules/.bin/agentlane up installs ${other}`,
+        `agentlane exec: the command gets no AGENTLANE_APP, because ${output} is the build of ${BUNDLE} up installed, and the lane's app is ${other} now; node_modules/.bin/agentlane up --platform android installs ${other}`,
       ],
     );
   },
@@ -1197,7 +1206,7 @@ test(
         l =>
           l.startsWith(
             `agentlane exec: the command gets no AGENTLANE_APP, because nothing records which build of ${output} up installed on the lane's emulator; `,
-          ) && l.endsWith(' up installs it again'),
+          ) && l.endsWith(' up --platform android installs it again'),
       ),
       w.lines.join('\n'),
     );
@@ -1540,7 +1549,7 @@ test(
         .filter(l => l.includes('AGENTLANE_APP')),
       [
         `agentlane exec: the command gets no AGENTLANE_APP, because /elsewhere/other.apk is not the file up installed the lane's app from, ${app}`,
-        `agentlane exec: the command gets no AGENTLANE_APP, because ${app}, the build up installed, is gone; node_modules/.bin/agentlane up builds it again`,
+        `agentlane exec: the command gets no AGENTLANE_APP, because ${app}, the build up installed, is gone; node_modules/.bin/agentlane up --platform android builds it again`,
       ],
     );
     allBack(w, [lent]);
