@@ -37,6 +37,8 @@ export interface BringUpEnd {
 export interface Door {
   /** The platform the lane must be up for; undefined when any lane will do. */
   platform: ProjectPlatform | undefined;
+  /** The command names a phone or browser of a lane, so with no lane here nothing is brought up. */
+  needsLane?: boolean;
   bringUp: (deps: EnvDeps) => Promise<BringUpEnd>;
   /** For a folder with no config: null when `bringUp` can do without one, else what stops it and what to do. */
   cantWorkOut: (deps: EnvDeps) => { found: string; fix: string } | null;
@@ -291,6 +293,7 @@ async function inTurn(deps: EnvDeps, seat: LaneSeat, door: Door, underway: boole
       }
     }
     const lane = laneNow(deps, seat);
+    if (lane === null && door.needsLane) return { kind: 'enter', changed: true };
     const platform = door.platform ?? null;
     const redo = !waited && unfinished(last, door.platform);
     if (!redo && covers(deps, seat, lane, door.platform)) {
@@ -325,6 +328,7 @@ export async function throughDoor(deps: EnvDeps, seat: LaneSeat, held: Lane | nu
   if (insideBringUp(deps, seat)) return { kind: 'enter', changed: false, inside: true };
   const key = seatKey(seat);
   const underway = bringing.has(key) || liveHolder(seatFile(seat, 'lock'), deps.processes) !== undefined;
+  if (held === null && door.needsLane && !underway) return { kind: 'enter', changed: false };
   if (covers(deps, seat, held, door.platform)) {
     if (!unfinished(readOutcome(seat), door.platform)) return { kind: 'enter', changed: false };
   } else if (held === null && findProjectConfig(deps.cwd) === null) {

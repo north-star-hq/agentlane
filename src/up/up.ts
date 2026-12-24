@@ -734,8 +734,7 @@ export function signInApp(deps: EnvDeps, row: Lane, config: MobileConfig): Promi
 }
 
 async function signIn(ctx: DeviceCtx): Promise<HookRun | null> {
-  const driven = { ...ctx.lane, token: ctx.row.token };
-  return hook(ctx, 'signin', await driverVariables(ctx.deps, ctx.config, driven, ctx.dir));
+  return hook(ctx, 'signin', await driverVariables(ctx.deps, ctx.config, ctx.lane, ctx.dir, null, ctx.row));
 }
 
 function deviceOf(lane: Lane): ClaimedDevice {

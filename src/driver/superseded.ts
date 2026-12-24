@@ -5,7 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { FORMER, TOOL } from '../name.ts';
 import { environmentOf, type ProcessIdentity, type ProcessTable } from '../processes.ts';
-import { databasePath, lanesRoot, STATE_DIR_ENV } from '../registry/paths.ts';
+import { AIMED_BINS, databasePath, lanesRoot, STATE_DIR_ENV } from '../registry/paths.ts';
 import { bestEffort, tryLock, unlock } from './lock.ts';
 
 export interface RunningCommand {
@@ -99,16 +99,18 @@ function targetsOf(file: string): string[] {
   return [linkTarget(file), realPath(file)].filter(target => target !== undefined);
 }
 
-function laneFiles(lane: string): string[][] {
-  const bin = path.join(lane, 'bin');
-  let names: string[] = [];
+function filesIn(dir: string): string[] {
   try {
-    names = fs.readdirSync(bin);
+    return fs.readdirSync(dir).map(name => path.join(dir, name));
   } catch (error) {
     if (!absent(error)) throw error;
+    return [];
   }
-  const files = names.map(name => {
-    const file = path.join(bin, name);
+}
+
+function laneFiles(lane: string): string[][] {
+  const bins = [path.join(lane, 'bin'), ...filesIn(path.join(lane, AIMED_BINS))];
+  const files = bins.flatMap(filesIn).map(file => {
     const texts = targetsOf(file);
     try {
       texts.push(fs.readFileSync(file, 'utf8'));

@@ -73,7 +73,7 @@ Each command under `exec` leaves a record in the `runs` folder beside the eviden
 Evidence of a failure is kept without anyone asking:
 
 - A failed `run`, and a failed command under `exec` on a browser lane, keep their own bundle: the trace, a screenshot, the screen or the page, and the driver's log or the console.
-- `maestro test` under `exec` or in a hook writes its whole output to the evidence folder, its `takeScreenshot` files included, in a folder per run: `<stamp>-maestro-test-<pid>`, ending in `-failed` when the test failed.
+- `maestro test` under `exec` or in a hook writes its whole output to the evidence folder, its `takeScreenshot` files included, in a folder per run: `<stamp>-maestro-test-<pid>`, ending in `-failed` when the test failed. In a lane with several phones or browsers the phone's name follows the time, as in `<stamp>-android-maestro-test-<pid>`.
 
 Each Maestro run is also linked into Maestro's own `~/.maestro/tests`, so a script that reads that folder keeps working. That folder holds the runs of every lane on the machine, though, so a script that runs in a lane should read `$AGENTLANE_EVIDENCE`.
 

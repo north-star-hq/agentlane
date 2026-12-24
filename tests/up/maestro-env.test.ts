@@ -378,11 +378,11 @@ test('a lane with no device, or an emulator that is not running, gets a maestro 
   const cases: [Lane, RegExp][] = [
     [
       { ...result.lane, device: null },
-      /because the lane holds no simulator or emulator\nto fix: npx -y agentlane release, then npx -y agentlane up$/,
+      /because the lane holds no simulator or emulator\nto fix: npx -y agentlane up --platform ios {3}\(it brings a phone up in this lane, whose servers and data stay\)$/,
     ],
     [
       { ...result.lane, device: emulator },
-      /because its emulator agentlane-emu-0a0a0a isn't running \(adb has no serial for it\)\n/,
+      /because its emulator agentlane-emu-0a0a0a isn't running \(adb has no serial for it\)\nto fix: npx -y agentlane up --platform android {3}/,
     ],
   ];
   for (const [lane, reason] of cases) {

@@ -122,3 +122,5 @@ npx agentlane exec -- sh -c 'maestro test -e METRO_PORT="$AGENTLANE_METRO_PORT" 
 ```
 
 Run this in the Places example after bringing up a mobile lane. The single quotes leave the variables for the shell inside `exec`, which knows both ports. The [API flow](https://github.com/north-star-hq/agentlane/blob/main/examples/expo-app/.maestro/api.yaml) compares the app's configured API address with the port the server reports. Find the output and any screenshots in the [evidence folder](evidence.md).
+
+In a lane with an iPhone and an Android phone, `exec --on android` runs the flows on that one, and `exec --on ios,android` on both at the same time. Without a name, `maestro` refuses and prints the command for each. See [A command for one phone or browser](up.md#a-command-for-one-phone-or-browser).

@@ -179,7 +179,7 @@ ok    scripts that drive a device: under exec they use this lane's: run node_mod
 
 The fix names the lane's value and leaves the edit to you, since how a script reads a variable depends on its quotes and its tool. A shell reads `${AGENTLANE_WEB_PORT:-3000}` in double quotes or none, never in single quotes. `cross-env` on Windows doesn't read that form, so put the default in the test runner's config there. With the old value as the default, the script still works outside a lane.
 
-The last line names every script that runs plain `maestro` or `adb`. Those need no change: `exec` puts them on the lane's device, and without it they drive whichever one they find.
+The last line names every script that runs plain `maestro` or `adb`. Those need no change: `exec` puts them on the lane's device, and without it they drive whichever one they find. In a lane with several phones, the command it prints names one with `--on`.
 
 `doctor` reads the project's `package.json` and those of the workspace packages the lane's services run. It takes a project's own ports from the services' start commands: the port a script, the server's file or the Vite config gives, else the tool's default. It warns only when it is sure, and says nothing about:
 

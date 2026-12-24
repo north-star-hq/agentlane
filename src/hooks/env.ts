@@ -20,8 +20,16 @@ export const LAUNCH_ARGS_ENV = envName('LAUNCH_ARGS');
 export const LANE_TOKEN_ENV = envName('LANE_TOKEN');
 export const WEB_URL_ENV = envName('WEB_URL');
 export const EVIDENCE_ENV = envName('EVIDENCE');
-/** For the hooks `up` runs: the name of the phone or browser it brings up, as `--on` takes it. */
+/**
+ * For the hooks `up` runs, the name of the phone or browser it brings up, and for a command `exec` aims, that of the one it
+ * is for, as `--on` takes it.
+ */
 export const ON_ENV = envName('ON');
+/**
+ * For a command that named none of several phones or browsers: how to run it again for one, which the lane's `maestro`,
+ * `adb` and browser drivers print as they refuse. What starts the call is on the first line, and the command follows.
+ */
+export const EXEC_CALL_ENV = envName('EXEC_CALL');
 /**
  * For a command under `exec --devices`: the devices it has, the lane's own first, separated by commas, each as
  * AGENTLANE_DEVICE names the lane's own: a simulator's UDID or an emulator's adb serial.

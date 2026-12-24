@@ -7,7 +7,7 @@ import { DeviceStateError } from './devices/common.ts';
 import { DeviceCommandError } from './devices/xcrun.ts';
 import { DriverError } from './driver/errors.ts';
 import { blindDoctorLine, machineFailure, sandboxLine, type Attempt } from './failure.ts';
-import { APP_ENV, DEVICES_ENV } from './hooks/env.ts';
+import { APP_ENV, DEVICES_ENV, ON_ENV } from './hooks/env.ts';
 import { HookFailed } from './hooks/run.ts';
 import { CLI, CONFIG_FILE, envName, TOOL } from './name.ts';
 import { identityOf } from './processes.ts';
@@ -33,6 +33,7 @@ import { diagnose, renderDoctor, withChecks, type Checked, type DoctorInput } fr
 import { testChecks } from './up/doctor-tests.ts';
 import { scriptChecks } from './up/script-bypass.ts';
 import { execInLane } from './up/exec.ts';
+import { parseOn } from './up/exec-aim.ts';
 import { EXEC_OPTIONS, splitExecArgs } from './up/exec-args.ts';
 import { parseDevices } from './up/exec-devices.ts';
 import { checkVariables, type BringUpEnd } from './up/exec-up.ts';
@@ -103,6 +104,15 @@ export const UP_HELP: UsageGroup<(typeof UP_COMMANDS)[number]> = {
              both run in it, or, when that up fails, neither does. An exec that the up's own hooks or
              resources run, or that a command under exec runs, goes straight into the lane. When an
              exec is killed during its up, the next exec finishes that up before its command runs.
+               --on <name>           the phone or browser of the lane the command is for, in a lane
+                                     with several: 'maestro' and 'adb', the browser drivers and the
+                                     lane's variables are that one's, and ${ON_ENV} is its name.
+                                     --on ios,android runs the command once for each, at the same
+                                     time: each line starts with a name, and the exit code is 0 only
+                                     when every one's is. It adds nothing to the lane. Without a
+                                     name, in a lane with several, ${envName('DEVICE')} and
+                                     ${envName('PLATFORM')} are unset, and 'maestro', 'adb' and the
+                                     browser drivers refuse unless given the id of a phone it holds
                --platform <name>     ios, android or web: with no lane, a lane not up for that
                                      platform yet, or one whose last up for it failed or ended not
                                      ready, exec first does what up --platform does there, and
@@ -297,14 +307,17 @@ function upSummary({ doctor, totalMs, logs, url, next, on }: UpResult): string[]
   return [report, ...said.map(line => `${TOOL} up: ${line}`)];
 }
 
-async function runExec(args: string[], deps: EnvDeps): Promise<number> {
+async function runExec(args: string[], deps: EnvDeps, stdout: (text: string) => void): Promise<number> {
   const { own, command } = splitExecArgs(args);
   const { values } = parseArgs({ args: own, strict: true, options: EXEC_OPTIONS });
   const platform = parsePlatform(values.platform);
+  const on = parseOn(values.on);
+  if (on.length > 0 && platform !== undefined) throw new UsageError('--on and --platform are exclusive', 'pass one of them');
   const devices = values.devices === undefined ? undefined : parseDevices(values.devices);
   const app = !values['no-app'];
   if (!app) {
     excludedByNoApp([
+      ['--on', on.length > 0],
       ['--platform', platform !== undefined],
       ['--devices', devices !== undefined],
     ]);
@@ -345,7 +358,9 @@ async function runExec(args: string[], deps: EnvDeps): Promise<number> {
       throw error;
     }
   };
-  return execInLane(deps, command, { door: { platform, bringUp, cantWorkOut }, ...(devices === undefined ? {} : { devices }) });
+  const refused = (error: unknown, own: EnvDeps) => report(error, 'exec', { command: 'exec', args, env: deps.env }, own);
+  const door = { platform, bringUp, cantWorkOut };
+  return execInLane(deps, command, { on, door, refused, stdout, ...(devices === undefined ? {} : { devices }) });
 }
 
 async function runRestart(args: string[], deps: EnvDeps, stdout: (text: string) => void): Promise<number> {
@@ -485,7 +500,7 @@ async function runDoctor(args: string[], deps: EnvDeps, stdout: (text: string) =
     readyEnv: checkVariables({ state, owner, worktree: folder.worktree }, identityOf(deps.processes, process.pid)),
   });
   const driven = looked.config?.platform === null && beside[0] ? beside[0] : { config: looked.config, lane: awake };
-  const scripts = driven.config && driven.lane ? scriptChecks(deps.env, deps.cwd, driven.config, driven.lane) : [];
+  const scripts = driven.config && driven.lane ? scriptChecks(deps.env, deps.cwd, driven.config, driven.lane, screens) : [];
   const result = withChecks(lanes, [...(await tests), ...scripts]);
   const onLane = lane !== null && lanes.checks.some(c => !c.ok && c.name !== 'config');
   const blind = !onLane ? null : await blindDoctorLine({ command: 'doctor', args, env: deps.env });
@@ -514,7 +529,7 @@ export async function runUpCommand(
         return result.code === 0 ? 0 : EXIT_FAILED;
       }
       case 'exec':
-        return await runExec(args, deps);
+        return await runExec(args, deps, stdout);
       case 'schema':
         parseArgs({ args, strict: true, options: {} });
         stdout(schemaText());

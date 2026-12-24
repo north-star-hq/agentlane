@@ -68,7 +68,8 @@ export function chooseScreens(screens: readonly LaneScreen[], { on, need }: Aske
 
 export const UNTOUCHED = 'nothing was read or changed';
 
-function named(screens: readonly LaneScreen[]): string {
+/** Phones and browsers in words, by name. */
+export function screenNames(screens: readonly LaneScreen[]): string {
   return listed(screens.map(({ name, state }) => (state === 'put away' ? `${name} (put away)` : name)));
 }
 
@@ -97,14 +98,14 @@ export function unchosen(
   switch (choice.kind) {
     case 'unnamed':
       return new UsageError(
-        `${what} needs a name here: lane ${lane.id} has ${named(choice.fit)}; ${UNTOUCHED}`,
+        `${what} needs a name here: lane ${lane.id} has ${screenNames(choice.fit)}; ${UNTOUCHED}`,
         instead(choice.fit),
       );
     case 'several':
       return (
         sharedName(lane.id, lane.screens, choice.name) ??
         new UsageError(
-          `lane ${lane.id} has more than one for '${choice.name}': ${named(choice.fit)}; ${UNTOUCHED}`,
+          `lane ${lane.id} has more than one for '${choice.name}': ${screenNames(choice.fit)}; ${UNTOUCHED}`,
           instead(choice.fit),
         )
       );
@@ -115,7 +116,7 @@ export function unchosen(
       );
     case 'unknown': {
       const { name } = choice;
-      const has = lane.screens.length > 0 ? `it has ${named(lane.screens)}` : 'it has none now';
+      const has = lane.screens.length > 0 ? `it has ${screenNames(lane.screens)}` : 'it has none now';
       const platform = PROJECT_PLATFORMS.find(p => p === name);
       const adds = platform !== undefined && fits({ platform }, lane.need);
       return new UsageError(

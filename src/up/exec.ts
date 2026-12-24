@@ -11,21 +11,38 @@ import { adbTools } from '../devices/adb.ts';
 import { describeRestored, restoreReverse } from '../devices/android.ts';
 import { setHygieneLocation, stoppedByTestSession, type HygieneOptions } from '../devices/hygiene.ts';
 import type { SimTools } from '../devices/tools.ts';
-import { APP_ENV, DEVICES_ENV, endingLane, laneEnvironment, LOAN_ENV, ON_ENV, webUrl } from '../hooks/env.ts';
-import { CLI, TOOL } from '../name.ts';
-import type { MobileConfig, ProjectConfig } from '../project/config.ts';
+import { addCommand } from '../driver/add-command.ts';
+import { isPhone, needsNames } from '../driver/choose.ts';
+import { RUNNER_TOKEN_ENV } from '../driver/maestro-child.ts';
+import {
+  APP_ENV,
+  DEVICES_ENV,
+  endingLane,
+  evidenceDir,
+  EXEC_CALL_ENV,
+  laneEnvironment,
+  LOAN_ENV,
+  ON_ENV,
+  webUrl,
+} from '../hooks/env.ts';
+import { CLI, envName, TOOL } from '../name.ts';
+import { aimOn, oneCall } from '../printed.ts';
+import type { MobileConfig, ProjectConfig, ProjectPlatform } from '../project/config.ts';
 import { asMobile, findProjectConfig, loadLaneConfig } from '../project/config.ts';
+import { PROJECT_PLATFORMS } from '../project/schema.ts';
 import type { ProcessInfo, Standing } from '../processes.ts';
 import { describeOwner, resolveOwner, sessionChain } from '../registry/owner.ts';
 import { stateDir } from '../registry/paths.ts';
 import { NotClaimed, Refusal, UsageError } from '../registry/refusal.ts';
-import { readLane, Registry } from '../registry/registry.ts';
+import { readLane, readScreens, Registry } from '../registry/registry.ts';
+import type { LaneScreen } from '../registry/screens.ts';
 import { keepTouching, laneHasEnded, recordCall, TOUCH_WAIT_MS, touchLane } from '../registry/touch.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import type { LanePark } from '../registry/parks.ts';
 import type { ClaimedDevice, Lane, LaneRef } from '../registry/types.ts';
 import type { ServiceSystem } from '../services/system.ts';
-import { laneDir, readRowRecord, readUpRecord, unwrittenConfig, upPlatforms } from './lane-files.ts';
+import { laneDir, laneUpFor, readRowRecord, readUpRecord, unwrittenConfig, upPlatforms, type UpRecord } from './lane-files.ts';
+import { laneServices } from './lane-services.ts';
 import type { EnvDeps } from './deps.ts';
 import { reversePorts } from './doctor.ts';
 import {
@@ -40,8 +57,10 @@ import {
   type Inherited,
   type Lending,
 } from './exec-devices.ts';
-import { driverVariables } from './maestro-env.ts';
 import { laneForCommand, type CommandLane } from './exec-lane.ts';
+import { aimsOf, execCall, type ExecCall } from './exec-aim.ts';
+import { byLine, forEachName, namedDeps, type Ended, type Output, type Together } from './exec-several.ts';
+import { browserVariablesFor, phoneVariables } from './exec-tools.ts';
 import { insideBringUp, throughDoor, type Door, type LaneSeat } from './exec-up.ts';
 import { insideRun, RUN_ENV, RunCheck, webUrlVariable } from './run-check.ts';
 import { untrustedReason, upAppFile } from './up-app.ts';
@@ -278,16 +297,19 @@ async function restoreLocationAfterCommand(
   }
 }
 /**
- * The command's ANDROID_SERIAL on a lane that holds an emulator: the lane's own, as its hooks get, unless the command is
- * an exec run inside a live loan of the lane's and the caller's names one of the loan's emulators, as a shard's does.
+ * The command's ANDROID_SERIAL when it gets an emulator: that one's, as its hooks get, unless the command is an exec run
+ * inside a live loan of the lane's and the caller's names one of the loan's emulators, as a shard's does. In a lane whose
+ * calls need names, a command that gets no emulator gets none from its caller either, whose exec may have been for one.
  */
 function withAndroidSerial(
   env: NodeJS.ProcessEnv,
   caller: NodeJS.ProcessEnv,
-  lane: Lane,
+  { lane, names }: Pick<CommandLane, 'lane' | 'names'>,
   outer: Inherited | null,
 ): NodeJS.ProcessEnv {
-  if (lane.device?.platform !== 'android') return env;
+  if (lane.device?.platform !== 'android') {
+    return names ? without(env, ['ANDROID_SERIAL']) : env;
+  }
   const asked = caller.ANDROID_SERIAL;
   const inLoan = outer !== null && outer.loan !== null;
   const kept = inLoan && asked !== undefined && outer.devices.includes(asked) ? asked : lane.device.serial;
@@ -340,6 +362,8 @@ interface Exited {
 type Ending = Exited | { kind: 'caller-gone' };
 
 export interface ExecOptions {
+  /** The names of the phones and browsers of the lane the command is for: it runs once for each, at the same time. */
+  on?: readonly string[];
   /**
    * What the command asks of the lane, and how to bring the lane up when the caller holds none or holds one not up for
    * its platform. Without it, exec refuses a caller with no lane.
@@ -351,6 +375,10 @@ export interface ExecOptions {
    * `up` installed the lane's app from. Refused on a lane with no device.
    */
   devices?: number;
+  /** Says why the command for one name did not run, and gives the code for it; without it, the error is thrown. */
+  refused?: (error: unknown, deps: EnvDeps) => Promise<number>;
+  /** Where the output of several commands goes, each line behind its name; the process's own when absent. */
+  stdout?: (text: string) => void;
 }
 
 interface Held {
@@ -376,10 +404,32 @@ function takeHeldLane(deps: EnvDeps, seat: LaneSeat): Held | null {
   }
 }
 
+/** The caller's lane, awake, as every command of one `exec` finds it. */
+interface Entered {
+  caller: Caller;
+  state: string;
+  lane: Lane;
+  record: UpRecord | null;
+  screens: readonly LaneScreen[];
+  /** Whether `up` runs this exec, in a hook or a resource of the lane. */
+  inside: boolean;
+  unwritten: ReturnType<typeof unwrittenConfig>;
+  argv: readonly string[];
+  call: ExecCall;
+  devices: number | undefined;
+  platform: ProjectPlatform | undefined;
+}
+
+/** The phone or browser one command is for, and whether AGENTLANE_ON says so. */
+interface Aim {
+  screen: LaneScreen | null;
+  told: boolean;
+}
+
 /**
- * Runs a command with the lane's environment and returns its exit code. When the process that started exec, or any
- * process above it, goes away while the command runs, exec ends the command and every process below it, and returns
- * 129 as a hung-up command would.
+ * Runs a command with the lane's environment and returns its exit code. With several names it runs once for each, at the
+ * same time. When the process that started exec, or any process above it, goes away while the command runs, exec ends the
+ * command and every process below it, and returns 129 as a hung-up command would.
  */
 export async function execInLane(deps: EnvDeps, argv: readonly string[], options: ExecOptions = {}): Promise<number> {
   const [command, ...args] = argv;
@@ -392,86 +442,190 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   const state = stateDir(deps.env);
   const seat: LaneSeat = { state, owner, worktree: folder.worktree };
   let held = takeHeldLane(deps, seat);
-  const door = options.door;
-  const { devices } = options;
-  if (devices !== undefined) refuseDevicesBefore(door?.platform, held?.lane ?? null, deps.cwd);
+  const { devices, door, on = [] } = options;
+  if (devices !== undefined && on.length === 0) refuseDevicesBefore(door?.platform, held?.lane ?? null, deps.cwd);
   if (door) {
-    const result = await throughDoor(deps, seat, held?.lane ?? null, door);
+    const result = await throughDoor(deps, seat, held?.lane ?? null, { ...door, needsLane: on.length > 0 });
     if (result.kind === 'exit') return result.code;
     if (result.changed) held = takeHeldLane(deps, seat);
     if (result.inside && held?.park?.state === 'waking') held = { ...held, park: null };
   }
   if (!held) {
-    throw new NotClaimed(`${describeOwner(owner)} holds no lane in ${folder.worktree}`, `${CLI} up`);
+    const platform = PROJECT_PLATFORMS.find(p => on.includes(p));
+    throw new NotClaimed(
+      `${describeOwner(owner)} holds no lane in ${folder.worktree}`,
+      `${CLI} up${platform === undefined ? '' : ` --platform ${platform}`}${on.length === 0 ? '' : '   (--on takes a phone or browser the lane has), then call again'}`,
+    );
   }
   const inside = insideBringUp(deps, seat);
   const unwritten = unwrittenConfig(readUpRecord(laneDir(state, held.lane.id)), deps.system);
   if (unwritten?.madeLane && !inside) throw new NotClaimed(`${unwritten.found}, and the command did not run`, unwritten.fix);
   const entry = { stateDir: state, processes: deps.processes, clock: deps.clock };
-  const whole = await enterLane(entry, held.lane, held.park, upWaker(deps), line => {
+  const lane = await enterLane(entry, held.lane, held.park, upWaker(deps), line => {
     deps.log(`${TOOL} exec: ${line}`);
   });
-  const dir = laneDir(state, whole.id);
-  const record = readUpRecord(dir);
-  const seen = laneForCommand(state, whole, record, door?.platform ?? (inside ? deps.env[ON_ENV] : undefined));
-  const { lane, onPhone, phoneDir, onBrowser } = seen;
+  const screens = readScreens(state, lane.id);
+  const call = execCall(argv, devices, deps.env, deps.cwd);
+  const platform = door?.platform;
+  const aims = aimsOf({ stateDir: state, lane, screens, inside }, { on, platform, devices }, deps.env, call);
+  const record = readUpRecord(laneDir(state, lane.id));
+  const entered = { caller, state, lane, record, screens, inside, unwritten, argv, call, devices, platform };
+  const aimed = async (own: EnvDeps, screen: LaneScreen, together: Together | null): Promise<Ended> => {
+    try {
+      return await execFor(own, entered, { screen: await awake(own, entered, screen), told: aims.told }, together);
+    } catch (error) {
+      if (!options.refused) throw error;
+      return { code: await options.refused(error, own), command: null };
+    }
+  };
+  const [first = null, ...others] = aims.screens;
+  if (first === null) return (await execFor(deps, entered, { screen: null, told: false }, null)).code;
+  if (others.length > 0) {
+    const stdout = options.stdout ?? (text => process.stdout.write(text));
+    const names = aims.screens.map(s => s.name);
+    return forEachName(deps, names, stdout, (index, own, together) => aimed(own, aims.screens[index] ?? first, together));
+  }
+  if (!needsNames(screens)) return (await aimed(deps, first, null)).code;
+  return oneCall(async () => {
+    aimOn(first.name);
+    return (await aimed(namedDeps(deps, first.name), first, null)).code;
+  });
+}
+
+/** A phone the command could reach, with what `exec` puts right on it. */
+interface KeptPhone {
+  ref: LaneRef;
+  network: DeviceNetwork | null;
+  /** Whether the emulator answered before the command. */
+  answered: boolean;
+  location: DeviceLocation | null;
+}
+
+/** After the command: puts back what it changed on each phone it could reach, one phone after another. */
+async function tidyPhones(
+  deps: EnvDeps,
+  phones: readonly KeptPhone[],
+  ran: { state: string; action: string; ending: Ending; commandStart: Date | null; quiet: boolean },
+): Promise<void> {
+  const { state, action, ending, commandStart, quiet } = ran;
+  for (const { network, answered, ref } of phones) {
+    if (network && answered) await restoreAfterCommand(deps, network, state, ref, action);
+  }
+  if (!commandStart || (ending.kind === 'exited' && !ending.started)) return;
+  for (const { location, ref } of phones) {
+    if (!location) continue;
+    const during = { start: commandStart, end: location.sim.now() };
+    await restoreLocationAfterCommand(deps, location, during, state, ref, action, quiet);
+  }
+}
+
+function without(env: NodeJS.ProcessEnv, names: readonly string[]): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !names.includes(name)));
+}
+
+/** The phone or browser a command named, brought back when it was put away. */
+async function awake(deps: EnvDeps, { state, lane, inside }: Entered, screen: LaneScreen): Promise<LaneScreen> {
+  const { row, park, name } = screen;
+  if (screen.own || park === null || inside) return screen;
+  await enterLane({ stateDir: state, processes: deps.processes, clock: deps.clock }, row, park, upWaker(deps), line => {
+    deps.log(`${TOOL} exec: ${line}`);
+  });
+  const now = readScreens(state, lane.id).find(s => s.row.id === row.id);
+  if (now?.state === 'running') return now;
+  throw new NotClaimed(`lane ${lane.id} no longer has ${name}`, addCommand(state, lane, name));
+}
+
+/** Runs the command for one phone or browser of the lane, or for none when it named none. */
+async function execFor(deps: EnvDeps, entered: Entered, aim: Aim, together: Together | null): Promise<Ended> {
+  const { caller, state, record, inside, unwritten, argv, call, devices } = entered;
+  const [command = '', ...args] = argv;
+  const dir = laneDir(state, entered.lane.id);
+  const screens = entered.screens.map(s => (s.row.id === aim.screen?.row.id && s.name === aim.screen.name ? aim.screen : s));
+  const seen = laneForCommand(state, entered.lane, record, screens, { named: aim.screen, platform: entered.platform });
+  const { lane, phone, kept, browser: site, names } = seen;
+  const on = aim.told ? (aim.screen?.name ?? null) : null;
   if (devices !== undefined) refuseDevicesOn(lane, seen.platform);
-  const site = { dir: state, processes: deps.processes, clock: deps.clock };
+  const registry = { dir: state, processes: deps.processes, clock: deps.clock };
   const ref = { id: lane.id, token: lane.token };
-  const phoneRef = { id: onPhone.id, token: onPhone.token };
-  touchLane(site, ref, `exec: ${command}`);
+  touchLane(registry, ref, `exec: ${command}`);
   const { config, problem } = unwritten
     ? withoutConfig(inside ? unwritten.found : `${unwritten.found}. To fix: ${unwritten.fix}`, deps.log)
     : lenientConfig(record?.config ?? findProjectConfig(deps.cwd), seen, deps.log);
   const outerRun = insideRun(deps, lane);
-  const check = outerRun !== null || inside ? null : new RunCheck(deps, lane, dir, config, argv);
-  const mobile = deviceConfig(config, lane, seen.phoneApp);
-  const driven = await driverVariables(deps, config, { ...lane, token: onPhone.token }, phoneDir, problem);
-  let env = laneEnvironment(deps.env, lane, config, dir, driven, seen.evidenceOf);
-  const network = deviceNetwork(mobile, lane, phoneDir);
-  const location = deviceLocation(deps, mobile, lane, readRowRecord(phoneDir));
-  const answered = network ? await restoreDeviceNetwork(deps, network, 'since the last command', 'before the command') : false;
-  const browser = hasBrowser(onBrowser)
-    ? await laneBrowser({
-        tools: deps.browser ?? realBrowserTools,
-        stateDir: state,
-        lane: onBrowser,
-        config,
-        url: webUrl(config, lane),
-        env: deps.env,
-        laneEnv: env,
-        cwd: config?.dir ?? deps.cwd,
-        log: line => {
-          deps.log(`${TOOL} exec: ${line}`);
-        },
-      })
-    : null;
-  if (browser) env = { ...env, ...browser.vars };
+  const checked = {
+    lane: phone ? lane : { ...lane, device: kept[0]?.row.device ?? null },
+    config: config && names && !aim.screen ? { ...config, services: laneServices(config, laneUpFor(record)) } : config,
+  };
+  const check = outerRun !== null || inside ? null : new RunCheck(deps, checked.lane, dir, checked.config, argv, on);
+  const phones = kept.map(({ row, dir: phoneDir, app }) => {
+    const mobile = deviceConfig(config, row, app);
+    return {
+      ref: { id: row.id, token: row.token },
+      network: deviceNetwork(mobile, row, phoneDir),
+      location: deviceLocation(deps, mobile, row, readRowRecord(phoneDir)),
+      answered: false,
+    };
+  });
+  let env = laneEnvironment(deps.env, lane, config, dir, await phoneVariables(deps, config, seen, problem));
+  if (seen.openPhones.length > 1 && !aim.screen) env = without(env, [envName('PLATFORM')]);
+  if (!phone) env = without(env, [RUNNER_TOKEN_ENV]);
+  if (on !== null) env[ON_ENV] = on;
+  if (seen.openPhones.length + seen.openBrowsers.length > 0) env[EXEC_CALL_ENV] = `${call.start}\n${call.command}`;
+  await Promise.all(
+    phones.map(async kept => {
+      if (!kept.network) return;
+      kept.answered = await restoreDeviceNetwork(deps, kept.network, 'since the last command', 'before the command');
+    }),
+  );
+  const browser =
+    site && hasBrowser(site)
+      ? await laneBrowser({
+          tools: deps.browser ?? realBrowserTools,
+          stateDir: state,
+          lane: site,
+          config,
+          url: webUrl(config, lane),
+          env: deps.env,
+          laneEnv: env,
+          cwd: config?.dir ?? deps.cwd,
+          log: line => {
+            deps.log(`${TOOL} exec: ${line}`);
+          },
+        })
+      : null;
+  if (browser) env = { ...env, ...browserVariablesFor(seen, browser) };
   if (outerRun !== null) env = { ...env, [RUN_ENV]: outerRun };
   if (check) env = await check.begin(env, webUrlVariable(config, lane, env));
 
-  if (devices !== undefined) {
+  if (devices !== undefined || together) {
     const refused = unrunnable(command, env, deps.cwd);
     if (refused) {
       const { code } = cannotRun(deps, refused);
       await check?.end(code, false, true);
-      return code;
+      return { code, command: null };
     }
   }
-  const stopTouching = keepTouching(site, ref, `exec: ${command}`, deps.heartbeatMs);
+  const stopTouching = keepTouching(registry, ref, `exec: ${command}`, deps.heartbeatMs);
   let lending: Lending | null = null;
   let commandStart: Date | null = null;
   let ending: Ending | null = null;
   try {
     let outer: Inherited | null = null;
-    if (devices !== undefined) {
-      lending = await lendDevices(deps, state, onPhone, devices, deviceSetup(config, mobile, onPhone, state));
+    if (phone && devices !== undefined) {
+      lending = await lendDevices(
+        deps,
+        state,
+        phone.row,
+        devices,
+        deviceSetup(config, deviceConfig(config, phone.row, phone.app), phone.row, state),
+      );
       if (lending.kind === 'stopped') {
         await check?.end(lending.code, false, true);
-        return lending.code;
+        return { code: lending.code, command: null };
       }
+      const phoneRef = { id: phone.row.id, token: phone.row.token };
       if (lending.loan !== null) refuseLostDevice(lane, readLane(state, phoneRef, deps.lockWaitMs ?? BORROW_WAIT_MS));
-      const app = upAppFile(readRowRecord(phoneDir), lane, mobile);
+      const app = upAppFile(readRowRecord(phone.dir), lane, deviceConfig(config, lane, phone.app));
       if ('why' in app) deps.log(`${TOOL} exec: the command gets no ${APP_ENV}, because ${untrustedReason(app)}`);
       env = {
         ...env,
@@ -479,10 +633,10 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
         ...(lending.loan === null ? {} : { [LOAN_ENV]: lending.loan }),
         ...('file' in app ? { [APP_ENV]: app.file } : {}),
       };
-    } else {
-      outer = inheritedDevices(deps, state, onPhone);
+    } else if (phone) {
+      outer = inheritedDevices(deps, state, phone.row);
       if (outer) {
-        const app = upAppFile(readRowRecord(phoneDir), lane, mobile);
+        const app = upAppFile(readRowRecord(phone.dir), lane, deviceConfig(config, lane, phone.app));
         const inherited = deps.env[APP_ENV];
         const kept = 'file' in app && inherited === app.file;
         if (inherited !== undefined && !kept) {
@@ -498,38 +652,38 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
         };
       }
     }
-    env = withAndroidSerial(env, deps.env, lane, outer);
-    const lent = lending?.kind === 'lent' && lending.loan !== null ? `${deviceNoun(lane)}s` : null;
-    commandStart = location?.sim.now() ?? null;
-    ending = await run(deps, caller, command, args, env, lent);
+    env = withAndroidSerial(env, deps.env, seen, outer);
+    const lent = lending?.kind === 'lent' && lending.loan !== null ? `giving back the borrowed ${deviceNoun(lane)}s` : null;
+    await together?.ready();
+    commandStart = phones.find(p => p.location)?.location?.sim.now() ?? null;
+    ending = await run(deps, caller, command, args, env, { before: lent, output: together?.output ?? null });
   } finally {
     const quiet = ending !== null && (ending.kind === 'caller-gone' || ending.hungUp);
-    if (network && answered && ending !== null) await restoreAfterCommand(deps, network, state, phoneRef, `exec: ${command}`);
-    if (location && commandStart && ending !== null && (ending.kind === 'caller-gone' || ending.started)) {
-      const ran = { start: commandStart, end: location.sim.now() };
-      await restoreLocationAfterCommand(deps, location, ran, state, phoneRef, `exec: ${command}`, quiet);
-    }
+    if (ending !== null) await tidyPhones(deps, phones, { state, action: `exec: ${command}`, ending, commandStart, quiet });
     stopTouching();
     if (lending?.kind === 'lent') lending.giveBack(quiet);
   }
   if (ending.kind === 'caller-gone') {
     await check?.cutShort(CALLER_GONE_EXIT);
-    return CALLER_GONE_EXIT;
+    return { code: CALLER_GONE_EXIT, command: CALLER_GONE_EXIT };
   }
   const { code } = ending;
   const result = (await check?.end(code, ending.started, ending.hungUp)) ?? { exit: code, wrong: false };
   try {
-    touchLane(site, ref, `exec: ${command}`);
+    touchLane(registry, ref, `exec: ${command}`);
   } catch (error) {
     if (!(error instanceof Refusal)) throw error;
   }
-  if (code !== 0 && !result.wrong && browser && (await browser.control.isOpen().catch(() => false))) {
-    const kept = await keepFailureEvidence(browser.control, browser.setting.paths.evidence, [command, ...args].join(' '));
+  const looked = browser && seen.openBrowsers.length === 0 ? browser : null;
+  if (code !== 0 && !result.wrong && looked && (await looked.control.isOpen().catch(() => false))) {
+    const which = names && site ? (screens.find(s => s.row.id === site.id && !isPhone(s))?.name ?? null) : null;
+    const label = [command, ...args].join(' ');
+    const kept = await keepFailureEvidence(looked.control, evidenceDir(dir), label, new Date(), which);
     deps.log(
-      `${TOOL} exec: ${command} exited ${String(code)}; kept the lane's browser as it was in ${kept.dir}: ${kept.files.map(f => path.basename(f)).join(', ') || 'nothing could be read'}${kept.problems.length > 0 ? ` (${kept.problems.join('; ')})` : ''}`,
+      `${TOOL} exec: ${command} exited ${String(code)}; kept ${which === null ? "the lane's browser" : `the lane's browser ${which}`} as it was in ${kept.dir}: ${kept.files.map(f => path.basename(f)).join(', ') || 'nothing could be read'}${kept.problems.length > 0 ? ` (${kept.problems.join('; ')})` : ''}`,
     );
   }
-  return result.exit;
+  return { code: result.exit, command: ending.started ? code : null };
 }
 
 /** Runs the command of an exec in a ready check run for the teardown of a lane that has ended, which holds nothing to look up. */
@@ -547,7 +701,7 @@ async function execForEnded(
       "leave --devices out of the shared service's ready",
     );
   }
-  const ending = await run(deps, caller, command, args, ended.env, null);
+  const ending = await run(deps, caller, command, args, ended.env, { before: null, output: null });
   return ending.kind === 'caller-gone' ? CALLER_GONE_EXIT : ending.code;
 }
 
@@ -624,11 +778,21 @@ function cannotRun(deps: EnvDeps, refused: Unrunnable): Exited {
   return { kind: 'exited', code: refused.code, hungUp: false, started: false };
 }
 
+interface Running {
+  /** What exec does once the command has ended that no process of it may outlive, in words; null for nothing. */
+  before: string | null;
+  /** Where its output goes, when it runs beside others; null for a command that has exec's own input and output. */
+  output: Output | null;
+}
+
+/** How long exec waits, once a command with `output` and its session have ended, for the last of what they wrote. */
+const OUTPUT_WAIT_MS = 1000;
+
 /**
- * Runs the command, under `exec --devices` with borrowed simulators or emulators (`lent` names them) in a session of
- * its own, which exec ends whole before it gives them back. In a session, SIGINT, SIGTERM and SIGHUP to exec go to
- * every process of the command. Otherwise the command shares exec's process group, so a terminal's Ctrl-C reaches it
- * directly, and SIGTERM to exec goes to the command.
+ * Runs the command. With devices to give back after it, or `output` to pass on beside another command's, it runs in a
+ * session of its own, which exec ends whole once the command has ended. In a session, SIGINT, SIGTERM and SIGHUP to exec
+ * go to every process of the command. Otherwise the command shares exec's process group, so a terminal's Ctrl-C reaches
+ * it directly, and SIGTERM to exec goes to the command.
  */
 function run(
   deps: EnvDeps,
@@ -636,9 +800,9 @@ function run(
   command: string,
   args: readonly string[],
   env: NodeJS.ProcessEnv,
-  lent: string | null,
+  { before, output }: Running,
 ): Promise<Ending> {
-  const apart = lent !== null;
+  const apart = before !== null || output !== null;
   if (caller.gone()) return Promise.resolve({ kind: 'caller-gone' });
   const graceMs = deps.stopGraceMs ?? STOP_GRACE_MS;
   return new Promise((resolve, reject) => {
@@ -646,10 +810,11 @@ function run(
       ? spawn('/bin/sh', ['-c', sessionScript(graceMs), 'sh', command, ...args], {
           cwd: deps.cwd,
           env,
-          stdio: ['inherit', 'inherit', 'inherit', 'pipe'],
+          stdio: output ? ['ignore', 'pipe', 'pipe', 'pipe'] : ['inherit', 'inherit', 'inherit', 'pipe'],
           detached: true,
         })
       : spawn(command, args, { cwd: deps.cwd, env, stdio: 'inherit' });
+    const said = output ? passOn(child, output) : null;
     const session = apart ? sessionOf(deps.system, child) : null;
     let hungUp = false;
     const forward = (signal: NodeJS.Signals) => {
@@ -707,9 +872,10 @@ function run(
           const left = await session.stop(graceMs);
           if (left.length > 0 && ending.kind === 'exited' && !ending.hungUp) {
             deps.log(
-              `${TOOL} exec: stopped ${String(left.length)} process${left.length === 1 ? '' : 'es'} the command left running (pid ${left.join(', ')}) before giving back the borrowed ${lent ?? ''}`,
+              `${TOOL} exec: stopped ${String(left.length)} process${left.length === 1 ? '' : 'es'} the command left running (pid ${left.join(', ')})${before === null ? '' : ` before ${before}`}`,
             );
           }
+          await said?.();
           return ending;
         })
         .then(resolve, reject);
@@ -718,7 +884,24 @@ function run(
 }
 
 /**
- * The script that starts a command under `exec --devices` in its session: a watcher, reading fd 3, and the command,
+ * Passes on what the command writes, a line at a time; what it returns waits for the end of it, and gives up on a process
+ * outside the command's session that still has the output open.
+ */
+function passOn({ stdout, stderr }: ChildProcess, output: Output): () => Promise<void> {
+  const streams = [stdout, stderr].flatMap(stream => (stream ? [stream] : []));
+  const ends = streams.map(stream => new Promise(resolve => stream.once('close', resolve)));
+  if (stdout) byLine(stdout, output.stdout);
+  if (stderr) byLine(stderr, output.stderr);
+  return async () => {
+    const gaveUp = sleep(OUTPUT_WAIT_MS, undefined, { ref: false });
+    await Promise.race([Promise.all(ends), gaveUp]);
+    for (const stream of streams) stream.destroy();
+    await Promise.all(ends);
+  };
+}
+
+/**
+ * The script that starts a command in a session of its own: a watcher, reading fd 3, and the command,
  * which `exec "$@"` runs as the session's leader without fd 3. The other end of fd 3 is exec's, so the watcher reads
  * the end of it once exec has ended by any means, and then stops the session, as exec would have: SIGTERM, then after
  * the grace SIGKILL. It ignores SIGINT, SIGHUP and SIGTERM, so a signal exec forwards to the session leaves it there.

@@ -26,9 +26,15 @@ function evidenceName(label: string, at: Date, on: string | null): string {
   return [evidenceStamp(at), ...(on === null ? [] : [on]), evidenceLabel(label)].join('-');
 }
 
+const KEPT = [
+  String.raw`(?:screenshot|video|trace|logs|run-failed)(?:-\d+)?(?:\.\w+)?`,
+  String.raw`maestro-test-\d+(?:-failed)?`,
+  String.raw`exec-[\w.-]*-failed(?:-\d+)?`,
+].join('|');
+
 /** Whether `entry` of the evidence folder is what was kept from the phone or browser called `on`. */
 export function keptFrom(entry: string, on: string): boolean {
-  return new RegExp(`^\\d{8}T\\d{6}Z-${on}-(?:screenshot|video|trace|logs|run-failed)(?:-\\d+)?(?:\\.\\w+)?$`).test(entry);
+  return new RegExp(`^\\d{8}T\\d{6}Z-${on}-(?:${KEPT})$`).test(entry);
 }
 
 /** A new folder in the lane's evidence folder, named by when, what and `on`, never one that exists. */
