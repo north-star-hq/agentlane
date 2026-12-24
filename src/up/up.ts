@@ -71,7 +71,7 @@ import { WEB_PLATFORM } from '../project/schema.ts';
 import { missingEnvFiles } from '../project/signs.ts';
 import { otherWorktrees } from '../project/worktree.ts';
 import { loadConfig, withProjectBlocks } from '../registry/config.ts';
-import { formatAge, formatTime, shellQuote } from '../registry/format.ts';
+import { formatAge, formatTime, listed, shellQuote } from '../registry/format.ts';
 import { ownerKey, resolveOwner, type Owner } from '../registry/owner.ts';
 import type { LanePark } from '../registry/parks.ts';
 import { describeRestarts } from '../registry/parks.ts';
@@ -439,14 +439,15 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
     return { source: 'installed', reason: 'no-build-hook' };
   }
   const expo = isExpoBuild(config.hooks.build);
+  const builds = expoBuildsDir(ctx);
   const laneEnv = expo ? { ...ctx.env, ...expoVariables(config, await ctx.deps.toolchain.xcodeVersion()) } : ctx.env;
   const env = config.app.platform === 'android' ? await androidBuildEnvironment(laneEnv, ctx.deps.toolchain) : laneEnv;
   const build = async (): Promise<string> => {
     requireHeld(ctx);
     if (output === null && !expo) recordApp(ctx, null);
-    if (expo) say(ctx, expoBuildNote(ctx.dir));
+    if (expo) say(ctx, expoBuildNote(builds));
     await hook({ ...ctx, env }, 'build');
-    const app = expo ? builtApp(ctx.dir) : output === null ? null : path.resolve(config.dir, output);
+    const app = expo ? builtApp(builds) : output === null ? null : path.resolve(config.dir, output);
     if (app === null) return installedApp(ctx, config.app.bundleId);
     await install(app);
     return app;
@@ -456,7 +457,7 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
     await build();
     if (expo) {
       recordExpoApp(ctx, null);
-      await leaveExpoBuilds(ctx.dir, ctx.deps.log);
+      await leaveExpoBuilds(builds, ctx.deps.log);
     }
     return { source: 'build', reason: 'no-cache-config' };
   }
@@ -478,7 +479,7 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
       env: { ...laneEnv, ...variables },
       digests,
     });
-  const builtKey = () => key(builtVariable(ctx.dir));
+  const builtKey = () => key(builtVariable(builds));
   const run = () =>
     cachedBuild({
       cache,
@@ -505,7 +506,7 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
   if (!expo) return run();
   const runExpo = async (): Promise<CachedBuildResult> => {
     const result = await run().catch(async (error: unknown) => {
-      if (buildFailed(ctx.dir)) await leaveExpoBuilds(ctx.dir, ctx.deps.log);
+      if (buildFailed(builds)) await leaveExpoBuilds(builds, ctx.deps.log);
       throw error;
     });
     if (result.source === 'build') {
@@ -516,17 +517,22 @@ async function buildApp(ctx: DeviceCtx, mode: CacheMode): Promise<BuildSummary> 
   };
   let result = await runExpo();
   if (result.source === 'build' && (await key()) !== (await builtKey().catch(() => null))) {
-    await leaveExpoBuilds(ctx.dir, ctx.deps.log);
+    await leaveExpoBuilds(builds, ctx.deps.log);
     say(ctx, "the app's native code changed while it was being built, so up builds it again from what is there now");
     result = await runExpo();
   }
-  await leaveExpoBuilds(ctx.dir, ctx.deps.log);
+  await leaveExpoBuilds(builds, ctx.deps.log);
   return result;
+}
+
+/** The folder a build hook for Expo's iOS app gets as AGENTLANE_LOGS, where the script links the builds of each `up`. */
+function expoBuildsDir({ registry, ref }: Ctx): string {
+  return laneDir(registry.dir, ref.id);
 }
 
 /** Has the lane's record name an app it can keep, the cache's copy or its own, before the build it was installed from goes. */
 function recordExpoApp(ctx: DeviceCtx, cached: string | null): void {
-  const app = builtApp(ctx.dir);
+  const app = builtApp(expoBuildsDir(ctx));
   if (readRowRecord(ctx.dir)?.app !== app) return;
   const file = cached ?? keepApp(ctx.dir, app);
   const stamp = fileStamp(file);
@@ -964,7 +970,10 @@ async function firstServiceStep(ctx: Ctx, servers: Whole, run: Run, first: First
   noteWritten(ctx);
 }
 
-/** Ends what a first up that failed left in `lane`: its server, and the lane unless another up runs in it or `own` is false. */
+/**
+ * Ends what a first up that failed left in `lane`: its server, and the lane unless another up runs in it, another call has
+ * added a phone or browser to it, or `own` is false.
+ */
 async function dropFirstUp(ctx: Ctx, first: FirstUp, lane: Lane, owner: Owner, own: boolean): Promise<void> {
   const { registry, deps, ref } = ctx;
   const tell = (line: string) => {
@@ -973,7 +982,8 @@ async function dropFirstUp(ctx: Ctx, first: FirstUp, lane: Lane, owner: Owner, o
   tell(`wrote no ${CONFIG_FILE}, because the app didn't start with what up worked out`);
   const by = readUpRecord(ctx.dir)?.unready?.find(u => u.platform === first.plan.platform)?.by;
   const another = by !== undefined && by.pid !== process.pid && stillRuns(deps.system, by);
-  const release = own && !another;
+  const added = registry.screens(ref.id).flatMap(s => (s.row.id === ctx.row.id ? [] : [s.name]));
+  const release = own && !another && added.length === 0;
   for (const recorded of lane.processes) {
     if (!release && recorded.pid !== first.leader) continue;
     try {
@@ -986,7 +996,7 @@ async function dropFirstUp(ctx: Ctx, first: FirstUp, lane: Lane, owner: Owner, o
   }
   if (release) {
     const cleared: Teardown = { lane: ref.id, notes: [], problems: [] };
-    await stopExpoBuild(ctx.dir, cleared);
+    await stopExpoBuild(expoBuildsDir(ctx), cleared);
     await clearDeviceState(deps, registry.dir, lane, readUpRecord(ctx.dir), cleared);
     for (const line of cleared.problems) tell(line);
   }
@@ -995,7 +1005,11 @@ async function dropFirstUp(ctx: Ctx, first: FirstUp, lane: Lane, owner: Owner, o
     return;
   }
   if (release) registry.release(ref, owner);
-  const kept = another ? `another up (pid ${String(by.pid)}) runs in it` : 'this folder had it before this run';
+  const kept = another
+    ? `another up (pid ${String(by.pid)}) runs in it`
+    : own
+      ? `another call added ${listed(added)} to it`
+      : 'this folder had it before this run';
   tell(release ? `released lane ${ref.id}, which this run made` : `kept lane ${ref.id}: ${kept}`);
 }
 
@@ -1003,17 +1017,18 @@ async function dropFirstUp(ctx: Ctx, first: FirstUp, lane: Lane, owner: Owner, o
 const ENDING_POLL_MS = 100;
 
 /** The lane as a step that failed finds it, once a release that has begun to end it is through; null when it has ended. */
-async function laneAfterFailure({ registry, deps, ref, dir }: Ctx): Promise<Lane | null> {
-  while (readLane(registry.dir, ref) !== null && isEnding(dir, deps.system)) await deps.clock.sleep(ENDING_POLL_MS);
+async function laneAfterFailure({ registry, deps, ref }: Ctx): Promise<Lane | null> {
+  while (readLane(registry.dir, ref) !== null && isEnding(laneDir(registry.dir, ref.id), deps.system))
+    await deps.clock.sleep(ENDING_POLL_MS);
   return readLane(registry.dir, ref);
 }
 
 /** Ends what a first up left whose lane ended under it, as by a release, and returns the refusal that says who ended it. */
 async function leaveEndedLane(ctx: Ctx): Promise<Refusal | null> {
-  const { registry, ref, dir } = ctx;
+  const { registry, ref } = ctx;
   say(ctx, `wrote no ${CONFIG_FILE}, because lane ${ref.id} ended while up was starting the app in it`);
   const cleared: Teardown = { lane: ref.id, notes: [], problems: [] };
-  await stopExpoBuild(dir, cleared);
+  await stopExpoBuild(expoBuildsDir(ctx), cleared);
   for (const line of cleared.problems) say(ctx, line);
   try {
     registry.touch(ref, 'up');

@@ -7,7 +7,7 @@ import { systemClock } from '../../src/clock.ts';
 import { EXPO_IOS_SCRIPT } from '../../src/project/expo.ts';
 import { systemProcesses } from '../../src/processes.ts';
 import { resolveOwner } from '../../src/registry/owner.ts';
-import { readRegistryStatus, Registry } from '../../src/registry/registry.ts';
+import { readRegistryStatus, readScreens, Registry } from '../../src/registry/registry.ts';
 import type { Lane } from '../../src/registry/types.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import { stopExpoBuild } from '../../src/up/expo-build.ts';
@@ -299,6 +299,43 @@ for (const [what, spoil, says] of FAILS) {
     assert.deepEqual(lanes(w), []);
   });
 }
+
+test('another iPhone in an Expo lane gets the app built for it, and the first one keeps the build it has', LIMIT, async t => {
+  const expo = bare(t);
+  const { w } = expo;
+  assert.equal((await run(expo)).code, 0);
+  expo.put(WIDGET, 'two');
+  const joined = await run(expo, ['--platform', 'ios', '--on', 'tablet']);
+  assert.equal(joined.code, 0, joined.text);
+  const screens = readScreens(w.state, heldLane(w).id);
+  const builtFrom = screens.map(({ name, row }) => {
+    const container = w.sim.devices.get(row.device?.id ?? '')?.apps.get(ID)?.container ?? '';
+    return `${name} ${fs.readFileSync(path.join(container, 'made-from'), 'utf8').trim()}`;
+  });
+  assert.deepEqual(builtFrom, ['ios one', 'tablet two']);
+  assert.deepEqual(inExpo(w), []);
+});
+
+test('a first up that fails leaves the lane it made when another call has added a phone to it meanwhile', LIMIT, async t => {
+  const expo = bare(t);
+  const { w } = expo;
+  fs.writeFileSync(expo.hold, '');
+  fs.writeFileSync(expo.broken, '');
+  const first = run(expo);
+  await compiling(expo, 1);
+  const lane = heldLane(w);
+  const registry = openRegistry(w);
+  t.after(() => {
+    registry.close();
+  });
+  const device = { platform: 'android' } as const;
+  await registry.addScreen({ id: lane.id, token: lane.token }, { name: 'seller', device });
+  fs.rmSync(expo.hold);
+  const failed = await first;
+  assert.equal(failed.code, 1, failed.text);
+  assert.match(failed.text, new RegExp(`kept lane ${lane.id}: another call added seller to it`));
+  assert.equal(registry.screens(lane.id).find(s => s.name === 'seller')?.state, 'running');
+});
 
 const NO_XCODE = { ...toolchain(), xcodeVersion: () => Promise.reject(new Error('no developer tools were found')) };
 
