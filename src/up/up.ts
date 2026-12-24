@@ -90,7 +90,10 @@ import {
   fileStamp,
   LANE_FILES_KEEP_MS,
   laneDir,
+  configOf,
+  laneBeside,
   laneUpFor,
+  laneUps,
   isEnding,
   isLastUp,
   lastUpFailed,
@@ -115,9 +118,12 @@ import {
 } from './lane-files.ts';
 import {
   claimedPort,
+  forServer,
   laneConfig,
+  laneHas,
+  laneNeeds,
   laneServices,
-  laneShared,
+  serverEnvironment,
   recordedProcess,
   startClaimedService,
   stopClaimedService,
@@ -1595,7 +1601,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
 
   /** The project's config, which a first up settles once the app answers. */
   const project = () => first?.config ?? located;
-  const upFor = aim && { name: aim.name, platform: aim.config.platform, app: aim.config.appName };
+  const upFor = aim && { name: aim.name, platform: aim.config.platform, app: aim.config.appName, config: config.file };
   const needed = (record: UpRecord | null) => laneServices(project(), [...laneUpFor(record), ...(upFor ? [upFor] : [])]);
   const recordNow = () => (held ? readUpRecord(laneDir(state, held.lane.id)) : null);
   const registry = Registry.open({
@@ -1681,7 +1687,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
           ...upStarting(record, upFor.platform, me, attempt.run),
           updatedAt: now,
         });
-        changeUpRecord(dir, known => withBeside(known, upFor, { lane: lane.id, config: config.file, now }));
+        changeUpRecord(dir, known => withBeside(known, upFor, { lane: lane.id, now }));
       }
       attempt.dir = laneDir(state, row.id);
       return previous;
@@ -1752,17 +1758,27 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     const device: DeviceCtx | null = mobile && target ? { ...ctx, config: mobile, target, ...firstApp } : null;
     const beforeResources: Ctx = { ...ctx, env: seen({ ...lane, resources: [] }).env };
     const turn = lanesTurn(deps, me, seat, lane, run);
-    const whole = (): Whole => {
+    /** What the lane is up for, with what it has, as they are now. */
+    const lanes = () => {
       const known = registry.rowOf(ref) ?? registry.touch(ref, 'up');
-      const wide = own && upFor ? ctx.config : laneConfig(project(), readUpRecord(dir));
-      return { deps, registry, ref, lane: known, dir, config: wide, env: laneEnvironment(runEnv, known, wide, dir) };
+      const screens = registry.screens(lane.id);
+      const ups = laneUps(state, readUpRecord(dir), screens, deps.system);
+      const has = laneHas(known, registry.needsOf(lane.id), registry.parkOf(lane.id), upFor?.name);
+      return { known, screens, ups, needs: laneNeeds(project(), ups, has) };
+    };
+    /** The lane as one of its servers sees it, or its data for null. */
+    const whole = (service: ServiceConfig | null): Whole => {
+      const { known, screens, ups } = lanes();
+      const wide = !own ? project() : upFor ? ctx.config : laneConfig(project(), readUpRecord(dir));
+      const seenThere = forServer({ lane: known, config: wide, ups, screens }, service);
+      return { deps, registry, ref, dir, ...seenThere, env: serverEnvironment(runEnv, seenThere.lane, seenThere.config, dir) };
     };
     const servers = () =>
       turn(async () => {
-        for (const service of laneServices(project(), laneUpFor(readUpRecord(dir)))) {
+        for (const service of lanes().needs.services) {
           await run.step(
             `service ${service.name}`,
-            () => ensureService(whole(), service),
+            () => ensureService(whole(service), service),
             detail => detail,
           );
         }
@@ -1821,6 +1837,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       } catch (error) {
         if (bootingWithSetup) await bootingWithSetup;
         if (error instanceof Unmet) {
+          atWork = null;
           const undo = () => {
             undoClaim(ctx, placed, owner, attempt.run);
             return Promise.resolve();
@@ -1832,15 +1849,18 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       const boots = bootingWithSetup ?? (target ? startBoot(target) : null);
       try {
         registry.followResourceNeeds(ref, config.resources);
-        await sharedStep(whole(), run, laneShared(project(), laneUpFor(readUpRecord(dir))), checkVars);
+        await sharedStep(whole(null), run, lanes().needs.shared, checkVars);
         if (config.resources.length > 0 && !waking) {
-          const all = whole();
+          const all = whole(null);
           const made = await run.step(
             'resources',
-            () => createResources({ ...all, deps: { ...deps, env: runEnv } }, all.lane),
+            () => {
+              const data = { ...all.config, resources: config.resources };
+              return createResources({ ...all, config: data, deps: { ...deps, env: runEnv } }, all.lane);
+            },
             describeResources,
           );
-          const { lane: view, env } = seen(made.lane);
+          const { lane: view, env } = seen({ ...lanes().known, resources: made.lane.resources });
           for (const at of device ? [ctx, device] : [ctx]) Object.assign(at, { lane: view, env });
         }
       } catch (error) {
@@ -1855,7 +1875,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       build = await deviceSteps(device, run, options, booting, approval, setup !== undefined, servers);
       ctx.config = device.config;
     } else {
-      if (first && isWebStart(first)) await turn(() => firstServiceStep(ctx, whole(), run, first));
+      if (first && isWebStart(first)) await turn(() => firstServiceStep(ctx, whole(null), run, first));
       else {
         sayUnfinished(ctx);
         await servers();
@@ -1880,7 +1900,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
           ownerState: 'alive',
           folder: folder.worktree,
           checked: brought ? [checkedOf({ stateDir: state, located: project(), lane: fresh, screens }, brought, ctx.config)] : [],
-          services: laneServices(project(), laneUpFor(readUpRecord(dir))),
+          services: lanes().needs.services,
           readyEnv: checkVars,
         }),
       report => (report.ok ? 'ready' : `${String(report.checks.filter(c => !c.ok).length)} check(s) failed`),
@@ -1966,11 +1986,20 @@ function ownRecord(
   const previous = known && replaced.length > 0 ? withoutPhone(known) : known;
   const platforms = [...new Set([...was.filter(p => !replaced.includes(p)), ...(platform === null ? [] : [platform])])];
   const released = [...new Set([...(previous?.released ?? []), ...replaced])].filter(p => p !== platform);
-  const beside = (previous?.beside ?? []).filter(up => up.name !== platform);
+  const beside = laneBeside(previous).filter(up => up.name !== platform);
+  const configs =
+    previous &&
+    Object.fromEntries(
+      [...platforms, ...released].flatMap(p => {
+        const file = p === platform ? config.file : configOf(previous, p);
+        return file === config.file ? [] : [[p, file]];
+      }),
+    );
   return {
     version: 1,
     lane: at.lane,
     config: config.file,
+    ...(configs && Object.keys(configs).length > 0 ? { configs } : {}),
     platform: platform ?? previous?.platform ?? null,
     platforms,
     ...(released.length > 0 ? { released } : {}),
@@ -1983,19 +2012,15 @@ function ownRecord(
   };
 }
 
-/** The lane's record once an `up` for `up` runs beside the lane's own phone and browser. */
-function withBeside(known: UpRecord | null, up: UpFor, at: { lane: string; config: string; now: number }): UpRecord {
-  const before = known?.beside ?? [];
+/** The lane's record once an `up` for `up` runs beside the lane's own phone and browser, which keep the config they have. */
+function withBeside(known: UpRecord | null, up: UpFor & { config: string }, at: { lane: string; now: number }): UpRecord {
+  const before = laneBeside(known);
   const beside = before.some(b => b.name === up.name) ? before.map(b => (b.name === up.name ? up : b)) : [...before, up];
   const fresh = { version: 1, lane: at.lane, platform: null, bundleId: null, launch: null, pinned: false } as const;
-  const next: UpRecord = {
-    ...(known ?? fresh),
-    config: at.config,
-    platforms: upPlatforms(known).filter(p => p !== up.name),
-    beside,
-    updatedAt: at.now,
-  };
+  const platforms = upPlatforms(known).filter(p => p !== up.name);
   const released = (known?.released ?? []).filter(p => p !== up.name);
+  const goesBy = platforms.length > 0 || released.length > 0 ? known?.config : beside[0]?.config;
+  const next: UpRecord = { ...(known ?? fresh), config: goesBy ?? up.config, platforms, beside, updatedAt: at.now };
   if (released.length > 0) next.released = released;
   else delete next.released;
   return next;

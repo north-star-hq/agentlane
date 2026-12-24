@@ -7,7 +7,7 @@ import { UsageError } from '../registry/refusal.ts';
 import { readScreens } from '../registry/registry.ts';
 import { findScreen, type LaneScreen } from '../registry/screens.ts';
 import type { Lane } from '../registry/types.ts';
-import { configPlatform, laneDir, type UpRecord } from './lane-files.ts';
+import { configOf, configPlatform, laneDir, readRowRecord, type UpRecord } from './lane-files.ts';
 import { NOT_SERVICES } from './lane-services.ts';
 
 /** A lane as a command under `exec` sees it: with the one phone and the one browser of it that the command gets. */
@@ -23,6 +23,8 @@ export interface CommandLane {
   /** What the config is read for: a platform and its app of the config's `apps`. */
   platform: ProjectPlatform | null | undefined;
   app: string | null;
+  /** The config that was brought up with; undefined for a lane that `up` never ran in. */
+  config: string | undefined;
   phoneApp: string | null;
   /** The browser, when it isn't on the lane's own row. */
   site: LaneScreen | null;
@@ -73,6 +75,7 @@ export function laneForCommand(stateDir: string, lane: Lane, record: UpRecord | 
         };
   const by = (screen: LaneScreen | null): Lane =>
     screen === null || screen.own ? seen : { ...seen, id: screen.row.id, token: screen.row.token };
+  const goesBy = first ? readRowRecord(laneDir(stateDir, first.row.id)) : record;
   return {
     lane: seen,
     onPhone: by(phone),
@@ -81,6 +84,7 @@ export function laneForCommand(stateDir: string, lane: Lane, record: UpRecord | 
     evidenceOf: dir(by(first)),
     platform: first?.platform ?? PROJECT_PLATFORMS.find(p => p === asked) ?? configPlatform(record, lane),
     app: first?.app ?? null,
+    config: goesBy ? configOf(goesBy, first?.platform) : record?.config,
     phoneApp: phone?.app ?? null,
     site: site && !site.own ? site : null,
   };

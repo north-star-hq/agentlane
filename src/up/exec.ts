@@ -429,7 +429,7 @@ async function execute(deps: EnvDeps, argv: readonly string[], options: ExecOpti
   touchLane(site, ref, `exec: ${command}`);
   const { config, problem } = unwritten
     ? withoutConfig(inside ? unwritten.found : `${unwritten.found}. To fix: ${unwritten.fix}`, deps.log)
-    : lenientConfig(record?.config ?? findProjectConfig(deps.cwd), seen, deps.log);
+    : lenientConfig(seen.config ?? findProjectConfig(deps.cwd), seen, deps.log);
   const outerRun = insideRun(deps, lane);
   const check = outerRun !== null || inside ? null : new RunCheck(deps, lane, dir, config, argv);
   const mobile = deviceConfig(config, lane, seen.phoneApp);

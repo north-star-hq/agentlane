@@ -1,11 +1,20 @@
+import fs from 'node:fs';
 import { CLI } from '../name.ts';
-import { NoSuchApp, viewFor, type PlatformConfig, type ProjectConfig } from '../project/config.ts';
+import {
+  loadProjectConfig,
+  NoSuchApp,
+  ProjectConfigError,
+  viewFor,
+  type PlatformConfig,
+  type ProjectConfig,
+} from '../project/config.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
 import type { LaneScreen } from '../registry/screens.ts';
 import type { LaneInfo } from '../registry/types.ts';
 import { seenFrom, upOptionsFor } from './aim.ts';
 import type { Checked } from './doctor.ts';
-import { laneDir, laneUpFor, ownPlatforms, readRowRecord, type UpFor, type UpRecord } from './lane-files.ts';
+import { configOf, laneDir, laneUpFor, ownPlatforms, readRowRecord, type UpFor, type UpRecord } from './lane-files.ts';
+import { upForRow, upNamed } from './up-command.ts';
 
 /** What `doctor` looks at in a lane: the config, the lane, its phones and browsers, and what `up` recorded of it. */
 export interface LaneView {
@@ -15,41 +24,50 @@ export interface LaneView {
   screens: readonly LaneScreen[];
 }
 
+type Screen = Pick<LaneScreen, 'name' | 'platform' | 'app' | 'own' | 'row' | 'state'>;
+
+/** The config a phone or browser of the lane was brought up with: `located`, the one at hand, or its own. */
+export function configAt({ stateDir, located }: LaneView, { row, platform }: Pick<Screen, 'row' | 'platform'>): PlatformConfig {
+  const record = readRowRecord(laneDir(stateDir, row.id));
+  const file = record ? configOf(record, platform) : located.file;
+  return file === located.file || !fs.existsSync(file) ? located : loadProjectConfig(file);
+}
+
 /** One phone or browser of the lane, as `doctor` checks it; `config` is what it goes by when that is known already. */
-export function checkedOf(
-  { stateDir, located, lane, screens }: LaneView,
-  screen: Pick<LaneScreen, 'name' | 'platform' | 'app' | 'own' | 'row' | 'state'>,
-  config?: ProjectConfig,
-): Checked {
+export function checkedOf(view: LaneView, screen: Screen, config?: ProjectConfig): Checked {
+  const { stateDir, located, lane, screens } = view;
   const { name, platform, own, row } = screen;
-  const again = `${CLI} up${upOptionsFor(located, screen, screens)}`;
-  let view: Checked['config'];
+  let goesBy: Checked['config'];
   try {
-    view = config ?? viewFor(located, screen);
+    goesBy = config ?? viewFor(configAt(view, screen), screen);
   } catch (error) {
-    if (!(error instanceof NoSuchApp)) throw error;
-    view = { problem: error.problem, fix: goneFix(error, screen) };
+    const there = screens.some(s => s.name === name);
+    if (error instanceof NoSuchApp) goesBy = { problem: error.problem, fix: there ? goneFix(error, screen) : error.fix };
+    else if (error instanceof ProjectConfigError) goesBy = { problem: error.message, fix: `fix ${error.file} by hand` };
+    else throw error;
   }
+  const elsewhere = 'file' in goesBy && goesBy.file !== located.file;
+  const part = platform === WEB_PLATFORM ? 'browser' : 'phone';
   return {
     name,
     platform,
-    config: view,
+    config: goesBy,
     lane: seenFrom(lane, screen),
     row: row.id,
     installed: readRowRecord(laneDir(stateDir, row.id))?.installed,
     ...(!own && screen.state === 'put away' ? { away: true } : {}),
-    up: again,
+    up: elsewhere ? upForRow(stateDir, row, part) : `${CLI} up${upOptionsFor(located, screen, screens)}`,
   };
 }
 
-/** What to do about a phone or browser whose app the config has no more: beside the lane's own, it is given back first. */
-export function goneFix(error: NoSuchApp, { name, own }: Pick<LaneScreen, 'name' | 'own'>): string {
-  return own ? error.fix : `run ${CLI} release --on ${name}, which gives ${name} back and keeps the lane; then ${error.fix}`;
+/** What to do about a phone or browser whose app the config has no more: it is given back, and the lane is up without it. */
+export function goneFix(error: NoSuchApp, { name }: Pick<LaneScreen, 'name'>): string {
+  return `run ${CLI} release --on ${name}, which gives ${name} back and keeps the lane; then ${error.fix}`;
 }
 
 /**
- * Every phone and browser `up` brought the lane up for and it still has, or should: its own first. One the lane's own row
- * should hold and doesn't is among them, but not a phone that agentlane 0.8.0 or earlier replaced there with one of the
+ * Every phone and browser the lane has, or should have since `up` brought it up for them: its own first. One the lane's own
+ * row should hold and doesn't is among them, but not a phone that agentlane 0.8.0 or earlier replaced there with one of the
  * other platform, which it left in the record.
  */
 export function laneChecked(view: LaneView, record: UpRecord | null): Checked[] {
@@ -65,14 +83,28 @@ export function laneChecked(view: LaneView, record: UpRecord | null): Checked[] 
     row: row ?? { ...view.lane, token: '' },
     state: 'running' as const,
   }));
-  return [...own, ...view.screens.filter(s => !s.own)].map(screen => checkedOf(view, screen));
+  const claimed = view.screens.filter(s => s.own && s.platform !== WEB_PLATFORM && !recorded.includes(s.platform));
+  return [
+    ...own.map(screen => checkedOf(view, screen)),
+    ...claimed.map(screen => ({ ...checkedOf(view, screen), onlyClaimed: true })),
+    ...view.screens.filter(s => !s.own).map(screen => checkedOf(view, screen)),
+  ];
 }
 
 /** What the lane was brought up for and has no phone or browser for any more, with the command that brings each up again. */
-export function givenBackOf({ located, screens }: LaneView, record: UpRecord | null): { name: string; up: string }[] {
+export function givenBackOf(
+  { stateDir, located, lane, screens }: LaneView,
+  record: UpRecord | null,
+): { name: string; up: string }[] {
   const own = ownPlatforms(record);
   const gone = (up: UpFor) => !screens.some(s => s.name === up.name) && !own.some(platform => platform === up.name);
   return laneUpFor(record)
     .filter(gone)
-    .map(up => ({ name: up.name, up: `${CLI} up${upOptionsFor(located, up, screens)}` }));
+    .map(up => {
+      const elsewhere = up.config !== located.file && fs.existsSync(up.config);
+      return {
+        name: up.name,
+        up: elsewhere ? upNamed(stateDir, lane, up.name) : `${CLI} up${upOptionsFor(located, up, screens)}`,
+      };
+    });
 }

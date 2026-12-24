@@ -68,7 +68,7 @@ import { formatTime, shellQuote } from './registry/format.ts';
 import { NotClaimed, Refusal, UsageError } from './registry/refusal.ts';
 import { touchLane } from './registry/touch.ts';
 import type { Lane } from './registry/types.ts';
-import { laneDir, readRowRecord, upPlatforms, type OnRecord, type UpRecord } from './up/lane-files.ts';
+import { configOf, laneDir, readRowRecord, upPlatforms, type OnRecord, type UpRecord } from './up/lane-files.ts';
 import { upAppFile, upInstallsFix } from './up/up-app.ts';
 import { SWEEP_INTERVAL_MS } from './up/sweep.ts';
 import type { LaneWaker } from './up/wake.ts';
@@ -942,14 +942,15 @@ function laneAppConfig(
       `${up}   (it installs and launches the app; reset-app starts it clean after that)`,
     );
   }
-  if (!fs.existsSync(record.config)) {
-    throw new DriverError(`${record.config}, which up read for lane ${lane.id}, is gone`, up);
+  const file = configOf(record, platform);
+  if (!fs.existsSync(file)) {
+    throw new DriverError(`${file}, which up read for lane ${lane.id}, is gone`, up);
   }
-  const config = asMobile(loadLaneConfig(record.config, platform, 'appName' in record ? record.appName : null));
-  if (config?.platform !== platform) throw new DriverError(`${record.config} no longer declares an ${name} app`, up);
+  const config = asMobile(loadLaneConfig(file, platform, 'appName' in record ? record.appName : null));
+  if (config?.platform !== platform) throw new DriverError(`${file} no longer declares an ${name} app`, up);
   if (config.app.bundleId !== record.bundleId) {
     throw new DriverError(
-      `${record.config} now names the app ${config.app.bundleId}, and up brought lane ${lane.id} up with ${record.bundleId ?? 'no app'}, so reset-app would reset an app the lane didn't install`,
+      `${file} now names the app ${config.app.bundleId}, and up brought lane ${lane.id} up with ${record.bundleId ?? 'no app'}, so reset-app would reset an app the lane didn't install`,
       `${upInstallsFix(config, config.app.bundleId)}; reset-app starts it clean after that`,
     );
   }

@@ -6,10 +6,11 @@ import { DeviceBackendError } from '../../src/devices/backend.ts';
 import { Unmet } from '../../src/up/preflight.ts';
 import { resolveOwner } from '../../src/registry/owner.ts';
 import { Registry } from '../../src/registry/registry.ts';
+import { laneDir, readUpRecord, writeUpRecord } from '../../src/up/lane-files.ts';
 import { up } from '../../src/up/up.ts';
 import type { FakeDevices } from '../support/fakes.ts';
-import { call, laneIds, lines, PHONES, phones, screenStates, servers } from '../support/two-phones.ts';
-import { failures, OPTIONS, registry, sleeper, until, world, type World } from '../support/up-world.ts';
+import { call, laneIds, lines, PHONES, phones, screen, screenStates, servers } from '../support/two-phones.ts';
+import { CONFIG, failures, OPTIONS, parkIdle, registry, sleeper, until, world, type World } from '../support/up-world.ts';
 
 for (const joined of ['ios', 'web'] as const) {
   test(`an emulator that doesn't boot is given back alone once ${joined} has joined the lane its up made`, async t => {
@@ -125,3 +126,130 @@ for (const [step, joins] of [
     );
   });
 }
+
+/** The lane's Android phone alone needs this one, and a file no-push keeps it from starting. */
+const PUSH = {
+  type: 'api',
+  start: 'test ! -e no-push && AGENTLANE_SITE_PORT="$AGENTLANE_PUSH_PORT" exec node site.mjs',
+  ready: { kind: 'http', path: '/' },
+  timeoutSeconds: 10,
+  platforms: ['android'],
+};
+const PUSHED = { ...PHONES, services: { ...PHONES.services, push: PUSH } };
+
+test("while one phone's up builds, and once it has failed, the other phone and the lane's servers are ready", async t => {
+  const w = world(t);
+  const gate = path.join(w.root, 'gate');
+  const waits = `if [ "$AGENTLANE_PLATFORM" = android ]; then touch '${gate}-at'; while [ ! -e '${gate}' ]; do sleep 0.05; done; exit 1; fi`;
+  phones(w, { ...PUSHED, hooks: { ...PHONES.hooks, build: `${waits}; ${PHONES.hooks.build}` } });
+  await up(w.deps(), { ...OPTIONS, platform: 'ios' });
+  const android = call(w, 'up', ['--platform', 'android']);
+  t.after(() => {
+    fs.writeFileSync(gate, '');
+  });
+  await until(() => fs.existsSync(`${gate}-at`), 20_000);
+  const again = await call(w, 'up', ['--platform', 'ios', '--no-setup']);
+  assert.equal(again.code, 0, again.said);
+  const one = await call(w, 'doctor', ['--on', 'ios']);
+  assert.equal(one.code, 0, one.said);
+  const all = await call(w, 'doctor');
+  assert.equal(all.code, 0, all.said);
+  assert.match(all.said, /^warn {2}android: up: its up is still at work \(pid \d+\)/m);
+
+  fs.writeFileSync(gate, '');
+  assert.equal((await android).code, 1);
+  const after = await call(w, 'doctor', ['--on', 'ios']);
+  assert.equal(after.code, 0, after.said);
+  const failed = await call(w, 'doctor');
+  assert.equal(failed.code, 1, failed.said);
+  const failing = failed.said.split('\n').filter(line => line.startsWith('FAIL'));
+  assert.ok(
+    failing.some(line => line.startsWith('FAIL  android: service push: not started')),
+    failed.said,
+  );
+  assert.deepEqual(
+    failing.filter(line => !line.startsWith('FAIL  android: ')),
+    [],
+  );
+});
+
+test("a service that kept a phone from joining doesn't keep the others from coming up or the lane from waking", async t => {
+  const w = world(t);
+  phones(w, PUSHED);
+  const { lane } = await up(w.deps(), { ...OPTIONS, platform: 'ios' });
+  fs.writeFileSync(path.join(w.project, 'no-push'), '');
+  const android = await call(w, 'up', ['--platform', 'android']);
+  assert.match(android.said, /service push exited before it was ready/);
+  assert.equal((await registry(w, 'release', ['--on', 'android'])).code, 0);
+  const ios = await up(w.deps(), { ...OPTIONS, platform: 'ios' });
+  assert.equal(ios.doctor.ok, true, failures(ios));
+  await parkIdle(w, lane.id);
+  const woken = await call(w, 'exec', ['--', 'true']);
+  assert.equal(woken.code, 0, woken.said);
+  assert.deepEqual(screenStates(w, lane.id), ['ios running']);
+});
+
+test("a phone that an older agentlane's up dropped from up.json keeps its servers, found again from the phone itself", async t => {
+  const w = world(t);
+  phones(w, PUSHED);
+  await up(w.deps(), { ...OPTIONS, platform: 'ios' });
+  const { lane } = await up(w.deps(), { ...OPTIONS, platform: 'android' });
+  const dir = laneDir(w.state, lane.id);
+  const record = readUpRecord(dir);
+  assert.ok(record?.beside);
+  delete record.beside;
+  writeUpRecord(dir, record);
+  const restarted = await call(w, 'restart', ['push']);
+  assert.equal(restarted.code, 0, restarted.said);
+  const all = await call(w, 'doctor');
+  assert.equal(all.code, 0, all.said);
+  assert.match(all.said, /^ok {4}service push: /m);
+});
+
+test('phones of two configs in one worktree share a lane: each is judged, and brought back, by its own', async t => {
+  const w = world(t);
+  const at = (name: string) => path.join(w.project, name);
+  for (const name of ['rider', 'driver']) {
+    fs.mkdirSync(at(name));
+    for (const file of ['app.json', 'metro.mjs', 'server.mjs']) fs.copyFileSync(at(file), path.join(at(name), file));
+    const metro = {
+      ...CONFIG.services.metro,
+      start: `AGENTLANE_METRO_PORT="$AGENTLANE_${name.toUpperCase()}_PORT" exec node metro.mjs`,
+    };
+    const config = {
+      app: { ...PHONES.app, bundler: name },
+      services: { [name]: metro, api: CONFIG.services.api },
+      hooks: { setup: 'mkdir -p node_modules', build: `echo "$AGENTLANE_ON by ${name}" >> ../builds.log; ${PHONES.hooks.build}` },
+    };
+    fs.writeFileSync(path.join(at(name), 'agentlane.json'), JSON.stringify(config));
+  }
+  const { lane } = await up(w.deps({ cwd: at('rider') }), { ...OPTIONS, platform: 'ios' });
+  const joined = await up(w.deps({ cwd: at('driver') }), { ...OPTIONS, platform: 'android' });
+  assert.equal(joined.lane.id, lane.id);
+  const check = async () => {
+    for (const name of ['rider', 'driver']) {
+      const all = await call(w, 'doctor', [], { cwd: at(name) });
+      assert.equal(all.code, 0, all.said);
+      assert.match(all.said, /^ok {4}service rider: [^]*^ok {4}service driver: /m);
+    }
+  };
+  await check();
+  await parkIdle(w, lane.id);
+  const built = lines(w, 'builds.log').length;
+  const woken = await call(w, 'exec', ['--', 'true'], { cwd: at('rider') });
+  assert.equal(woken.code, 0, woken.said);
+  assert.deepEqual(lines(w, 'builds.log').slice(built).sort(), ['android by driver', 'ios by rider']);
+  await check();
+});
+
+test("a server is told of the one phone that needs it, and never of another's or the caller's", async t => {
+  const w = world(t);
+  const told = 'echo "$AGENTLANE_PLATFORM $AGENTLANE_DEVICE ${ANDROID_SERIAL:-none}" >> told.log';
+  const push = { ...PUSH, start: `${told}; ${PUSH.start}` };
+  phones(w, { ...PUSHED, services: { ...PUSHED.services, push } });
+  const over = { env: { ...w.deps().env, ANDROID_SERIAL: 'emulator-9999' } };
+  await up(w.deps(over), { ...OPTIONS, platform: 'ios' });
+  const { lane } = await up(w.deps(over), { ...OPTIONS, platform: 'android' });
+  const serial = screen(w, lane.id, 'android').row.device?.serial ?? '';
+  assert.deepEqual(lines(w, 'told.log'), [`android ${serial} ${serial}`]);
+});

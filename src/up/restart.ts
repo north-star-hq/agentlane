@@ -1,10 +1,11 @@
 import fs from 'node:fs';
-import { hookEnvironment, laneEnvironment, resourceVariables } from '../hooks/env.ts';
+import { hookEnvironment, resourceVariables } from '../hooks/env.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { commandWith } from '../printed.ts';
 import type { PlatformConfig, ProjectPlatform, ServiceConfig } from '../project/config.ts';
 import { findProjectConfig, forPlatform, loadProjectConfig, withoutApp } from '../project/config.ts';
 import { identityOf } from '../processes.ts';
+import { WEB_PLATFORM } from '../project/schema.ts';
 import { listed } from '../registry/format.ts';
 import { describeOwner, resolveOwner } from '../registry/owner.ts';
 import { stateDir } from '../registry/paths.ts';
@@ -14,20 +15,24 @@ import { recordCall } from '../registry/touch.ts';
 import type { ServiceProcess } from '../registry/types.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { ServiceFailed } from '../services/services.ts';
-import { configPlatform, laneDir, laneUpFor, readUpRecord, unwrittenConfig, type UpFor } from './lane-files.ts';
+import { configPlatform, laneDir, laneUps, readUpRecord, unwrittenConfig, type UpFor } from './lane-files.ts';
 import type { LaneServices } from './lane-services.ts';
 import {
   claimedPort,
+  forServer,
   laneConfig,
+  laneHas,
+  laneNeeds,
   laneServices,
-  laneShared,
   recordedProcess,
+  serverEnvironment,
   startClaimedService,
   stopClaimedService,
 } from './lane-services.ts';
 import type { EnvDeps } from './deps.ts';
 import { checkVariables } from './exec-up.ts';
 import { startSharedForLane } from './shared.ts';
+import { upForRow } from './up-command.ts';
 import { enterLane } from './wake.ts';
 import { upWaker } from './waker.ts';
 
@@ -105,7 +110,9 @@ export async function restart(deps: EnvDeps, names: readonly string[], worktree?
       );
     }
     const located = loadProjectConfig(file);
-    const upFor = record ? laneUpFor(record) : unrecordedUp(located, configPlatform(null, lane));
+    const screens = registry.screens(lane.id);
+    const ups = laneUps(state, record, screens, deps.system);
+    const upFor: UpFor[] = record ? ups : unrecordedUp(located, configPlatform(null, lane));
     const config = record
       ? laneConfig(located, record)
       : upFor[0]
@@ -119,6 +126,16 @@ export async function restart(deps: EnvDeps, names: readonly string[], worktree?
       );
     }
     const own = laneServices(located, upFor);
+    /** The `up` that starts the service: that of the phone or browser that needs it, a plain one where that does. */
+    const upWith = ({ name }: ServiceConfig) => {
+      const user = screens.find(s =>
+        laneServices(
+          located,
+          ups.filter(up => up.name === s.name),
+        ).some(s => s.name === name),
+      );
+      return user ? upForRow(state, user.row, user.platform === WEB_PLATFORM ? 'browser' : 'phone') : `${CLI} up`;
+    };
     const restartOwn =
       own.length > 0
         ? `${CLI} restart ${own.map(s => s.name).join(' | ')}`
@@ -147,14 +164,14 @@ export async function restart(deps: EnvDeps, names: readonly string[], worktree?
       if (port === undefined) {
         throw new UsageError(
           `lane ${lane.id} has no port for ${name}: ${config.file} named it after this lane was made`,
-          `${CLI} up   (it claims a port for ${name}, starts it, and keeps the lane's data)`,
+          `${upWith(service)}   (it claims a port for ${name}, starts it, and keeps the lane's data)`,
         );
       }
       const recorded = recordedProcess(lane, name);
       if (!recorded) {
         throw new ServiceFailed(
           name,
-          `is not running under lane ${lane.id}: up never started it, or its start failed\nto fix: ${CLI} up   (it starts ${name} on ${String(port)} and keeps the healthy services, the device and the app)`,
+          `is not running under lane ${lane.id}: up never started it, or its start failed\nto fix: ${upWith(service)}   (it starts ${name} on ${String(port)} and keeps the healthy services, the device and the app)`,
           null,
         );
       }
@@ -162,9 +179,9 @@ export async function restart(deps: EnvDeps, names: readonly string[], worktree?
     });
 
     const ref = { id: lane.id, token: lane.token };
-    const needed = laneShared(located, upFor);
+    const { shared: needed, resources } = laneNeeds(located, upFor, laneHas(lane, registry.needsOf(lane.id), null));
     if (needed.length > 0) registry.touch(ref, 'restart: shared');
-    registry.followResourceNeeds(ref, config.resources);
+    registry.followResourceNeeds(ref, resources);
     await startSharedForLane(
       {
         env: hookEnvironment(deps.env, {}, resourceVariables(config)),
@@ -178,18 +195,13 @@ export async function restart(deps: EnvDeps, names: readonly string[], worktree?
       ref,
       needed,
     );
-    const services: LaneServices = {
-      deps,
-      registry,
-      ref,
-      lane,
-      dir,
-      env: laneEnvironment(deps.env, lane, config, dir),
-    };
     const done: RestartedService[] = [];
     for (const { service, port, recorded } of targets) {
       const started = deps.clock.now();
       registry.touch(ref, `restart: ${service.name}`);
+      const seen = forServer({ lane, config, ups, screens }, service);
+      const env = serverEnvironment(deps.env, seen.lane, seen.config, dir);
+      const services: LaneServices = { deps, registry, ref, lane, dir, env };
       const stopped = await stopClaimedService(services, recorded);
       try {
         const detail = await startClaimedService(services, service, port);

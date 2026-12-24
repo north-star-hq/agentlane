@@ -335,7 +335,7 @@ test('a lane keeps its app when the config moves to apps: doctor and exec agree,
   const two = await doctor();
   assert.equal(two.code, 1, two.said);
   assert.match(two.said, /several apps in .*, shop and admin/);
-  assert.doesNotMatch(two.said, /release/);
+  assert.doesNotMatch(two.said, /release(?! --on web)/);
   assert.equal(await url(), '');
 
   await parkIdle(w, lane.id);
@@ -343,6 +343,10 @@ test('a lane keeps its app when the config moves to apps: doctor and exec agree,
   const rider = await up(w.deps(), OPTIONS);
   assert.equal(rider.doctor.ok, true, failures(rider));
   assert.equal(rider.lane.id, lane.id);
+
+  assert.equal((await registry(w, 'release', ['--on', 'web'])).code, 0);
+  const cured = await doctor();
+  assert.equal(cured.code, 0, cured.said);
 });
 
 test("an app never gets another app's build from the cache, when both use the project's build cache", async t => {

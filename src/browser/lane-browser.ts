@@ -6,7 +6,8 @@ import { laneEnvironment, webUrl } from '../hooks/env.ts';
 import type { ProjectConfig } from '../project/config.ts';
 import { loadLaneConfig } from '../project/config.ts';
 import { seenFrom } from '../up/aim.ts';
-import { laneDir, readRowRecord } from '../up/lane-files.ts';
+import { WEB_PLATFORM } from '../project/schema.ts';
+import { configOf, laneDir, readRowRecord } from '../up/lane-files.ts';
 import { upForRow } from '../up/up-command.ts';
 import { readLane, readTie, type Registry } from '../registry/registry.ts';
 import type { ClaimedBrowser, LaneInfo, EndedBrowser } from '../registry/types.ts';
@@ -89,8 +90,14 @@ export async function browserOfLane(
 ): Promise<LaneBrowser> {
   const record = readRowRecord(laneDir(stateDir, lane.id));
   const config = ((): ProjectConfig | null => {
+    if (!record) return null;
+    const file = configOf(record, WEB_PLATFORM);
     try {
-      return record ? loadLaneConfig(record.config, record.platform, 'name' in record ? record.appName : null) : null;
+      return loadLaneConfig(
+        file,
+        file === record.config ? record.platform : WEB_PLATFORM,
+        'name' in record ? record.appName : null,
+      );
     } catch {
       return null;
     }

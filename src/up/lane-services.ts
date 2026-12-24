@@ -1,10 +1,15 @@
+import fs from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { BROWSER_DEBUG_SERVICE, BROWSER_STREAM_SERVICE } from '../browser/kinds.ts';
+import { laneEnvironment } from '../hooks/env.ts';
 import { CLI, TOOL } from '../name.ts';
-import type { PlatformConfig, ProjectConfig, ServiceConfig, SharedServiceConfig } from '../project/config.ts';
+import type { PlatformConfig, ProjectConfig, ResourceConfig, ServiceConfig, SharedServiceConfig } from '../project/config.ts';
 import { loadProjectConfig, NoSuchApp, servicesFor, viewFor, withoutApp } from '../project/config.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
 import { EMULATOR_SERVICE } from '../registry/config.ts';
+import type { LanePark } from '../registry/parks.ts';
 import { readLane, type Registry } from '../registry/registry.ts';
+import type { LaneScreen } from '../registry/screens.ts';
 import type { LaneInfo, LaneRef, ServiceProcess } from '../registry/types.ts';
 import {
   describeListeners,
@@ -22,7 +27,17 @@ import {
   waitForService,
   type Listener,
 } from '../services/services.ts';
-import { laneDir, laneUpFor, readUpRecord, serviceLog, type UpFor, type UpRecord } from './lane-files.ts';
+import {
+  configsOf,
+  laneDir,
+  laneUpFor,
+  readUpRecord,
+  serviceLog,
+  type LaneUp,
+  type UpFor,
+  type UpRecord,
+  type UpStanding,
+} from './lane-files.ts';
 import type { EnvDeps } from './deps.ts';
 
 export interface LaneServices {
@@ -32,6 +47,36 @@ export interface LaneServices {
   lane: LaneInfo;
   dir: string;
   env: NodeJS.ProcessEnv;
+}
+
+/** What a lane has now. It is all of its needs that a phone or browser counts for whose `up` hasn't ended ready. */
+export interface LaneHas {
+  /** Its services, those it had when it was parked among them. */
+  services: readonly string[];
+  shared: readonly string[];
+  resources: readonly string[];
+  /** The phone or browser an `up` or a `doctor` is for, which counts for all its needs, however its `up` went. */
+  about?: string | undefined;
+}
+
+/** What the lane has now, given the shared services its record says it needs. */
+export function laneHas(lane: LaneInfo, shared: readonly string[], park: LanePark | null, about?: string): LaneHas {
+  return {
+    services: [...lane.processes.map(p => p.service), ...(park?.restarts.services ?? [])],
+    shared: [...shared, ...(park?.restarts.shared ?? [])],
+    resources: lane.resources.map(r => r.name),
+    about,
+  };
+}
+
+/** What a lane is up for, with how far its `up` got where that matters. */
+type Counted = UpFor & { standing?: UpStanding };
+
+/** What the lane's phones and browsers need of it, each by its own config. */
+export interface LaneNeeds {
+  services: ServiceConfig[];
+  shared: SharedServiceConfig[];
+  resources: ResourceConfig[];
 }
 
 /** The view of the config for what a lane is up for; null when the config has no such app any more. */
@@ -44,38 +89,151 @@ function viewOrNull(config: ProjectConfig, up: UpFor): PlatformConfig | null {
   }
 }
 
+/** Whether `up` goes by `config`, the one at hand: it was brought up with it, or with one that is gone since. */
+function goesBy(config: ProjectConfig, up: UpFor): boolean {
+  return up.config === undefined || up.config === config.file || !fs.existsSync(up.config);
+}
+
+/** The config `up` was brought up with, which can be `config`, the one at hand. Null when its own can't be read. */
+function configFor(config: ProjectConfig, up: UpFor): ProjectConfig | null {
+  if (up.config === undefined || goesBy(config, up)) return config;
+  try {
+    return loadProjectConfig(up.config);
+  } catch {
+    return null;
+  }
+}
+
+/** The services an app needs, and in place of an app the config has no more, those that belong to no app and run on its platform. */
+function servicesOf(config: ProjectConfig, up: UpFor): ServiceConfig[] {
+  return viewOrNull(config, up)?.services ?? servicesFor(withoutApp(config), [up.platform]);
+}
+
 /**
- * The services a lane up for `ups` runs: those each app of it needs, and in place of an app the config has no more, those
- * that belong to no app and run on its platform. None for a lane with the project's data only.
+ * What a lane up for `ups` runs and has: what each of them needs, by the config it was brought up with, and the resources
+ * of `config`, the one at hand. Given what the lane `has`, one that isn't up counts only for what is there already, so a
+ * phone whose `up` failed or still runs leaves the lane and the others as they are. A service that two configs name is one.
  */
-export function laneServices(config: ProjectConfig, ups: readonly UpFor[]): ServiceConfig[] {
-  const needed = new Set(
-    ups
-      .flatMap(up => viewOrNull(config, up)?.services ?? servicesFor(withoutApp(config), [up.platform]))
-      .map(service => service.name),
-  );
-  return config.allServices.filter(service => needed.has(service.name));
+export function laneNeeds(config: ProjectConfig, ups: readonly Counted[], has?: LaneHas): LaneNeeds {
+  const configs = new Map([[config.file, config]]);
+  const services = new Map<string, ServiceConfig>();
+  const resources = new Map(config.resources.map(r => [r.name, r]));
+  const shared = new Map<string, SharedServiceConfig>();
+  const share = (from: ProjectConfig, users: readonly { needs: readonly string[] }[], there?: readonly string[]) => {
+    for (const name of users.flatMap(user => user.needs)) {
+      const spec = from.shared.find(s => s.name === name);
+      if (spec && !shared.has(name) && (!there || there.includes(name))) shared.set(name, spec);
+    }
+  };
+  share(config, config.resources);
+  const own = ups.filter(up => goesBy(config, up));
+  for (const up of [...own, ...ups.filter(other => !own.includes(other))]) {
+    const from = own.includes(up) ? config : (configs.get(up.config ?? '') ?? configFor(config, up));
+    if (!from) continue;
+    configs.set(from.file, from);
+    const whole = !has || up.name === has.about || (up.standing ?? 'ready') === 'ready';
+    const all = servicesOf(from, up);
+    const counted = whole ? all : all.filter(s => has.services.includes(s.name));
+    for (const service of counted) if (!services.has(service.name)) services.set(service.name, service);
+    for (const resource of from.resources) {
+      if (!resources.has(resource.name) && (whole || has.resources.includes(resource.name)))
+        resources.set(resource.name, resource);
+    }
+    share(from, counted);
+    share(from, [...from.resources, ...all], whole ? undefined : has.shared);
+  }
+  const read = [...configs.values()];
+  return {
+    services: read.flatMap(c => c.allServices).filter(s => services.get(s.name) === s),
+    shared: read.flatMap(c => c.shared).filter(s => shared.get(s.name) === s),
+    resources: [...resources.values()],
+  };
+}
+
+export function laneServices(config: ProjectConfig, ups: readonly Counted[], has?: LaneHas): ServiceConfig[] {
+  return laneNeeds(config, ups, has).services;
 }
 
 /** The shared services a lane up for `ups` needs: those its resources and its services name. */
-export function laneShared(config: ProjectConfig, ups: readonly UpFor[]): SharedServiceConfig[] {
-  const named = new Set([...config.resources, ...laneServices(config, ups)].flatMap(user => user.needs));
-  return config.shared.filter(s => named.has(s.name));
+export function laneShared(config: ProjectConfig, ups: readonly Counted[], has?: LaneHas): SharedServiceConfig[] {
+  return laneNeeds(config, ups, has).shared;
+}
+
+function only<T>(some: readonly T[]): T | null {
+  return some.length === 1 ? (some[0] ?? null) : null;
+}
+
+/** The view of the config that up `one` was brought up with, for it; null for none, or when the config has no such app. */
+function viewAt(config: ProjectConfig, one: UpFor | null): PlatformConfig | null {
+  const from = one && configFor(config, one);
+  return one && from ? viewOrNull(from, one) : null;
 }
 
 /**
  * The config as the lane's servers and data see it, which belong to all its phones and browsers: for the platform `up` ran
  * for last on the lane's own phone or browser, and with none of its own, with the only phone app and the only website it
- * is up for. With several, none of them says what all the others share.
+ * is up for. With several, none of them says what all the others share, and one that goes by another config doesn't count.
  */
 export function laneConfig(config: ProjectConfig, record: UpRecord | null): ProjectConfig {
+  const known = laneUpFor(record);
+  const ups = known.filter(up => goesBy(config, up));
   const platform = record?.platform ?? null;
-  const own = platform === null ? null : viewOrNull(config, { name: platform, platform, app: null });
+  const last = known.find(up => up.name === platform) ?? (platform && { name: platform, platform, app: null });
+  const own = last && goesBy(config, last) ? viewOrNull(config, last) : null;
   if (own) return own;
-  const only = (ups: readonly UpFor[]) => (ups[0] && ups.length === 1 ? viewOrNull(config, ups[0]) : null);
-  const ups = laneUpFor(record);
-  const site = only(ups.filter(up => up.platform === WEB_PLATFORM));
-  return { ...(only(ups.filter(up => up.platform !== WEB_PLATFORM)) ?? withoutApp(config)), web: site?.web ?? null };
+  const site = viewAt(config, only(ups.filter(up => up.platform === WEB_PLATFORM)));
+  return {
+    ...(viewAt(config, only(ups.filter(up => up.platform !== WEB_PLATFORM))) ?? withoutApp(config)),
+    web: site?.web ?? null,
+  };
+}
+
+/**
+ * The lane and the config as one of its servers has them in its environment, or its data for a `service` of null. Of the
+ * lane's phones it is told of the one that needs it, or of the lane's only one, and of none when several need it, since it
+ * serves them all. A lane that has everything on its own row is as it is, and the config is `config`, the one at hand,
+ * unless the server is of another's.
+ */
+export function forServer<L extends LaneInfo>(
+  { lane, config, ups, screens }: { lane: L; config: ProjectConfig; ups: readonly LaneUp[]; screens: readonly LaneScreen[] },
+  service: ServiceConfig | null,
+): { lane: L; config: ProjectConfig } {
+  const there = ups.filter(up => up.standing !== 'gone');
+  const needs = (up: LaneUp) => {
+    const from = configFor(config, up);
+    return service === null
+      ? from?.file === config.file
+      : from !== null && servicesOf(from, up).some(s => isDeepStrictEqual(s, service));
+  };
+  if (screens.every(s => s.own)) {
+    const known = service === null || config.allServices.some(s => isDeepStrictEqual(s, service));
+    return { lane, config: known ? config : (viewAt(config, ups.find(needs) ?? null) ?? config) };
+  }
+  const usual = (web: boolean) => {
+    const some = there.filter(up => (up.platform === WEB_PLATFORM) === web);
+    const using = some.filter(needs);
+    return only(using.length > 0 ? using : some);
+  };
+  const phone = usual(false);
+  const site = usual(true);
+  const lead = site && needs(site) && !(phone && needs(phone)) ? site : (phone ?? site);
+  const held = screens.find(s => s.name === phone?.name);
+  const servers = lane.ports.filter(p => !NOT_SERVICES.includes(p.service));
+  const seen = held?.own ? lane : { ...lane, device: held?.row.device ?? null, ports: [...servers, ...(held?.row.ports ?? [])] };
+  return {
+    lane: seen,
+    config: { ...(viewAt(config, lead) ?? withoutApp(config)), web: viewAt(config, site)?.web ?? null },
+  };
+}
+
+/** The environment of one of the lane's servers: `lane` and `config` as it has them, and never a phone that the caller named. */
+export function serverEnvironment(
+  base: NodeJS.ProcessEnv,
+  lane: LaneInfo,
+  config: ProjectConfig,
+  dir: string,
+): NodeJS.ProcessEnv {
+  return laneEnvironment({ ...base, ANDROID_SERIAL: undefined }, lane, config, dir);
 }
 
 export function claimedPort(lane: LaneInfo, service: string): number | undefined {
@@ -127,12 +285,14 @@ async function leftOn(
 }
 
 function servicesWithStart(record: UpRecord, lane: LaneInfo): string[] {
-  const started = lane.processes.map(p => p.service);
-  try {
-    return [...started, ...loadProjectConfig(record.config).allServices.map(s => s.name)];
-  } catch {
-    return started;
-  }
+  const configured = configsOf(record).flatMap(file => {
+    try {
+      return loadProjectConfig(file).allServices.map(s => s.name);
+    } catch {
+      return [];
+    }
+  });
+  return [...lane.processes.map(p => p.service), ...configured];
 }
 
 /**

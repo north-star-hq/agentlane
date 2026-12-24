@@ -43,8 +43,10 @@ import {
 } from '../services/services.ts';
 import type { EnvDeps } from './deps.ts';
 import { laneDir, serviceLog } from './lane-files.ts';
+import type { LaneNeeds } from './lane-services.ts';
 import { toolchainFindings } from './preflight.ts';
 import { describeLacking, describeServices, readUses, slimPlan } from './simulator.ts';
+import { upForParked } from './up-command.ts';
 
 export interface DoctorCheck {
   name: string;
@@ -75,6 +77,12 @@ export interface Checked {
   installed?: InstalledBuild | undefined;
   /** Whether it was put away, to come back when it is next used by name. */
   away?: boolean;
+  /** The process of the `up` that still brings it up, while the rest of the lane is checked without it. */
+  startedBy?: number;
+  /** Whether it was only claimed: no `up` ran for it, so no app is due on it. */
+  onlyClaimed?: boolean;
+  /** The services it alone needs and the lane doesn't run, since its `up` failed before it started them. */
+  lacks?: readonly ServiceConfig[];
   /** The command that brings it up again. */
   up: string;
 }
@@ -93,6 +101,11 @@ export interface DoctorInput {
   checked: readonly Checked[];
   /** The services the lane should run. */
   services: readonly ServiceConfig[];
+  /** The data the lane should have, and what it shares with others; absent, those are the config's. */
+  needs?: Pick<LaneNeeds, 'shared' | 'resources'> & {
+    /** The names of the resources and shared services that only phones and browsers left out of `checked` need. */
+    others: readonly string[];
+  };
   /** The platform `--platform` asked for when the lane has nothing of it to check. */
   lacking?: { asked: ProjectPlatform; has: readonly string[] } | undefined;
   /** What the lane was brought up for and has given back since, when it has no phone or browser left. */
@@ -170,25 +183,26 @@ async function androidAppChecks(adb: AdbTools, config: MobileConfig, { lane, up 
   return checks;
 }
 
-async function androidDeviceChecks(deps: EnvDeps, config: MobileConfig, checked: Checked): Promise<DoctorCheck[]> {
-  const { device } = checked.lane;
-  const { up } = checked;
+async function emulatorCheck(deps: EnvDeps, { lane: { device }, up }: Checked): Promise<DoctorCheck> {
   if (!device?.serial) {
-    return [{ name: 'device', ok: false, detail: `the lane's emulator ${device?.name ?? ''} is not running`, fix: up }];
+    return { name: 'device', ok: false, detail: `the lane's emulator ${device?.name ?? ''} is not running`, fix: up };
   }
-  const adb = adbTools(deps, device.serial);
-  const booted = await adb.bootCompleted();
-  const checks: DoctorCheck[] = [
-    {
-      name: 'device',
-      ok: booted,
-      detail: `${device.name} (${device.deviceTypeName}, ${device.runtimeName}, ${device.serial}) is ${booted ? 'booted' : 'not booted'}`,
-      fix: up,
-    },
-  ];
-  if (!booted) return checks;
+  const booted = await adbTools(deps, device.serial).bootCompleted();
+  return {
+    name: 'device',
+    ok: booted,
+    detail: `${device.name} (${device.deviceTypeName}, ${device.runtimeName}, ${device.serial}) is ${booted ? 'booted' : 'not booted'}`,
+    fix: up,
+  };
+}
+
+async function androidDeviceChecks(deps: EnvDeps, config: MobileConfig, checked: Checked): Promise<DoctorCheck[]> {
+  const { up } = checked;
+  const checks = [await emulatorCheck(deps, checked)];
+  const serial = checked.lane.device?.serial;
+  if (!serial || !checks[0]?.ok) return checks;
   try {
-    checks.push(...(await androidAppChecks(adb, config, checked)));
+    checks.push(...(await androidAppChecks(adbTools(deps, serial), config, checked)));
   } catch (error) {
     checks.push({ name: 'app', ok: false, detail: message(error), fix: up });
   }
@@ -368,31 +382,29 @@ async function emulatorChecks(deps: EnvDeps, config: MobileConfig, checked: Chec
   return { before, after: async () => [await androidHygieneCheck(deps, config, serial, checked.up)] };
 }
 
+async function simulatorCheck({ sim }: EnvDeps, { lane: { device: held }, up }: Checked): Promise<DoctorCheck> {
+  if (!held || !sim) {
+    const claims = `${UP} --platform ios (it claims one and opens the app on it)`;
+    return { name: 'device', ok: false, detail: 'the lane holds no simulator', fix: claims };
+  }
+  const device = await sim.device(held.id);
+  return {
+    name: 'device',
+    ok: device?.state === 'Booted',
+    detail: device
+      ? `${device.name} (${held.deviceTypeName}, ${held.runtimeName}, ${held.id}) is ${device.state}`
+      : `simulator ${held.id} no longer exists`,
+    fix: up,
+  };
+}
+
 async function simulatorChecks(deps: EnvDeps, config: MobileConfig, checked: Checked): Promise<Found> {
   const { sim } = deps;
   const { up } = checked;
   const held = checked.lane.device;
-  if (!held || !sim) {
-    const claims = `${UP} --platform ios (it claims one and opens the app on it)`;
-    return {
-      before: [{ name: 'device', ok: false, detail: 'the lane holds no simulator', fix: claims }],
-      after: NOTHING_AFTER,
-    };
-  }
+  const before = [await simulatorCheck(deps, checked)];
+  if (!held || !sim || !before[0]?.ok) return { before, after: NOTHING_AFTER };
   const udid = held.id;
-  const device = await sim.device(udid);
-  const booted = device?.state === 'Booted';
-  const before: DoctorCheck[] = [
-    {
-      name: 'device',
-      ok: booted,
-      detail: device
-        ? `${device.name} (${held.deviceTypeName}, ${held.runtimeName}, ${udid}) is ${device.state}`
-        : `simulator ${udid} no longer exists`,
-      fix: up,
-    },
-  ];
-  if (!booted) return { before, after: NOTHING_AFTER };
   before.push(await backgroundServicesCheck(deps, sim, config, held, checked));
   try {
     before.push(...(await appChecks(sim, config, udid, checked)));
@@ -433,6 +445,17 @@ async function webChecks(deps: EnvDeps, config: ProjectConfig, checked: Checked)
 
 async function checksOf(deps: EnvDeps, checked: Checked): Promise<Found> {
   const { config, name, platform, up } = checked;
+  if (checked.startedBy !== undefined) {
+    const by = `pid ${String(checked.startedBy)}`;
+    const detail = `its up is still at work (${by}), so nothing on it is checked yet`;
+    const fix = `wait for that up to end, then run ${CLI} doctor again`;
+    return { before: [{ name: 'up', ok: true, warning: true, detail, fix }], after: NOTHING_AFTER };
+  }
+  if (checked.onlyClaimed) {
+    const device = platform === 'android' ? await emulatorCheck(deps, checked) : await simulatorCheck(deps, checked);
+    const detail = `${device.detail}; it was only claimed, and no up has put an app on it`;
+    return { before: [{ ...device, ok: true, warning: true, detail }], after: NOTHING_AFTER };
+  }
   if ('problem' in config) {
     return { before: [{ name: 'app', ok: false, detail: config.problem, fix: config.fix }], after: NOTHING_AFTER };
   }
@@ -529,13 +552,14 @@ export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<Docto
     checks.push(...(await toolchainChecks(deps, views.length > 0 ? views : [config])));
   }
   if (lane && !input.lacking && input.park) {
-    checks.push(parkCheck(lane, input.park, input.parkedBeside ?? []));
+    checks.push(parkCheck(lane, input.park, input.parkedBeside ?? [], upForParked(stateDir(deps.env), lane)()));
     return finish(lane, checks);
   }
   if (!config || !lane || input.lacking) return finish(lane, checks);
   const up = checked[0]?.up ?? UP;
-  checks.push(...resourceChecks(config, lane, up));
-  checks.push(...(await sharedChecks(deps, config, lane, input.readyEnv ?? {}, up)));
+  const needs = input.needs ?? { ...config, others: [] };
+  checks.push(...resourceChecks(config, needs, lane, up));
+  checks.push(...(await sharedChecks(deps, config, needs, lane, input.readyEnv ?? {}, up)));
   const several = checked.length > 1;
   const told = (name: string, some: readonly DoctorCheck[]) =>
     several ? some.map(c => ({ ...c, name: `${name}: ${c.name}` })) : some;
@@ -544,6 +568,11 @@ export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<Docto
   checks.push(...found.flatMap(f => told(f.name, f.found.before)));
   const services = await serviceChecks(deps, input.services, lane, up);
   checks.push(...services);
+  for (const { lacks = [], name, up: again } of checked) {
+    const lacking = await serviceChecks(deps, lacks, lane, again);
+    services.push(...lacking);
+    checks.push(...told(name, lacking));
+  }
   for (const f of found) checks.push(...told(f.name, await f.found.after(services)));
   if (checked.length === 0 && (input.givenBack ?? []).length > 0) checks.push(givenBackCheck(lane, input.givenBack ?? []));
   return finish(lane, checks);
@@ -618,16 +647,20 @@ async function sharedReady(
   }
 }
 
+type Needs = NonNullable<DoctorInput['needs']>;
+
 async function sharedChecks(
   deps: EnvDeps,
   config: ProjectConfig,
+  { shared, others }: Needs,
   lane: LaneInfo,
   readyEnv: Readonly<Record<string, string>>,
   up: string,
 ): Promise<DoctorCheck[]> {
   const checks: DoctorCheck[] = [];
   for (const name of readLaneNeeds(stateDir(deps.env), lane.id)) {
-    const spec = config.shared.find(s => s.name === name);
+    if (others.includes(name)) continue;
+    const spec = shared.find(s => s.name === name) ?? config.shared.find(s => s.name === name);
     checks.push(
       spec
         ? await sharedReady(deps, spec, readyEnv, up)
@@ -642,9 +675,9 @@ async function sharedChecks(
   return checks;
 }
 
-function resourceChecks(config: ProjectConfig, lane: LaneInfo, up: string): DoctorCheck[] {
-  const declared = config.resources.map(r => r.name);
-  const names = [...new Set([...declared, ...lane.resources.map(r => r.name)])];
+function resourceChecks(config: ProjectConfig, { resources, others }: Needs, lane: LaneInfo, up: string): DoctorCheck[] {
+  const declared = resources.map(r => r.name);
+  const names = [...new Set([...declared, ...lane.resources.map(r => r.name).filter(name => !others.includes(name))])];
   return names.map(name => {
     const held = lane.resources.find(r => r.name === name);
     const exported = held?.exports ? Object.keys(held.exports) : [];
@@ -703,7 +736,7 @@ async function webAppCheck(
   };
 }
 
-function parkCheck(lane: LaneInfo, park: ParkStatus, beside: readonly string[]): DoctorCheck {
+function parkCheck(lane: LaneInfo, park: ParkStatus, beside: readonly string[], up: string): DoctorCheck {
   const by = park.by === null ? '' : ` by pid ${String(park.by)}`;
   const problems = park.problems.length > 0 ? `; ${park.problems.join('; ')}` : '';
   const detail =
@@ -715,7 +748,7 @@ function parkCheck(lane: LaneInfo, park: ParkStatus, beside: readonly string[]):
     ok: true,
     warning: true,
     detail,
-    fix: `any call on the lane (${CLI} look, ${CLI} exec, ${CLI} restart) brings it back first, and so does ${UP}`,
+    fix: `any call on the lane (${CLI} look, ${CLI} exec, ${CLI} restart) brings it back first, and so does ${up}`,
   };
 }
 

@@ -12,7 +12,16 @@ import type { Lane } from '../registry/types.ts';
 import { namedOption } from './aim.ts';
 import { goneFix } from './checked.ts';
 import type { EnvDeps } from './deps.ts';
-import { changeUpRecord, laneDir, ownPlatforms, readUpRecord, wakeFolder, withoutPhone, type AppStamp } from './lane-files.ts';
+import {
+  changeUpRecord,
+  laneDir,
+  ownPlatforms,
+  readOnRecord,
+  readUpRecord,
+  wakeFolder,
+  withoutPhone,
+  type AppStamp,
+} from './lane-files.ts';
 import { firstLine } from './exec-devices.ts';
 import { deadHolder } from './park.ts';
 import { slimDevice } from './simulator.ts';
@@ -118,11 +127,11 @@ export async function bringBackOwn(deps: EnvDeps, lane: Lane, park: LanePark, sa
     await claimDevice(deps, lane, device);
     return;
   }
-  const folder = wakeFolder(state, lane);
   const platforms = await ownToBringBack(deps, lane, park, say);
   const gone = new Map<ProjectPlatform, NoSuchApp>();
   let stampOfWake: AppStamp | undefined;
   for (const platform of platforms) {
+    const folder = wakeFolder(state, lane, platform);
     try {
       await up({ ...deps, cwd: folder }, { ...ofWake(folder), on: platform, stampOfWake });
     } catch (error) {
@@ -133,6 +142,7 @@ export async function bringBackOwn(deps: EnvDeps, lane: Lane, park: LanePark, sa
     stampOfWake = readUpRecord(dir)?.appStamp;
   }
   if (gone.size > 0 || platforms.length === 0) {
+    const folder = wakeFolder(state, lane);
     await up({ ...deps, cwd: folder }, { ...ofWake(folder), app: false, stampOfWake });
   }
   if (device && (gone.has(device.platform) || !platforms.includes(device.platform))) await claimDevice(deps, lane, device);
@@ -145,10 +155,10 @@ export async function bringBackOwn(deps: EnvDeps, lane: Lane, park: LanePark, sa
  */
 export async function bringBackRest(deps: EnvDeps, lane: Lane, park: LanePark, say: Say, done: ProjectPlatform): Promise<void> {
   const state = stateDir(deps.env);
-  const folder = wakeFolder(state, lane);
   const stampOfWake = readUpRecord(laneDir(state, lane.id))?.appStamp;
   for (const platform of await ownToBringBack(deps, lane, park, say)) {
     if (platform === done) continue;
+    const folder = wakeFolder(state, lane, platform);
     try {
       await up({ ...deps, cwd: folder }, { ...ofWake(folder), on: platform, stampOfWake });
     } catch (error) {
@@ -166,9 +176,10 @@ function withoutApp(lane: Lane, platform: ProjectPlatform, { problem, fix }: NoS
   return `lane ${lane.id} came back without ${without}: ${problem}\nto fix: ${fix}`;
 }
 
-/** Brings back one phone or browser beside a lane's own, on the lane's servers, which run already. */
-async function bringBackNamed(deps: EnvDeps, lane: Pick<Lane, 'id' | 'worktree'>, name: string): Promise<void> {
-  const folder = wakeFolder(stateDir(deps.env), lane);
+/** Brings back one phone or browser beside a lane's own, which has the row `id`, on the lane's servers, which run already. */
+async function bringBackNamed(deps: EnvDeps, lane: Pick<Lane, 'id' | 'worktree'>, id: string, name: string): Promise<void> {
+  const state = stateDir(deps.env);
+  const folder = wakeFolder(state, readOnRecord(laneDir(state, id)) ? { ...lane, id } : lane);
   await up({ ...deps, cwd: folder }, { ...ofWake(folder), on: name });
 }
 
@@ -220,7 +231,7 @@ export async function bringBackBeside(
     const handle = await takeLane(entry, screen.row);
     if (!handle) continue;
     try {
-      await bringBackNamed(deps, lane, name);
+      await bringBackNamed(deps, lane, screen.row.id, name);
     } catch (error) {
       settleWake(entry, handle, error);
       if (needed.includes(screen) && !(error instanceof NoSuchApp)) throw error;
@@ -236,7 +247,7 @@ export function upWaker(deps: EnvDeps): LaneWaker {
   return async (lane, park, say) => {
     const beside = readTie(stateDir(deps.env), lane.id);
     if (beside) {
-      await bringBackNamed(deps, { id: beside.lane, worktree: lane.worktree }, beside.name);
+      await bringBackNamed(deps, { id: beside.lane, worktree: lane.worktree }, lane.id, beside.name);
       return;
     }
     await bringBackOwn(deps, lane, park, say);

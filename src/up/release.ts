@@ -12,12 +12,24 @@ import { runHook } from '../hooks/run.ts';
 import { loadLaneConfig, loadProjectConfig, type ProjectConfig } from '../project/config.ts';
 import { identityOf } from '../processes.ts';
 import { ownerPin } from '../registry/owner.ts';
-import { readBeside, readLane, untilTurnsEnd, type TurnWait } from '../registry/registry.ts';
+import { readBeside, readLane, readScreens, untilTurnsEnd, type TurnWait } from '../registry/registry.ts';
 import type { LaneScreen } from '../registry/screens.ts';
 import type { ClaimedBrowser, LaneInfo } from '../registry/types.ts';
 import { describeStop, stopService } from '../services/services.ts';
-import { laneDir, hookLog, noteEnding, readRowRecord, readUpRecord, type OnRecord, type UpRecord } from './lane-files.ts';
-import { laneConfig, leftServers } from './lane-services.ts';
+import {
+  configOf,
+  configsOf,
+  hookLog,
+  laneDir,
+  laneUps,
+  noteEnding,
+  readRowRecord,
+  readUpRecord,
+  type LaneUp,
+  type OnRecord,
+  type UpRecord,
+} from './lane-files.ts';
+import { forServer, laneConfig, leftServers } from './lane-services.ts';
 import type { EnvDeps } from './deps.ts';
 import { stopExpoBuild } from './expo-build.ts';
 import { dialArguments } from './doctor.ts';
@@ -129,7 +141,11 @@ export async function clearDeviceState(
         const config =
           'unwritten' in record
             ? null
-            : loadLaneConfig(record.config, lane.device?.platform, 'appName' in record ? record.appName : null);
+            : loadLaneConfig(
+                configOf(record, lane.device?.platform),
+                lane.device?.platform,
+                'appName' in record ? record.appName : null,
+              );
         const keys = config ? dialKeys(config, lane) : [];
         const dials = await clearDialDefaults(deps.sim, udid, record.bundleId, keys);
         if (dials.length > 0) result.notes.push(`cleared ${dials.join(', ')} from the defaults of ${record.bundleId}`);
@@ -196,6 +212,43 @@ export async function tearDownScreen(
   return { lane: laneId, ...namedLines(name, laneId, row.id, into), browserLeft };
 }
 
+interface Ended {
+  lane: LaneInfo & { token?: string };
+  dir: string;
+  record: UpRecord;
+  screens: readonly LaneScreen[];
+  ups: readonly LaneUp[];
+}
+
+/** Runs the teardown hook of one config that the lane was brought up with, if it has one, as one of the lane's servers sees it. */
+async function runTeardownHook(deps: TeardownDeps, at: Ended, file: string, several: boolean, into: Teardown): Promise<void> {
+  let teardown: { command: string; cwd: string; env: NodeJS.ProcessEnv };
+  try {
+    const { lane, config } = forServer({ ...at, config: laneConfig(loadProjectConfig(file), at.record) }, null);
+    if (!config.hooks.teardown) return;
+    const ending = endingVariables({
+      lane: lane.id,
+      vars: { ...laneVariables(lane, config, at.dir), ...ownerPin(lane.owner) },
+      cleared: resourceVariables(config),
+    });
+    teardown = {
+      command: config.hooks.teardown,
+      cwd: config.dir,
+      env: laneEnvironment(deps.env, lane, config, at.dir, ending),
+    };
+  } catch (error) {
+    into.problems.push(`skipped the teardown hook: ${message(error)}`);
+    return;
+  }
+  try {
+    const { command, cwd, env } = teardown;
+    const run = await runHook('teardown', command, { cwd, env, log: hookLog(at.dir, 'teardown') });
+    into.notes.push(`ran the teardown hook${several ? ` of ${file}` : ''} (${(run.ms / 1000).toFixed(1)} s)`);
+  } catch (error) {
+    into.problems.push(message(error));
+  }
+}
+
 /**
  * Undoes all a lane has started, on each of its phones and browsers, and runs the project's teardown hook once. From here
  * on no phone or browser can be added to the lane, and one that a call is still preparing is waited for first.
@@ -211,6 +264,7 @@ export async function tearDownLane(
   result.problems.push(...(await untilTurnsEnd(stateDir, asked.id, deps.processes, deps.onWait)));
   const { device, browser, ports } = readLane(stateDir, asked) ?? asked;
   const lane = { ...asked, device, browser, ports };
+  const screens = readScreens(stateDir, lane.id);
   for (const screen of readBeside(stateDir, lane.id)) {
     const undone = await tearDownScreen(deps, stateDir, lane.id, screen);
     result.notes.push(...undone.notes);
@@ -232,40 +286,10 @@ export async function tearDownLane(
   await clearDeviceState(deps, stateDir, lane, record, result);
 
   if (record && !record.unwritten) {
-    let teardown: { command: string; cwd: string; env: NodeJS.ProcessEnv } | null = null;
-    try {
-      const config = laneConfig(loadProjectConfig(record.config), record);
-      if (config.hooks.teardown) {
-        teardown = {
-          command: config.hooks.teardown,
-          cwd: config.dir,
-          env: laneEnvironment(
-            deps.env,
-            lane,
-            config,
-            dir,
-            endingVariables({
-              lane: lane.id,
-              vars: { ...laneVariables(lane, config, dir), ...ownerPin(lane.owner) },
-              cleared: resourceVariables(config),
-            }),
-          ),
-        };
-      }
-    } catch (error) {
-      result.problems.push(`skipped the teardown hook: ${message(error)}`);
-    }
-    if (teardown) {
-      try {
-        const run = await runHook('teardown', teardown.command, {
-          cwd: teardown.cwd,
-          env: teardown.env,
-          log: hookLog(dir, 'teardown'),
-        });
-        result.notes.push(`ran the teardown hook (${(run.ms / 1000).toFixed(1)} s)`);
-      } catch (error) {
-        result.problems.push(message(error));
-      }
+    const configs = configsOf(record);
+    const ups = laneUps(stateDir, record, screens, deps.system);
+    for (const file of configs) {
+      await runTeardownHook(deps, { lane, dir, record, screens, ups }, file, configs.length > 1, result);
     }
   }
   await leftServers(deps, stateDir, lane, result);
