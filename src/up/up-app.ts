@@ -12,7 +12,11 @@ export type UpAppFile = { file: string } | { why: string; fix?: string };
  * the install, recorded the file as a build of the lane's app, and its size and latest change are as they were then; or
  * why there is none: AGENTLANE_APP and reset-app trust exactly this.
  */
-export function upAppFile(record: UpRecord | null, lane: Lane, mobile: MobileConfig | null): UpAppFile {
+export function upAppFile(
+  record: Pick<UpRecord, 'app' | 'appNotFound' | 'appStamp' | 'bundleId'> | null,
+  lane: Lane,
+  mobile: MobileConfig | null,
+): UpAppFile {
   const file = record?.app;
   const notFound = record?.appNotFound;
   if (notFound !== undefined) {

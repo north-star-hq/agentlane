@@ -1,0 +1,56 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { Clock } from '../clock.ts';
+import { tryLock, unlock } from '../driver/lock.ts';
+import type { ProcessIdentity, ProcessTable } from '../processes.ts';
+
+const POLL_MS = 250;
+
+const running = new Map<string, Promise<void>>();
+
+export interface TurnDeps {
+  processes: ProcessTable;
+  clock: Clock;
+  /** This process, or undefined when it can't be read, which leaves only this process's own calls to take turns. */
+  me: ProcessIdentity | undefined;
+}
+
+/** Hears, each time it is looked at again, who has the turn and for how long this call has waited; it ends the wait by throwing. */
+export type OnWait = (pid: number | undefined, waitedMs: number) => void;
+
+/**
+ * Runs `work` while no other call, of this process or another, runs one under the same `file`, which marks whose turn it
+ * is. A mark left by a process that died counts for nothing.
+ */
+export async function inTurn<T>(deps: TurnDeps, file: string, work: () => Promise<T>, onWait?: OnWait): Promise<T> {
+  const before = running.get(file) ?? Promise.resolve();
+  const mine = before.then(() => alone(deps, file, work, onWait));
+  const settled = mine.then(
+    () => undefined,
+    () => undefined,
+  );
+  running.set(file, settled);
+  try {
+    return await mine;
+  } finally {
+    if (running.get(file) === settled) running.delete(file);
+  }
+}
+
+async function alone<T>(deps: TurnDeps, file: string, work: () => Promise<T>, onWait?: OnWait): Promise<T> {
+  const { processes, clock, me } = deps;
+  if (!me) return work();
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const started = clock.now();
+  for (;;) {
+    const attempt = tryLock(file, me, processes);
+    if (attempt.acquired) break;
+    onWait?.(attempt.holder?.pid, clock.now() - started);
+    await clock.sleep(POLL_MS);
+  }
+  try {
+    return await work();
+  } finally {
+    unlock(file, me);
+  }
+}

@@ -178,14 +178,13 @@ test('a look from the CLI and from MCP on a parked device lane gets its simulato
     assert.equal(booted(w, udid), true);
 
     const config = path.join(w.worktree, 'agentlane.json');
-    const courier = { platform: 'ios', bundleId: 'com.example.app', launch: 'hook', hooks: { launch: 'true' } };
-    fs.writeFileSync(config, JSON.stringify({ apps: { courier } }));
+    const site = { type: 'web', start: 'true', ready: { kind: 'http', path: '/' }, platforms: ['web'] };
+    fs.writeFileSync(config, JSON.stringify({ apps: { shop: { service: 'site' } }, services: { site } }));
     writeUpRecord(laneDir(w.stateDir, w.lane.id), {
       version: 1,
       lane: w.lane.id,
       config,
       platform: 'ios',
-      apps: { ios: 'driver' },
       bundleId: 'com.example.app',
       launch: 'hook',
       pinned: false,
@@ -194,7 +193,10 @@ test('a look from the CLI and from MCP on a parked device lane gets its simulato
     await parked(w);
     const without = await mcp('look', {});
     assert.notEqual(without.isError, true, JSON.stringify(without.content));
-    assert.match(JSON.stringify(without.content[0]), /lists no app driver; .*up --platform ios, which brings up courier/);
+    assert.match(
+      JSON.stringify(without.content[0]),
+      /lists no phone app, only shop.*up with no --platform, which brings up shop/,
+    );
     assert.equal(laneOf(w).device?.id, udid);
   }));
 

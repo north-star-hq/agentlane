@@ -1,7 +1,8 @@
 import { BROWSER_DEBUG_SERVICE, BROWSER_STREAM_SERVICE } from '../browser/kinds.ts';
 import { CLI, TOOL } from '../name.ts';
-import type { ProjectConfig, ProjectPlatform, ServiceConfig, SharedServiceConfig } from '../project/config.ts';
-import { loadProjectConfig, servicesFor } from '../project/config.ts';
+import type { PlatformConfig, ProjectConfig, ServiceConfig, SharedServiceConfig } from '../project/config.ts';
+import { loadProjectConfig, NoSuchApp, servicesFor, viewFor, withoutApp } from '../project/config.ts';
+import { WEB_PLATFORM } from '../project/schema.ts';
 import { EMULATOR_SERVICE } from '../registry/config.ts';
 import { readLane, type Registry } from '../registry/registry.ts';
 import type { LaneInfo, LaneRef, ServiceProcess } from '../registry/types.ts';
@@ -20,7 +21,7 @@ import {
   waitForService,
   type Listener,
 } from '../services/services.ts';
-import { laneDir, readUpRecord, serviceLog, type UpRecord } from './lane-files.ts';
+import { laneDir, laneUpFor, readUpRecord, serviceLog, type UpFor, type UpRecord } from './lane-files.ts';
 import type { EnvDeps } from './deps.ts';
 
 export interface LaneServices {
@@ -32,15 +33,48 @@ export interface LaneServices {
   env: NodeJS.ProcessEnv;
 }
 
-/** The services a lane brought up for `platforms` runs: none for a lane brought up for no platform (`up --no-app`). */
-export function servicesOfPlatforms(config: ProjectConfig, platforms: readonly ProjectPlatform[]): ServiceConfig[] {
-  return platforms.length === 0 ? [] : servicesFor(config, platforms);
+/** The view of the config for what a lane is up for; null when the config has no such app any more. */
+function viewOrNull(config: ProjectConfig, up: UpFor): PlatformConfig | null {
+  try {
+    return viewFor(config, up);
+  } catch (error) {
+    if (error instanceof NoSuchApp) return null;
+    throw error;
+  }
 }
 
-/** The shared services a lane brought up for `platforms` needs: those its resources and those services name. */
-export function sharedNeedsOfPlatforms(config: ProjectConfig, platforms: readonly ProjectPlatform[]): SharedServiceConfig[] {
-  const named = new Set([...config.resources, ...servicesOfPlatforms(config, platforms)].flatMap(user => user.needs));
+/**
+ * The services a lane up for `ups` runs: those each app of it needs, and in place of an app the config has no more, those
+ * that belong to no app and run on its platform. None for a lane with the project's data only.
+ */
+export function laneServices(config: ProjectConfig, ups: readonly UpFor[]): ServiceConfig[] {
+  const needed = new Set(
+    ups
+      .flatMap(up => viewOrNull(config, up)?.services ?? servicesFor(withoutApp(config), [up.platform]))
+      .map(service => service.name),
+  );
+  return config.allServices.filter(service => needed.has(service.name));
+}
+
+/** The shared services a lane up for `ups` needs: those its resources and its services name. */
+export function laneShared(config: ProjectConfig, ups: readonly UpFor[]): SharedServiceConfig[] {
+  const named = new Set([...config.resources, ...laneServices(config, ups)].flatMap(user => user.needs));
   return config.shared.filter(s => named.has(s.name));
+}
+
+/**
+ * The config as the lane's servers and data see it, which belong to all its phones and browsers: for the platform `up` ran
+ * for last on the lane's own phone or browser, and with none of its own, with the only phone app and the only website it
+ * is up for. With several, none of them says what all the others share.
+ */
+export function laneConfig(config: ProjectConfig, record: UpRecord | null): ProjectConfig {
+  const platform = record?.platform ?? null;
+  const own = platform === null ? null : viewOrNull(config, { name: platform, platform, app: null });
+  if (own) return own;
+  const only = (ups: readonly UpFor[]) => (ups[0] && ups.length === 1 ? viewOrNull(config, ups[0]) : null);
+  const ups = laneUpFor(record);
+  const site = only(ups.filter(up => up.platform === WEB_PLATFORM));
+  return { ...(only(ups.filter(up => up.platform !== WEB_PLATFORM)) ?? withoutApp(config)), web: site?.web ?? null };
 }
 
 export function claimedPort(lane: LaneInfo, service: string): number | undefined {
@@ -51,7 +85,8 @@ export function recordedProcess(lane: LaneInfo, service: string): ServiceProcess
   return lane.processes.find(p => p.service === service) ?? null;
 }
 
-const NOT_SERVICES: readonly string[] = [BROWSER_DEBUG_SERVICE, BROWSER_STREAM_SERVICE, EMULATOR_SERVICE];
+/** What a lane has a port for that is no service of its project: its browser and its emulator. */
+export const NOT_SERVICES: readonly string[] = [BROWSER_DEBUG_SERVICE, BROWSER_STREAM_SERVICE, EMULATOR_SERVICE];
 
 interface Left {
   notes: string[];

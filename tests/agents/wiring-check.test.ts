@@ -96,6 +96,8 @@ test('missing, stale and unreadable wiring is a warning naming the file and the 
       configProblem: 'no config',
       lane: null,
       ownerState: null,
+      checked: [],
+      services: [],
       folder: dir,
     });
     const wiring = report.checks.filter(c => c.name.startsWith('wiring'));

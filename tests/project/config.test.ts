@@ -655,12 +655,12 @@ test('shared services normalize with their folder and timeout, and resources and
       ['web', ['pg', 'redis']],
     ],
   );
-  for (const view of [forPlatform(loaded, 'web'), forPlatform(loaded, 'android'), loadLaneConfig(file, 'web', undefined)]) {
+  for (const view of [forPlatform(loaded, 'web'), forPlatform(loaded, 'android'), loadLaneConfig(file, 'web')]) {
     assert.deepEqual(view.shared, loaded.shared);
     assert.deepEqual(view.resources, loaded.resources);
   }
   assert.deepEqual(
-    loadLaneConfig(file, 'web', undefined).services.map(s => [s.name, s.needs]),
+    loadLaneConfig(file, 'web').services.map(s => [s.name, s.needs]),
     [['web', ['pg', 'redis']]],
   );
 });
@@ -804,10 +804,9 @@ test("a lane's config is for the app its record names, and has no app's values o
   const sites = { shop: { service: 'shop' }, admin: { service: 'admin' } };
   const services = { metro: METRO, shop: WEB, admin: WEB };
   fs.writeFileSync(file, JSON.stringify({ apps: { ...sites, rider: APP }, services }));
-  assert.equal(loadLaneConfig(file, 'web', { web: 'admin' }).web?.service, 'admin');
-  const phone = loadLaneConfig(file, 'ios', { web: 'admin', ios: 'rider' });
-  assert.deepEqual([phone.app?.bundleId, phone.web?.service], ['com.example.app', 'admin']);
+  assert.equal(loadLaneConfig(file, 'web', 'admin').web?.service, 'admin');
+  assert.equal(loadLaneConfig(file, 'ios', 'rider').app?.bundleId, 'com.example.app');
   fs.writeFileSync(file, JSON.stringify({ apps: { shop: sites.shop }, services }));
-  const { web, services: left } = loadLaneConfig(file, 'web', { web: 'admin' });
+  const { web, services: left } = loadLaneConfig(file, 'web', 'admin');
   assert.deepEqual([web, left], [null, []]);
 });

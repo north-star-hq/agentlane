@@ -5,8 +5,10 @@ import { DriverError, messageOf } from '../driver/errors.ts';
 import { laneEnvironment, webUrl } from '../hooks/env.ts';
 import type { ProjectConfig } from '../project/config.ts';
 import { loadLaneConfig } from '../project/config.ts';
-import { laneDir, readUpRecord } from '../up/lane-files.ts';
-import type { Registry } from '../registry/registry.ts';
+import { seenFrom } from '../up/aim.ts';
+import { laneDir, readRowRecord } from '../up/lane-files.ts';
+import { readLane, type Registry } from '../registry/registry.ts';
+import { notedTie } from '../registry/screens.ts';
 import type { ClaimedBrowser, LaneInfo, EndedBrowser } from '../registry/types.ts';
 import type { BrowserControl } from './control.ts';
 import { browserVariables, cdpUrl, writeDriverFiles, type BrowserSetting } from './env.ts';
@@ -84,24 +86,26 @@ export async function browserOfLane(
   env: NodeJS.ProcessEnv,
   install?: InstalledDriver,
 ): Promise<LaneBrowser> {
-  const dir = laneDir(stateDir, lane.id);
-  const record = readUpRecord(dir);
+  const record = readRowRecord(laneDir(stateDir, lane.id));
   const config = ((): ProjectConfig | null => {
     try {
-      return record ? loadLaneConfig(record.config, record.platform, record.apps) : null;
+      return record ? loadLaneConfig(record.config, record.platform, 'name' in record ? record.appName : null) : null;
     } catch {
       return null;
     }
   })();
+  const beside = notedTie(stateDir, lane.id);
+  const whole = beside ? readLane(stateDir, { id: beside.lane }) : null;
+  const seen = whole ? seenFrom(whole, { own: false, row: lane }) : lane;
   return laneBrowser(
     {
       tools,
       stateDir,
       lane,
       config,
-      url: webUrl(config, lane),
+      url: webUrl(config, seen),
       env,
-      laneEnv: laneEnvironment(env, lane, config, dir),
+      laneEnv: laneEnvironment(env, seen, config, laneDir(stateDir, seen.id), {}, laneDir(stateDir, lane.id)),
       cwd: config?.dir ?? lane.worktree,
       log: () => undefined,
     },

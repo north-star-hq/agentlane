@@ -779,9 +779,9 @@ export class Registry {
    * lane its first: from the pool or made, with ports of its own, and booted when `boot` says so or it is an emulator.
    * One that was put away gets a phone again, the one it had when that is free. What the lane's own row can hold goes
    * there: a browser called `web`, and a phone called by its platform while the lane has no other as its own. Everything
-   * else gets a row beside it. A phone beside another never waits in line: it is given now, or refused, naming what
-   * holds the room. A refusal changes nothing. Refused too are a name the lane has for another platform, and a `strict`
-   * request for another type than the phone of that name.
+   * else gets a row beside it. The lane's first phone waits in line, whatever its name; a phone beside another never does:
+   * it is given now, or refused, naming what holds the room. A refusal changes nothing. Refused too are a name the lane
+   * has for another platform, and a `strict` request for another type than the phone of that name.
    */
   async addScreen(ref: LaneRef, request: ScreenRequest): Promise<ScreenOutcome> {
     const platform: ProjectPlatform = request.device ? request.device.platform : 'web';
@@ -1671,8 +1671,8 @@ export class Registry {
     if (row && tieFrom(row).platform !== place.platform) throw this.nameTaken(place, tieFrom(row).platform, row);
     const held = row ? this.phoneOf(text(row, 'id')) : own ? phone : null;
     if (held && device && spec) this.sameKind(place.name, held, device, spec, notes);
-    const another = beside.some(r => tieFrom(r).platform !== 'web');
-    return { lane, row, own, queues: own && (phone !== null || !another) };
+    const first = beside.find(r => tieFrom(r).platform !== 'web');
+    return { lane, row, own, queues: phone ? own : first === row };
   }
 
   /** The phone a row holds, or the one it gave back when it was put away. */
@@ -4244,15 +4244,20 @@ export function readLane(dir: string, ref: { id: string; token?: string }, lockW
   }
 }
 
-/** The phones and browsers beside the own one of lane `laneId`, read as `readLane` reads; none once the lane has ended. */
-export function readBeside(dir: string, laneId: string, lockWaitMs = DEFAULT_LOCK_WAIT_MS): LaneScreen[] {
+/** Every phone and browser of lane `laneId` by name, read as `readLane` reads; none once the lane has ended. */
+export function readScreens(dir: string, laneId: string, lockWaitMs = DEFAULT_LOCK_WAIT_MS): LaneScreen[] {
   const store = Store.openToRead(dir, lockWaitMs);
   if (!store) return [];
   try {
-    return store.lacking().includes('lane_screens') ? [] : screensOf(store.db, laneId).filter(s => !s.own);
+    return store.lacking().some(table => table === 'lane_screens' || table === 'parks') ? [] : screensOf(store.db, laneId);
   } finally {
     store.close();
   }
+}
+
+/** The phones and browsers beside the own one of lane `laneId`, read as `readLane` reads; none once the lane has ended. */
+export function readBeside(dir: string, laneId: string, lockWaitMs = DEFAULT_LOCK_WAIT_MS): LaneScreen[] {
+  return readScreens(dir, laneId, lockWaitMs).filter(s => !s.own);
 }
 
 /** The id of `owner`'s lane in `worktree`, read as `readLane` reads; null when it holds none there. */

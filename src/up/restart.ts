@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import { hookEnvironment, laneEnvironment, resourceVariables } from '../hooks/env.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
 import { commandWith } from '../printed.ts';
-import type { ServiceConfig } from '../project/config.ts';
-import { findProjectConfig, loadLaneConfig } from '../project/config.ts';
+import type { PlatformConfig, ProjectPlatform, ServiceConfig } from '../project/config.ts';
+import { findProjectConfig, forPlatform, loadProjectConfig, withoutApp } from '../project/config.ts';
 import { identityOf } from '../processes.ts';
 import { listed } from '../registry/format.ts';
 import { describeOwner, resolveOwner } from '../registry/owner.ts';
@@ -14,13 +14,14 @@ import { recordCall } from '../registry/touch.ts';
 import type { ServiceProcess } from '../registry/types.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { ServiceFailed } from '../services/services.ts';
-import { configPlatform, laneDir, readUpRecord, unwrittenConfig, upPlatforms } from './lane-files.ts';
+import { configPlatform, laneDir, laneUpFor, readUpRecord, unwrittenConfig, type UpFor } from './lane-files.ts';
 import type { LaneServices } from './lane-services.ts';
 import {
   claimedPort,
+  laneConfig,
+  laneServices,
+  laneShared,
   recordedProcess,
-  servicesOfPlatforms,
-  sharedNeedsOfPlatforms,
   startClaimedService,
   stopClaimedService,
 } from './lane-services.ts';
@@ -47,6 +48,13 @@ interface Target {
   service: ServiceConfig;
   port: number;
   recorded: ServiceProcess;
+}
+
+/** What a lane `up` never ran for counts as up for: its device's platform, else the project's usual one. */
+function unrecordedUp(located: PlatformConfig, platform: ProjectPlatform | null | undefined): UpFor[] {
+  if (platform === null) return [];
+  const { appName: app, platform: on } = platform === undefined ? located : forPlatform(located, platform);
+  return [{ name: app ?? on, platform: on, app }];
 }
 
 export async function restart(deps: EnvDeps, names: readonly string[], worktree?: string): Promise<RestartResult> {
@@ -96,15 +104,21 @@ export async function restart(deps: EnvDeps, names: readonly string[], worktree?
         `write one at the project's root; '${CLI} schema' prints its JSON Schema`,
       );
     }
-    const config = loadLaneConfig(file, configPlatform(record, lane), record?.apps);
-    const platforms = record ? upPlatforms(record) : config.platform === null ? [] : [config.platform];
-    if (platforms.length === 0) {
+    const located = loadProjectConfig(file);
+    const upFor = record ? laneUpFor(record) : unrecordedUp(located, configPlatform(null, lane));
+    const config = record
+      ? laneConfig(located, record)
+      : upFor[0]
+        ? forPlatform(located, upFor[0].platform)
+        : withoutApp(located);
+    const platforms = [...new Set(upFor.map(up => up.platform))];
+    if (upFor.length === 0) {
       throw new UsageError(
         `lane ${lane.id} has the project's data only, so it runs no service to restart`,
         `${CLI} up   (it brings the app and its services up in this lane, and keeps its resources)`,
       );
     }
-    const own = servicesOfPlatforms(config, platforms);
+    const own = laneServices(located, upFor);
     const restartOwn =
       own.length > 0
         ? `${CLI} restart ${own.map(s => s.name).join(' | ')}`
@@ -148,7 +162,7 @@ export async function restart(deps: EnvDeps, names: readonly string[], worktree?
     });
 
     const ref = { id: lane.id, token: lane.token };
-    const needed = sharedNeedsOfPlatforms(config, platforms);
+    const needed = laneShared(located, upFor);
     if (needed.length > 0) registry.touch(ref, 'restart: shared');
     registry.followResourceNeeds(ref, config.resources);
     await startSharedForLane(

@@ -51,6 +51,11 @@ export interface HygieneOptions {
   locationSetAttempts?: number;
   /** How far back a location reading counts. locationd logs one only while an app is receiving updates. */
   locationLookbackMs?: number;
+  /**
+   * Runs a write to the settings of the Mac's Simulator app while nothing else writes them. `defaults write -dict-add`
+   * reads those of every simulator and writes them all back with one added, so two at once can drop each other's.
+   */
+  settingsTurn?: (write: () => Promise<void>) => Promise<void>;
 }
 
 export interface HygieneStepCheck {
@@ -195,7 +200,7 @@ function locationStep(tools: SimTools, udid: string, options: HygieneOptions): S
 }
 
 function steps(tools: SimTools, udid: string, options: HygieneOptions): Step<unknown>[] {
-  const appearance = options.appearance ?? DEFAULT_APPEARANCE;
+  const { appearance = DEFAULT_APPEARANCE, settingsTurn = write => write() } = options;
 
   const keyboardStep: Step<boolean> = {
     name: 'keyboard',
@@ -206,7 +211,7 @@ function steps(tools: SimTools, udid: string, options: HygieneOptions): Step<unk
       value === undefined
         ? 'no per-device setting (inherits the host)'
         : `hardware keyboard ${value ? 'connected' : 'disconnected'}`,
-    apply: () => tools.writeHardwareKeyboard(udid, false),
+    apply: () => settingsTurn(() => tools.writeHardwareKeyboard(udid, false)),
     readBack: () => tools.readHardwareKeyboard(udid),
   };
 

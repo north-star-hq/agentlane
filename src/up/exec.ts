@@ -11,9 +11,9 @@ import { adbTools } from '../devices/adb.ts';
 import { describeRestored, restoreReverse } from '../devices/android.ts';
 import { setHygieneLocation, stoppedByTestSession, type HygieneOptions } from '../devices/hygiene.ts';
 import type { SimTools } from '../devices/tools.ts';
-import { APP_ENV, DEVICES_ENV, endingLane, laneEnvironment, LOAN_ENV, webUrl } from '../hooks/env.ts';
+import { APP_ENV, DEVICES_ENV, endingLane, laneEnvironment, LOAN_ENV, ON_ENV, webUrl } from '../hooks/env.ts';
 import { CLI, TOOL } from '../name.ts';
-import type { LaneApps, MobileConfig, ProjectConfig, ProjectPlatform } from '../project/config.ts';
+import type { MobileConfig, ProjectConfig } from '../project/config.ts';
 import { asMobile, findProjectConfig, loadLaneConfig } from '../project/config.ts';
 import type { ProcessInfo, Standing } from '../processes.ts';
 import { describeOwner, resolveOwner, sessionChain } from '../registry/owner.ts';
@@ -25,7 +25,7 @@ import { resolveFolder } from '../registry-cli.ts';
 import type { LanePark } from '../registry/parks.ts';
 import type { ClaimedDevice, Lane, LaneRef } from '../registry/types.ts';
 import type { ServiceSystem } from '../services/system.ts';
-import { configPlatform, laneDir, readUpRecord, unwrittenConfig, upPlatforms, type UpRecord } from './lane-files.ts';
+import { laneDir, readRowRecord, readUpRecord, unwrittenConfig, upPlatforms } from './lane-files.ts';
 import type { EnvDeps } from './deps.ts';
 import { reversePorts } from './doctor.ts';
 import {
@@ -41,11 +41,14 @@ import {
   type Lending,
 } from './exec-devices.ts';
 import { driverVariables } from './maestro-env.ts';
+import { laneForCommand, type CommandLane } from './exec-lane.ts';
 import { insideBringUp, throughDoor, type Door, type LaneSeat } from './exec-up.ts';
 import { insideRun, RUN_ENV, RunCheck, webUrlVariable } from './run-check.ts';
 import { untrustedReason, upAppFile } from './up-app.ts';
 import { enterLane } from './wake.ts';
 import { upWaker } from './waker.ts';
+
+type RowRecord = ReturnType<typeof readRowRecord>;
 
 function withoutConfig(problem: string, log: (line: string) => void): { config: null; problem: string } {
   log(`${TOOL} exec: only the lane's own variables are set, and maestro refuses to run, because ${problem}`);
@@ -54,13 +57,14 @@ function withoutConfig(problem: string, log: (line: string) => void): { config: 
 
 function lenientConfig(
   file: string | null,
-  platform: ProjectPlatform | null | undefined,
-  apps: LaneApps | undefined,
+  { platform, app, site }: Pick<CommandLane, 'platform' | 'app' | 'site'>,
   log: (line: string) => void,
 ): { config: ProjectConfig | null; problem: string | null } {
   if (!file) return { config: null, problem: null };
   try {
-    return { config: loadLaneConfig(file, platform, apps), problem: null };
+    const config = loadLaneConfig(file, platform, app);
+    const web = config.web ?? (site ? loadLaneConfig(file, site.platform, site.app).web : null);
+    return { config: { ...config, web }, problem: null };
   } catch (error) {
     return withoutConfig((error as Error).message, log);
   }
@@ -70,12 +74,12 @@ function lenientConfig(
  * The config as `up` sees it for the platform of the lane's device, even on a lane `up` ran for the web after it; null
  * when it has no app for that platform.
  */
-function deviceConfig(config: ProjectConfig | null, lane: Lane, apps: LaneApps | undefined): MobileConfig | null {
+function deviceConfig(config: ProjectConfig | null, lane: Lane, app: string | null): MobileConfig | null {
   const platform = lane.device?.platform;
   if (!config || !platform) return null;
   if (config.platform === platform) return asMobile(config);
   try {
-    return asMobile(loadLaneConfig(config.file, platform, apps));
+    return asMobile(loadLaneConfig(config.file, platform, app));
   } catch {
     return null;
   }
@@ -109,7 +113,7 @@ interface DeviceNetwork {
 function deviceNetwork(config: MobileConfig | null, lane: Lane, dir: string): DeviceNetwork | null {
   const device = lane.device;
   if (!config || device?.platform !== 'android' || device.serial === null) return null;
-  if ((readUpRecord(dir)?.reversed ?? []).length === 0) return null;
+  if ((readRowRecord(dir)?.reversed ?? []).length === 0) return null;
   const wanted = reversePorts(config, lane);
   return wanted.size === 0 ? null : { device, serial: device.serial, wanted };
 }
@@ -222,10 +226,10 @@ interface DeviceLocation {
   hygiene: HygieneOptions;
 }
 
-function deviceLocation(deps: EnvDeps, mobile: MobileConfig | null, lane: Lane, record: UpRecord | null): DeviceLocation | null {
+function deviceLocation(deps: EnvDeps, mobile: MobileConfig | null, lane: Lane, record: RowRecord): DeviceLocation | null {
   const device = lane.device;
   if (!deps.sim || device?.platform !== 'ios' || mobile?.platform !== 'ios') return null;
-  if (!upPlatforms(record).includes('ios')) return null;
+  if (record === null || (!('name' in record) && !upPlatforms(record).includes('ios'))) return null;
   return { sim: deps.sim, device, hygiene: mobile.hygiene };
 }
 
@@ -404,31 +408,34 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   const unwritten = unwrittenConfig(readUpRecord(laneDir(state, held.lane.id)), deps.system);
   if (unwritten?.madeLane && !inside) throw new NotClaimed(`${unwritten.found}, and the command did not run`, unwritten.fix);
   const entry = { stateDir: state, processes: deps.processes, clock: deps.clock };
-  const lane = await enterLane(entry, held.lane, held.park, upWaker(deps), line => {
+  const whole = await enterLane(entry, held.lane, held.park, upWaker(deps), line => {
     deps.log(`${TOOL} exec: ${line}`);
   });
-  const dir = laneDir(state, lane.id);
+  const dir = laneDir(state, whole.id);
   const record = readUpRecord(dir);
-  const platform = door?.platform ?? configPlatform(record, lane);
-  if (devices !== undefined) refuseDevicesOn(lane, platform);
+  const seen = laneForCommand(state, whole, record, door?.platform ?? (inside ? deps.env[ON_ENV] : undefined));
+  const { lane, onPhone, phoneDir, onBrowser } = seen;
+  if (devices !== undefined) refuseDevicesOn(lane, seen.platform);
   const site = { dir: state, processes: deps.processes, clock: deps.clock };
   const ref = { id: lane.id, token: lane.token };
+  const phoneRef = { id: onPhone.id, token: onPhone.token };
   touchLane(site, ref, `exec: ${command}`);
   const { config, problem } = unwritten
     ? withoutConfig(inside ? unwritten.found : `${unwritten.found}. To fix: ${unwritten.fix}`, deps.log)
-    : lenientConfig(record?.config ?? findProjectConfig(deps.cwd), platform, record?.apps, deps.log);
+    : lenientConfig(record?.config ?? findProjectConfig(deps.cwd), seen, deps.log);
   const outerRun = insideRun(deps, lane);
   const check = outerRun !== null || inside ? null : new RunCheck(deps, lane, dir, config, argv);
-  const mobile = deviceConfig(config, lane, record?.apps);
-  let env = laneEnvironment(deps.env, lane, config, dir, await driverVariables(deps, config, lane, dir, problem));
-  const network = deviceNetwork(mobile, lane, dir);
-  const location = deviceLocation(deps, mobile, lane, record);
+  const mobile = deviceConfig(config, lane, seen.phoneApp);
+  const driven = await driverVariables(deps, config, { ...lane, token: onPhone.token }, phoneDir, problem);
+  let env = laneEnvironment(deps.env, lane, config, dir, driven, seen.evidenceOf);
+  const network = deviceNetwork(mobile, lane, phoneDir);
+  const location = deviceLocation(deps, mobile, lane, readRowRecord(phoneDir));
   const answered = network ? await restoreDeviceNetwork(deps, network, 'since the last command', 'before the command') : false;
-  const browser = hasBrowser(lane)
+  const browser = hasBrowser(onBrowser)
     ? await laneBrowser({
         tools: deps.browser ?? realBrowserTools,
         stateDir: state,
-        lane,
+        lane: onBrowser,
         config,
         url: webUrl(config, lane),
         env: deps.env,
@@ -458,13 +465,13 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
   try {
     let outer: Inherited | null = null;
     if (devices !== undefined) {
-      lending = await lendDevices(deps, state, lane, devices, deviceSetup(config, mobile, lane, state));
+      lending = await lendDevices(deps, state, onPhone, devices, deviceSetup(config, mobile, onPhone, state));
       if (lending.kind === 'stopped') {
         await check?.end(lending.code, false, true);
         return lending.code;
       }
-      if (lending.loan !== null) refuseLostDevice(lane, readLane(state, ref, deps.lockWaitMs ?? BORROW_WAIT_MS));
-      const app = upAppFile(readUpRecord(dir), lane, mobile);
+      if (lending.loan !== null) refuseLostDevice(lane, readLane(state, phoneRef, deps.lockWaitMs ?? BORROW_WAIT_MS));
+      const app = upAppFile(readRowRecord(phoneDir), lane, mobile);
       if ('why' in app) deps.log(`${TOOL} exec: the command gets no ${APP_ENV}, because ${untrustedReason(app)}`);
       env = {
         ...env,
@@ -473,9 +480,9 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
         ...('file' in app ? { [APP_ENV]: app.file } : {}),
       };
     } else {
-      outer = inheritedDevices(deps, state, lane);
+      outer = inheritedDevices(deps, state, onPhone);
       if (outer) {
-        const app = upAppFile(readUpRecord(dir), lane, mobile);
+        const app = upAppFile(readRowRecord(phoneDir), lane, mobile);
         const inherited = deps.env[APP_ENV];
         const kept = 'file' in app && inherited === app.file;
         if (inherited !== undefined && !kept) {
@@ -497,10 +504,10 @@ export async function execInLane(deps: EnvDeps, argv: readonly string[], options
     ending = await run(deps, caller, command, args, env, lent);
   } finally {
     const quiet = ending !== null && (ending.kind === 'caller-gone' || ending.hungUp);
-    if (network && answered && ending !== null) await restoreAfterCommand(deps, network, state, ref, `exec: ${command}`);
+    if (network && answered && ending !== null) await restoreAfterCommand(deps, network, state, phoneRef, `exec: ${command}`);
     if (location && commandStart && ending !== null && (ending.kind === 'caller-gone' || ending.started)) {
       const ran = { start: commandStart, end: location.sim.now() };
-      await restoreLocationAfterCommand(deps, location, ran, state, ref, `exec: ${command}`, quiet);
+      await restoreLocationAfterCommand(deps, location, ran, state, phoneRef, `exec: ${command}`, quiet);
     }
     stopTouching();
     if (lending?.kind === 'lent') lending.giveBack(quiet);
