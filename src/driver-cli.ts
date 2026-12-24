@@ -1207,6 +1207,8 @@ interface LaneApp {
   upBuild: () => UpBuild;
   launch: () => Promise<string>;
   signIn?: () => Promise<string>;
+  /** Whether the phone is for another user than the signin hook's, who signs in there by hand. */
+  leavesSignedOut: boolean;
 }
 
 /** The lane's app and up's way of launching it and signing in, once no flow of the lane's driver is running. */
@@ -1221,8 +1223,10 @@ async function laneApp(deps: DriverCliDeps, resolved: CallerLane, platform: Plat
       `run ${deviceCommand()} reset-app from a shell`,
     );
   }
+  const leavesSignedOut = startsSignedOut(record, platform) && record.hookSignsIn !== true;
   return {
     config,
+    leavesSignedOut,
     upBuild: () => {
       const build = upAppFile(record, row, config);
       return 'file' in build ? build : { why: build.why, fix: build.fix ?? upInstallsFix(config, 'it') };
@@ -1231,7 +1235,7 @@ async function laneApp(deps: DriverCliDeps, resolved: CallerLane, platform: Plat
     ...(config.hooks.signin && signIn
       ? {
           signIn: async () => {
-            if (startsSignedOut(record, platform) && record.hookSignsIn !== true) {
+            if (leavesSignedOut) {
               const again = `${upIt()} --signin`;
               return `left it signed out, as up does on a second phone for the same app: ${again}   (runs the signin hook here)`;
             }
@@ -1261,6 +1265,7 @@ async function resetLaneApp(deps: DriverCliDeps, resolved: CallerLane, sim: SimT
     hygiene: app.config.hygiene,
     scratch: laneDir(resolved.stateDir, resolved.screen.row.id),
     launch: app.launch,
+    leavesSignedOut: app.leavesSignedOut,
     ...(app.signIn ? { signIn: app.signIn } : {}),
   });
   const location = report.location.unconfirmed
