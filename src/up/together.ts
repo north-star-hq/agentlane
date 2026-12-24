@@ -159,12 +159,15 @@ export async function upTogether<T>(
       const name = names.indexOf(names[at] ?? '') === at ? names[at] : undefined;
       const begun = known ? { placed: next, waits: next } : {};
       const cause = failure ?? noRoom.get(name ?? '');
-      const run = () =>
-        cause
-          ? Promise.reject(cause)
-          : up(deps, { ...options, ...target, ...begun, among: turns[at], pairedBeside: paired[at] ? had : undefined }).then(
-              result => withoutHeard(result, heard),
-            );
+      const run = async () => {
+        if (cause) {
+          turns[at]?.over();
+          throw cause;
+        }
+        const beside = paired[at] ? had : undefined;
+        const result = await up(deps, { ...options, ...target, ...begun, among: turns[at], pairedBeside: beside });
+        return withoutHeard(result, heard);
+      };
       return oneUp(optionsOf(target), () => end({ ...target, name }, run));
     }),
   );
