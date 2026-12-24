@@ -44,9 +44,9 @@ They live and end together:
 
 - A call on any of them counts as a call on the lane, so none is parked while another is in use, and `keep` holds them all.
 - A parked lane [comes back](#parking) with all of them.
-- When the lane ends, each goes back to the pool, and the project's teardown hook runs once.
+- When the lane ends, each goes back to the pool, and the project's teardown hook runs once. In a lane with apps that each have a [config of their own](config.md#apps), each config's hook runs once.
 - Each counts toward the pool's size and the memory budget. Another phone never waits in the [queue](#queues): the lane gets it at once, or a refusal that names what holds the room and leaves the lane as it was.
-- `status` lists each under its lane, with its name, whether it is running or put away, and its device.
+- `status` lists each under its lane, with its name, whether it is running, put away or not up, and its device.
 
 `release --on <name>` gives one back and frees its name. The lane keeps its servers, its data and the others, also when that was its only phone:
 
@@ -173,6 +173,8 @@ For a five-minute idle window, set `"parkMinutes": 5` in the machine's [`config.
 A parked lane has stopped its dev servers, its browser, its driver and Maestro, and any screen recording. It has shut its simulator or emulator down and given it back to the pool, and removed the bundler pin, the dial defaults and the `adb reverse` rules it set. It keeps its ports, its resources such as its database, its browser's saved login, and its record. `status` says since when it has been parked and what its next call brings back, and `lanes --json` has a `park` field.
 
 The next call brings everything back before it runs: `exec`, `restart`, `up`, any MCP tool, and the CLI's `look`, `run`, `screenshot`, `record`, `driver start`, `evidence` and `device`. The lane gets its own device back when that is still free, and another from the pool when it isn't, waiting in the queue as `up` does when the pool is full. A call for one phone or browser, such as `up --platform web`, waits for that one alone. It skips the setup hook and the resources' `create`, since the lane still has what they made. A lane's other phones and browsers come back with it, side by side. They don't wait in the queue: one with no room stays put away, and the call says so and goes on. Naming it tries again. One whose build or `signin` hook fails is left out in the same way, as long as another comes back. One you gave back with `release --on` stays away. `doctor` doesn't wake a lane: it warns `parked` and names the calls that do. A call that comes while the lane is being parked or brought back waits for that to finish, for up to 30 minutes, then refuses with `lane-busy`.
+
+The lane's first phone gets its place before the others, so with room for one phone it is the one that comes back. When there is no room for it at all, a call for it, or for no phone or browser in particular, waits, then fails and leaves the lane parked. A call for others goes on without it and says so. The phone still counts as the lane's: a call that names no phone asks for a name, and never reaches the one that is left. `up --platform ios` brings it up again, and `release --on ios` goes on without it.
 
 A parked lane no longer needs its shared services. When the last lane that needs one parks, the shared service stops 5 minutes later, and its data stays. Waking a lane starts its shared services again before its services start, so the lane comes back to the same database.
 
