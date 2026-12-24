@@ -218,8 +218,13 @@ function isWaitedFor(waking: Waking, name: string): boolean {
   return waking.plan.find(verdict => verdict.name === name)?.waits ?? waking.call.names === null;
 }
 
+/** Whether the lane was up without this phone before it was parked, so that another of its phones came first since. */
+function wasLost({ screens }: Waking, name: string): boolean {
+  return screens.some(s => s.name === name && s.state === 'lost') && screens.some(s => isPhone(s) && s.name !== name);
+}
+
 const inLineFor = (waking: Waking, name: string, waits: () => void): InLine | null =>
-  isWaitedFor(waking, name) ? { waits } : null;
+  isWaitedFor(waking, name) && !wasLost(waking, name) ? { waits } : null;
 
 const hasEndedBadly = (waking: Waking) => hasFailed(waking.lane, waking.call, waking.ended);
 
