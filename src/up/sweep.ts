@@ -15,7 +15,7 @@ import { describeStray, stopStrayRecorder, strayDue } from '../evidence/strays.t
 import type { ProcessIdentity, ProcessTable } from '../processes.ts';
 import { systemProcesses } from '../processes.ts';
 import type { RegistryConfig } from '../registry/config.ts';
-import { formatAge, formatTime } from '../registry/format.ts';
+import { formatAge, formatTime, listed } from '../registry/format.ts';
 import type { ProvenState } from '../registry/owner.ts';
 import { describeHostSession, describeState, isProven, judgeProcess, ownerState, worktreeState } from '../registry/owner.ts';
 import { OWNER_CHECK_MS, REAP_RETRY_MS, RETURN_WINDOW_MS } from '../registry/owner-checks.ts';
@@ -390,7 +390,7 @@ function untilEnd(lane: SweptLane, foundAt: number): string {
 }
 
 function putAway({ beside }: { beside?: string[] }): string {
-  return beside ? `; ${beside.join(' and ')} ${beside.length === 1 ? 'is' : 'are'} put away until used by name` : '';
+  return beside ? `; and ${listed(beside)}, each if there is room` : '';
 }
 
 async function reapLane(

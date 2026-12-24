@@ -7,8 +7,7 @@ import type { ProjectConfig } from '../project/config.ts';
 import { loadLaneConfig } from '../project/config.ts';
 import { seenFrom } from '../up/aim.ts';
 import { laneDir, readRowRecord } from '../up/lane-files.ts';
-import { readLane, type Registry } from '../registry/registry.ts';
-import { notedTie } from '../registry/screens.ts';
+import { readLane, readTie, type Registry } from '../registry/registry.ts';
 import type { ClaimedBrowser, LaneInfo, EndedBrowser } from '../registry/types.ts';
 import type { BrowserControl } from './control.ts';
 import { browserVariables, cdpUrl, writeDriverFiles, type BrowserSetting } from './env.ts';
@@ -94,7 +93,7 @@ export async function browserOfLane(
       return null;
     }
   })();
-  const beside = notedTie(stateDir, lane.id);
+  const beside = readTie(stateDir, lane.id);
   const whole = beside ? readLane(stateDir, { id: beside.lane }) : null;
   const seen = whole ? seenFrom(whole, { own: false, row: lane }) : lane;
   return laneBrowser(

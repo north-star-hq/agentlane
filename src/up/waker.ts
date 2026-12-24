@@ -6,8 +6,8 @@ import { listed } from '../registry/format.ts';
 import type { LanePark } from '../registry/parks.ts';
 import { stateDir } from '../registry/paths.ts';
 import { Refusal, UsageError } from '../registry/refusal.ts';
-import { describeWait, Registry } from '../registry/registry.ts';
-import { notedTie, type LaneScreen } from '../registry/screens.ts';
+import { describeWait, readTie, Registry } from '../registry/registry.ts';
+import type { LaneScreen } from '../registry/screens.ts';
 import type { Lane } from '../registry/types.ts';
 import { namedOption } from './aim.ts';
 import { goneFix } from './checked.ts';
@@ -231,7 +231,7 @@ export async function bringBackBeside(
 /** Wakes a lane with everything it had, or, given the row of a phone or browser beside its own, that one alone. */
 export function upWaker(deps: EnvDeps): LaneWaker {
   return async (lane, park, say) => {
-    const beside = notedTie(stateDir(deps.env), lane.id);
+    const beside = readTie(stateDir(deps.env), lane.id);
     if (beside) {
       await bringBackNamed(deps, { id: beside.lane, worktree: lane.worktree }, beside.name);
       return;

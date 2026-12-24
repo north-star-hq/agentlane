@@ -3,13 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { systemProcesses } from '../../src/processes.ts';
+import { asMobile, loadLaneConfig } from '../../src/project/config.ts';
 import { readRegistryStatus, readScreens, Registry } from '../../src/registry/registry.ts';
 import { findScreen, type LaneScreen } from '../../src/registry/screens.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import { laneDir, readOnRecord, readUpRecord, writeUpRecord } from '../../src/up/lane-files.ts';
 import type { Lane } from '../../src/registry/types.ts';
 import { Unmet } from '../../src/up/preflight.ts';
-import { up } from '../../src/up/up.ts';
+import { relaunchApp, signInApp, up } from '../../src/up/up.ts';
 import { settleWake, takeLane } from '../../src/up/wake.ts';
 import type { FakeDevices } from '../support/fakes.ts';
 import { BUNDLE, CONFIG, failures, OPTIONS, parkIdle, registry, until, world, type World } from '../support/up-world.ts';
@@ -117,6 +118,16 @@ for (const [first, second] of [
       `signin web web  none file:${lane}.db`,
       ...[first, second].flatMap(p => [`build ${ids(p)} file:${lane}.db`, `signin ${ids(p)} file:${lane}.db`]),
     ]);
+
+    const mobile = asMobile(loadLaneConfig(path.join(w.project, 'agentlane.json'), second));
+    assert.ok(mobile);
+    const { row } = screen(w, lane, second);
+    assert.match(
+      await relaunchApp(w.deps(), row, mobile),
+      new RegExp(`localhost(%3A|:)${String(joined.env.AGENTLANE_METRO_PORT)}`),
+    );
+    await signInApp(w.deps(), row, mobile);
+    assert.deepEqual(lines(w, 'hooks.log').slice(-1), [`signin ${ids(second)} file:${lane}.db`]);
 
     const { device } = joined.lane;
     const ran = await call(w, 'exec', [

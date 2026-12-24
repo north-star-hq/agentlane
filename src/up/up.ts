@@ -77,8 +77,8 @@ import type { LanePark } from '../registry/parks.ts';
 import { describeRestarts } from '../registry/parks.ts';
 import { databasePath, stateDir } from '../registry/paths.ts';
 import { Refusal, UsageError } from '../registry/refusal.ts';
-import { describeWait, readLane, Registry } from '../registry/registry.ts';
-import { notedTie, type LaneScreen } from '../registry/screens.ts';
+import { describeWait, readLane, readTie, Registry } from '../registry/registry.ts';
+import type { LaneScreen } from '../registry/screens.ts';
 import { keepTouching, laneHasEnded, recordCall } from '../registry/touch.ts';
 import type { ClaimedDevice, Lane, LaneRef } from '../registry/types.ts';
 import { resolveFolder } from '../registry-cli.ts';
@@ -681,7 +681,7 @@ async function onLaneDevice<T>(deps: EnvDeps, row: Lane, config: MobileConfig, w
     clock: deps.clock,
   });
   try {
-    const beside = notedTie(state, row.id);
+    const beside = readTie(state, row.id);
     const lane = beside ? readLane(state, { id: beside.lane }) : row;
     if (!lane) throw new Error(`lane ${beside?.lane ?? row.id} has ended`);
     return await work({
@@ -701,7 +701,8 @@ async function onLaneDevice<T>(deps: EnvDeps, row: Lane, config: MobileConfig, w
 
 /**
  * Launches the app on the phone of a lane's row as `up` launches it, for one `up` brought up, and says how: the lane's own
- * row, or one beside it, which runs the app on the lane's servers. On an emulator, reverse rules an adb transport reset dropped during the launch are put back and the app is launched once more.
+ * row, or one beside it, which runs the app on the lane's servers. On an emulator, reverse rules an adb transport reset
+ * dropped during the launch are put back and the app is launched once more.
  */
 export function relaunchApp(deps: EnvDeps, row: Lane, config: MobileConfig): Promise<string> {
   return onLaneDevice(deps, row, config, async ctx => {

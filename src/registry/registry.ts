@@ -4255,6 +4255,17 @@ export function readScreens(dir: string, laneId: string, lockWaitMs = DEFAULT_LO
   }
 }
 
+/** The lane a row belongs to and its name there, read as `readLane` reads; null for a lane's own row. */
+export function readTie(dir: string, id: string, lockWaitMs = DEFAULT_LOCK_WAIT_MS): { lane: string; name: string } | null {
+  const store = Store.openToRead(dir, lockWaitMs);
+  try {
+    const tied = store && !store.lacking().includes('lane_screens') ? tieOf(store.db, id) : null;
+    return tied ?? notedTie(dir, id);
+  } finally {
+    store?.close();
+  }
+}
+
 /** The phones and browsers beside the own one of lane `laneId`, read as `readLane` reads; none once the lane has ended. */
 export function readBeside(dir: string, laneId: string, lockWaitMs = DEFAULT_LOCK_WAIT_MS): LaneScreen[] {
   return readScreens(dir, laneId, lockWaitMs).filter(s => !s.own);
