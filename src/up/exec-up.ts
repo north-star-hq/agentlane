@@ -46,11 +46,8 @@ export interface Door {
   cantWorkOut: (deps: EnvDeps) => { found: string; fix: string } | null;
 }
 
-/**
- * Exit with `code`, the command unrun; or enter the lane, taking it again from the registry when it `changed`. A call
- * `inside` what a process runs for the lane doesn't wait for a wake of it, since that process may be the one waking it.
- */
-export type DoorResult = { kind: 'exit'; code: number } | { kind: 'enter'; changed: boolean; inside?: true };
+/** Exit with `code`, the command unrun; or enter the lane, taking it again from the registry when it `changed`. */
+export type DoorResult = { kind: 'exit'; code: number } | { kind: 'enter'; changed: boolean };
 
 /** The last bring-up a seat's turn holder ran, or is running while `end` is null. */
 interface Outcome {
@@ -328,7 +325,7 @@ async function inTurn(deps: EnvDeps, seat: LaneSeat, door: Door, underway: boole
  * bring-up ended. What a bring-up runs (its hooks and resources), and a ready check run for the lane, goes straight in.
  */
 export async function throughDoor(deps: EnvDeps, seat: LaneSeat, held: Lane | null, door: Door): Promise<DoorResult> {
-  if (insideBringUp(deps, seat)) return { kind: 'enter', changed: false, inside: true };
+  if (insideBringUp(deps, seat)) return { kind: 'enter', changed: false };
   const key = seatKey(seat);
   const underway = bringing.has(key) || liveHolder(seatFile(seat, 'lock'), deps.processes) !== undefined;
   if (held === null && door.needsLane && !underway) return { kind: 'enter', changed: false };

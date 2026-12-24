@@ -13,6 +13,7 @@ import { resolveFolder } from '../registry-cli.ts';
 import { aimUp, openedElsewhere } from './aim.ts';
 import { showSameApp } from './apart.ts';
 import type { EnvDeps } from './deps.ts';
+import { insideBringUp } from './exec-up.ts';
 import { refuseTypeForSeveral, withType } from './phone-type.ts';
 import { setupTurns, sideBySide } from './turns.ts';
 import { failedOn, locateConfig, releaseLeft, up, type UpOptions, type UpResult } from './up.ts';
@@ -77,13 +78,14 @@ async function wakeLane(
     if (!lane) return { held: false, ...NOT_PARKED };
     const { processes, clock } = deps;
     recordCall(registry.dir, lane, clock.now());
-    const entry = { stateDir: registry.dir, processes, clock };
+    const inside = insideBringUp(deps, { state: registry.dir, owner, worktree });
+    const entry = { stateDir: registry.dir, processes, clock, inside };
     const failed = new Map<string, unknown>();
     const say = (line: string) => {
       deps.log(`${TOOL} up: ${line}`);
     };
     try {
-      await enterLane(entry, lane, registry.parkOf(lane.id), upWaker(deps), say, say, { ...call, failed });
+      await enterLane(entry, lane, registry.parkOf(lane.id), upWaker(deps), say, say, { ...call, inside, failed });
       const noRoom = new Map([...failed].flatMap(([name, why]) => (why instanceof Refusal ? [[name, why] as const] : [])));
       return { held: true, failure: null, noRoom };
     } catch (error) {

@@ -584,7 +584,6 @@ async function execute(
     const result = await throughDoor(deps, seat, held?.lane ?? null, asks);
     if (result.kind === 'exit') return result.code;
     if (result.changed) held = takeHeldLane(deps, seat);
-    if (result.inside && held?.park?.state === 'waking') held = { ...held, park: null };
   }
   if (!held) {
     const wanted = PROJECT_PLATFORMS.find(p => on.includes(p));
@@ -598,12 +597,12 @@ async function execute(
   if (unwritten?.madeLane && !inside) throw new NotClaimed(`${unwritten.found}, and the command did not run`, unwritten.fix);
   let { screens } = held;
   let aims = aimsOf(aimedAt(held), named, deps.env, call);
-  const entry = { stateDir: state, processes: deps.processes, clock: deps.clock };
+  const entry = { stateDir: state, processes: deps.processes, clock: deps.clock, inside };
   const tell = (line: string) => {
     deps.log(`${TOOL} exec: ${line}`);
   };
   const names = aims.screens.length > 0 ? aims.screens.map(s => s.name) : null;
-  const wakeCall: WakeCall = { names, takes: true, failed: new Map() };
+  const wakeCall: WakeCall = { names, takes: true, inside, failed: new Map() };
   const heard = new Set<string>();
   const entering = { entry, wake: upWaker(deps), log: tell, say: onceEach(heard, tell) };
   const lane = await enterFor(entering, held, wakeCall);
