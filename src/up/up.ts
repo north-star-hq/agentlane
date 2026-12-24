@@ -7,8 +7,14 @@ import {
   describeSavedLogin,
   hasBrowser,
   openWebApp,
+  planSignIn,
+  readyBrowser,
+  SHIM,
+  signedOutNote,
+  signInAsKept,
   signInBrowser,
   startFailureTrace,
+  startSignedOut,
   stopEndedBrowsers,
   type BrowserContext,
 } from '../browser/lane-browser.ts';
@@ -83,7 +89,7 @@ import { keepTouching, laneHasEnded, recordCall } from '../registry/touch.ts';
 import type { ClaimedDevice, Lane, LaneRef } from '../registry/types.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { explainInspection, inspectService } from '../services/services.ts';
-import { aimUp, goesOnOwnRow, seenFrom, type Aim } from './aim.ts';
+import { aimUp, appOn, goesOnOwnRow, seenFrom, type Aim } from './aim.ts';
 import {
   changeRowRecord,
   changeUpRecord,
@@ -180,6 +186,8 @@ export interface UpOptions {
    * it starts the services of everything the lane is up for. A name brings up that app of the config's `apps`.
    */
   app?: boolean | string | undefined;
+  /** Run the signin hook on a browser that starts signed out, which one added for a second user does. */
+  signin?: boolean | undefined;
   /** The caller is waking a parked lane, and holds it for that: the resources it made stay as they are. */
   waking?: boolean | undefined;
   /** The app stamp an earlier `up` of this same wake wrote, which this one keeps while the lane still holds its device. */
@@ -205,6 +213,8 @@ export interface UpResult {
   platform: ProjectPlatform | null;
   /** The web app's URL on this lane, when the config has a web app. */
   url: string | null;
+  /** Of a browser that was left signed out: that it is, and how to sign it in. */
+  signedOut?: string;
   config: string;
   logs: string;
   env: Record<string, string>;
@@ -1039,9 +1049,41 @@ async function leaveEndedLane(ctx: Ctx): Promise<Refusal | null> {
   return null;
 }
 
+interface BrowserWish {
+  driverChanged: boolean;
+  /** The project's whole config, whichever app the browser opens. */
+  project: ProjectConfig;
+  name: string;
+  /** Whether `up` was asked to run the signin hook on it. */
+  asked: boolean;
+  justAdded: boolean;
+}
+
 const TRACE_NOTE = "; the driver's actions are traced from here, and the trace is kept when a command under exec fails";
 
-async function browserSteps(ctx: Ctx, run: Run, tools: BrowserTools, driverChanged: boolean): Promise<void> {
+/**
+ * Whether the browser at work was added beside another on the same website, which is for a second user then. It is noted
+ * in the browser's record, since it stays so once the other is given back.
+ */
+function isForAnotherUser({ registry, ref, row, dir }: Ctx, project: ProjectConfig): boolean {
+  if (row.id === ref.id) return false;
+  const record = readRowRecord(dir);
+  if (record && 'name' in record && record.startsSignedOut) return true;
+  const browsers = registry.screens(ref.id).filter(s => s.platform === WEB_PLATFORM);
+  const at = browsers.findIndex(s => s.row.id === row.id);
+  const [mine] = browsers.slice(at);
+  const second = mine !== undefined && browsers.slice(0, at).some(s => appOn(project, s) === appOn(project, mine));
+  if (second) changeRowRecord(dir, known => ('name' in known ? { ...known, startsSignedOut: true } : known));
+  return second;
+}
+
+/** Opens the web app in the browser at work and signs it in; returns what an agent has to hear of one left signed out. */
+async function browserSteps(
+  ctx: Ctx,
+  run: Run,
+  tools: BrowserTools,
+  { driverChanged, project, name, asked, justAdded }: BrowserWish,
+): Promise<string | null> {
   const { row, deps } = ctx;
   if (!hasBrowser(row)) throw new Error(`lane ${row.id} holds no browser`);
   const browserCtx: BrowserContext = {
@@ -1057,17 +1099,40 @@ async function browserSteps(ctx: Ctx, run: Run, tools: BrowserTools, driverChang
       say(ctx, `browser: ${line}`);
     },
   };
+  const hasHook = ctx.config.hooks.signin !== undefined;
+  const signedOut = () => signedOutNote({ name, cli: SHIM[row.browser.driver], hook: hasHook, justAdded });
   const opened = await run.step(
     'browser',
     async () => {
       ctx.registry.touch(ctx.ref, 'up: browser');
-      const done = await openWebApp(browserCtx, deps.clock, driverChanged);
-      const traced = !ctx.config.hooks.signin && (await startFailureTrace(done.browser));
-      return { ...done, detail: `${done.detail}${traced ? TRACE_NOTE : ''}` };
+      const { browser, left } = await readyBrowser(browserCtx, deps.clock, driverChanged);
+      const forAnother = isForAnotherUser(ctx, project);
+      const plan = await planSignIn(browser, { hook: hasHook, asked, forAnother });
+      const where = await openWebApp(browserCtx, browser);
+      if (forAnother) startSignedOut(browser);
+      const traced = plan.how === 'none' && (await startFailureTrace(browser));
+      const detail = `${[where, ...(left === null ? [] : [left])].join('; ')}${traced ? TRACE_NOTE : ''}`;
+      return { browser, plan, detail };
     },
     o => o.detail,
   );
-  if (!ctx.config.hooks.signin) return;
+  const { how, maybeSignedOut } = opened.plan;
+  if (how === 'none') return maybeSignedOut ? signedOut() : null;
+  if (how === 'kept') {
+    const { back } = await run.step(
+      'signin',
+      async () => {
+        const kept = await signInAsKept(browserCtx, opened.browser).then(
+          detail => ({ back: true, detail }),
+          (error: unknown) => ({ back: false, detail: `could not sign it in as it was: ${firstLineOf(error)}` }),
+        );
+        const traced = await startFailureTrace(opened.browser);
+        return { ...kept, detail: `${kept.detail}${traced ? TRACE_NOTE : ''}` };
+      },
+      o => o.detail,
+    );
+    return back ? null : signedOut();
+  }
   await run.step(
     'signin',
     async () => {
@@ -1079,6 +1144,11 @@ async function browserSteps(ctx: Ctx, run: Run, tools: BrowserTools, driverChang
     },
     detail => detail,
   );
+  return null;
+}
+
+function firstLineOf(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).split('\n')[0] ?? '';
 }
 
 const SHARED_OUTCOMES: Record<SharedStarted['outcome'], string> = {
@@ -1485,6 +1555,12 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     attempt.beside = aim.name;
     run.prefix = `${aim.name}: `;
   }
+  if (options.signin && config.hooks.signin === undefined) {
+    throw new UsageError(
+      `${config.file} has no signin hook for ${aim?.name ?? 'this lane'} to run; nothing was changed`,
+      'leave --signin out and sign in through the app, or write the hook under hooks.signin',
+    );
+  }
   const mobile = asMobile(config);
   const backend = mobile ? deps.devices[mobile.platform] : undefined;
   const { me } = attempt;
@@ -1602,6 +1678,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
           platform: upFor.platform,
           bundleId: mobile?.app.bundleId ?? null,
           launch: mobile?.app.launch ?? null,
+          ...(record?.startsSignedOut ? { startsSignedOut: true } : {}),
           ...keptFacts(record, stays),
           ...upStarting(record, upFor.platform, me, attempt.run),
           updatedAt: now,
@@ -1771,6 +1848,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     });
 
     let build: BuildSummary | null = null;
+    let signedOut: string | null = null;
     if (device && booting) {
       build = await deviceSteps(device, run, options, booting, approval, setup !== undefined, servers);
       ctx.config = device.config;
@@ -1780,7 +1858,16 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
         sayUnfinished(ctx);
         await servers();
       }
-      if (config.platform === WEB_PLATFORM) await browserSteps(ctx, run, browsers, placed.replacedDriver !== null);
+      if (config.platform === WEB_PLATFORM) {
+        signedOut = await browserSteps(ctx, run, browsers, {
+          driverChanged: placed.replacedDriver !== null,
+          project: project(),
+          name: upFor?.name ?? WEB_PLATFORM,
+          asked: options.signin === true,
+          justAdded: placed.added !== null,
+        });
+        if (waking && signedOut !== null) for (const line of signedOut.split('\n')) run.say(line);
+      }
     }
 
     const fresh = registry.touch(ref, 'up: doctor');
@@ -1815,6 +1902,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
       ...(named && upFor ? { on: upFor.name } : {}),
       platform: config.platform,
       url: webUrl(ctx.config, shown),
+      ...(signedOut === null ? {} : { signedOut }),
       config: config.file,
       logs: rowDir,
       env: laneVariables(shown, ctx.config, dir, rowDir),

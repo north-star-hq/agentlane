@@ -67,21 +67,31 @@ function words(args: string): string[] {
   return args.split(/\s+/);
 }
 
-function isPlaywrightDaemon(entry: ProcessEntry, session: string): boolean {
+/** The session a playwright-cli daemon was started for; null for any other process. */
+function playwrightSession(entry: ProcessEntry): string | null {
   const parts = words(entry.args);
   const at = parts.findIndex(p => p.endsWith(`${path.sep}cliDaemon.js`));
-  return at !== -1 && parts[at + 1] === session;
+  return at === -1 ? null : (parts[at + 1] ?? '');
+}
+
+/** Whether an environment, as `BrowserProcessSystem.environment` gives it, sets `name` to exactly `value`. */
+function sets(environment: string | undefined, name: string, value: string): boolean {
+  return environment !== undefined && ` ${environment} `.includes(` ${name}=${value} `);
 }
 
 function isAgentBrowser(entry: ProcessEntry): boolean {
   return /(^|\/)agent-browser(-[a-z0-9-]+)?(\s|$)/.test(entry.args);
 }
 
-function readPid(file: string): number {
+/** The pids in the pid files of a folder, as agent-browser writes one for each session's daemon. */
+function pidsIn(dir: string): number[] {
   try {
-    return Number(fs.readFileSync(file, 'utf8').trim());
+    return fs
+      .readdirSync(dir)
+      .filter(name => name.endsWith('.pid'))
+      .map(name => Number(fs.readFileSync(path.join(dir, name), 'utf8').trim()));
   } catch {
-    return 0;
+    return [];
   }
 }
 
@@ -97,8 +107,9 @@ function ancestorsOf(pid: number, byPid: ReadonlyMap<number, ProcessEntry>): Set
 
 /**
  * The processes of one lane's browser, read from the process table: the browser on the lane's profile, the driver
- * daemon of the lane's session (playwright-cli's by its arguments, agent-browser's by its pid file and environment),
- * and every process below them. The caller and its ancestors are never among them.
+ * daemon of the lane's session, those of the sessions a command opened beside it, which its folders tell from another
+ * lane's (playwright-cli's by its environment, agent-browser's by its pid file or environment), and every process below
+ * them. The caller and its ancestors are never among them.
  */
 export function browserProcesses(
   system: BrowserProcessSystem,
@@ -109,26 +120,26 @@ export function browserProcesses(
   if (!table) return undefined;
   const byPid = new Map(table.map(e => [e.pid, e]));
   const spared = ancestorsOf(self, byPid);
+  const { profile, playwrightSessions, agentBrowserSockets } = marks.paths;
   const seeds = new Set<number>();
   for (const entry of table) {
-    if (onProfile(entry.args, marks.paths.profile)) {
+    if (onProfile(entry.args, profile)) {
       seeds.add(entry.pid);
       const parent = byPid.get(entry.ppid);
-      if (parent && (isPlaywrightDaemon(parent, marks.session) || isAgentBrowser(parent))) seeds.add(parent.pid);
+      if (parent && (playwrightSession(parent) !== null || isAgentBrowser(parent))) seeds.add(parent.pid);
     }
-    if (isPlaywrightDaemon(entry, marks.session)) seeds.add(entry.pid);
+    if (playwrightSession(entry) === marks.session) seeds.add(entry.pid);
   }
-  const recorded = byPid.get(readPid(path.join(marks.paths.agentBrowserSockets, `${marks.session}.pid`)));
-  if (recorded && isAgentBrowser(recorded)) seeds.add(recorded.pid);
+  for (const pid of pidsIn(agentBrowserSockets)) {
+    const recorded = byPid.get(pid);
+    if (recorded && isAgentBrowser(recorded)) seeds.add(pid);
+  }
   for (const entry of table) {
-    if (!isAgentBrowser(entry) || seeds.has(entry.pid)) continue;
-    const environment = system.environment(entry.pid);
-    if (
-      environment?.includes(`AGENT_BROWSER_SESSION=${marks.session}`) &&
-      environment.includes(marks.paths.agentBrowserSockets)
-    ) {
-      seeds.add(entry.pid);
-    }
+    if (seeds.has(entry.pid)) continue;
+    const ours = isAgentBrowser(entry)
+      ? sets(system.environment(entry.pid), 'AGENT_BROWSER_SOCKET_DIR', agentBrowserSockets)
+      : playwrightSession(entry) !== null && sets(system.environment(entry.pid), 'PWTEST_DAEMON_SESSION_DIR', playwrightSessions);
+    if (ours) seeds.add(entry.pid);
   }
   const found = new Set<number>();
   const visit = (pid: number) => {

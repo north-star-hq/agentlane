@@ -1,4 +1,7 @@
 import fs from 'node:fs';
+import { ON_ENV } from '../hooks/env.ts';
+import { CLI } from '../name.ts';
+import { upOptionsFor } from '../printed.ts';
 import { STORAGE_STATE_ENV } from '../project/schema.ts';
 
 /** A cookie as Playwright's storage-state format writes it. */
@@ -113,9 +116,12 @@ function originProblems(raw: unknown, i: number): string[] {
   return problems;
 }
 
+function bare(domain: string): string {
+  return domain.startsWith('.') ? domain.slice(1) : domain;
+}
+
 function cookieApplies(domain: string, host: string): boolean {
-  const bare = domain.startsWith('.') ? domain.slice(1) : domain;
-  return host === bare || host.endsWith(`.${bare}`);
+  return host === bare(domain) || host.endsWith(`.${bare(domain)}`);
 }
 
 /** The problems with a parsed storage state; none means it is a storage state the browser can start with. */
@@ -190,6 +196,51 @@ export function acceptSavedLogin(file: string, url: string | null): SavedLogin {
     domains: [...new Set(state.cookies.map(c => c.domain))],
     origins: state.origins.map(o => o.origin),
   };
+}
+
+/** What a login the toolkit kept itself holds, without a value of it. */
+export function readKeptLogin(file: string): SavedLogin {
+  const { cookies, origins } = JSON.parse(fs.readFileSync(file, 'utf8')) as StorageState;
+  return {
+    file,
+    cookies: cookies.length,
+    domains: [...new Set(cookies.map(c => c.domain))],
+    origins: origins.map(o => o.origin),
+  };
+}
+
+function holds(all: StorageState, some: StorageState): boolean {
+  const cookie = (a: StoredCookie) =>
+    all.cookies.some(b => a.name === b.name && a.value === b.value && a.path === b.path && bare(a.domain) === bare(b.domain));
+  const origin = (a: StoredOrigin) => {
+    const kept = all.origins.find(b => b.origin === a.origin)?.localStorage ?? [];
+    return a.localStorage.every(item => kept.some(k => k.name === item.name && k.value === item.value));
+  };
+  return some.cookies.every(cookie) && some.origins.every(origin);
+}
+
+/** Whether the sign-in a browser had when it stopped was still the one the signin hook last gave it, all of it. */
+export function isHooksLogin({ hookLogin, keptLogin }: { hookLogin: string; keptLogin: string }): boolean {
+  try {
+    const read = (file: string) => JSON.parse(fs.readFileSync(file, 'utf8')) as StorageState;
+    return holds(read(keptLogin), read(hookLogin));
+  } catch {
+    return false;
+  }
+}
+
+/** What an agent hears of a browser that `up` leaves signed out, and how to sign it in. */
+export function signedOutNote(browser: { name: string; cli: string; hook: boolean; justAdded: boolean }): string {
+  const { name, cli, hook, justAdded } = browser;
+  const state = justAdded ? `${name} is signed out` : `${name} had stopped and may be signed out`;
+  const why = hook
+    ? ", since the signin hook runs by itself only for a website's first browser, so that no two get its user"
+    : '';
+  return [
+    `${state}${why}`,
+    `to sign in there, use the app's own page: ${CLI} exec --on ${name} -- ${cli} snapshot   (then fill and click; it stays signed in until it is given back)`,
+    ...(hook ? [`or run the hook for it, which sees ${ON_ENV}=${name}: ${CLI} up ${upOptionsFor(name)} --signin`] : []),
+  ].join('\n');
 }
 
 export function describeSavedLogin(login: SavedLogin): string {

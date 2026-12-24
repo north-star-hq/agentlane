@@ -98,6 +98,11 @@ export interface OnRecord extends Omit<UpRecord, 'unwritten' | 'platforms' | 're
   platform: ProjectPlatform;
   /** Which app of the project's `apps` runs there; null for the project's one app. */
   appName: string | null;
+  /**
+   * Set for one that was added beside another with the same app, for a second user: the signin hook, which most projects
+   * write for one test user, runs on it only when `up` is asked to.
+   */
+  startsSignedOut?: boolean;
 }
 
 function sameProcess(a: ProcessIdentity, b: ProcessIdentity): boolean {

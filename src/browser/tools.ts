@@ -13,7 +13,15 @@ import { realBrowserProcesses } from './stop.ts';
 export interface BrowserTools {
   install(driver: BrowserDriverName, env: NodeJS.ProcessEnv, log: (line: string) => void): Promise<InstalledDriver>;
   state(driver: BrowserDriverName, env: NodeJS.ProcessEnv): InstallState;
-  control(driver: BrowserDriverName, shim: string, env: NodeJS.ProcessEnv, cwd: string): BrowserControl;
+  /** Drives the session called `session`; `on` names its browser in a lane whose commands need a name. */
+  control(
+    driver: BrowserDriverName,
+    shim: string,
+    env: NodeJS.ProcessEnv,
+    cwd: string,
+    session: string,
+    on: string | null,
+  ): BrowserControl;
   processes: BrowserProcessSystem;
   /** Answers GET on a URL without following redirects, or null when nothing answers. */
   probe(url: string): Promise<{ status: number; body: string } | null>;
