@@ -338,7 +338,10 @@ function holdLine(hold: LaneHold, now: number): string {
 
 /** A phone or browser of a lane that has more than its own, by name. */
 function screenLine({ name, app, state, device, deviceState, browser, alone }: ScreenStatus, now: number): string {
-  const head = `      ${name.padEnd(12)} ${state.padEnd(9)}${app === null ? '' : `  app ${app}`}`;
+  const head = `      ${name.padEnd(12)} ${(state === 'lost' ? 'not up' : state).padEnd(9)}${app === null ? '' : `  app ${app}`}`;
+  if (state === 'lost') {
+    return `${head}  the lane came back without it; ${CLI} up --platform ${name} brings it up again, and ${CLI} release --on ${name} goes on without it`;
+  }
   if (browser) {
     const stream = browser.streamPort === null ? '' : `, stream port ${String(browser.streamPort)}`;
     return `${head}  ${browser.driver} browser, session ${browser.session}, debugging port ${String(browser.debugPort)}${stream}`;

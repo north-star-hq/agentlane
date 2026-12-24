@@ -82,6 +82,8 @@ export interface Checked {
   startedBy?: number;
   /** Whether it was only claimed: no `up` ran for it, so no app is due on it. */
   onlyClaimed?: boolean;
+  /** Whether its last `up` left undone some of what it was for. */
+  failed?: boolean;
   /** The services it alone needs and the lane doesn't run, since its `up` failed before it started them. */
   lacks?: readonly ServiceConfig[];
   /** The command that brings it up again. */
@@ -578,6 +580,7 @@ export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<Docto
   }
   if (lane && !input.lacking && input.park) {
     checks.push(parkCheck(lane, input.park, input.parkedBeside ?? [], upForParked(stateDir(deps.env), lane)()));
+    checks.push(...failedUpChecks(checked, checks));
     return finish(lane, checks);
   }
   if (!config || !lane || input.lacking) return finish(lane, checks);
@@ -599,8 +602,23 @@ export async function diagnose(deps: EnvDeps, input: DoctorInput): Promise<Docto
     checks.push(...told(name, lacking));
   }
   for (const f of found) checks.push(...told(f.name, await f.found.after(services)));
+  checks.push(...failedUpChecks(checked, checks));
   if (checked.length === 0 && (input.givenBack ?? []).length > 0) checks.push(givenBackCheck(lane, input.givenBack ?? []));
   return finish(lane, checks);
+}
+
+/**
+ * Of the phones and browsers whose last `up` failed, those that `checks` find nothing wrong with. They aren't ready all the
+ * same: the app on one can be from before the change that didn't build.
+ */
+function failedUpChecks(checked: readonly Checked[], checks: readonly DoctorCheck[]): DoctorCheck[] {
+  const several = checked.length > 1;
+  return checked.flatMap(({ name, failed, up }) => {
+    const itsOwn = several ? checks.filter(c => c.name.startsWith(`${name}: `)) : checks;
+    if (!failed || itsOwn.some(c => !c.ok)) return [];
+    const detail = 'its last up failed, so what is on it may not be what this folder has now';
+    return [{ name: several ? `${name}: up` : 'up', ok: false, detail, fix: up }];
+  });
 }
 
 async function serviceChecks(
@@ -764,9 +782,11 @@ async function webAppCheck(
 function parkCheck(lane: LaneInfo, park: ParkStatus, beside: readonly string[], up: string): DoctorCheck {
   const by = park.by === null ? '' : ` by pid ${String(park.by)}`;
   const problems = park.problems.length > 0 ? `; ${park.problems.join('; ')}` : '';
+  const went =
+    lane.device === null ? 'its device went back to the pool and its services stopped' : `it has ${lane.device.name} back`;
   const detail =
     park.state === 'parked'
-      ? `lane ${lane.id} has been parked since ${formatTime(park.parkedAt ?? park.since)}, after going unused: its device went back to the pool and its services stopped, and its next call brings back ${describeRestarts(park.restarts)}${beside.length > 0 ? `; and ${listed(beside)}, each if there is room` : ''}${problems}`
+      ? `lane ${lane.id} has been parked since ${formatTime(park.parkedAt ?? park.since)}, after going unused: ${went}, and its next call brings back ${describeRestarts(park.restarts)}${beside.length > 0 ? `; and ${listed(beside)}, each if there is room` : ''}${problems}`
       : `lane ${lane.id} is being ${park.state === 'parking' ? 'parked' : 'brought back'}${by} since ${formatTime(park.since)}${problems}`;
   return {
     name: 'parked',

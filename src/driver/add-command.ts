@@ -18,12 +18,16 @@ function phonePlatform(config: string): string | undefined {
 /**
  * The command that gives a lane a phone or browser it doesn't have and leaves it its servers and its data: the `up` for
  * the one called `name`, or, for null, for the phone it gave back last or the one its project has an app for. A lane `up`
- * never ran for, or whose project has no phone app, claims a simulator.
+ * never ran for, or whose project has no phone app, claims a simulator, and one that came back without a phone it had only
+ * claimed claims that again.
  */
 export function addCommand(stateDir: string, lane: Pick<Lane, 'id' | 'worktree'>, name: string | null): string {
   const record = readUpRecord(laneDir(stateDir, lane.id));
   const phone = record?.released?.findLast(p => p !== 'web') ?? (record ? phonePlatform(record.config) : undefined);
   const wanted = name ?? phone;
   if (wanted === undefined) return `${CLI} claim --boot   (it gives this lane a simulator, and ${KEEPS}), then call again`;
+  if (wanted === record?.lostClaim) {
+    return `${CLI} claim --platform ${wanted} --boot   (it gives this lane one again, and ${KEEPS}), then call again`;
+  }
   return `${upNamed(stateDir, lane, wanted)}   (it brings ${wanted} up in this lane, and ${KEEPS}), then call again`;
 }

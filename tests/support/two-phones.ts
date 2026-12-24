@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import type { TestContext } from 'node:test';
 import { systemProcesses } from '../../src/processes.ts';
-import { readRegistryStatus, readScreens } from '../../src/registry/registry.ts';
+import { resolveOwner } from '../../src/registry/owner.ts';
+import { readRegistryStatus, readScreens, Registry } from '../../src/registry/registry.ts';
 import { findScreen, type LaneScreen } from '../../src/registry/screens.ts';
 import { runUpCommand } from '../../src/up-cli.ts';
 import type { EnvDeps } from '../../src/up/deps.ts';
-import { BUNDLE, CONFIG, type World } from './up-world.ts';
+import { BUNDLE, CONFIG, sleeper, type World } from './up-world.ts';
 
 const SITE_SERVER = `import { createServer } from 'node:http';
 createServer((req, res) => res.end('page ' + req.url)).listen(Number(process.env.AGENTLANE_SITE_PORT), '127.0.0.1');
@@ -88,4 +90,22 @@ export async function call(
   const deps = { ...w.deps(over), log: (line: string) => out.push(`${line}\n`) };
   const code = await runUpCommand(command, args, deps, text => out.push(text));
   return { code, said: out.join('') };
+}
+
+/** Has another session claim a simulator for a folder of its own, and gives its id. */
+export async function claimedElsewhere(t: TestContext, w: World): Promise<string> {
+  const session = sleeper();
+  t.after(() => session.kill('SIGKILL'));
+  const folder = path.join(w.root, 'theirs');
+  fs.mkdirSync(folder);
+  const { env, processes, ports, devices, clock, selfPid } = w.deps({ owner: session.pid ?? 0 });
+  const opened = Registry.open({ dir: w.state, processes, ports, devices, clock });
+  try {
+    const owner = resolveOwner(env, processes, selfPid);
+    const place = { owner, worktree: folder, projectRoot: folder, services: [], waitMs: 0 };
+    const { lane } = await opened.claim({ ...place, device: { platform: 'ios' } });
+    return lane.device?.id ?? '';
+  } finally {
+    opened.close();
+  }
 }

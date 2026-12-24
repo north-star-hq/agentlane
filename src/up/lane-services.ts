@@ -7,6 +7,7 @@ import type { PlatformConfig, ProjectConfig, ResourceConfig, ServiceConfig, Shar
 import { loadProjectConfig, NoSuchApp, servicesFor, viewFor, withoutApp } from '../project/config.ts';
 import { WEB_PLATFORM } from '../project/schema.ts';
 import { EMULATOR_SERVICE } from '../registry/config.ts';
+import { listed } from '../registry/format.ts';
 import type { LanePark } from '../registry/parks.ts';
 import { UsageError } from '../registry/refusal.ts';
 import { readLane, type Registry } from '../registry/registry.ts';
@@ -245,23 +246,74 @@ export function serverEnvironment(
   return laneEnvironment({ ...base, ANDROID_SERIAL: undefined }, lane, config, dir, forNoOther(screens, lane));
 }
 
+/** What an `up` finds in its lane as it asks whose services it would share. */
+export interface FoundInLane {
+  /** The name of the phone or browser it is for. */
+  name: string;
+  ups: readonly LaneUp[];
+  /** The services the lane runs. */
+  running: readonly string[];
+}
+
+/** A service of one config that the lane has by the same name from another, which starts it its own way. */
+interface SameName {
+  service: string;
+  /** The other config, and the phone or browser that was brought up with it. */
+  file: string;
+  up: string;
+}
+
 /**
- * Refuses to bring up `config`'s phone or browser in a lane where one brought up with another config needs a server by the
- * name of the one its app loads from: a lane runs one server by each name, so it would open the other's app.
+ * The services of `config`'s app that another config of the lane names too and starts another way: the lane runs one by each
+ * name. The other counts with a phone or browser the lane has, and with one it gave back or that this `up` takes over as
+ * long as its server still runs, or its own `up` is under way.
  */
-export function refuseSameServer(config: PlatformConfig, others: readonly UpFor[]): void {
-  const name = config.platform === WEB_PLATFORM ? config.web?.service : config.app?.bundler;
-  const mine = config.allServices.find(s => s.name === name);
-  if (!mine) return;
-  for (const up of others) {
-    const from = configFor(config, up);
-    const theirs = from && from !== config ? servicesOf(from, up).find(s => s.name === name) : undefined;
-    if (!from || !theirs || (theirs.start === mine.start && theirs.cwd === mine.cwd)) continue;
-    throw new UsageError(
-      `${config.file} and ${from.file}, which the lane's ${up.name} was brought up with, each start a server of their own called ${mine.name}, and a lane runs one by each name; nothing was changed`,
-      `give one of the two services another name in its ${CONFIG_FILE}, or bring this app up in a worktree of its own`,
-    );
-  }
+function sameNames(config: PlatformConfig, { name, ups, running }: FoundInLane): SameName[] {
+  return config.services.flatMap(mine => {
+    const uses = (up: LaneUp) => configFor(config, up) === config && servicesOf(config, up).some(s => s.name === mine.name);
+    const isLeft = running.includes(mine.name) && !ups.some(up => up.standing !== 'gone' && uses(up));
+    for (const up of ups) {
+      const counts = up.name === name ? up.standing === 'under way' : up.standing !== 'gone';
+      const from = counts || isLeft ? configFor(config, up) : null;
+      const theirs = from && from !== config ? servicesOf(from, up).find(s => s.name === mine.name) : undefined;
+      if (!from || !theirs || (theirs.start === mine.start && theirs.cwd === mine.cwd)) continue;
+      return [{ service: mine.name, file: from.file, up: up.name }];
+    }
+    return [];
+  });
+}
+
+/** The service an app loads from: its bundler, or its website. */
+function serverOf(config: PlatformConfig): string | null {
+  return (config.platform === WEB_PLATFORM ? config.web?.service : config.app?.bundler) ?? null;
+}
+
+/**
+ * Refuses to bring up `config`'s phone or browser in a lane that has a server by the name of the one its app loads from by
+ * another config: it would open the other's app.
+ */
+export function refuseSameServer(config: PlatformConfig, found: FoundInLane): void {
+  const same = sameNames(config, found).find(({ service }) => service === serverOf(config));
+  if (!same) return;
+  throw new UsageError(
+    `${config.file} and ${same.file}, which the lane's ${same.up} was brought up with, each start a server of their own called ${same.service}, and a lane runs one by each name; nothing was changed`,
+    `give one of the two services another name in its ${CONFIG_FILE}, or bring this app up in a worktree of its own`,
+  );
+}
+
+/**
+ * What an `up` says as its config joins the lane, of the other services it shares with another config by their name alone;
+ * null with none, and once a phone or browser of that name goes by this config.
+ */
+export function sharedByName(config: PlatformConfig, found: FoundInLane): string | null {
+  if (found.ups.some(up => up.name === found.name && up.standing !== 'gone' && up.config === config.file)) return null;
+  const same = sameNames(config, found).filter(({ service }) => service !== serverOf(config));
+  const [first] = same;
+  if (!first) return null;
+  const names = same.map(({ service }) => service);
+  const files = [...new Set(same.map(({ file }) => file))];
+  const several = names.length > 1;
+  return `${listed([config.file, ...files])} each start ${several ? 'services' : 'a service'} called ${listed(names)} their own way, and a lane runs one by each name: the app here uses the ${several ? 'ones' : 'one'} that started first. Give ${several ? 'them other names' : 'it another name'} in one ${CONFIG_FILE} if each app needs its own`;
 }
 
 export function claimedPort(lane: LaneInfo, service: string): number | undefined {

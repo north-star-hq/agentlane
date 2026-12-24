@@ -145,6 +145,7 @@ function covers(deps: EnvDeps, seat: LaneSeat, lane: Lane | null, platform: Proj
   const named = findScreen(readScreens(seat.state, lane.id), platform);
   if (named.kind === 'none') return false;
   if (named.kind === 'several') return true;
+  if (named.screen.state === 'lost') return false;
   if (!named.screen.own) {
     const beside = readOnRecord(laneDir(seat.state, named.screen.row.id));
     return (
