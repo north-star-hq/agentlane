@@ -200,7 +200,7 @@ export async function restart(deps: EnvDeps, names: readonly string[], worktree?
       const started = deps.clock.now();
       registry.touch(ref, `restart: ${service.name}`);
       const seen = forServer({ lane, config, ups, screens }, service);
-      const env = serverEnvironment(deps.env, seen.lane, seen.config, dir);
+      const env = serverEnvironment(deps.env, { ...seen, screens }, dir);
       const services: LaneServices = { deps, registry, ref, lane, dir, env };
       const stopped = await stopClaimedService(services, recorded);
       try {

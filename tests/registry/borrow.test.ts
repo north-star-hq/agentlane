@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import type { DeviceSpec } from '../../src/devices/backend.ts';
 import type { ProcessIdentity } from '../../src/processes.ts';
 import { consolePortOf, DEVICE_MEMORY_MB, emulatorPorts, MINUTE_MS } from '../../src/registry/config.ts';
+import { dataHolder } from '../../src/registry/hands.ts';
 import { describeOwner } from '../../src/registry/owner.ts';
 import { OWNER_CHECK_MS, RETURN_WINDOW_MS } from '../../src/registry/owner-checks.ts';
 import { databasePath } from '../../src/registry/paths.ts';
@@ -134,6 +135,16 @@ function claimCommand(w: World, folder: string, seconds: number): ClaimCommand {
   return run;
 }
 
+/** The lane whose app data the registry has simulator `id` hold. */
+function leftOn(w: World, id: string): string | null {
+  const db = new DatabaseSync(databasePath(w.dir), { readOnly: true });
+  try {
+    return dataHolder(db, id)?.row ?? null;
+  } finally {
+    db.close();
+  }
+}
+
 /** Moves the clock on until the claim command exits, and returns its exit code and what it printed. */
 async function exited(w: World, run: ClaimCommand): Promise<{ code: number | null; said: string }> {
   for (let i = 0; i < 100 && run.exit.code === null; i++) await w.clock.advance(500);
@@ -156,7 +167,7 @@ test("a borrow lends free simulators of the lane's exact type and runtime first,
     ]);
     const { registry } = runOn(w);
     const created = deviceCalls(w, 'create').length;
-    const hands = registry.handsOf(matchOne);
+    assert.notEqual(leftOn(w, matchOne), null, 'the test needs a simulator with what a lane left on it');
 
     const one = registry.borrow(refOf(a), 1);
     assert.equal(one.devices.length, 1);
@@ -173,11 +184,7 @@ test("a borrow lends free simulators of the lane's exact type and runtime first,
     );
     const ids = [...one.devices, ...more.devices].map(d => d.id);
     assert.ok(ids.includes(matchOne) && ids.includes(matchTwo));
-    assert.equal(
-      registry.handsOf(matchOne),
-      hands + 1,
-      'a phone back on this simulator would take what this run left for its own',
-    );
+    assert.equal(leftOn(w, matchOne), null, 'a phone back on this simulator would take what this run left for its own');
     assert.equal(deviceCalls(w, 'create').length, created + 1);
     for (const d of [...one.devices, ...more.devices]) {
       assert.deepEqual({ deviceTypeName: d.deviceTypeName, runtimeName: d.runtimeName }, specOf(a));

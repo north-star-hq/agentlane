@@ -47,3 +47,8 @@ export function noPhoneVariables(screens: readonly LaneScreen[], { device }: Pic
       : {}),
   };
 }
+
+/** What tells a hook or a server of a lane with several phones that it is for no other than `lane` holds; nothing in any other lane. */
+export function forNoOther(screens: readonly LaneScreen[], lane: Pick<LaneInfo, 'device'>): Record<string, string> {
+  return screens.filter(isPhone).length < 2 ? {} : noPhoneVariables(screens, lane);
+}

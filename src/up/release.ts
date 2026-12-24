@@ -30,6 +30,7 @@ import {
   type UpRecord,
 } from './lane-files.ts';
 import { forServer, laneConfig, leftServers } from './lane-services.ts';
+import { forNoOther } from './no-phone.ts';
 import type { EnvDeps } from './deps.ts';
 import { stopExpoBuild } from './expo-build.ts';
 import { dialArguments } from './doctor.ts';
@@ -234,7 +235,7 @@ async function runTeardownHook(deps: TeardownDeps, at: Ended, file: string, seve
     teardown = {
       command: config.hooks.teardown,
       cwd: config.dir,
-      env: laneEnvironment(deps.env, lane, config, at.dir, ending),
+      env: laneEnvironment(deps.env, lane, config, at.dir, { ...ending, ...forNoOther(at.screens, lane) }),
     };
   } catch (error) {
     into.problems.push(`skipped the teardown hook: ${message(error)}`);

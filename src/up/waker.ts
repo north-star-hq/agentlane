@@ -7,10 +7,11 @@ import { listed } from '../registry/format.ts';
 import type { LanePark } from '../registry/parks.ts';
 import { stateDir } from '../registry/paths.ts';
 import { Refusal, UsageError } from '../registry/refusal.ts';
-import { describeWait, readTie, Registry } from '../registry/registry.ts';
+import { describeWait, readLane, readTie, Registry } from '../registry/registry.ts';
 import type { LaneScreen } from '../registry/screens.ts';
 import type { Lane } from '../registry/types.ts';
 import { namedOption } from './aim.ts';
+import { hasCompany } from './apart.ts';
 import { goneFix } from './checked.ts';
 import type { EnvDeps } from './deps.ts';
 import { slimEmulator } from './emulator.ts';
@@ -47,12 +48,18 @@ function openRegistry(deps: EnvDeps): Registry {
   });
 }
 
-/** Gives a waking lane the device it had when it parked, booted if it was. */
-async function claimDevice(deps: EnvDeps, lane: Lane, device: LanePark['restarts']['device']): Promise<void> {
+/**
+ * Gives a waking lane the device it had when it parked, booted if it was. In a lane that has another phone of the platform
+ * it says so when what was on it is gone.
+ */
+async function claimDevice(deps: EnvDeps, lane: Lane, device: LanePark['restarts']['device'], say: Say): Promise<void> {
   if (!device) return;
   const registry = openRegistry(deps);
   try {
-    const { notes } = await registry.claim({
+    const { platform } = device;
+    const company = hasCompany(readUpRecord(laneDir(registry.dir, lane.id)), registry.screens(lane.id), platform, platform);
+    const kept = registry.dataOn(lane.id, device.id).of !== "another's";
+    const { lane: back, notes } = await registry.claim({
       owner: lane.owner,
       worktree: lane.worktree,
       projectRoot: lane.projectRoot,
@@ -62,6 +69,7 @@ async function claimDevice(deps: EnvDeps, lane: Lane, device: LanePark['restarts
         deviceType: device.deviceType,
         runtime: device.runtime,
         prefer: device.name,
+        strict: company,
         ...(device.platform === 'ios' && deps.sim ? slimDevice(deps.sim, { state: registry.dir, boots: device.booted }) : {}),
         ...(device.platform === 'android'
           ? slimEmulator(deps.devices.android, serial => adbTools(deps, serial), { state: registry.dir })
@@ -72,6 +80,10 @@ async function claimDevice(deps: EnvDeps, lane: Lane, device: LanePark['restarts
       action: 'wake',
     });
     for (const note of notes) deps.log(`${TOOL}: ${note}`);
+    if (company && !(kept && back.device?.id === device.id))
+      say(
+        `${platform} came back without what was on it, any sign-in included, since another lane has used its device or it got another one; install its app again and sign in there`,
+      );
   } finally {
     registry.close();
   }
@@ -140,7 +152,8 @@ export interface Back {
  *
  * One of the two that can't come back fails the wake when the call is for it alone, or for none in particular. Otherwise it
  * is left out and said to be, and only waited for when the call is for it among others. It is also left out, once it has
- * its place, by a call for none in a lane that has others beside its own. The caller says so of one it asked for. `placed` is called once it has its phone or browser.
+ * its place, by a call for none in a lane that has others beside its own. The caller says so of one it asked for. A phone
+ * the call is for that can't be had at all fails the wake in any case, since the lane would lose that phone awake. `placed` is called once it has its phone or browser.
  */
 export async function bringBackOwn(
   deps: EnvDeps,
@@ -153,18 +166,26 @@ export async function bringBackOwn(
   const dir = laneDir(state, lane.id);
   const { device } = park.restarts;
   if (!readUpRecord(dir)) {
-    await claimDevice(deps, lane, device);
+    await claimDevice(deps, lane, device, say);
     return { came: device ? [device.platform] : [], failed: new Map() };
   }
   const platforms = await ownToBringBack(deps, lane, park, say);
   const gone = new Map<ProjectPlatform, NoSuchApp>();
   const back: Back = { came: [], failed: new Map() };
+  const lacks = (platform: ProjectPlatform) => platform === device?.platform && !readLane(state, lane)?.device;
   let stampOfWake: AppStamp | undefined;
   for (const platform of platforms) {
     const folder = wakeFolder(state, lane, platform);
     try {
       const waits = asked === undefined || asked.includes(platform);
-      const options = { ...ofWake(folder, waits), on: platform, stampOfWake, placed };
+      const options = {
+        ...ofWake(folder, waits),
+        on: platform,
+        stampOfWake,
+        placed: () => {
+          if (!lacks(platform)) placed?.();
+        },
+      };
       tellSignedOut(await up({ ...deps, cwd: folder }, options), say);
       back.came.push(platform);
     } catch (error) {
@@ -172,8 +193,9 @@ export async function bringBackOwn(
         gone.set(platform, error);
         continue;
       }
-      const alone = asked === undefined ? !others || error instanceof Refusal : asked.length === 1 && asked.includes(platform);
-      if (alone) throw error;
+      const isLost = error instanceof Refusal || lacks(platform);
+      const fails = asked === undefined ? !others || isLost : asked.includes(platform) && (asked.length === 1 || isLost);
+      if (fails) throw error;
       back.failed.set(platform, error);
       if (asked?.includes(platform) !== true) say(leftOwn(lane, platform, error));
     }
@@ -183,7 +205,7 @@ export async function bringBackOwn(
     const folder = wakeFolder(state, lane);
     await up({ ...deps, cwd: folder }, { ...ofWake(folder, true), app: false, stampOfWake });
   }
-  if (device && (gone.has(device.platform) || !platforms.includes(device.platform))) await claimDevice(deps, lane, device);
+  if (device && (gone.has(device.platform) || !platforms.includes(device.platform))) await claimDevice(deps, lane, device, say);
   for (const [platform, error] of gone) say(withoutApp(lane, platform, error));
   return back;
 }

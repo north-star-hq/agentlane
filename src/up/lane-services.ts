@@ -39,6 +39,7 @@ import {
   type UpRecord,
   type UpStanding,
 } from './lane-files.ts';
+import { forNoOther } from './no-phone.ts';
 import type { EnvDeps } from './deps.ts';
 
 export interface LaneServices {
@@ -232,14 +233,16 @@ export function forServer<L extends LaneInfo>(
   };
 }
 
-/** The environment of one of the lane's servers: `lane` and `config` as it has them, and never a phone that the caller named. */
+/**
+ * The environment of one of the lane's servers: `lane` and `config` as it has them, and never a phone that the caller named.
+ * In a lane with several phones, by its `screens`, what would name one it isn't for says that it is for none.
+ */
 export function serverEnvironment(
   base: NodeJS.ProcessEnv,
-  lane: LaneInfo,
-  config: ProjectConfig,
+  { lane, config, screens }: { lane: LaneInfo; config: ProjectConfig; screens: readonly LaneScreen[] },
   dir: string,
 ): NodeJS.ProcessEnv {
-  return laneEnvironment({ ...base, ANDROID_SERIAL: undefined }, lane, config, dir);
+  return laneEnvironment({ ...base, ANDROID_SERIAL: undefined }, lane, config, dir, forNoOther(screens, lane));
 }
 
 /**

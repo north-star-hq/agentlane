@@ -2,21 +2,52 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { AdbTools } from '../devices/adb.ts';
 import type { SimTools } from '../devices/tools.ts';
-import type { ProjectConfig } from '../project/config.ts';
-import type { Registry } from '../registry/registry.ts';
+import type { ProjectConfig, ProjectPlatform } from '../project/config.ts';
 import type { LaneScreen } from '../registry/screens.ts';
-import type { Lane } from '../registry/types.ts';
 import { appOn } from './aim.ts';
 import {
   configOf,
   laneDir,
+  laneUpFor,
   ownPlatforms,
   readOnRecord,
   readUpRecord,
-  type Apart,
+  startsSignedOut,
   type OnRecord,
   type UpRecord,
 } from './lane-files.ts';
+
+/** A phone or browser that shows an app: the row it is on, and what it is. */
+export interface AppScreen {
+  row: string;
+  platform: ProjectPlatform;
+  appName: string | null;
+  /** The config it is brought up with. */
+  file: string;
+  /** Null for a browser. */
+  bundleId: string | null;
+}
+
+/** What `up` recorded of a phone or browser of the lane; null for one it never brought up. */
+function recordOf(state: string, { own, platform, row }: LaneScreen): UpRecord | OnRecord | null {
+  const dir = laneDir(state, row.id);
+  if (!own) return readOnRecord(dir);
+  const record = readUpRecord(dir);
+  return ownPlatforms(record).includes(platform) ? record : null;
+}
+
+/**
+ * The lane's phones or browsers for the same app on the same platform, this one among them, in the order the lane lists
+ * them. Two configs have an app in common only by its bundle ID.
+ */
+function sameApp(located: ProjectConfig, screens: readonly LaneScreen[], state: string, mine: AppScreen): LaneScreen[] {
+  return screens.filter(screen => {
+    if (screen.platform !== mine.platform || appOn(located, screen) !== mine.appName) return false;
+    const record = screen.row.id === mine.row ? null : recordOf(state, screen);
+    if (record === null || configOf(record, mine.platform) === mine.file) return true;
+    return mine.bundleId !== null && record.bundleId === mine.bundleId;
+  });
+}
 
 /** A phone of the lane that `up` brought up, by the name `--on` takes, and what it recorded of it. */
 export interface UpPhone {
@@ -24,76 +55,98 @@ export interface UpPhone {
   record: UpRecord | OnRecord;
 }
 
-/**
- * The lane's phones other than the one on `row` that `up` brought up for the same app on the same platform. An app of
- * another config is the same one only by its bundle ID.
- */
-export function samePhones(
-  located: ProjectConfig,
-  screens: readonly LaneScreen[],
-  state: string,
-  { row, config }: { row: Pick<Lane, 'id'>; config: Pick<ProjectConfig, 'platform' | 'appName' | 'file' | 'app'> },
-): UpPhone[] {
-  return screens.flatMap(screen => {
-    const { name, own, platform } = screen;
-    if (platform === 'web' || platform !== config.platform || screen.row.id === row.id) return [];
-    if (appOn(located, screen) !== config.appName) return [];
-    const dir = laneDir(state, screen.row.id);
-    const record = own ? readUpRecord(dir) : readOnRecord(dir);
-    if (record === null || (own && !ownPlatforms(record).includes(platform))) return [];
-    if (configOf(record, platform) !== config.file && record.bundleId !== config.app?.bundleId) return [];
-    return [{ name, record }];
+/** The lane's other phones that `up` brought up for the same app on the same platform. */
+export function samePhones(located: ProjectConfig, screens: readonly LaneScreen[], state: string, mine: AppScreen): UpPhone[] {
+  return sameApp(located, screens, state, mine).flatMap(screen => {
+    const record = screen.row.id === mine.row ? null : recordOf(state, screen);
+    return record ? [{ name: screen.name, record }] : [];
   });
 }
 
 /**
- * How a phone stands to the lane's others for its app and platform, once it has been given: null for the only one, and
- * for one that was the first. The signin hook runs for the first alone, since most know one person, who would then be
- * signed in on every phone; `signin` asks for it on this one too. `known` is what `up` recorded of this phone before.
+ * Whether a phone or browser the lane was just given is beside another for the same app, so for a second user. Of several
+ * added at once that is all but one: the first the lane lists, or one that was already told it is the first. Asked while
+ * no other `up` of the lane asks, and once for each.
  */
-export function apartFrom(others: readonly UpPhone[], known: Pick<UpRecord, 'apart'> | null, signin: boolean): Apart | null {
-  if (known) return known.apart ? { ...known.apart, signedOut: known.apart.signedOut && !signin } : null;
-  if (others.length === 0) return null;
-  return { signedOut: !signin && others.some(({ record }) => record.apart?.signedOut !== true) };
+export function isSecond(located: ProjectConfig, screens: readonly LaneScreen[], state: string, mine: AppScreen): boolean {
+  const same = sameApp(located, screens, state, mine);
+  const at = same.findIndex(s => s.row.id === mine.row);
+  return same.some((screen, i) => {
+    if (i === at) return false;
+    const record = i < at ? null : recordOf(state, screen);
+    return i < at || (record !== null && !startsSignedOut(record, mine.platform));
+  });
 }
 
-/** Whether the app data on `device` is still this phone's own: no other lane or run has had the device since. */
-export function hasOwnData({ data }: Apart, device: string, registry: Pick<Registry, 'handsOf'>): boolean {
-  return data?.device === device && registry.handsOf(device) - data.hands <= 1;
+/**
+ * Whether the lane has, or has had, another phone of `platform` than the one called `name`. Its people's phones then never
+ * take over each other's data, whichever of them the pool gives a device that another of them had.
+ */
+export function hasCompany(
+  record: UpRecord | null,
+  screens: readonly LaneScreen[],
+  platform: ProjectPlatform,
+  name: string,
+): boolean {
+  return [...screens, ...laneUpFor(record)].some(s => s.platform === platform && s.name !== name);
 }
 
 type On = { platform: 'ios'; sim: SimTools; udid: string } | { platform: 'android'; adb: AdbTools; serial: string };
 
+export interface Clearing {
+  /** Holds a copy of the app while it is removed. */
+  scratch: string;
+  /** Puts the app back in, for a project whose build `up` can't install. */
+  keepApp: boolean;
+  /** Whether the keychain, which is every app's at once, holds what others left too. */
+  keychain: boolean;
+  /** Throws once the lane no longer has the phone, which another lane may be using then. */
+  held: () => void;
+}
+
 /**
- * Takes an app's data off a pool device, whoever left it there, and says whether the app was on it. On a simulator that
- * means removing the app, and the defaults written for it from outside and every keychain item, which both outlast it. With
- * `keepApp`, for a project whose build `up` can't install, the app goes back in.
+ * Takes an app's data off a pool device, whoever left it there, and says whether the app was seen on it. On a simulator
+ * that means removing the app, and the defaults written for it from outside and every keychain item, which both outlast it.
+ * Whatever can't be done or told is thrown, so that nobody takes the device for a clean one.
  */
-export async function clearAppData(
-  on: On,
-  bundleId: string,
-  { scratch, keepApp }: { scratch: string; keepApp: boolean },
-): Promise<boolean> {
+export async function clearAppData(on: On, bundleId: string, clearing: Clearing): Promise<boolean> {
+  const { held } = clearing;
   if (on.platform === 'android') {
-    if (!(await on.adb.appInstalled(bundleId))) return false;
-    await on.adb.clearData(bundleId);
-    return true;
+    const there = await on.adb.hasPackage(bundleId);
+    held();
+    if (there) await on.adb.clearData(bundleId);
+    return there;
   }
   const { sim, udid } = on;
   const installed = await sim.appContainer(udid, bundleId);
-  if (installed !== undefined) {
-    const kept = keepApp ? path.join(fs.mkdtempSync(path.join(scratch, 'app-')), path.basename(installed)) : null;
-    if (kept !== null) {
-      await fs.promises.cp(installed, kept, { recursive: true, mode: fs.constants.COPYFILE_FICLONE, verbatimSymlinks: true });
-    }
-    await sim.terminate(udid, bundleId);
-    await sim.uninstallApp(udid, bundleId);
-    if (kept !== null) {
-      await sim.installApp(udid, kept);
-      fs.rmSync(path.dirname(kept), { recursive: true, force: true });
-    }
+  const kept =
+    clearing.keepApp && installed !== undefined
+      ? path.join(fs.mkdtempSync(path.join(clearing.scratch, 'app-')), path.basename(installed))
+      : null;
+  if (kept !== null && installed !== undefined) {
+    await fs.promises.cp(installed, kept, { recursive: true, mode: fs.constants.COPYFILE_FICLONE, verbatimSymlinks: true });
   }
+  held();
+  await sim.terminate(udid, bundleId);
+  held();
+  await removeApp(sim, udid, bundleId, installed !== undefined);
+  if (kept !== null) {
+    held();
+    await sim.installApp(udid, kept);
+    fs.rmSync(path.dirname(kept), { recursive: true, force: true });
+  }
+  held();
   await sim.deleteAppDefaults(udid, bundleId);
-  await sim.resetKeychain(udid);
+  held();
+  if (clearing.keychain) await sim.resetKeychain(udid);
   return installed !== undefined;
+}
+
+/** Removes an app, also one that `simctl` did not find when asked: it answers a failed look and a missing app alike. */
+async function removeApp(sim: SimTools, udid: string, bundleId: string, found: boolean): Promise<void> {
+  try {
+    await sim.uninstallApp(udid, bundleId);
+  } catch (error) {
+    if (found || (await sim.appContainer(udid, bundleId)) !== undefined) throw error;
+  }
 }

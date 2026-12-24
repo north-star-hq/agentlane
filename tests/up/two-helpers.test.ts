@@ -270,13 +270,16 @@ test("a server is told of the one phone that needs it, and never of another's or
   const w = world(t);
   const told = 'echo "$AGENTLANE_PLATFORM $AGENTLANE_DEVICE ${ANDROID_SERIAL:-none}" >> told.log';
   const push = { ...PUSH, start: `${told}; ${PUSH.start}` };
-  phones(w, { ...PUSHED, services: { ...PUSHED.services, push } });
+  const api = { ...CONFIG.services.api, start: `${told.replace('told.log', 'api.log')}; ${CONFIG.services.api.start}` };
+  phones(w, { ...PUSHED, services: { ...PUSHED.services, push, api } });
   const over = { env: { ...w.deps().env, ANDROID_SERIAL: 'emulator-9999' } };
   await up(w.deps(over), { ...OPTIONS, platform: 'ios' });
   const { lane } = await up(w.deps(over), { ...OPTIONS, platform: 'android' });
   const serial = () => screen(w, lane.id, 'android').row.device?.serial ?? '';
   const first = `android ${serial()} ${serial()}`;
   assert.deepEqual(lines(w, 'told.log'), [first]);
+  assert.equal((await call(w, 'restart', ['api'], over)).code, 0);
+  assert.match(lines(w, 'api.log').at(-1) ?? '', /^ none - name the phone with .* none - name the Android phone with /);
   await parkIdle(w, lane.id);
   const woken = await call(w, 'exec', ['--', 'true'], over);
   assert.equal(woken.code, 0, woken.said);

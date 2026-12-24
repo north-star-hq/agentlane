@@ -14,6 +14,8 @@ export interface AdbTools {
   readonly serial: string;
   bootCompleted(): Promise<boolean>;
   appInstalled(pkg: string): Promise<boolean>;
+  /** The same, thrown when the emulator doesn't answer, which `appInstalled` takes for a missing app. */
+  hasPackage(pkg: string): Promise<boolean>;
   appRunning(pkg: string): Promise<boolean>;
   installedApk(pkg: string): Promise<string[]>;
   /** Whether the installed package is DEBUGGABLE; undefined when dumpsys lists no flags. */
@@ -119,6 +121,9 @@ export function createAdbTools(serial: string, options: { adb: string; exec?: Ex
     },
     async appInstalled(pkg) {
       return (await tools.installedApk(pkg)).length > 0;
+    },
+    async hasPackage(pkg) {
+      return (await shell(['pm', 'list', 'packages', pkg])).split(/\r?\n/).includes(`package:${pkg}`);
     },
     async appRunning(pkg) {
       const result = await exec(options.adb, ['-s', serial, 'shell', deviceCommand(['pidof', pkg])]);

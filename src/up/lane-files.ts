@@ -14,6 +14,7 @@ import { LAST_CALL_FILE, lanesRoot } from '../registry/paths.ts';
 import { notedTie, type LaneScreen } from '../registry/screens.ts';
 import type { ServiceSystem } from '../services/system.ts';
 import { HISTORY_KEEP_MS } from '../registry/registry.ts';
+import type { Phone } from './phone-type.ts';
 
 export { isEnding, noteEnding } from '../registry/ending.ts';
 
@@ -87,28 +88,22 @@ export interface UpRecord {
   app?: string;
   /** `app` as `up` installed it, and the device it installed it on, so exec can tell a build made there since. */
   appStamp?: AppStamp;
-  /** The state of the worktree a build hook without a build cache made `app` from; absent for any other app. */
-  appFrom?: string;
+  /** When the build hook ran that made `app` in a project without a build cache; absent for any other app. */
+  built?: BuildTime;
   /** The file `up` last installed the app from when it then found no `bundleId` on the lane's device; `app` is then absent. */
   appNotFound?: { file: string; bundleId: string };
   /** The device type `--device-type` named for the lane's own phone, which it has again each time it comes back. */
   deviceType?: string;
-  /** Set for a phone added while the lane had another for the same app and platform. */
-  apart?: Apart;
+  /**
+   * The platforms whose phone or browser here was added beside another for the same app, for a second user: `up` leaves the
+   * signin hook, which most projects write for one test user, out there until `--signin` asks for it.
+   */
+  startsSignedOut?: ProjectPlatform[];
+  /** Set once `--signin` had the hook run on such a phone, which each `up` then does. A browser keeps the sign-in it got. */
+  hookSignsIn?: boolean;
   /** The platforms whose last `up` has not ended ready. Absent from a record an older version wrote. */
   unready?: Unready[];
   updatedAt: number;
-}
-
-/** What sets a further phone for the same app apart from the lane's others: its app has data of its own. */
-export interface Apart {
-  /** Whether `up` leaves the signin hook out here, until `--signin` asks for it. */
-  signedOut: boolean;
-  /**
-   * The device whose app data is this phone's own since `up` cleared it, and how often the pool had handed that device out
-   * by then; absent until it has.
-   */
-  data?: { device: string; hands: number };
 }
 
 /**
@@ -133,11 +128,8 @@ export interface OnRecord extends Omit<UpRecord, 'unwritten' | 'configs' | 'plat
   platform: ProjectPlatform;
   /** Which app of the project's `apps` runs there; null for the project's one app. */
   appName: string | null;
-  /**
-   * Set for one that was added beside another with the same app, for a second user: the signin hook, which most projects
-   * write for one test user, runs on it only when `up` is asked to.
-   */
-  startsSignedOut?: boolean;
+  /** The phone it had last; absent for a browser. */
+  phone?: Phone;
 }
 
 function sameProcess(a: ProcessIdentity, b: ProcessIdentity): boolean {
@@ -216,6 +208,11 @@ export interface AppStamp extends FileStamp {
   device: string;
   /** The app the file is a build of. Absent from a stamp an older version wrote. */
   bundleId?: string;
+}
+
+export interface BuildTime {
+  began: number;
+  ended: number;
 }
 
 export function sameStamp(a: AppStamp, b: AppStamp): boolean {
@@ -503,11 +500,16 @@ export function withoutPhone(record: UpRecord): UpRecord {
   delete next.installed;
   delete next.app;
   delete next.appStamp;
-  delete next.appFrom;
+  delete next.built;
   delete next.appNotFound;
   delete next.deviceType;
-  delete next.apart;
+  delete next.hookSignsIn;
   return next;
+}
+
+/** Whether what `up` brought up here for `platform` was added for a second user, and so starts signed out. */
+export function startsSignedOut(record: Pick<UpRecord, 'startsSignedOut'> | null, platform: ProjectPlatform): boolean {
+  return record?.startsSignedOut?.includes(platform) ?? false;
 }
 
 /** The ids of the lane folders in the state folder, of lanes running and ended. */

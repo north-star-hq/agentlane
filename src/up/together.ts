@@ -2,14 +2,16 @@ import fs from 'node:fs';
 import { findProjectConfig, type ProjectPlatform } from '../project/config.ts';
 import { TOOL } from '../name.ts';
 import { oneUp } from '../printed.ts';
+import { WEB_PLATFORM } from '../project/schema.ts';
 import { resolveOwner, type Owner } from '../registry/owner.ts';
 import { databasePath, stateDir } from '../registry/paths.ts';
-import { readLane, Registry } from '../registry/registry.ts';
+import { Registry } from '../registry/registry.ts';
 import type { LaneScreen } from '../registry/screens.ts';
 import { recordCall } from '../registry/touch.ts';
 import { resolveFolder } from '../registry-cli.ts';
 import { aimUp } from './aim.ts';
 import type { EnvDeps } from './deps.ts';
+import { refuseTypeForSeveral, withType } from './phone-type.ts';
 import { setupTurns, sideBySide } from './turns.ts';
 import { failedOn, locateConfig, releaseLeft, up, type UpOptions, type UpResult } from './up.ts';
 import { enterLane, type LaneWaker } from './wake.ts';
@@ -57,21 +59,14 @@ async function onRegistry<T>(
  */
 function wakerFor(deps: EnvDeps, names: readonly string[]): LaneWaker {
   return async (lane, park, say) => {
-    const state = stateDir(deps.env);
-    const { device } = park.restarts;
     let stays = false;
-    const stuck = () => device !== null && names.includes(device.platform) && !readLane(state, lane)?.device;
     const own = async (placed: () => void) => {
-      const { failed } = await bringBackOwn(deps, lane, park, say, {
-        asked: names,
-        placed: () => {
-          if (!stuck()) placed();
-        },
-      });
-      const failure = device === null ? undefined : failed.get(device.platform);
-      if (failure === undefined || !stuck()) return;
-      stays = true;
-      throw asError(failure);
+      try {
+        await bringBackOwn(deps, lane, park, say, { asked: names, placed });
+      } catch (error) {
+        stays = true;
+        throw error;
+      }
     };
     const beside = async () => {
       if (!stays) await bringBackBeside(deps, lane, say, { asked: names });
@@ -127,11 +122,23 @@ export async function upTogether<T>(
   const start = options.worktree ?? deps.cwd;
   const known = findProjectConfig(start) !== null;
   let found: Found = { held: true, failure: null };
+  const { deviceType: asked } = options;
+  const refuseType = (platformOf: (target: UpTarget) => ProjectPlatform | undefined) => {
+    if (asked === undefined) return;
+    const named = targets.map(target => ({ platform: platformOf(target), options: optionsOf(target) }));
+    refuseTypeForSeveral(asked, named);
+  };
+  refuseType(({ platform }) => platform);
   if (known) {
     const located = locateConfig(start);
     const names = targets.flatMap(({ on, platform }) => on ?? platform ?? []);
     found = await wakeLane(deps, start, names, screens => {
-      for (const target of targets) aimUp(located, target, screens);
+      const aims = new Map(targets.map(target => [target, aimUp(located, target, screens)]));
+      refuseType(target => aims.get(target)?.config.platform);
+      for (const aim of asked === undefined ? [] : aims.values()) {
+        const { platform } = aim.config;
+        withType(aim, platform === WEB_PLATFORM ? undefined : deps.devices[platform], { asked });
+      }
     });
   }
   const { held, failure } = found;
