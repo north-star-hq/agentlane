@@ -19,11 +19,11 @@ import { failures, OPTIONS, parkIdle, registry, world, type World } from '../sup
 const FIXTURE = path.join(import.meta.dirname, '..', 'fixtures', 'signin-site');
 
 /** The fixture site, whose signin hook signs in a user named after the browser it runs for, and notes that it ran. */
-function shop(w: World, driver: BrowserDriverName, hooks = true): void {
+function shop(w: World, driver: BrowserDriverName, { hooks = true, start = 'exec node site.ts' } = {}): void {
   for (const file of ['site.ts', 'signin.ts']) fs.copyFileSync(path.join(FIXTURE, file), path.join(w.project, file));
   w.write({
     web: { service: 'site', browser: { driver } },
-    services: { site: { type: 'web', start: 'exec node site.ts', ready: { kind: 'http', path: '/health' }, timeoutSeconds: 10 } },
+    services: { site: { type: 'web', start, ready: { kind: 'http', path: '/health' }, timeoutSeconds: 10 } },
     hooks: hooks
       ? {
           signin:
@@ -158,7 +158,13 @@ for (const driver of ['playwright', 'agent-browser'] as const) {
 
     await parkIdle(w, lane.id);
     assert.equal(w.browser.sessions.size, 0);
-    assert.equal(fs.statSync(browser(w, lane.id, 'seller').paths.keptLogin).mode & 0o777, 0o600);
+    const { profile, keptLogin, hookLogin } = browser(w, lane.id, 'seller').paths;
+    assert.equal(fs.statSync(keptLogin).mode & 0o777, 0o600);
+    assert.deepEqual(
+      [path.dirname(keptLogin), path.dirname(hookLogin)],
+      [profile, profile],
+      'a sign-in outside the profile outlives a lane that agentlane 0.8.0 ends',
+    );
     w.browser.calls.length = 0;
     const woken = await call(w, 'exec', ['--', 'true']);
     assert.equal(woken.code, 0, woken.said);
@@ -218,6 +224,21 @@ function otherConfig(w: World): string {
   fs.writeFileSync(path.join(dir, '.playwright', 'cli.config.json'), JSON.stringify({ browser: { launchOptions } }));
   return dir;
 }
+
+test('a second browser stays one for a second user when its first up failed and the first browser was given back since', async t => {
+  const w = world(t);
+  shop(w, 'playwright', { start: '[ ! -e broken ] && exec node site.ts' });
+  const { lane } = await up(w.deps(), OPTIONS);
+  fs.writeFileSync(path.join(w.project, 'broken'), '');
+  process.kill(-(w.processes()[0]?.pid ?? 0), 'SIGKILL');
+  assert.notEqual((await call(w, 'up', ['--platform', 'web', '--on', 'seller'])).code, 0);
+  fs.rmSync(path.join(w.project, 'broken'));
+  assert.equal((await registry(w, 'release', ['--on', 'web'])).code, 0);
+  const seller = await call(w, 'up', ['--on', 'seller']);
+  assert.equal(seller.code, 0, seller.said);
+  assert.match(seller.said, /seller was started again and may be signed out/);
+  assert.deepEqual([signins(w, lane.id), open(w, lane.id, 'seller').cookies], [['web'], []]);
+});
 
 test("up opens the lane's browser when it is closed and another Playwright session is open, and leaves that one as it is", async t => {
   const w = world(t);
@@ -279,7 +300,7 @@ test("with two websites the first browser of each is signed in by the hook, and 
 
 test('--signin is refused, and nothing is claimed, in a project without a signin hook', async t => {
   const w = world(t);
-  shop(w, 'playwright', false);
+  shop(w, 'playwright', { hooks: false });
   const refused = await call(w, 'up', ['--platform', 'web', '--on', 'seller', '--signin']);
   assert.equal(refused.code, 2, refused.said);
   assert.match(refused.said, /has no signin hook for seller to run; nothing was changed/);

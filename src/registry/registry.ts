@@ -52,6 +52,8 @@ import {
 } from './owner.ts';
 import type { OwnerGone } from './owner-checks.ts';
 import { dropCheck, noteChecked, noteGone, readCheck, RETURN_WINDOW_MS, startReap, stopReap } from './owner-checks.ts';
+import type { DataOn } from './hands.ts';
+import { dataHolder, dataOn, leaveData, takeData } from './hands.ts';
 import type { LaneHold } from './holds.ts';
 import { dropHold, readHold, writeHold } from './holds.ts';
 import type { LanePark, ParkRestarts } from './parks.ts';
@@ -88,6 +90,7 @@ import {
   leftRows,
   notedTie,
   noteTie,
+  phoneName,
   screensOf,
   sharedName,
   tieFrom,
@@ -380,7 +383,7 @@ interface BorrowPlan {
 type BorrowStep = BorrowPlan | GivenUp | { kind: 'leased'; leases: DeviceLease[] };
 
 type AttemptResult =
-  | { kind: 'done'; lane: Lane; created: boolean }
+  | { kind: 'done'; lane: Lane; created: boolean; /** Whether it got a device it did not have. */ given: boolean }
   | Creation
   | { kind: 'leased'; leases: DeviceLease[] }
   | GivenUp
@@ -432,6 +435,9 @@ export interface Kept {
   replaced: LaneHold | null;
   park: LanePark | null;
 }
+
+/** How a phone takes a free pool device: `freely`, as the `last` that is to be had, or `never`, as one that isn't for it. */
+type Taking = 'freely' | 'last' | 'never';
 
 export type WakeStart =
   { kind: 'awake' } | { kind: 'busy'; park: LanePark; worktree: string } | { kind: 'taken'; park: LanePark };
@@ -1263,6 +1269,9 @@ export class Registry {
             const boots = request.boot === true || held.platform === 'android';
             const work = held.platform === request.device.platform ? request.device : {};
             await this.ready(held, work, boots, result.lane, result.created, caller, me, keeper, progress);
+            if (result.given && request.device.settlesData !== true && this.dataOn(result.lane.id).of === "another's") {
+              this.takeData(result.lane, null);
+            }
           }
           const { notes, found, replacedDriver } = progress;
           const outcome = { lane: result.lane, created: result.created, notes, found, replacedDriver };
@@ -1785,6 +1794,7 @@ export class Registry {
         spec,
         strict,
         request.device?.prefer,
+        this.takingFor(seat ? text(seat.lane, 'id') : existingId, existingId, request.device?.clears === true),
         backend,
         listed,
         verdicts.table,
@@ -1889,7 +1899,7 @@ export class Registry {
     this.step('claim:inserted');
     const lane = loadLane(db, laneId);
     if (!lane) throw new Error(`lane ${laneId} vanished inside its own transaction`);
-    return { kind: 'done', lane, created: existingId === null };
+    return { kind: 'done', lane, created: existingId === null, given: deviceName !== null };
   }
 
   /** Where the registry keeps what `place` asks for, once the lane is found up and nothing else has the name. */
@@ -2486,6 +2496,7 @@ export class Registry {
     spec: DeviceSpec,
     strict: boolean,
     prefer: string | undefined,
+    taking: (device: Row) => Taking,
     backend: DeviceBackend,
     listed: Map<string, BackendDevice>,
     running: Verdicts['table'],
@@ -2548,7 +2559,11 @@ export class Registry {
     if (!queues && ahead > 0 && leaves < ahead * Math.max(...Object.values(DEVICE_MEMORY_MB))) return wait(ahead);
     if (fits > 0) {
       const matches = (r: Row) => text(r, 'device_type') === spec.deviceType && text(r, 'runtime') === spec.runtime;
-      const match = free.find(r => matches(r) && text(r, 'name') === prefer) ?? free.find(matches);
+      const freely = free.filter(r => taking(r) === 'freely');
+      const match =
+        freely.find(r => matches(r) && text(r, 'name') === prefer) ??
+        freely.find(matches) ??
+        (room === 0 ? free.find(r => matches(r) && taking(r) === 'last') : undefined);
       if (match) {
         const givenUp = makeWay(room);
         if (givenUp) return givenUp;
@@ -2557,8 +2572,9 @@ export class Registry {
       }
       const score = (r: Row) =>
         (text(r, 'device_type') === spec.deviceType ? 2 : 0) + (text(r, 'runtime') === spec.runtime ? 1 : 0);
-      const spare = [...free].sort((a, b) => score(b) - score(a))[0];
-      if (spare && room === 0 && !strict) {
+      const nearest = (rows: readonly Row[]) => [...rows].sort((a, b) => score(b) - score(a))[0];
+      const spare = nearest(freely) ?? nearest(free);
+      if (spare && room === 0 && !strict && freely.includes(spare)) {
         const givenUp = makeWay(room);
         if (givenUp) return givenUp;
         this.dropReservation(me, taken);
@@ -2588,6 +2604,24 @@ export class Registry {
       }
     }
     return wait(0);
+  }
+
+  /**
+   * How a phone of lane `laneId`, on row `rowId` or null for one it hasn't got yet, takes a free pool device. What another
+   * phone of the lane comes back to is left for that one, and so is what it left its data on, unless the caller `clears` it.
+   */
+  private takingFor(laneId: string | null, rowId: string | null, clears: boolean): (device: Row) => Taking {
+    if (laneId === null) return () => 'freely';
+    const db = this.store.db;
+    const away = screensOf(db, laneId).filter(s => s.state === 'put away' && s.row.id !== rowId);
+    const awaited = new Set(away.map(phoneName));
+    return device => {
+      if (awaited.has(text(device, 'name'))) return clears ? 'last' : 'never';
+      const holder = clears ? null : dataHolder(db, text(device, 'device_id'));
+      if (holder === null || holder.row === rowId) return 'freely';
+      const lane = (tieOf(db, holder.row) ?? notedTie(this.dir, holder.row))?.lane ?? holder.row;
+      return lane === laneId ? 'never' : 'freely';
+    };
   }
 
   private reserve(
@@ -3403,6 +3437,7 @@ export class Registry {
     const db = this.store.db;
     const park = readPark(db, id);
     if (park) writePark(db, id, { ...park, restarts: { ...park.restarts, device: null, app: null } });
+    leaveData(db, id);
     const console = db.prepare('SELECT port FROM ports WHERE claim_id = ? AND service = ?').get(id, EMULATOR_SERVICE);
     db.prepare('DELETE FROM ports WHERE claim_id = ? AND service = ?').run(id, EMULATOR_SERVICE);
     const device = db.prepare('SELECT * FROM devices WHERE claim_id = ?').get(id);
@@ -3766,17 +3801,20 @@ export class Registry {
     });
   }
 
-  /** How the lane is parked, or being parked or woken, and what its next call restarts; null while it is awake. */
-  /**
-   * How often the pool has handed out the device `id`, to a lane or to a run that borrowed it, whichever version of
-   * agentlane did. The number a lane reads while it holds the device grows by one when that lane parks and gets the same
-   * device back, and by more when another had it meanwhile.
-   */
-  handsOf(id: string): number {
-    const row = this.store.db.prepare('SELECT hands FROM device_hands WHERE device_id = ?').get(id);
-    return row ? int(row, 'hands') : 0;
+  /** Whose app data is on `device`, or else on the one row `id` holds, whichever version of agentlane handed it out. */
+  dataOn(id: string, device?: string): DataOn {
+    return dataOn(this.store.db, id, device);
   }
 
+  /** Records that the data of `app` on the device of row `ref`, or of every app for null, is the row's own from now on. */
+  takeData(ref: LaneRef, app: string | null): void {
+    this.store.write(() => {
+      this.requireLane(ref);
+      takeData(this.store.db, ref.id, app);
+    });
+  }
+
+  /** How the lane is parked, or being parked or woken, and what its next call restarts; null while it is awake. */
   parkOf(id: string): LanePark | null {
     return readPark(this.store.db, id);
   }

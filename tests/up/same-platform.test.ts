@@ -81,9 +81,16 @@ test('a small iPhone beside a large one keeps its size, whatever the config asks
   const none = await call(w, ['up', '--platform', 'ios', '--on', 'small', '--device-type', 'iPhone 3']);
   assert.equal(none.code, 2, none.said);
   assert.match(none.said, /iPhone 17 Pro, .*iPhone SE \(3rd generation\)/, 'the refusal does not name the types there are');
-  const both = await call(w, ['up', '--platform', 'ios,android', '--device-type', SMALL]);
-  assert.equal(both.code, 2, both.said);
-  assert.deepEqual(Object.keys(await phones(w)), ['ios']);
+  for (const args of [
+    ['--platform', 'ios,android', '--device-type', SMALL],
+    ['--on', 'ios,android', '--device-type', 'pixel_8'],
+    ['--platform', 'ios', '--on', 'ios,small', '--device-type', SMALL],
+  ]) {
+    const both = await call(w, ['up', ...args]);
+    assert.equal(both.code, 2, both.said);
+    assert.match(both.said, /nothing was changed/);
+    assert.deepEqual(Object.keys(await phones(w)), ['ios'], args.join(' '));
+  }
 
   const added = await ok(w, 'up', '--platform', 'ios', '--on', 'small', '--device-type', SMALL);
   assert.match(added, /small: claim: added to lane .*iPhone SE \(3rd generation\)/);
@@ -101,9 +108,17 @@ test('a small iPhone beside a large one keeps its size, whatever the config asks
   const unnamed = await call(w, ['up', '--platform', 'ios', '--device-type', SMALL]);
   assert.equal(unnamed.code, 2, 'the first phone was handed out as another type');
 
+  const sims = w.deps().devices.ios as FakeDevices;
+  sims.delete((await phones(w)).small?.row.device?.id ?? '');
+  sims.failCreate = true;
+  assert.equal((await call(w, ['up', '--on', 'small'])).code, 1);
+  sims.failCreate = false;
+  await ok(w, 'up', '--on', 'small');
+  assert.equal(await type('small'), SMALL, 'the name lost its type while its phone could not be made');
+
   const small = (await phones(w)).small?.row.device?.id ?? '';
   await parkIdle(w, await lane(w));
-  (w.deps().devices.ios as FakeDevices).delete(small);
+  sims.delete(small);
   const other = { owner: process.ppid };
   w.write({ ...PROJECT, app: { ...PROJECT.app, device: { type: 'iPhone Air', strict: true } } });
   assert.equal((await call(w, ['up'], other)).code, 0);
@@ -222,6 +237,193 @@ test('of two phones added at once, one is signed in, and each comes back from a 
   assert.equal(signedIn(w, second)[0], 'seller');
 });
 
+/** Has another session's lane take the free phone the pool gives first, and returns that phone's id and what ends the lane. */
+async function elsewhere(w: World): Promise<{ udid: string; end: () => Promise<void> }> {
+  const mine = await lane(w);
+  const { code, said } = await call(w, ['up'], { owner: process.ppid });
+  assert.equal(code, 0, said);
+  const their = readRegistryStatus({ dir: w.state, processes: systemProcesses }).lanes.find(l => l.id !== mine && l.device);
+  assert.ok(their?.device);
+  const end = async () => {
+    assert.equal((await registry(w, 'release', ['--lane', their.id, '--force'])).code, 0);
+  };
+  return { udid: their.device.id, end };
+}
+
+test("no phone of a lane, the first one included, comes back signed in as another of the lane's people, and one that lost its sign-in says so", async t => {
+  const w = world(t);
+  w.write(PROJECT);
+  await ok(w, 'up');
+  await ok(w, 'up', '--platform', 'ios', '--on', 'seller');
+  const id = async (name: string) => (await phones(w))[name]?.row.device?.id ?? '';
+  const [buyers, sellers] = [await id('ios'), await id('seller')];
+  signInByHand(w, buyers, 'buyer');
+  signInByHand(w, sellers, 'seller');
+
+  await parkIdle(w, await lane(w));
+  const theirs = await elsewhere(w);
+  assert.equal(theirs.udid, buyers, "the test needs the first phone's simulator taken");
+  const woken = await ok(w, 'exec', '--', 'true');
+  assert.deepEqual([await id('seller'), ...signedIn(w, sellers)], [sellers, 'seller', 'seller', 'seller']);
+  assert.deepEqual(signedIn(w, await id('ios')), [undefined]);
+  assert.match(woken, /ios came back without the data its app had, .*; the signin hook has signed it in again/);
+  assert.doesNotMatch(woken, /seller came back without/);
+
+  (w.deps().devices.ios as FakeDevices).delete(sellers);
+  assert.match(await ok(w, 'up', '--on', 'seller'), /seller came back without the data its app had/);
+});
+
+test("with the pool full, a phone comes back in its own size or stays put away, and never on the simulator of the lane's other phone", async t => {
+  const w = world(t);
+  w.write(PROJECT);
+  await ok(w, 'up');
+  await ok(w, 'up', '--platform', 'ios', '--on', 'small', '--device-type', SMALL);
+  settings(w, { poolSize: 2 });
+  signInByHand(w, (await phones(w)).small?.row.device?.id ?? '', 'seller');
+  await parkIdle(w, await lane(w));
+  const theirs = await elsewhere(w);
+  const types = async () => Object.values(await phones(w)).map(p => p.row.device?.deviceTypeName);
+  const woken = await ok(w, 'exec', '--', 'true');
+  assert.deepEqual(await types(), ['iPhone 17', undefined], woken);
+  assert.deepEqual(signedIn(w, (await phones(w)).ios?.row.device?.id ?? ''), [undefined]);
+  assert.match(woken, /came back without small, which stays put away/);
+
+  await theirs.end();
+  const back = await ok(w, 'up', '--on', 'small');
+  assert.deepEqual(await types(), ['iPhone 17', SMALL]);
+  assert.match(back, /small came back without the data its app had/);
+});
+
+test('a phone nobody else had keeps its sign-in: over a wake that failed halfway, and one used by hand before the lane had two', async t => {
+  const w = world(t);
+  w.write(PROJECT);
+  assert.equal((await registry(w, 'claim')).code, 0);
+  const id = async (name: string) => (await phones(w))[name]?.row.device?.id ?? '';
+  const ios = await id('ios');
+  await w.sim.device(ios);
+  w.sim.get(ios).info.state = 'Booted';
+  w.sim.install(BUNDLE, ios);
+  signInByHand(w, ios, 'buyer');
+  await ok(w, 'up', '--platform', 'ios', '--on', 'seller');
+  await ok(w, 'up', '--platform', 'ios', '--on', 'ios');
+  assert.deepEqual(signedIn(w, ios), ['buyer', 'buyer', 'buyer']);
+
+  const seller = await id('seller');
+  signInByHand(w, seller, 'seller');
+  const off = () => {
+    for (const phone of w.sim.devices.values()) phone.info.state = 'Shutdown';
+  };
+  await parkIdle(w, await lane(w));
+  off();
+  const boot = w.sim.boot.bind(w.sim);
+  w.sim.boot = udid => (udid === seller ? Promise.reject(new Error('it did not boot')) : boot(udid));
+  assert.match(await ok(w, 'exec', '--', 'true'), /came back without seller, which stays put away: it did not boot/);
+  w.sim.boot = boot;
+  await parkIdle(w, await lane(w));
+  off();
+  assert.doesNotMatch(await ok(w, 'exec', '--', 'true'), /came back without/);
+  assert.deepEqual([await id('seller'), ...signedIn(w, seller)], [seller, 'seller', 'seller', 'seller']);
+});
+
+test("a phone claimed by hand comes back without the data of the lane's other phone too, and says what it lost", async t => {
+  const w = world(t);
+  w.write(PROJECT);
+  assert.equal((await registry(w, 'claim')).code, 0);
+  await ok(w, 'up', '--platform', 'ios', '--on', 'seller');
+  const id = async (name: string) => (await phones(w))[name]?.row.device?.id ?? '';
+  const [ios, seller] = [await id('ios'), await id('seller')];
+  signInByHand(w, seller, 'seller');
+  await parkIdle(w, await lane(w));
+  assert.doesNotMatch(await ok(w, 'exec', '--', 'true'), /came back without/);
+  await parkIdle(w, await lane(w));
+  assert.equal((await elsewhere(w)).udid, ios);
+  assert.match(await ok(w, 'exec', '--', 'true'), /ios came back without what was on it/);
+  assert.equal([ios, seller].includes(await id('ios')), false);
+  assert.deepEqual([await id('seller'), signedIn(w, seller)[0]], [seller, 'seller']);
+});
+
+test('clearing a phone leaves it alone once it was given back, and no failed look at it counts as an app that is not there', async t => {
+  const w = world(t);
+  w.write({ ...PROJECT, app: { ...PROJECT.app, android: { ...PROJECT.app.android, bundleId: BUNDLE } } });
+  await ok(w, 'up', '--platform', 'ios');
+  const look = w.sim.appContainer.bind(w.sim);
+  const mine = async () => (await phones(w)).small?.row.device?.id;
+  const given: { theirs?: string } = {};
+  w.sim.appContainer = async (udid, bundleId) => {
+    if (given.theirs === undefined && udid === (await mine())) {
+      given.theirs = udid;
+      assert.equal((await registry(w, 'release', ['--on', 'small'])).code, 0);
+      assert.equal((await elsewhere(w)).udid, udid, 'the test needs the other lane on the same simulator');
+      signInByHand(w, udid, 'theirs');
+    }
+    return look(udid, bundleId);
+  };
+  assert.notEqual((await call(w, ['up', '--platform', 'ios', '--on', 'small'])).code, 0);
+  assert.deepEqual(signedIn(w, given.theirs ?? ''), ['theirs', 'theirs', 'theirs'], "another lane's app was cleared");
+
+  await ok(w, 'up', '--platform', 'ios', '--on', 'seller');
+  const used = (await phones(w)).seller?.row.device?.id ?? '';
+  signInByHand(w, used, 'seller');
+  assert.equal((await registry(w, 'release', ['--on', 'seller'])).code, 0);
+  let looks = 0;
+  w.sim.appContainer = (udid, bundleId) => (looks++ === 0 ? Promise.resolve(undefined) : look(udid, bundleId));
+  await ok(w, 'up', '--platform', 'ios', '--on', 'next');
+  assert.equal((await phones(w)).next?.row.device?.id, used);
+  assert.deepEqual(signedIn(w, used), [undefined]);
+
+  await ok(w, 'up', '--platform', 'android');
+  await ok(w, 'up', '--platform', 'android', '--on', 'one');
+  const serial = (await phones(w)).one?.row.device?.serial ?? '';
+  const adb = w.emulators.get(serial);
+  assert.ok(adb);
+  adb.data.set(BUNDLE, new Map([['session', 'seller']]));
+  assert.equal((await registry(w, 'release', ['--on', 'one'])).code, 0);
+  adb.failing.set('pm', new Error('the emulator does not answer'));
+  await call(w, ['up', '--platform', 'android', '--on', 'two']).catch(() => undefined);
+  adb.failing.clear();
+  await ok(w, 'up', '--platform', 'android', '--on', 'two');
+  assert.equal((await phones(w)).two?.row.device?.serial, serial);
+  assert.equal(adb.data.get(BUNDLE)?.get('session'), undefined, 'up took a signed-in emulator for a clean one');
+});
+
+test('a phone added beside another for the same app starts signed out, whoever signed the other in and whether the first is still there', async t => {
+  const w = world(t);
+  w.write(PROJECT);
+  await ok(w, 'up');
+  await ok(w, 'up', '--platform', 'ios', '--on', 'small');
+  assert.equal((await registry(w, 'release', ['--on', 'ios'])).code, 0);
+  assert.match(await ok(w, 'up', '--platform', 'ios', '--on', 'large'), /large is signed out/);
+  assert.equal((await registry(w, 'release', ['--on', 'small'])).code, 0);
+  assert.match(await ok(w, 'up', '--on', 'large'), /large kept the data its app had, and the signin hook did not run/);
+  assert.equal(ran(w, 'signin').length, 1, 'the hook signed a second user in as the first');
+});
+
+test('what a phone that was given back had on it is on no phone the lane gets after it', async t => {
+  const w = world(t);
+  w.write(PROJECT);
+  const id = async (name: string) => (await phones(w))[name]?.row.device?.id ?? '';
+  assert.equal((await registry(w, 'claim')).code, 0);
+  const first = await id('ios');
+  await w.sim.device(first);
+  w.sim.get(first).info.state = 'Booted';
+  w.sim.install(BUNDLE, first);
+  signInByHand(w, first, 'buyer');
+  assert.equal((await registry(w, 'release', ['--on', 'ios'])).code, 0);
+  await ok(w, 'up', '--platform', 'ios', '--on', 'seller');
+  assert.deepEqual(signedIn(w, await id('seller')), [undefined]);
+  signInByHand(w, await id('seller'), 'seller');
+  for (const name of ['buyer', 'buyer']) {
+    await ok(w, 'up', '--platform', 'ios', '--on', name);
+    assert.deepEqual(signedIn(w, await id(name)), [undefined]);
+    signInByHand(w, await id(name), 'buyer');
+    assert.equal((await registry(w, 'release', ['--on', name])).code, 0);
+  }
+  assert.deepEqual(signedIn(w, await id('seller')), ['seller', 'seller', 'seller']);
+  assert.equal((await registry(w, 'release', ['--on', 'seller'])).code, 0);
+  await ok(w, 'up', '--platform', 'ios');
+  assert.deepEqual(signedIn(w, await id('ios')), [undefined]);
+});
+
 test('one build serves both phones, also without a build cache, until the code it is made from changes', async t => {
   const w = world(t);
   const gate = path.join(w.root, 'gate');
@@ -280,10 +482,12 @@ test('two emulators have a serial and ports of their own, also once one of them 
   assert.deepEqual(first.calls.slice(calls), [], "the first phone was touched by the other's up");
   await ok(w, 'doctor');
 
-  const wrong = await call(w, ['up', '--platform', 'android', '--on', 'big', '--device-type', 'pixel_99']);
-  assert.equal(wrong.code, 2, wrong.said);
-  assert.match(wrong.said, /medium_tablet, pixel_8, small_phone/);
-  assert.equal(avds.all().length, 2);
+  for (const type of ['pixel_99', 'com.apple.CoreSimulator.SimDeviceType.iPhone-17']) {
+    const wrong = await call(w, ['up', '--platform', 'android', '--on', 'big', '--device-type', type]);
+    assert.equal(wrong.code, 2, wrong.said);
+    assert.match(wrong.said, /medium_tablet, pixel_8, small_phone/);
+    assert.equal(avds.all().length, 2);
+  }
 
   await ok(w, 'up', '--platform', 'ios');
   await ok(w, 'up', '--platform', 'ios', '--on', 'se', '--device-type', SMALL);
