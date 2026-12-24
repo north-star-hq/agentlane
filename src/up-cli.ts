@@ -550,30 +550,40 @@ function checkedTogether(view: LaneView, all: readonly Checked[], ups: readonly 
 }
 
 /**
+ * Whether `doctor` tells of `one` that its last `up` failed. In a lane that has more than its own phone and browser it also
+ * does of one it can't look at, as while the lane is parked, whose `up` ended not ready, and of the lane's own phone when a
+ * parked lane had no room for it. One beside it that had none is only put away.
+ */
+function failedLast({ stateDir: state, screens }: LaneView, one: Checked, { system, park }: AsOfNow): boolean {
+  const known = readRowRecord(laneDir(state, one.row));
+  const ended = known && endOfLastUp(known, one.platform, system);
+  if (ended === 'failed') return true;
+  if (screens.every(s => s.own)) return false;
+  const away = one.away === true;
+  return (ended === 'not ready' && (away || park !== null)) || (ended === 'refused' && !away && park !== null);
+}
+
+/** What `doctor` goes by of how things are now: the processes that run, and how the lane is parked. */
+type AsOfNow = Pick<EnvDeps, 'system'> & { park: ParkStatus | null };
+
+/**
  * What `doctor` looks at in the lane: all its phones and browsers with everything the lane runs, or with `asked` the phone
- * or browser of that name or platform alone, with what it needs. One whose last `up` failed is told as such, and one it can't
- * look at, as while the lane is parked, also when that ended not ready. One that was put away and got no room since is only
- * away, but without room for its own phone a parked lane doesn't come back.
+ * or browser of that name or platform alone, with what it needs.
  */
 function lookedAt(
   located: PlatformConfig,
   asked: { on: string | undefined; platform: ProjectPlatform | undefined },
   view: LaneView | null,
   record: UpRecord | null,
-  { system, park }: Pick<EnvDeps, 'system'> & { park: ParkStatus | null },
+  now: AsOfNow,
 ): Looked {
   const { on, platform } = asked;
   if (!view) return withoutRecord(located, platform, null);
   const { stateDir: state, screens, lane } = view;
   const names = screens.map(s => s.name);
-  const all = (record || screens.some(s => !s.own) ? laneChecked(view, record) : []).map(one => {
-    const known = readRowRecord(laneDir(state, one.row));
-    const ended = known && endOfLastUp(known, one.platform, system);
-    const away = one.away === true;
-    const failed =
-      ended === 'failed' || (ended === 'not ready' && (away || park !== null)) || (ended === 'refused' && !away && park !== null);
-    return failed ? { ...one, failed } : one;
-  });
+  const all = (record || screens.some(s => !s.own) ? laneChecked(view, record) : []).map(one =>
+    failedLast(view, one, now) ? { ...one, failed: true } : one,
+  );
   const name = on ?? platform;
   const found = name === undefined ? null : findScreen(screens, name);
   if (on !== undefined && found?.kind === 'none' && !all.some(c => c.name === on)) {
@@ -594,7 +604,7 @@ function lookedAt(
   if (platform !== undefined && platform !== WEB_PLATFORM && found?.kind === 'none' && phones.length > 0) {
     return { ...withoutRecord(located, platform, null), lacking: { asked: platform, has: phones.map(s => s.name) } };
   }
-  const ups = laneUps(state, record, screens, system);
+  const ups = laneUps(state, record, screens, now.system);
   const has = laneHas(lane, readLaneNeeds(state, lane.id), null, ups.length === 1 ? ups[0]?.name : undefined);
   const which = found?.kind === 'found' ? found.screen.name : name;
   const one = which === undefined ? null : all.find(c => c.name === which);
