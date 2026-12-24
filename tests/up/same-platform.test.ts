@@ -161,10 +161,10 @@ test('a second phone for the same app is signed in as nobody unasked, though its
   assert.equal(udid, smallId, 'the test needs the phone the buyer used');
   assert.deepEqual(signedIn(w, udid), [undefined], 'the second phone starts signed in as the person before');
   assert.equal(ran(w, 'signin').length, signins, 'the signin hook ran unasked');
-  assert.match(added, /small starts signed out: .*up --on small --signin/);
+  assert.match(added, /small is signed out, .*\n.*up --on small --signin/);
 
   signInByHand(w, udid, 'seller');
-  assert.match(await ok(w, 'up', '--on', 'small'), /small keeps the data its app had/);
+  assert.match(await ok(w, 'up', '--on', 'small'), /small kept the data its app had/);
   await parkIdle(w, await lane(w));
   assert.doesNotMatch(await ok(w, 'exec', '--', 'true'), /came back without/);
   assert.deepEqual([(await phones(w)).small?.row.device?.id, ...signedIn(w, udid)], [udid, 'seller', 'seller', 'seller']);
@@ -201,7 +201,7 @@ test('of two phones added at once, one is signed in, and each comes back from a 
   ]);
   for (const { code, said } of both) assert.equal(code, 0, said);
   assert.equal(ran(w, 'signin').length, 1, hooks(w).join('\n'));
-  assert.equal(both.filter(b => b.said.includes('starts signed out')).length, 1);
+  assert.equal(both.filter(b => b.said.includes(' is signed out')).length, 1);
   assert.equal((await registry(w, 'release')).code, 0);
 
   const other = { owner: process.ppid };

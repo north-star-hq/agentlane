@@ -54,7 +54,7 @@ import {
 import type { HookRun } from '../hooks/run.ts';
 import { runHook } from '../hooks/run.ts';
 import { CLI, CONFIG_FILE, TOOL } from '../name.ts';
-import { upAgain } from '../printed.ts';
+import { upAgain, upOptionsFor } from '../printed.ts';
 import { identityOf, type ProcessIdentity } from '../processes.ts';
 import type {
   HookName,
@@ -181,7 +181,7 @@ export interface UpOptions {
   on?: string | undefined;
   /** The type of phone to make, as `device types` names them; a name keeps its phone's type from then on. */
   deviceType?: string | undefined;
-  /** Whether to run the signin hook on a phone that would start signed out, as a second one for the same app does. */
+  /** Run the signin hook on a phone that starts signed out, which a second one for the same app does. */
   signin?: boolean | undefined;
   /**
    * False to bring up the project's data alone (`--no-app`): preflight, setup, the shared services the resources need,
@@ -208,13 +208,6 @@ export type BuildSummary =
   | { source: 'installed'; reason: 'no-build-hook' }
   | { source: 'build'; reason: 'no-cache-config' };
 
-export interface SignedOut {
-  /** Whether the app starts without any data, and so signed out; false where it kept what it had on this phone. */
-  fresh: boolean;
-  /** Whether the project has a signin hook that `--signin` would run. */
-  hook: boolean;
-}
-
 export interface UpResult {
   /** The lane as the phone or browser this brought up sees it. */
   lane: Lane;
@@ -235,8 +228,8 @@ export interface UpResult {
   steps: StepTime[];
   totalMs: number;
   doctor: DoctorReport;
-  /** Set when the signin hook did not run, because the lane has another phone for the same app: see `Apart`. */
-  signedOut?: SignedOut;
+  /** Of a phone the signin hook did not run on, as a second one for the same app: what its app starts with, and how to sign it in. */
+  signedOut?: string;
   /** What to do next while the project's setup isn't finished; null once it is, and while doctor fails. */
   next: Next | null;
 }
@@ -855,7 +848,7 @@ async function deviceSteps(
   approval: { changed: boolean } | null,
   setup: boolean,
   servers: () => Promise<void>,
-): Promise<{ build: BuildSummary; signedOut: SignedOut | null }> {
+): Promise<{ build: BuildSummary; signedOut: string | null }> {
   const { deps, target, registry, row, dir, first } = ctx;
   const udid = target.platform === 'ios' ? target.udid : target.serial;
   const booted = await booting;
@@ -984,7 +977,25 @@ async function deviceSteps(
     if (signs) await keepDeviceNetwork(ctx, wanted, 'the driver started');
     else await relaunchIfDropped('the driver started');
   }
-  return { build, signedOut: apart?.signedOut === true ? { fresh, hook: config.hooks.signin !== undefined } : null };
+  const signedOut = apart?.signedOut === true ? describeSignedOut(ctx, { fresh, waking: options.waking === true }) : null;
+  return { build, signedOut };
+}
+
+/** What the caller hears of a phone the signin hook did not run on, and how to have it run; null when that is as it was. */
+function describeSignedOut(ctx: DeviceCtx, { fresh, waking }: { fresh: boolean; waking: boolean }): string | null {
+  const name = ctx.env[ON_ENV] ?? '';
+  const hook = ctx.config.hooks.signin !== undefined;
+  if (!fresh && (waking || !hook)) return null;
+  const how = `${CLI} up ${upOptionsFor(name)} --signin`;
+  const state = waking
+    ? `${name} came back without the data its app had, any sign-in included, since another lane has used its device or it got another one`
+    : !fresh
+      ? `${name} kept the data its app had, and the signin hook did not run there`
+      : hook
+        ? `${name} is signed out, since the signin hook runs by itself only for an app's first phone on each platform, so that no two get its user`
+        : `${name} starts with no data in its app, as a phone nobody has used`;
+  if (!hook) return state;
+  return `${state}\n${fresh ? 'sign in there through the app, or ' : 'to '}run the hook for it, which sees ${ON_ENV}=${name}: ${how}`;
 }
 
 /**
@@ -1578,10 +1589,10 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     type = typed.asked;
   }
   const config = aim?.config ?? withoutApp(located);
-  if (options.signin === true && config.hooks.signin === undefined) {
+  if (options.signin && config.hooks.signin === undefined) {
     throw new UsageError(
-      `${config.file} has no signin hook for --signin to run; nothing was changed`,
-      `leave --signin out, and sign in by hand once the app is up`,
+      `${config.file} has no signin hook for ${aim?.name ?? 'this lane'} to run; nothing was changed`,
+      'leave --signin out and sign in through the app, or write the hook under hooks.signin',
     );
   }
   attempt.platform = config.platform;
@@ -1889,7 +1900,7 @@ async function attemptUp(given: EnvDeps, options: UpOptions, attempt: Attempt): 
     });
 
     let build: BuildSummary | null = null;
-    let signedOut: SignedOut | null = null;
+    let signedOut: string | null = null;
     if (device && booting) {
       ({ build, signedOut } = await deviceSteps(device, run, options, booting, approval, setup !== undefined, servers));
       ctx.config = device.config;

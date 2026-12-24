@@ -43,7 +43,7 @@ import { ResourceFailed } from './up/resources.ts';
 import { restart } from './up/restart.ts';
 import { SharedServiceFailed } from './up/shared.ts';
 import { runSetup } from './up/setup.ts';
-import { failedBeside, up, UP_WAIT_MS, type SignedOut, type UpResult } from './up/up.ts';
+import { failedBeside, up, UP_WAIT_MS, type UpResult } from './up/up.ts';
 import { groupUsage, helpOf, type UsageGroup } from './usage.ts';
 
 export const UP_COMMANDS = ['up', 'restart', 'setup', 'exec', 'doctor', 'schema'] as const;
@@ -299,27 +299,20 @@ async function runUp(args: string[], deps: EnvDeps, stdout: (text: string) => vo
   return ok ? 0 : EXIT_FAILED;
 }
 
-/** What a phone the signin hook did not run on is left as, and how to have it run there. */
-function describeSignedOut(name: string, { fresh, hook }: SignedOut): string[] {
-  const how = `${CLI} up --on ${name} --signin   (runs the signin hook here, with ${ON_ENV}=${name})`;
-  if (!hook) return fresh ? [`${name} starts with no data in its app, as a phone nobody has used`] : [];
-  return [
-    fresh
-      ? `${name} starts signed out: the signin hook ran for the lane's other phone, and here it could sign in the same person. Sign in by hand, or: ${how}`
-      : `${name} keeps the data its app had, and the signin hook did not run there. To run it: ${how}`,
-  ];
-}
-
-function upSummary({ doctor, totalMs, logs, url, next, on, lane, signedOut }: UpResult): string[] {
+function upSummary({ doctor, totalMs, logs, url, next, on, signedOut }: UpResult): string[] {
   const time = `in ${(totalMs / 1000).toFixed(1)} s; logs in ${logs}`;
   const which = on === undefined ? '' : `${on}: `;
   const report = renderDoctor(doctor).trimEnd();
   if (!doctor.ok) return [report, `${TOOL} up: ${which}NOT ready ${time}`];
   const at = url === null ? [] : [`the web app is at ${url}`];
   const end = `when your task is done, end this lane: ${CLI} release   (${TOOL} also ends it once your session ends)`;
-  const name = on ?? lane.device?.platform ?? '';
-  const signin = signedOut ? describeSignedOut(name, signedOut) : [];
-  const said = [`${which}ready ${time}`, ...signin, ...at, ...(next === null ? [] : describeNext(next)), end];
+  const said = [
+    `${which}ready ${time}`,
+    ...at,
+    ...(signedOut?.split('\n') ?? []),
+    ...(next === null ? [] : describeNext(next)),
+    end,
+  ];
   return [report, ...said.map(line => `${TOOL} up: ${line}`)];
 }
 

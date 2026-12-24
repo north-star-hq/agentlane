@@ -264,7 +264,7 @@ test('device types lists the names --device-type takes, by platform, also in a f
 test('reset-app leaves a second phone for the same app signed out, and says how to run the hook there', async t => {
   const { w } = await upLane(t, { hooks: { ...HOOKS, signin: SIGNIN } });
   const second = await up(w.deps(), { ...OPTIONS, platform: 'ios', on: 'small' });
-  assert.deepEqual(second.signedOut, { fresh: true, hook: true });
+  assert.match(second.signedOut ?? '', /^small is signed out/);
   const c = cli(w);
   assert.equal(await c.device('reset-app', '--on', 'small'), 0, c.err.join(''));
   assert.deepEqual(c.signIns, []);

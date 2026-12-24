@@ -124,7 +124,7 @@ export async function bringBackOwn(deps: EnvDeps, lane: Lane, park: LanePark, sa
   let stampOfWake: AppStamp | undefined;
   for (const platform of platforms) {
     try {
-      sayLost(platform, await up({ ...deps, cwd: folder }, { ...ofWake(folder), on: platform, stampOfWake }), say);
+      tellSignedOut(await up({ ...deps, cwd: folder }, { ...ofWake(folder), on: platform, stampOfWake }), say);
     } catch (error) {
       if (!(error instanceof NoSuchApp)) throw error;
       gone.set(platform, error);
@@ -150,7 +150,7 @@ export async function bringBackRest(deps: EnvDeps, lane: Lane, park: LanePark, s
   for (const platform of await ownToBringBack(deps, lane, park, say)) {
     if (platform === done) continue;
     try {
-      sayLost(platform, await up({ ...deps, cwd: folder }, { ...ofWake(folder), on: platform, stampOfWake }), say);
+      tellSignedOut(await up({ ...deps, cwd: folder }, { ...ofWake(folder), on: platform, stampOfWake }), say);
     } catch (error) {
       if (error instanceof NoSuchApp) say(withoutApp(lane, platform, error));
       else
@@ -161,6 +161,11 @@ export async function bringBackRest(deps: EnvDeps, lane: Lane, park: LanePark, s
   }
 }
 
+/** Tells the caller of a phone that came back without the sign-in it had. */
+function tellSignedOut({ signedOut }: UpResult, say: Say): void {
+  if (signedOut !== undefined) say(signedOut);
+}
+
 function withoutApp(lane: Lane, platform: ProjectPlatform, { problem, fix }: NoSuchApp): string {
   const without = platform === WEB_PLATFORM ? 'its browser' : `its app on ${platform}`;
   return `lane ${lane.id} came back without ${without}: ${problem}\nto fix: ${fix}`;
@@ -169,15 +174,7 @@ function withoutApp(lane: Lane, platform: ProjectPlatform, { problem, fix }: NoS
 /** Brings back one phone or browser beside a lane's own, on the lane's servers, which run already. */
 async function bringBackNamed(deps: EnvDeps, lane: Pick<Lane, 'id' | 'worktree'>, name: string, say: Say): Promise<void> {
   const folder = wakeFolder(stateDir(deps.env), lane);
-  sayLost(name, await up({ ...deps, cwd: folder }, { ...ofWake(folder), on: name }), say);
-}
-
-/** Says of a phone the signin hook doesn't run on that it came back without the data its app had, a sign-in included. */
-function sayLost(name: string, { signedOut }: UpResult, say: Say): void {
-  if (!signedOut?.fresh) return;
-  say(
-    `${name} came back without the data its app had, any sign-in included: another lane has used its device since, or it got another one`,
-  );
+  tellSignedOut(await up({ ...deps, cwd: folder }, { ...ofWake(folder), on: name }), say);
 }
 
 function whyNot(error: unknown): string {
