@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { setTimeout } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { tempDir } from './support/fakes.ts';
 import { homeFolders } from './support/home-folders.ts';
@@ -145,4 +146,30 @@ test('a test process removes its root as it exits, and the next one removes the 
   assert.equal(fs.existsSync(second), false, "the killed process's root is still there");
   assert.equal(fs.existsSync(rootOf(next.stdout)), false);
   assert.deepEqual(fs.readdirSync(host).sort(), ['ltlive00', 'ltnomark'], 'a live or unmarked root was removed');
+});
+
+test('a process a test left running stops once its run is killed', { timeout: 30_000 }, async t => {
+  const script = [
+    "const { spawn } = require('node:child_process');",
+    "const idle = 'setInterval(() => {}, 1000)';",
+    "const left = spawn('node', ['-e', idle], { detached: true, stdio: 'ignore', env: { PATH: process.env.PATH } });",
+    "process.stdout.write(String(left.pid) + '\\n');",
+    'setInterval(() => {}, 1000);',
+  ].join('\n');
+  const env = { ...process.env, [ROOT_ENV]: undefined, [HOST_TEMP_ENV]: tempDir('roots'), NODE_OPTIONS: undefined };
+  const run = spawn(process.execPath, ['--import', ISOLATE, '-e', script], { env, stdio: ['ignore', 'pipe', 'inherit'] });
+  const left = await new Promise<number>((resolve, reject) => {
+    run.stdout.once('data', (chunk: Buffer) => {
+      resolve(Number(chunk.toString()));
+    });
+    run.once('error', reject);
+  });
+  const running = () => spawnSync('ps', ['-o', 'pid=', '-p', String(left)]).status === 0;
+  t.after(() => {
+    run.kill('SIGKILL');
+    if (running()) process.kill(left, 'SIGKILL');
+  });
+  assert.equal(running(), true, 'nothing was left running');
+  run.kill('SIGKILL');
+  while (running()) await setTimeout(100);
 });
