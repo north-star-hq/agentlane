@@ -13,6 +13,7 @@ export const ROOT_ENV = 'LANE_TESTS_ROOT';
 export const HOST_TEMP_ENV = 'LANE_TESTS_HOST_TEMP';
 
 const OWNER_FILE = '.owner';
+const STOP_WITH_RUN = path.join(import.meta.dirname, 'stop-with-run.cjs');
 const ROOT_PREFIX = 'lt';
 const ROOT_NAME = /^lt[A-Za-z0-9]{6}$/;
 
@@ -28,6 +29,7 @@ const REDIRECTED = [
   'CODEX_HOME',
   'TMPDIR',
   envName('USER_TEMP'),
+  'NODE_OPTIONS',
 ];
 
 const CLEARED = [
@@ -41,7 +43,7 @@ const CLEARED = [
   `${FORMER.envPrefix}_STATE_DIR`,
 ];
 
-const INHERITED = ['HOME', 'TMPDIR', envName('USER_TEMP'), ROOT_ENV, HOST_TEMP_ENV];
+const INHERITED = ['HOME', 'TMPDIR', envName('USER_TEMP'), ROOT_ENV, HOST_TEMP_ENV, 'NODE_OPTIONS'];
 
 const ownerEnvironment: NodeJS.ProcessEnv = { ...process.env };
 
@@ -127,6 +129,7 @@ function createRoot(): string {
   for (const name of CLEARED) Reflect.deleteProperty(process.env, name);
   process.env[ROOT_ENV] = root;
   process.env[HOST_TEMP_ENV] = host;
+  process.env.NODE_OPTIONS = [process.env.NODE_OPTIONS, `--require ${JSON.stringify(STOP_WITH_RUN)}`].filter(Boolean).join(' ');
   process.on('exit', () => {
     try {
       removeRootOwnerFileLast(root);

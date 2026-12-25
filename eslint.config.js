@@ -26,5 +26,10 @@ export default defineConfig(
       ],
     },
   },
-  { files: ['**/*.cts'], rules: { '@typescript-eslint/no-require-imports': 'off' } },
+  { files: ['**/*.cts', '**/*.cjs'], rules: { '@typescript-eslint/no-require-imports': 'off' } },
+  {
+    files: ['**/*.cjs'],
+    extends: [tseslint.configs.disableTypeChecked],
+    languageOptions: { globals: { process: 'readonly', require: 'readonly', setInterval: 'readonly' } },
+  },
 );
